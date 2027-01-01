@@ -3,7 +3,7 @@ import type { RuntimeApi } from '@/services/runtimeApi'
 import type { TaskReminderReceipts } from '@/domain/taskReminder'
 import { notificationScope, taskSystemPreference } from '@/services/taskNotifications'
 
-type State = { enabled?: boolean; busy?: boolean; error?: unknown }
+type State = { enabled?: boolean; busy?: boolean; error?: unknown; retryValue?: boolean }
 
 export function useTaskNotificationPreference(
   identity: string | undefined,
@@ -19,6 +19,7 @@ export function useTaskNotificationPreference(
     }
   }, [identity, api])
   const [snapshot, setSnapshot] = useState<State & { owner?: typeof owner }>({})
+  const [delivery, setDelivery] = useState<{ owner: typeof owner; error: unknown }>()
   const state: State = snapshot.owner === owner ? snapshot : {}
   useLayoutEffect(() => {
     if (!state.enabled) owner?.devices.clear()
@@ -27,6 +28,7 @@ export function useTaskNotificationPreference(
   const current = useRef(owner)
   useLayoutEffect(() => {
     current.current = owner
+    setDelivery(undefined)
     return () => {
       current.current = undefined
       pending.current?.abort()
@@ -49,7 +51,8 @@ export function useTaskNotificationPreference(
       const value = await taskSystemPreference(owner.scope, owner.transport, signal, enabled)
       if (!signal.aborted) setSnapshot({ owner, enabled: value })
     } catch (error) {
-      if (!signal.aborted) setSnapshot({ owner, enabled: state.enabled, error })
+      if (!signal.aborted)
+        setSnapshot({ owner, enabled: state.enabled, error, retryValue: enabled })
     } finally {
       if (pending.current === controller) pending.current = null
     }
@@ -62,6 +65,16 @@ export function useTaskNotificationPreference(
     ...state,
     owner,
     save: (value: boolean) => void update(value),
-    retry: () => void update(),
+    retry: () => void update(state.retryValue),
+    reportDeliveryFailure: (error: unknown) => {
+      if (current.current === owner) setDelivery({ owner, error })
+    },
+    deliveryFailure:
+      delivery?.owner === owner
+        ? {
+            error: delivery.error,
+            dismiss: () => setDelivery(latest => (latest === delivery ? undefined : latest)),
+          }
+        : undefined,
   }
 }

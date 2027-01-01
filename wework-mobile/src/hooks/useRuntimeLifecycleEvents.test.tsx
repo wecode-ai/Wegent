@@ -7,7 +7,7 @@ import type { RuntimeTaskAddress } from '@/types/runtime'
 
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { RuntimeTaskLifecycleProjection } from '@/domain/runtimeTaskLifecycle'
+import { runtimeTaskKey, RuntimeTaskLifecycleProjection } from '@/domain/runtimeTaskLifecycle'
 import {
   clearMobileTaskOutcomes,
   recordMobileTaskOutcome,
@@ -447,6 +447,44 @@ describe('task notifications through live runtime events', () => {
     expect(native.schedule).toHaveBeenCalledTimes(2)
   })
 
+  it('honors a goal from an already running list task without admitting a guidance turn', async () => {
+    const { work, emit, lifecycle } = await mountNotifications()
+    const { deviceId, taskId } = remote
+    const list = (running: boolean) => {
+      const read = lifecycle.workVersion(deviceId)
+      const task = { taskId, running, goalStatus: 'active' }
+      const next = adaptRuntimeWorkListResponse(
+        { workspaces: [{ workspacePath: '/work', tasks: [task] }] },
+        deviceId,
+        undefined,
+        read.onListed
+      )
+      lifecycle.recordWork(next, read)
+      work[deviceId] = next
+      lifecycle.syncHiddenWork(next, read)
+    }
+    for (const name of ['runtime.goal.updated', 'runtime.goal.cleared']) {
+      await act(async () => {
+        list(true)
+        emit(remote, name, { goal: { status: 'complete' } })
+        expect(lifecycle.activeTurn(runtimeTaskKey(remote))).toBeUndefined()
+        emit(remote, 'response.completed')
+      })
+    }
+    expect(native.schedule).toHaveBeenCalledTimes(2)
+    await act(async () => {
+      list(true)
+      emit(remote, 'runtime.goal.cleared')
+      list(false)
+      list(true)
+      emit(remote, 'response.completed')
+      list(true)
+      emit(remote, 'runtime.goal.cleared', {}, 'previous')
+      emit(remote, 'response.completed', {}, 'next')
+    })
+    expect(native.schedule).toHaveBeenCalledTimes(2)
+  })
+
   it('holds results for the matching review and goal, then releases only once', async () => {
     const { emit } = await mountNotifications()
     const snapshot = (revision: string, pending: boolean, turn = 'native') => ({
@@ -606,6 +644,46 @@ describe('task notifications through live runtime events', () => {
       pendingSignals.answered(phone, { requestId: 0, answers: {} })
     }
     expect(native.schedule).toHaveBeenCalledTimes(3)
+  })
+
+  it('retries a failed preference read or write with the original operation and value', async () => {
+    const failure = new Error('storage unavailable')
+    native.read.mockRejectedValueOnce(failure).mockResolvedValue(null)
+    const { state } = await mountNotifications()
+    const setting = () => state().settings.phone!
+    expect(setting().error).toBe(failure)
+    await act(async () => setting().retry())
+    expect(setting().enabled).toBe(false)
+    expect(native.write).not.toHaveBeenCalled()
+    for (const enabled of [true, false]) {
+      native.write.mockRejectedValueOnce(failure)
+      await act(async () => setting().save(enabled))
+      expect(setting()).toMatchObject({ enabled: !enabled, error: failure })
+      await act(async () => setting().retry())
+      expect(setting().enabled).toBe(enabled)
+      expect(setting().error).toBeUndefined()
+    }
+  })
+
+  it('keeps delivery failures separate from permission checks and dismisses without replay', async () => {
+    const failure = new Error('delivery failed')
+    native.schedule.mockRejectedValueOnce(failure).mockRejectedValueOnce(failure)
+    const { state, emit, switchTo } = await mountNotifications()
+    await act(async () => {
+      for (const address of [phone, remote]) {
+        emit(address, 'response.created')
+        emit(address, 'response.completed')
+      }
+    })
+    expect(state().settings.error).toBeUndefined()
+    await act(async () => state().settings.retry())
+    expect(state().settings.remote?.deliveryFailure?.error).toBe(failure)
+    await switchTo('second')
+    expect(state().settings.remote?.deliveryFailure).toBeUndefined()
+    expect(state().settings.phone?.deliveryFailure?.error).toBe(failure)
+    await act(() => state().settings.phone!.deliveryFailure!.dismiss())
+    expect(state().settings.phone?.deliveryFailure).toBeUndefined()
+    expect(native.schedule).toHaveBeenCalledTimes(2)
   })
 
   it('requests Android permission only on opt-in, keeps denied settings off and isolates phone from logout', async () => {

@@ -55,7 +55,11 @@ interface ActiveTurn {
   id?: string
   persistent?: boolean
   reminderCategory?: ReminderCategory
-  goal?: ReminderGoal
+}
+
+interface TurnObservation {
+  active?: ActiveTurn
+  goal?: ReminderGoal & { subtaskId?: string }
 }
 
 interface WorkCursor {
@@ -86,7 +90,7 @@ type RunningListener = (key: string, running: boolean | undefined, address: Task
 
 export class RuntimeTaskLifecycleProjection {
   private readonly snapshotSettledTurns = new Map<string, Set<string>>()
-  private readonly activeTurns = new Map<string, ActiveTurn>()
+  private readonly turns = new Map<string, TurnObservation>()
   private readonly runningByTask = new Map<string, boolean>()
   private readonly runningOverrides = new Map<string, Set<string>>()
   // Collect overrides, active turns and observed tasks during list decoding.
@@ -295,13 +299,17 @@ export class RuntimeTaskLifecycleProjection {
     }
   }
 
-  private setRunning(address: TaskIdentity, key: string, running: boolean | undefined) {
-    const { deviceId, taskId } = address
-    const tracked = this.trackedTasks.get(deviceId)
-    if (running !== undefined || this.activeTurns.has(key)) {
-      if (tracked) tracked.add(taskId)
+  private trackTask({ deviceId, taskId }: TaskIdentity, tracked: boolean) {
+    const tasks = this.trackedTasks.get(deviceId)
+    if (tracked) {
+      if (tasks) tasks.add(taskId)
       else this.trackedTasks.set(deviceId, new Set([taskId]))
-    } else if (tracked?.delete(taskId) && !tracked.size) this.trackedTasks.delete(deviceId)
+    } else if (tasks?.delete(taskId) && !tasks.size) this.trackedTasks.delete(deviceId)
+  }
+
+  private setRunning(address: TaskIdentity, key: string, running: boolean | undefined) {
+    const { deviceId } = address
+    this.trackTask(address, running !== undefined || this.turns.has(key))
     if (this.runningByTask.get(key) === running) return false
     this.runningSnapshot = undefined
     if (running === undefined) this.runningByTask.delete(key)
@@ -392,7 +400,7 @@ export class RuntimeTaskLifecycleProjection {
   canGuideTurn(key: string, running: boolean, task?: RuntimeTaskSummary): boolean {
     const execution = task?.executionState
     const active =
-      this.activeTurns.has(key) ||
+      this.activeTurn(key) != null ||
       (execution != null && runtimeSnapshotTurnPhase(execution) !== 'idle')
     return (
       running &&
@@ -406,12 +414,24 @@ export class RuntimeTaskLifecycleProjection {
   }
 
   activeTurn(key: string): Readonly<ActiveTurn> | undefined {
-    return this.activeTurns.get(key)
+    return this.turns.get(key)?.active
   }
 
-  observeTurnGoal(key: string, goal: ReminderGoal) {
-    const turn = this.activeTurns.get(key)
-    if (turn) this.activeTurns.set(key, { ...turn, goal })
+  turnGoal(key: string, subtaskId?: string) {
+    const goal = this.turns.get(key)?.goal
+    return isOtherRuntimeTurn(goal?.subtaskId, subtaskId) ? undefined : goal
+  }
+
+  observeTurnGoal(address: TaskIdentity, goal: ReminderGoal, subtaskId?: string) {
+    const key = runtimeTaskKey(address)
+    const turn = this.turns.get(key)
+    // A list can discover a running task after response.created. Track its
+    // goal until settlement without inventing a turn that accepts guidance.
+    if (!turn) {
+      this.trackTask(address, true)
+      this.noteWorkChange(address)
+    }
+    this.turns.set(key, { active: turn?.active, goal: { ...goal, subtaskId } })
   }
 
   activeSubtaskId(address: RuntimeTaskAddress) {
@@ -419,9 +439,9 @@ export class RuntimeTaskLifecycleProjection {
   }
 
   private settleFromSnapshot(key: string) {
-    const id = this.activeTurns.get(key)?.id
+    const id = this.activeTurn(key)?.id
     if (id) this.rememberSettledTurn(key, id)
-    this.activeTurns.delete(key)
+    this.turns.delete(key)
   }
 
   private rememberSettledTurn(key: string, id: string) {
@@ -445,13 +465,18 @@ export class RuntimeTaskLifecycleProjection {
   executorStarted(address: RuntimeTaskAddress, turn: ActiveTurn | null = {}): boolean {
     const key = runtimeTaskKey(address)
     if (turn) {
-      const previous = this.activeTurns.get(key)
+      const previous = this.activeTurn(key)
       const id = turn.id ?? previous?.id
       const same = previous?.id === id ? previous : undefined
       const persistent = turn.persistent ?? same?.persistent
       const reminderCategory = turn.reminderCategory ?? same?.reminderCategory
-      if (!same || same.persistent !== persistent || same.reminderCategory !== reminderCategory)
-        this.activeTurns.set(key, { id, persistent, reminderCategory, goal: same?.goal })
+      if (!same || same.persistent !== persistent || same.reminderCategory !== reminderCategory) {
+        const goal = this.turnGoal(key, id)
+        this.turns.set(key, {
+          active: { id, persistent, reminderCategory },
+          goal: same || (id && goal?.subtaskId === id) ? goal : undefined,
+        })
+      }
     }
     this.advanceRevision(key)
     return this.setRunning(address, key, true)
@@ -459,7 +484,7 @@ export class RuntimeTaskLifecycleProjection {
 
   executorStopped(address: RuntimeTaskAddress): boolean {
     const key = runtimeTaskKey(address)
-    this.activeTurns.delete(key)
+    this.turns.delete(key)
     this.advanceRevision(key)
     return this.setRunning(address, key, false)
   }
@@ -502,10 +527,10 @@ export class RuntimeTaskLifecycleProjection {
     const currentRevision = this.revisionByTask.get(transition.key) ?? 0
     const canRollback = currentRevision === transition.revision
     const currentRunning = this.runningByTask.get(transition.key)
-    const turn = this.activeTurns.get(transition.key)
+    const turn = this.turns.get(transition.key)
     if (turn) {
-      this.activeTurns.delete(transition.key)
-      this.activeTurns.set(nextKey, turn)
+      this.turns.delete(transition.key)
+      this.turns.set(nextKey, turn)
     }
     const settled = this.snapshotSettledTurns.get(transition.key)
     if (settled) {
@@ -621,7 +646,7 @@ export class RuntimeTaskLifecycleProjection {
       if (!read) return false
       this.revisionByTask.set(key, read.version)
     }
-    if (override === undefined && (running || !this.activeTurns.has(key))) return false
+    if (override === undefined && (running || !this.turns.has(key))) return false
     if (!running) this.settleFromSnapshot(key)
     return this.setRunning(address, key, undefined)
   }

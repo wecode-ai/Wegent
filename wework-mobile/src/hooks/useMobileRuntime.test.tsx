@@ -726,6 +726,10 @@ describe('creating a conversation on the only computer', () => {
     expect(state.followUp!.queue!.getSnapshot().map(m => m.content)).toEqual(['private'])
     await openProject()
     expect(state.followUp!.queue!.getSnapshot().map(m => m.content)).toEqual(['scoped'])
+    const results: string[] = []
+    const stop = state.pendingSignals.subscribe((_target, _event, _id, reminder) => {
+      if (reminder) results.push(reminder.kind)
+    })
     await act(() => state.startNewConversation())
     await act(complete)
     expect(mocks.sendMessage.mock.calls.map(([target, text]) => [target, text])).toEqual([
@@ -736,6 +740,10 @@ describe('creating a conversation on the only computer', () => {
       [address, 'private'],
       [project, 'scoped'],
     ])
+    expect(results).toEqual([])
+    await act(complete)
+    expect(results).toEqual(['completed'])
+    stop()
   })
 
   it.each([false, true])('orders queued prompts before replies (disconnect=%s)', async lost => {

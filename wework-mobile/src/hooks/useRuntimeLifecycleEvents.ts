@@ -74,7 +74,8 @@ export function useRuntimeLifecycleEvents({
   function reminder(
     address: RuntimeTaskAddress,
     event: RuntimeStreamEvent,
-    terminal: boolean
+    terminal: boolean,
+    subtaskId?: string
   ): TaskReminder | undefined {
     if (
       event.name === 'response.incomplete' ||
@@ -100,7 +101,10 @@ export function useRuntimeLifecycleEvents({
       )
         return
     }
-    return liveTaskReminder(target, event, task, lifecycle.activeTurn(key))
+    return liveTaskReminder(target, event, task, {
+      reminderCategory: lifecycle.activeTurn(key)?.reminderCategory,
+      goal: terminal ? lifecycle.turnGoal(key, subtaskId) : undefined,
+    })
   }
 
   // A turn can arrive after optimistic send already marked the task running.
@@ -142,8 +146,8 @@ export function useRuntimeLifecycleEvents({
                 event.name !== 'runtime.supervisor.updated' &&
                 !lifecycle.isOtherTurn(address, turnId)
               ) {
-                const goal = reminderGoal(event, lifecycle.activeTurn(key)?.goal?.updatedAt)
-                if (goal) lifecycle.observeTurnGoal(key, goal)
+                const goal = reminderGoal(event, lifecycle.turnGoal(key, turnId)?.updatedAt)
+                if (goal) lifecycle.observeTurnGoal(address, goal, turnId)
               }
             } else {
               const cancel = listed?.status === 'archived' || hasQueued?.(target)
@@ -161,7 +165,8 @@ export function useRuntimeLifecycleEvents({
           if (typeof payload?.exitCode === 'number') onCommandExit(address)
         }
         if (pendingSignals) {
-          if (terminal) pendingSignals.changed(address, 'terminal', reminder(address, event, true))
+          if (terminal)
+            pendingSignals.changed(address, 'terminal', reminder(address, event, true, turnId))
           else if (event.name === 'runtime.work.changed') pendingSignals.changed(address)
           else if (
             event.name === 'response.block.created' ||

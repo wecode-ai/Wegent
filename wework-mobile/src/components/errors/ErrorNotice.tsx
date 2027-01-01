@@ -14,6 +14,7 @@ export function ErrorNotice({
   detailsTestID = `${testID}-copy-details`,
   copyMessage,
   onRetry,
+  dismiss,
 }: {
   error: unknown
   title?: string
@@ -22,10 +23,11 @@ export function ErrorNotice({
   detailsTestID?: string
   copyMessage?: boolean
   onRetry?: () => void | Promise<unknown>
+  dismiss?: { message: string; onPress: () => void }
 }) {
   const theme = useTheme()
   const tokens = mobileTokens(theme.dark)
-  const presentation = describeMobileError(error, title, copyMessage)
+  const presentation = describeMobileError(error, title, copyMessage || Boolean(dismiss))
   const [copied, setCopied] = useState<string>()
   const details = presentation.details
   return (
@@ -56,10 +58,10 @@ export function ErrorNotice({
             {presentation.title}
           </Text>
           <Text variant="bodyMedium" style={{ color: theme.colors.onSurfaceVariant }}>
-            {presentation.message}
+            {dismiss?.message ?? presentation.message}
           </Text>
         </View>
-        {(onRetry || details) && (
+        {(onRetry || dismiss || details) && (
           <View style={styles.actions}>
             {onRetry && (
               <Pressable
@@ -76,6 +78,18 @@ export function ErrorNotice({
               >
                 <Text variant="labelLarge" style={{ color: tokens.primaryInk, fontWeight: '600' }}>
                   重试
+                </Text>
+              </Pressable>
+            )}
+            {dismiss && (
+              <Pressable
+                accessibilityRole="button"
+                testID={`${testID}-dismiss`}
+                style={{ ...styles.primaryAction, backgroundColor: tokens.primaryFill }}
+                onPress={dismiss.onPress}
+              >
+                <Text variant="labelLarge" style={{ color: tokens.primaryInk, fontWeight: '600' }}>
+                  知道了
                 </Text>
               </Pressable>
             )}

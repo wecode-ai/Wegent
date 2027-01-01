@@ -132,7 +132,7 @@ export function useTaskNotifications(options: Options) {
       ).catch(cause => {
         delivery.failed?.()
         recordMobileDiagnosticFailure('[TaskNotifications] Delivery failed', cause)
-        if (active && preference(deviceId)?.owner === owner) setError(cause)
+        if (active && owner.devices.get(deviceId) === receipts) setting.reportDeliveryFailure(cause)
       })
     })
     return () => {

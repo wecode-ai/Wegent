@@ -347,6 +347,17 @@ function TaskNotifications({ settings }: { settings: TaskNotificationSettings })
                 testID={`settings-task-notifications-${key}-error`}
               />
             )}
+            {preference.deliveryFailure && (
+              <ErrorNotice
+                title={`${label}通知未送达`}
+                error={preference.deliveryFailure.error}
+                dismiss={{
+                  message: '请打开对应会话查看任务进展。',
+                  onPress: preference.deliveryFailure.dismiss,
+                }}
+                testID={`settings-task-notifications-${key}-delivery-error`}
+              />
+            )}
           </View>
         )
       })}
