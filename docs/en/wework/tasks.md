@@ -340,7 +340,7 @@ The model provides the AI capability; the device determines where files and comm
 
 On desktop, choose **Tasks → New task** or open a conversation. Click the model picker at the bottom right of the composer. When tool switching is available, the picker shows the tool and model names, for example **Codex · GPT-6.3 Astra · Medium**.
 
-Choose an execution tool on the left, for example **Claude Code**. The right pane lists only its available models, grouped by source. Models provided by the executor use its own configuration. Cloud models carry a **Cloud** badge. If the selected model supports reasoning effort, adjust the slider that appears. Choose **Model list** to go back.
+Choose an execution tool, for example **Claude Code**. The picker lists only its available models, grouped by source. Models provided by the executor use its own configuration. Cloud models carry a **Cloud** badge. If the selected model supports reasoning effort, adjust the slider that appears. Choose **Model list** to go back.
 
 - Search by tool or model name. Click the pin next to a tool to keep it at the top, or click again to unpin it. When you switch back to a tool in a new task, Wework restores the last model you used with it if available.
 - In a narrow window, choose a tool first to see its models. If Claude Code offers **Don't specify a model**, select that option to chat using its local configuration.

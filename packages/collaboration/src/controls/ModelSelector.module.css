@@ -182,6 +182,11 @@
   overscroll-behavior: contain;
 }
 
+.windowedRow > :is(button, [role='radio'], [role='option']) {
+  height: 100%;
+  padding-block: 4px;
+}
+
 .inlineChoices [role='radio'] {
   padding-block: 4px;
 }

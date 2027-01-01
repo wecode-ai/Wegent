@@ -62,6 +62,7 @@ function WindowedModelOptions({
           return (
             <div
               key={index}
+              className={styles.windowedRow}
               style={{
                 position: 'absolute',
                 insetInline: 0,

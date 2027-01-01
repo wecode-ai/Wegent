@@ -715,8 +715,7 @@ export function useDesktopWorkbenchPaneModel(props: DesktopWorkbenchPaneProps) {
     const launcher = launcherForTool(tool)
     if (
       paneContext.paneSession.goalDraftActive &&
-      isNewChat &&
-      !supportsToolGoal(tool.runtime, tool)
+      !supportsToolGoal(tool.runtime, tool, tool.preferredModel)
     ) {
       paneContext.paneSession.cancelGoalDraft()
     }

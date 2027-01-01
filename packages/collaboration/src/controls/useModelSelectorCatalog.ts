@@ -54,7 +54,7 @@ export function useModelSelectorCatalog(
               resolveChoice: resolveValue,
             }
           : fieldCatalog(visibleModels, grouped)),
-        preparation: deferred && !preview.data ? preview.status : undefined,
+        preparation: deferred && preview.status !== 'ready' ? preview.status : undefined,
         desktopModels: visibleModels,
         defaultModel: null,
         powerPresets: [],

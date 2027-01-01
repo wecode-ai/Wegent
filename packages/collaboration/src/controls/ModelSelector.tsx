@@ -534,6 +534,24 @@ export function ModelSelector({
     </ControlButton>
   )
 
+  const preparationNotice = preparation && (
+    <p role="status" className="px-4 py-2 text-sm text-text-secondary">
+      {preparation === 'error'
+        ? t('project_ai.model_unavailable', 'Model unavailable')
+        : desktopModels.length
+          ? t('workbench.conversation_provider_refreshing_models', 'Refreshing models…')
+          : t('common.loading', 'Loading…')}
+    </p>
+  )
+  const modelNotice = preparationNotice ?? catalogNotice
+  const noModels = preparationNotice ?? emptyState ?? (
+    <ModelSelectorEmptyState
+      translate={t}
+      mobile={isMobile}
+      onOpenModelSettings={openModelSettings}
+      onOpenCloudConnections={onOpenCloudConnections ? openCloudConnectionSettings : undefined}
+    />
+  )
   const ChoiceGroup = field ? Listbox<string> : RadioGroup
   const desktopSources = isMobile || parallelActive ? null : field?.grouped === false ? (
     renderDesktopModelOptions(desktopModels)
@@ -705,21 +723,8 @@ export function ModelSelector({
             handleSelectModel={selectExplicitModel}
             closeMenu={closeMenu}
             menuContent={menuContent}
-            catalogNotice={catalogNotice}
-            emptyState={
-              emptyState ?? (
-                <ModelSelectorEmptyState
-                  translate={t}
-                  mobile
-                  onOpenModelSettings={openModelSettings}
-                  onOpenCloudConnections={
-                    onOpenCloudConnections
-                      ? openCloudConnectionSettings
-                      : undefined
-                  }
-                />
-              )
-            }
+            catalogNotice={modelNotice}
+            emptyState={noModels}
           />
         )}
         {open && !isMobile && (
@@ -779,24 +784,7 @@ export function ModelSelector({
               {parallelActive && renderMenu ? renderMenu(closeMenu, null, { showPrimarySettings: openAdvancedModels }) : menuContent(
                 <>
                   {defaultChoice}
-                  {preparation && (
-                    <p role="status" className="px-4 py-2 text-sm text-text-secondary">
-                      {preparation === 'error'
-                        ? t('project_ai.model_unavailable', 'Model unavailable')
-                        : t('common.loading', 'Loading…')}
-                    </p>
-                  )}
-                  {desktopModels.length === 0 && !defaultChoice && !preparation &&
-                    (emptyState ?? (
-                      <ModelSelectorEmptyState
-                        translate={t}
-                        onOpenModelSettings={openModelSettings}
-                        onOpenCloudConnections={
-                          onOpenCloudConnections ? openCloudConnectionSettings : undefined
-                        }
-                      />
-                    ))}
-                  {desktopModels.length > 0 && catalogNotice}
+                  {desktopModels.length > 0 ? modelNotice : (preparation || !defaultChoice) && noModels}
                   {desktopModels.length > 0 && (
                     <ModelSelectorDesktopPanel
                       embedded={Boolean(renderMenu)}
