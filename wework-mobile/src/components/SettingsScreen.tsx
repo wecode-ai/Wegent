@@ -35,6 +35,7 @@ import { BackendAccountConnectedView } from './BackendAccountConnectedView'
 import { LocalRuntimeSettings } from './LocalRuntimeSettings'
 import { ErrorNotice } from './errors/ErrorNotice'
 import { useReplyPredictionPreference } from '@/hooks/useReplyPredictionPreference'
+import type { TaskNotificationSettings } from '@/hooks/useTaskNotifications'
 import { DiagnosticsSettings } from './DiagnosticsSettings'
 import { TelemetryPrivacySettings } from './TelemetryPrivacySettings'
 
@@ -238,6 +239,7 @@ const executionLabels = {
 }
 
 type SettingsProps = {
+  notifications?: TaskNotificationSettings
   auth: WegentAuthState
   status: LocalRuntimeStatus
   localError: unknown
@@ -301,7 +303,7 @@ export function SettingsScreen(props: SettingsProps) {
           {tab === 'phone' ? (
             <PhoneSettings {...props} />
           ) : (
-            <GeneralSettings onPrivacy={props.onPrivacy} />
+            <GeneralSettings onPrivacy={props.onPrivacy} notifications={props.notifications} />
           )}
         </ScrollView>
       )}
@@ -309,10 +311,75 @@ export function SettingsScreen(props: SettingsProps) {
   )
 }
 
-function GeneralSettings({ onPrivacy }: Pick<SettingsProps, 'onPrivacy'>) {
+function TaskNotifications({ settings }: { settings: TaskNotificationSettings }) {
+  const theme = useTheme()
+  const { permission, enabled, error } = settings
+  if (!settings.phone && !settings.remote) return null
+  return (
+    <SettingsGroup title="任务系统通知">
+      {(['phone', 'remote'] as const).map(key => {
+        const preference = settings[key]
+        if (!preference) return null
+        const label = key === 'phone' ? '本机任务' : '远程任务'
+        return (
+          <View key={key}>
+            <View style={styles.row}>
+              <View style={styles.rowLabel}>
+                <Text variant="bodyLarge">{label}</Text>
+                <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>
+                  {key === 'phone'
+                    ? '仅对本机执行环境生效。'
+                    : '与桌面端共享当前账号的任务通知设置。'}
+                </Text>
+              </View>
+              <Switch
+                testID={`settings-task-notifications-${key}`}
+                accessibilityLabel={`${label}系统通知`}
+                disabled={preference.enabled === undefined || preference.busy}
+                value={preference.enabled === true}
+                onValueChange={preference.save}
+              />
+            </View>
+            {preference.error != null && (
+              <ErrorNotice
+                error={preference.error}
+                onRetry={preference.retry}
+                testID={`settings-task-notifications-${key}-error`}
+              />
+            )}
+          </View>
+        )
+      })}
+      <Hint>
+        应用在后台收到任务完成、失败或需要回复的消息时提醒。应用被挂起或退出后可能收不到提醒。
+      </Hint>
+      {(permission === 'blocked' || (enabled && permission === 'ask')) && (
+        <SettingsRow
+          icon="notifications-outline"
+          testID="settings-task-notifications-permission"
+          label={permission === 'blocked' ? '前往系统设置允许通知' : '允许此手机显示通知'}
+          onPress={settings.allow}
+        />
+      )}
+      {error != null && (
+        <ErrorNotice
+          error={error}
+          onRetry={settings.retry}
+          testID="settings-task-notifications-error"
+        />
+      )}
+    </SettingsGroup>
+  )
+}
+
+function GeneralSettings({
+  onPrivacy,
+  notifications,
+}: Pick<SettingsProps, 'onPrivacy' | 'notifications'>) {
   return (
     <>
       <ReplyPredictionSettings />
+      {notifications && <TaskNotifications settings={notifications} />}
       <SettingsGroup title="隐私">
         <TelemetryPrivacySettings />
         <SettingsRow

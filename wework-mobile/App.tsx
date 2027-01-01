@@ -6,7 +6,11 @@ import { isPhoneLocalDeviceId } from '@/services/localRuntime'
 import { ArchivedConversationsScreen } from '@/components/ArchivedConversationsScreen'
 import { indexProjectWorkspaces, projectWorkspaceKey, taskAddress } from '@/domain/work'
 import { StatusBar } from 'expo-status-bar'
-import { NavigationContainer, type NavigatorScreenParams } from '@react-navigation/native'
+import {
+  NavigationContainer,
+  type NavigationContainerRef,
+  type NavigatorScreenParams,
+} from '@react-navigation/native'
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
 import {
   type ComponentProps,
@@ -44,6 +48,7 @@ import { ModelPickerScreen } from '@/components/ModelPickerDialog'
 import { ProjectDialog } from '@/components/ProjectDialog'
 import { FilePreviewProvider } from '@/components/files/FilePreviewProvider'
 import { useMobileRuntime } from '@/hooks/useMobileRuntime'
+import { useTaskNotifications } from '@/hooks/useTaskNotifications'
 import { useLocalRuntime } from '@/hooks/useLocalRuntime'
 import {
   SettingsScreen,
@@ -274,6 +279,16 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
       void runtime.openConversation(item)
       navigation.navigate('conversation')
     }
+  const navigationRef = useRef<NavigationContainerRef<RuntimeStackParamList>>(null)
+  const notifications = useTaskNotifications({
+    runtime,
+    phoneIdentity: phone?.accountScope,
+    backendIdentity: config && userId ? devicePinScope : undefined,
+    restoring: auth.status === 'initializing',
+    open: item => {
+      if (navigationRef.current?.isReady()) openTask(navigationRef.current)(item)
+    },
+  })
   const isNewConversation = !runtime.currentAddress && runtime.messages.length === 0
   const pinTarget = runtime.currentPinTarget
   const selectedProjectWork = useMemo(
@@ -302,7 +317,10 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
         taskAddress={runtime.currentAddress}
       >
         <NavigationContainer
+          ref={navigationRef}
+          onReady={notifications.onReady}
           onStateChange={state => {
+            notifications.onNavigate()
             const screen = parseMobileScreen(activeRouteName(state))
             if (screen) mobileTelemetry.recordScreen(screen)
           }}
@@ -630,6 +648,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                   <SettingsStack.Screen name="settingsHome">
                     {({ navigation }) => (
                       <SettingsScreen
+                        notifications={notifications.settings}
                         auth={auth}
                         status={local.status}
                         localError={local.error}

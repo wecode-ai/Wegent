@@ -13,6 +13,9 @@ import {
   type RuntimeTaskLifecycleProjection,
 } from '@/domain/runtimeTaskLifecycle'
 import { withRuntimeTaskModelSelection } from '@/domain/work'
+import { listedTaskStatuses } from '@/domain/runtimeWorkAdapter'
+import type { RuntimeStreamEvent } from '@/domain/chatReducer'
+import { liveTaskReminder } from '@/domain/taskReminder'
 import type { RuntimeStream } from '@/services/runtimeStream'
 import { recordMobileDiagnostic } from '@/services/mobileDiagnostics'
 import { showErrorAlert } from '@/services/errorAlerts'
@@ -32,6 +35,7 @@ interface RuntimeLifecycleEventsOptions {
   recoverTask?: (key: string) => void
   reconcile?: (local: boolean) => void
   pendingSignals?: import('@/domain/pendingSignals').PendingSignals
+  hasQueued?: (address: RuntimeTaskAddress) => boolean
   onCommandExit?: (address: RuntimeTaskAddress) => void
   onIdle?: (address: RuntimeTaskAddress) => void
   readEventScope?: (address: RuntimeTaskAddress) => TranscriptEventScope | undefined
@@ -49,6 +53,7 @@ export function useRuntimeLifecycleEvents({
   recoverTask,
   reconcile,
   pendingSignals,
+  hasQueued,
   onIdle,
   onCommandExit,
   readEventScope,
@@ -61,6 +66,27 @@ export function useRuntimeLifecycleEvents({
   publishTaskLifecycle,
   reloadTranscript,
 }: RuntimeLifecycleEventsOptions) {
+  function reminder(address: RuntimeTaskAddress, event: RuntimeStreamEvent, terminal: boolean) {
+    // Check the pre-stop projection without rebuilding an offscreen conversation list.
+    const work = workByDeviceRef.current[address.deviceId]
+    const task = work && listedTaskStatuses(work)?.get(address.taskId)
+    if (!lifecycle.isRunning(runtimeTaskKey(address), task, address)) return
+    const current = currentAddressRef.current
+    const target = current && sameRuntimeAddress(current, address) ? current : address
+    if (terminal) {
+      if (hasQueued?.(target)) return
+    } else {
+      if (event.name !== 'response.block.created') return
+      const identity = transcriptEventIdentity(event.payload)
+      if (
+        transcriptEventRoute(identity, target, readEventScope?.(target)) !== 'current' ||
+        lifecycle.isOtherTurn(target, identity?.subtaskId)
+      )
+        return
+    }
+    return liveTaskReminder(target, event, task)
+  }
+
   // A turn can arrive after optimistic send already marked the task running.
   // Refresh only the current composer without rebuilding the conversation list.
   const [, refreshCurrentTurn] = useReducer((version: number) => version + 1, 0)
@@ -94,7 +120,7 @@ export function useRuntimeLifecycleEvents({
           if (typeof payload?.exitCode === 'number') onCommandExit(address)
         }
         if (pendingSignals) {
-          if (terminal) pendingSignals.changed(address, 'terminal')
+          if (terminal) pendingSignals.changed(address, 'terminal', reminder(address, event, true))
           else if (event.name === 'runtime.work.changed') pendingSignals.changed(address)
           else if (
             event.name === 'response.block.created' ||
@@ -108,7 +134,7 @@ export function useRuntimeLifecycleEvents({
                 'request_user_input'
               )
             )
-              pendingSignals.changed(address, 'question')
+              pendingSignals.changed(address, 'question', reminder(address, event, false))
           }
         }
         if (event.name === 'runtime.work.changed') {
@@ -182,6 +208,7 @@ export function useRuntimeLifecycleEvents({
       recoverTask,
       reconcile,
       pendingSignals,
+      hasQueued,
       onIdle,
       onCommandExit,
       readEventScope,

@@ -103,7 +103,11 @@ export function useMobileFollowUp(options: Options) {
     },
     [local, remote, lifecycle]
   )
-  if (!address || !key || !queue) return { onIdle, revoke }
+  const hasQueued = useMemo(
+    () => (target: RuntimeTaskAddress) => Boolean(local.get(target) || remote.get(target)),
+    [local, remote]
+  )
+  if (!address || !key || !queue) return { onIdle, revoke, hasQueued }
   const canGuide = (task?.runtime ?? address.runtime) === 'codex'
   const turn = lifecycle.activeTurn(key)
   const phase = task?.executionState?.phase
@@ -157,5 +161,5 @@ export function useMobileFollowUp(options: Options) {
       await queue.direct(message, append ? 'guide' : 'queue')
     },
   }
-  return { followUp, onIdle, revoke }
+  return { followUp, onIdle, revoke, hasQueued }
 }

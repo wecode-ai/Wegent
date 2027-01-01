@@ -797,7 +797,7 @@ export function useMobileRuntime(
 
   useEffect(publishTaskLifecycle, [publishTaskLifecycle])
 
-  const { followUp, onIdle, revoke } = useMobileFollowUp({
+  const { followUp, onIdle, revoke, hasQueued } = useMobileFollowUp({
     confirmIdle,
     api,
     lifecycle,
@@ -859,6 +859,7 @@ export function useMobileRuntime(
     reconcile: recovery.reconcile,
     recoverTask: recovery.schedule,
     pendingSignals,
+    hasQueued,
     onCommandExit: useCallback(
       (address: RuntimeTaskAddress) => retryCatalog(address, true),
       [retryCatalog]
