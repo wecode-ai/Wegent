@@ -289,9 +289,29 @@ jobs:
         with:
           ref: ${{ needs.prepare-release.outputs.release_sha }}
 
+      - name: Resolve native Rust toolchain
+        id: rust
+        shell: bash
+        env:
+          CARGO_TARGET: ${{ matrix.cargo_target }}
+        run: |
+          set -euo pipefail
+          version="$(cat .github/ci/rust-toolchain)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          # Native runners may already have the pinned compiler under the stable alias.
+          if compiler="$(rustc -vV)" &&
+             grep -Fxq "release: $version" <<< "$compiler" &&
+             grep -Fxq "host: $CARGO_TARGET" <<< "$compiler"; then
+            echo "$compiler"
+          else
+            echo "install=$version" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up Rust
+        if: steps.rust.outputs.install != ''
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8
         with:
+          toolchain: ${{ steps.rust.outputs.install }}
           targets: ${{ matrix.cargo_target }}
 
       - name: Set up compiler cache
