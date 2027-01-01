@@ -10,8 +10,6 @@ import type { SharedValue } from 'react-native-reanimated'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { composerAttachment } from '@/domain/composerAttachment'
-import { submittedAttachment } from '@/domain/mobileUploadPreview'
 import { requestUserInputPayloadKey } from '@/domain/requestUserInput'
 import { useMobileTranscript } from '@/hooks/useMobileTranscript'
 import { useMobileUserInput } from '@/hooks/useMobileUserInput'
@@ -44,7 +42,19 @@ interface ListBoundaryProps {
 
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }))
+vi.mock('react-native-worklets', () => ({ scheduleOnRN: (callback: () => void) => callback() }))
+vi.mock('react-native-reanimated', () => ({
+  default: { View: 'AnimatedView' },
+  useSharedValue: (value: number) => React.useRef({ value }).current,
+  useAnimatedStyle: (style: () => unknown) => style(),
+  cancelAnimation: vi.fn(),
+  withTiming: (value: number, _: unknown, finish: (done: boolean) => void) => {
+    finish(true)
+    return value
+  },
+}))
 vi.mock('react-native', () => ({
+  PanResponder: { create: (panHandlers: unknown) => ({ panHandlers }) },
   Modal: () => null,
   ActivityIndicator: 'ActivityIndicator',
   TextInput: 'TextInput',
@@ -385,76 +395,6 @@ describe('conversation waiting, streaming and native list integration (PC contra
       expect(button(`message-attachment-${user.id}-42`).props.disabled).toBe(true)
     }
   )
-
-  it('keeps ten files in send order and opens each original even if a picker thumbnail expires', async () => {
-    const openAttachment = vi.fn()
-    const acquireImage = vi.fn()
-    preview.current = {
-      target: null,
-      openAttachment,
-      acquireImage,
-      acquireAttachmentImage: acquireImage,
-    } as unknown as MobileFilePreviewActions
-    const attachments = Array.from({ length: 10 }, (_, id) => {
-      const name = `IMG_${5286 + id}.png`
-      const mimeType = 'image/png'
-      return submittedAttachment(
-        composerAttachment(
-          { id, filename: name, fileSize: 100, mimeType },
-          { name, mimeType, uri: `file:///picker/${name}` }
-        )
-      )
-    })
-    const messages = chatReducer([], {
-      type: 'optimistic-user',
-      id: user.id,
-      content: '看',
-      createdAt: 1,
-      attachments,
-    })
-    const layout = {
-      scroll: 0,
-      scrollLength: 240,
-      positionByKey: () => 20,
-      listen: () => () => {},
-      listenToPosition: () => () => {},
-    }
-    listRef.current = { getState: () => layout } as unknown as LegendListRef
-    await render(messages)
-    const strip = renderer!.root.findByProps({ testID: 'message-attachments-user' })
-    expect(strip.props.horizontal).toBe(true)
-    expect(strip.props.keyboardShouldPersistTaps).toBe('handled')
-    expect(strip.findAllByType('Text' as never)).toHaveLength(0)
-    const tiles = strip.findAllByProps({ accessibilityRole: 'button' })
-    expect(tiles.map(tile => tile.props.accessibilityLabel)).toEqual(
-      attachments.map(file => `预览 ${file.filename}`)
-    )
-    await act(() => strip.parent!.props.onLayout({ nativeEvent: { layout: { y: 0 } } }))
-    const reveal = (...indices: number[]) =>
-      act(() =>
-        strip.props.onViewableItemsChanged({ viewableItems: indices.map(index => ({ index })) })
-      )
-    for (const index of [0, 9, 0, 9]) {
-      await reveal(index)
-      expect(strip.findAllByType(Image).map(item => item.props.source.uri)).toEqual([
-        attachments[index].local_preview_url,
-      ])
-      layout.scroll = 500
-      await act(() => list().onScroll({}))
-      expect(strip.findAllByType(Image)).toHaveLength(0)
-      layout.scroll = 0
-      await act(() => list().onScroll({}))
-    }
-    await reveal(0, 1)
-    const image = tiles[0].findByType(Image)
-    expect(image.props.source.uri).toBe(attachments[0].local_preview_url)
-    await act(() => image.props.onError())
-    expect(tiles[0].findByType('Icon' as never).props.name).toBe('image-outline')
-    expect(tiles[1].findByType(Image).props.source.uri).toBe(attachments[1].local_preview_url)
-    expect(acquireImage).not.toHaveBeenCalled()
-    for (const tile of tiles) await act(() => tile.props.onPress())
-    expect(openAttachment.mock.calls.map(([file]) => file)).toEqual(attachments)
-  })
 
   it('keeps attachment-only guidance editable without loading device URLs from history', async () => {
     const attachment = {

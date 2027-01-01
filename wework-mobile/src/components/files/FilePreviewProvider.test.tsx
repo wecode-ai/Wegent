@@ -1,4 +1,6 @@
 import { showErrorAlert } from '@/services/errorAlerts'
+import { hydrateRuntimeTranscript } from '@/domain/runtimeTranscriptHydration'
+import { attachmentGalleryRow } from '@/domain/transcriptRows'
 import React, { useEffect } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { Linking } from 'react-native'
@@ -62,6 +64,7 @@ describe('FilePreviewProvider', () => {
   let api: {
     listWorkspaceDirectory: ReturnType<typeof vi.fn>
     resolveFileDeviceId: ReturnType<typeof vi.fn>
+    fileDeviceResolver: () => (id: string) => string
   }
   function Chat() {
     actions = useMobileFilePreview()!
@@ -97,6 +100,7 @@ describe('FilePreviewProvider', () => {
     api = {
       listWorkspaceDirectory: vi.fn().mockResolvedValue({ path: '/repo', entries: [] }),
       resolveFileDeviceId: vi.fn().mockImplementation((id: string) => id),
+      fileDeviceResolver: () => (id: string) => id,
     }
     await act(() => {
       renderer = create(tree())
@@ -104,6 +108,7 @@ describe('FilePreviewProvider', () => {
   })
   afterEach(async () => {
     await act(() => renderer.unmount())
+    store.acquire.mockReset()
   })
 
   it('keeps workspace actions stable across equivalent work-list snapshots and file loads', async () => {
@@ -175,6 +180,222 @@ describe('FilePreviewProvider', () => {
     )
     expect(modal().props.location.request).toEqual(scoped)
     expect(store.acquire).toHaveBeenCalledOnce()
+  })
+
+  it.each(['revocation', 'account switch', 'account round trip'])(
+    'rejects queued images before acquiring files after %s and admits fresh reads',
+    async change => {
+      const local = { ...target, deviceId: 'mobile-local:phone:stable' }
+      await act(() => renderer.update(tree(local)))
+      const image = {
+        id: 42,
+        filename: 'photo.png',
+        file_size: 3,
+        mime_type: 'image/png',
+        file_extension: 'png',
+        status: 'ready' as const,
+        created_at: '',
+        ...(change === 'revocation' && {
+          workspace_file: { device_id: 'storage', workspace_path: '/repo', path: 'photo.png' },
+        }),
+      }
+      const gate = Promise.withResolvers<void>()
+      const release = vi.fn()
+      const lease = { document: { mimeType: 'image/png', size: 3 }, release }
+      const blocked = gate.promise.then(() => lease)
+      store.acquire
+        .mockResolvedValue(lease)
+        .mockReturnValueOnce(blocked)
+        .mockReturnValueOnce(blocked)
+      const signal = new AbortController().signal
+      const inFlight = actions.acquireImage(
+        image.workspace_file
+          ? { ...image, workspace_file: { ...image.workspace_file, path: 'active.png' } }
+          : '/api/attachments/7/download',
+        signal
+      )
+      const second = actions.acquireImage('second.png', signal)
+      const old = actions.forGallery!({ id: 'old' }, true)!
+      const stale = old.acquireAttachmentImage!(image, signal)
+      const duplicate = actions.acquireImage(
+        image.workspace_file ? image : '/api/attachments/42/download',
+        signal
+      )
+      const unaffected = actions.acquireImage('third.png', signal)
+      expect(store.acquire).toHaveBeenCalledTimes(2)
+      if (change === 'revocation') {
+        await act(() => revoke(new Set(['storage'])))
+      } else {
+        await act(() => renderer.update(tree(local, 'account-b')))
+        await act(() => renderer.update(tree(local)))
+        if (change === 'account switch') await act(() => renderer.update(tree(local, 'account-b')))
+      }
+      const next = actions.forGallery!({ id: 'fresh' }, true)!
+      const fresh = next.acquireAttachmentImage!(image, signal)
+      gate.resolve()
+      const error = change === 'revocation' ? '访问权限已失效' : '账号已变化'
+      const valid = Promise.all([second, unaffected, fresh])
+      await Promise.all([
+        expect(inFlight).rejects.toThrow(error),
+        expect(stale).rejects.toThrow(error),
+        expect(duplicate).rejects.toThrow(error),
+        valid.then(leases => leases.forEach(item => item.release())),
+      ])
+      expect(store.acquire).toHaveBeenCalledTimes(4)
+      expect(store.acquire.mock.calls[2]![0]).toMatchObject({
+        target: local,
+        path: '/repo/third.png',
+      })
+      expect(release).toHaveBeenCalledTimes(4)
+    }
+  )
+
+  it('isolates the gallery from revoked siblings, stale callbacks and task changes', async () => {
+    const images = ['a', 'b', 'c'].map((name, index) => ({
+      id: index + 1,
+      filename: name + '.png',
+      file_size: 3,
+      mime_type: 'image/png',
+      file_extension: '.png',
+      status: 'ready' as const,
+      created_at: '',
+      workspace_file: { device_id: 'device-' + name, workspace_path: '/repo', path: name + '.png' },
+    }))
+    const onSelect = vi.fn()
+    const row = { id: 'message' }
+    const group = actions.forGallery!(row, true)!
+    await act(() => group.openAttachment(images[0], { images, index: 0, onSelect }))
+    expect(api.resolveFileDeviceId).toHaveBeenCalledTimes(1)
+    const first = modal().props.gallery
+    api.resolveFileDeviceId.mockImplementation((id: string) =>
+      id === 'device-b' ? 'replacement' : id
+    )
+    expect(group.isAttachmentPreviewable!(images[1])).toBe(false)
+    const refreshed = images.map(image => ({
+      ...image,
+      workspace_file: { ...image.workspace_file },
+    }))
+    const updated = { ...row }
+    const refreshedGroup = actions.forGallery!(updated, true)!
+    expect(refreshedGroup.isAttachmentPreviewable!(refreshed[1])).toBe(false)
+    expect(actions.forGallery!(updated, false)!.isAttachmentPreviewable!(refreshed[1])).toBe(false)
+    await act(() => revoke(new Set(['device-b'])))
+    expect(group.isAttachmentPreviewable!(images[1])).toBe(false)
+    expect(group.isAttachmentPreviewable!(images[2])).toBe(true)
+    await act(() => first.onStep(1))
+    expect(showErrorAlert).toHaveBeenCalledOnce()
+    expect(modal().props.location.request.path).toBe('/repo/a.png')
+    await act(() => modal().props.gallery.onStep(-1))
+    expect(modal().props.location.request.target.deviceId).toBe('device-c')
+    await act(() => modal().props.onLoaded(modal().props.location.request, document))
+    await act(() => modal().props.gallery.onDisplayChange(true))
+    api.resolveFileDeviceId.mockImplementation((id: string) => id)
+    expect(group.isAttachmentPreviewable!(images[1])).toBe(false)
+    expect(refreshedGroup.isAttachmentPreviewable!(refreshed[1])).toBe(false)
+    await expect(
+      refreshedGroup.acquireAttachmentImage!(refreshed[1], new AbortController().signal)
+    ).rejects.toThrow()
+    expect(store.acquire).not.toHaveBeenCalled()
+    const last = modal().props.gallery
+    await act(() => renderer.update(tree({ ...target, taskId: 'next-task' })))
+    expect(modal().props.gallery).toBeUndefined()
+    await act(() => last.onStep(1))
+    expect(modal().props.location.request.path).toBe('/repo/c.png')
+    await act(() => renderer.update(tree(target, 'account-b')))
+    await act(() => last.onStep(1))
+    expect(renderer.root.findAllByType('FileBrowserModal' as never)).toHaveLength(0)
+    expect(onSelect.mock.calls).toEqual([[2]])
+  })
+
+  it('keeps a recycled stack on its original device across history refreshes', async () => {
+    function page() {
+      const attachments = [1, 2].map(id => ({
+        id,
+        filename: id + '.png',
+        file_size: 3,
+        status: 'ready' as const,
+        mime_type: 'image/png',
+        file_extension: 'png',
+        created_at: '',
+        workspace_file: { device_id: 'alias', workspace_path: '/repo', path: id + '.png' },
+      }))
+      return {
+        taskId: 'task',
+        workspacePath: '/repo',
+        runtime: 'codex' as const,
+        messages: [
+          {
+            id: 'view',
+            clientUserMessageId: 'msg',
+            role: 'user' as const,
+            content: 'Inspect',
+            attachments,
+          },
+        ],
+      }
+    }
+    let rows = hydrateRuntimeTranscript([], page(), [], false).messages
+    actions.forGallery!(attachmentGalleryRow(rows[0]!), true)
+    api.resolveFileDeviceId.mockReturnValue('replacement')
+    api.fileDeviceResolver = () => () => 'replacement'
+    for (const session of ['account-a', 'account-b']) {
+      await act(() => renderer.update(tree(target, session)))
+      rows = hydrateRuntimeTranscript(rows, page(), [], true).messages
+      const row = rows[0]!
+      const group = actions.forGallery!(attachmentGalleryRow(row), true)!
+      expect(group.isAttachmentPreviewable!(row.attachments![1]!)).toBe(false)
+    }
+    const fresh = hydrateRuntimeTranscript([], page(), [], false).messages[0]!
+    expect(
+      actions.forGallery!(attachmentGalleryRow(fresh), true)!.isAttachmentPreviewable!(
+        fresh.attachments![1]!
+      )
+    ).toBe(true)
+  })
+
+  it('preserves phone-owned gallery navigation across backend changes', async () => {
+    const local = { ...target, deviceId: 'mobile-local:phone:stable' }
+    const images = [1, 2].map(id => ({
+      id,
+      filename: id + '.png',
+      file_size: 3,
+      mime_type: 'image/png',
+      file_extension: '.png',
+      status: 'ready' as const,
+      created_at: '',
+      workspace_file: { device_id: local.deviceId, workspace_path: local.path, path: id + '.png' },
+    }))
+    await act(() => renderer.update(tree(local)))
+    await act(() => actions.openAttachment(images[0], { images, index: 0, onSelect: vi.fn() }))
+    await act(() => renderer.update(tree(local, 'account-b')))
+    await act(() => modal().props.gallery.onStep(1))
+    expect(modal().props.location.request).toMatchObject({ target: local, path: '/repo/2.png' })
+    const remote = {
+      ...images[0],
+      workspace_file: { ...images[0].workspace_file, device_id: target.deviceId },
+    }
+    const row = { id: 'mixed' }
+    const group = actions.forGallery!(row, true)!
+    const replacement = { ...row }
+    expect(actions.forGallery!(replacement, false, row)!.isAttachmentPreviewable!(remote)).toBe(
+      true
+    )
+    await act(() =>
+      group.openAttachment(images[0], { images: [images[0], remote], index: 0, onSelect: vi.fn() })
+    )
+    const previous = modal().props.gallery
+    await act(() => renderer.update(tree(local, 'account-c')))
+    const thumbnail = actions.forGallery!(replacement, true)!
+    expect(thumbnail.isAttachmentPreviewable!(images[0])).toBe(true)
+    expect(thumbnail.isAttachmentPreviewable!(remote)).toBe(false)
+    await expect(
+      thumbnail.acquireAttachmentImage!(remote, new AbortController().signal)
+    ).rejects.toThrow('账号已变化')
+    await act(() => previous.onStep(1))
+    await act(() => modal().props.gallery.onStep(1))
+    expect(showErrorAlert).toHaveBeenCalledTimes(2)
+    expect(modal().props.location.request).toMatchObject({ target: local, path: '/repo/1.png' })
+    expect(store.acquire).not.toHaveBeenCalled()
   })
 
   it('pins visualization reads to the selected task without listing directories or reopening across accounts', async () => {

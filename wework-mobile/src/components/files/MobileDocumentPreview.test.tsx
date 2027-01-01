@@ -3,6 +3,7 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MobileDocumentPreview } from './MobileDocumentPreview'
 import type { LoadedMobileFile } from '@/types/files'
+import { workspaceFilePreviewKind } from '../../../../packages/chat-core/src/workspace-file-types'
 
 const mocks = vi.hoisted(() => ({
   open: vi.fn(),
@@ -11,7 +12,17 @@ const mocks = vi.hoisted(() => ({
   resource: vi.fn(),
 }))
 vi.mock('@/services/mobilePreviewRuntime', () => ({ openMobilePreview: mocks.open }))
-vi.mock('react-native', () => ({ View: 'View', StyleSheet: { create: (value: unknown) => value } }))
+vi.mock('react-native', () => ({
+  Image: 'Image',
+  View: 'View',
+  StyleSheet: { create: (value: unknown) => value },
+}))
+vi.mock('react-native-reanimated', () => ({
+  default: { View: 'AnimatedView' },
+  useSharedValue: (value: unknown) => React.useRef({ value }).current,
+  useAnimatedStyle: (style: () => unknown) => style,
+  withTiming: (value: unknown) => value,
+}))
 vi.mock('react-native-paper', () => ({
   ActivityIndicator: 'ActivityIndicator',
   useTheme: () => ({ dark: false, colors: { background: '#fff' } }),
@@ -115,6 +126,113 @@ describe('native document WebView boundary', () => {
     await act(() => renderer.update(<MobileDocumentPreview {...props} />))
     await message({ type: 'mode', token: 'bridge-secret', mode: 'source' })
     expect(props.onModeChange).toHaveBeenCalledOnce()
+  })
+  it('turns cached photos without starting file servers and keeps pan and pinch gestures on one photo', async () => {
+    const onImageStep = vi.fn()
+    const photo = {
+      ...document,
+      uri: 'file:///cache/a.png',
+      name: 'a.png',
+      kind: 'binary' as const,
+      mimeType: 'image/png',
+    }
+    const other = { ...photo, uri: 'file:///cache/b.jpg', name: 'b.jpg', mimeType: 'image/jpeg' }
+    const onImageReady = vi.fn()
+    props = { ...props, document: photo, onImageStep, onImageReady }
+    await render()
+    await act(() => vi.dynamicImportSettled())
+    const stage = () => renderer.root.findByProps({ testID: 'file-preview-gallery-photo' }).props
+    const image = () => renderer.root.findByType('Image' as never).props
+    const at = (x: number, y: number, second?: number) => {
+      const point = (value: number) => ({ locationX: value, locationY: y, pageX: value, pageY: y })
+      return {
+        nativeEvent: { ...point(x), touches: second ? [point(x), point(second)] : [point(x)] },
+      }
+    }
+    const transform = () =>
+      renderer.root.findByType('AnimatedView' as never).props.style[1]().transform
+    stage().onLayout({ nativeEvent: { layout: { width: 300, height: 450 } } })
+    expect(onImageReady).not.toHaveBeenCalled()
+    image().onLoad({ nativeEvent: { source: { width: 600, height: 900 } } })
+    expect(onImageReady).toHaveBeenCalledOnce()
+    stage().onResponderStart(at(100, 225, 200))
+    stage().onResponderMove(at(50, 225, 250))
+    stage().onResponderRelease(at(50, 225))
+    expect(transform()[2]).toEqual({ scale: 2 })
+    stage().onResponderStart(at(70, 100))
+    stage().onResponderMove(at(280, 100))
+    stage().onResponderRelease(at(280, 100))
+    expect(transform()[0]).toEqual({ translateX: 150 })
+    stage().onResponderStart(at(100, 150))
+    stage().onResponderRelease(at(100, 150))
+    expect(transform()[2]).toEqual({ scale: 1 })
+    stage().onResponderStart(at(180, 150))
+    stage().onResponderMove(at(80, 150))
+    stage().onResponderTerminate()
+    expect(transform()[0]).toEqual({ translateX: 0 })
+    stage().onResponderStart(at(180, 150))
+    stage().onResponderMove(at(85, 150))
+    stage().onResponderStart(at(85, 150, 185))
+    stage().onResponderRelease(at(85, 150))
+    expect(transform()[0]).toEqual({ translateX: 0 })
+    stage().onResponderStart(at(180, 150))
+    stage().onResponderMove(at(85, 150))
+    stage().onResponderRelease(at(180, 150))
+    expect(transform()[2]).toEqual({ scale: 1 })
+    expect(onImageStep).not.toHaveBeenCalled()
+    for (const file of [photo, other, photo, other]) {
+      await act(() => renderer.update(<MobileDocumentPreview {...props} document={file} />))
+      expect(image().source.uri).toBe(file.uri)
+      stage().onResponderStart(at(160, 125))
+      const end = at(file === photo ? 70 : 245, 125)
+      stage().onResponderMove(end)
+      stage().onResponderRelease(end)
+    }
+    expect(onImageStep.mock.calls).toEqual([[1], [-1], [1], [-1]])
+    expect(mocks.open).not.toHaveBeenCalled()
+    expect(renderer.root.findAllByType('WebView' as never)).toHaveLength(0)
+  })
+  it('accepts authenticated adjacent steps only for a gallery in preview mode', async () => {
+    const onImageStep = vi.fn()
+    const onImageReady = vi.fn()
+    const name = 'drawing.svg'
+    const mimeType = 'image/svg+xml'
+    const kind = workspaceFilePreviewKind(name, mimeType)
+    if (kind === 'unknown') throw new Error('Missing SVG classification')
+    props = {
+      ...props,
+      document: { ...document, name, kind, mimeType, text: '<svg/>' },
+    }
+    const step = (step: unknown, token = 'bridge-secret') =>
+      message({ type: 'image-step', step, token })
+    await render()
+    await message({ type: 'ready', token: 'bridge-secret' })
+    expect(mocks.inject.mock.lastCall?.[0]).toContain('"kind":"text"')
+    await step(1)
+    props = { ...props, onImageStep, onImageReady }
+    await act(() => renderer.update(<MobileDocumentPreview {...props} />))
+    await message({ type: 'ready', token: 'bridge-secret' })
+    expect(mocks.inject.mock.lastCall?.[0]).toContain('"kind":"binary"')
+    expect(mocks.inject.mock.lastCall?.[0]).toContain('"imageNavigation":true')
+    await message({ type: 'image-ready', token: 'stale' })
+    expect(onImageReady).not.toHaveBeenCalled()
+    await message({ type: 'image-ready', token: 'bridge-secret' })
+    expect(onImageReady).toHaveBeenCalledOnce()
+    const updates = mocks.inject.mock.calls.length
+    await act(() => renderer.update(<MobileDocumentPreview {...props} onImageReady={vi.fn()} />))
+    expect(mocks.inject).toHaveBeenCalledTimes(updates)
+    await step(1, 'stale')
+    await step('1')
+    await step(2)
+    expect(onImageStep).not.toHaveBeenCalled()
+    await step(-1)
+    await step(1)
+    props = { ...props, mode: 'source' }
+    await act(() => renderer.update(<MobileDocumentPreview {...props} />))
+    await step(-1)
+    await message({ type: 'image-ready', token: 'bridge-secret' })
+    expect(onImageReady).toHaveBeenCalledOnce()
+    expect(onImageStep.mock.calls).toEqual([[-1], [1]])
   })
   it('gates every top-level navigation and disables native file access', async () => {
     await render()

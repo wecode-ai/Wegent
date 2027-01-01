@@ -1,5 +1,5 @@
 import { recordMobileDiagnosticFailure } from '@/services/mobileDiagnostics'
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { ActivityIndicator, useTheme } from 'react-native-paper'
 import type { WebView } from 'react-native-webview'
@@ -12,7 +12,12 @@ import {
 } from '../../../preview/protocol'
 import { openMobilePreview, type MobilePreviewSession } from '@/services/mobilePreviewRuntime'
 import type { LoadedMobileFile } from '@/types/files'
-import { isMarkdownFile } from '../../../../packages/chat-core/src/workspace-file-types'
+import {
+  isMarkdownFile,
+  workspaceFileViewerType,
+} from '../../../../packages/chat-core/src/workspace-file-types'
+
+const GalleryPhoto = lazy(async () => ({ default: (await import('./GalleryPhoto')).GalleryPhoto }))
 
 interface MobileDocumentPreviewProps {
   document: LoadedMobileFile
@@ -22,12 +27,49 @@ interface MobileDocumentPreviewProps {
   initialPosition: number
   onPositionChange: (position: number) => void
   onModeChange: (mode: 'preview' | 'source') => void
+  onImageStep?: (step: -1 | 1) => void
+  onImageReady?: () => void
   onOpenLink: (href: string) => void
   onError: (message: string) => void
   onResolveResource?: (href: string) => Promise<{ uri: string; name: string; release?: () => void }>
 }
 
 export function MobileDocumentPreview(props: MobileDocumentPreviewProps) {
+  const { document, mode, onImageStep } = props
+  // An SVG is stored as text. In a gallery use the file viewer's SVG renderer
+  // and its source switch, leaving normal text previews unchanged.
+  const gallery = !!onImageStep
+  const previewDocument = useMemo<LoadedMobileFile>(
+    () =>
+      gallery &&
+      document.kind === 'text' &&
+      workspaceFileViewerType(document.name, document.mimeType) === 'svg'
+        ? { ...document, kind: 'binary', text: undefined }
+        : document,
+    [document, gallery]
+  )
+  if (
+    onImageStep &&
+    mode === 'preview' &&
+    document.kind === 'binary' &&
+    (document.mimeType === 'image/jpeg' || document.mimeType === 'image/png')
+  ) {
+    return (
+      <Suspense fallback={<ActivityIndicator style={styles.loading} />}>
+        <GalleryPhoto
+          key={document.uri}
+          document={document}
+          onStep={onImageStep}
+          onReady={props.onImageReady}
+          onError={props.onError}
+        />
+      </Suspense>
+    )
+  }
+  return <WebDocumentPreview {...props} document={previewDocument} />
+}
+
+function WebDocumentPreview(props: MobileDocumentPreviewProps) {
   const theme = useTheme()
   const webview = useRef<WebView>(null)
   const latest = useRef(props)
@@ -41,6 +83,8 @@ export function MobileDocumentPreview(props: MobileDocumentPreviewProps) {
   const [ready, setReady] = useState(0)
   const sent = useRef<{ token: string; ready: number; text?: string } | null>(null)
   const [PreviewWebView, setPreviewWebView] = useState<typeof WebView | null>(null)
+  const imageNavigation =
+    !!props.onImageStep && props.document.kind === 'binary' && props.mode === 'preview'
 
   useEffect(() => {
     let cancelled = false
@@ -108,6 +152,7 @@ export function MobileDocumentPreview(props: MobileDocumentPreviewProps) {
       search: props.search,
       wrap: props.wrap,
       initialPosition: props.initialPosition,
+      imageNavigation,
       theme: theme.dark ? 'dark' : 'light',
       plantumlServerUrl: process.env.EXPO_PUBLIC_PLANTUML_SERVER_URL?.trim() ?? '',
     }
@@ -131,6 +176,7 @@ export function MobileDocumentPreview(props: MobileDocumentPreviewProps) {
     props.search,
     props.wrap,
     props.initialPosition,
+    imageNavigation,
     ready,
     session,
     theme.dark,
@@ -171,7 +217,12 @@ export function MobileDocumentPreview(props: MobileDocumentPreviewProps) {
           const message = parsePreviewEvent(event.nativeEvent.data, session.bridgeToken)
           if (!message) return
           if (message.type === 'ready') setReady(value => value + 1)
-          else if (message.type === 'mode') {
+          else if (message.type === 'image-ready') {
+            if (ready && imageNavigation && latest.current.mode === 'preview')
+              latest.current.onImageReady?.()
+          } else if (message.type === 'image-step') {
+            if (imageNavigation) latest.current.onImageStep?.(message.step)
+          } else if (message.type === 'mode') {
             if (canSwitchPreviewMode(latest.current.document))
               latest.current.onModeChange(message.mode)
           } else if (message.type === 'position') latest.current.onPositionChange(message.value)

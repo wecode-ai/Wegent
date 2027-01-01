@@ -523,6 +523,26 @@ export function retainGeneratedImages(
   return blocks ? { ...next, blocks } : next
 }
 
+// A refresh can replace every attachment while its list cell is recycled.
+// Carry only the row identity through the existing merge, never the old files.
+type GalleryRow = Pick<ChatMessage, 'id'>
+type Attachments = NonNullable<ChatMessage['attachments']>
+const galleryRows = new WeakMap<Attachments, Map<string, GalleryRow>>()
+
+function bindGalleryRow(files: Attachments, row: GalleryRow) {
+  const byId = galleryRows.get(files) ?? new Map<string, GalleryRow>()
+  byId.set(row.id, row)
+  galleryRows.set(files, byId)
+  return row
+}
+
+export function attachmentGalleryRow(message: ChatMessage): GalleryRow {
+  const { id, attachments } = message
+  if (!attachments?.length) return message
+  const prior = galleryRows.get(attachments)?.get(id)
+  return prior ?? (attachments.length === 1 ? message : bindGalleryRow(attachments, { id }))
+}
+
 export function indexMessages(
   messages: ChatMessage[],
   lookup: typeof topLevelBlock | undefined,
@@ -532,6 +552,10 @@ export function indexMessages(
     const previous = unique.get(message.id)
     const next = previous && lookup ? retainGeneratedImages(previous, message, lookup) : message
     const attachments = previous?.attachments
+    if (attachments && next.attachments?.length && next.attachments !== attachments) {
+      const row = galleryRows.get(attachments)?.get(message.id)
+      if (row) bindGalleryRow(next.attachments, row)
+    }
     unique.set(message.id, !next.attachments && attachments ? { ...next, attachments } : next)
   }
   return unique

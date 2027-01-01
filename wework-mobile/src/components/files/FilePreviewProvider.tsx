@@ -36,16 +36,30 @@ import { loadMobileWorkspaceChanges } from '@/services/mobileWorkspaceGit'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { Attachment, RuntimeTaskAddress } from '@/types/runtime'
 import type { LoadedMobileFile, MobileFileRequest, RecentMobileFile } from '@/types/files'
-import { FilePreviewContext, type MobileFilePreviewActions } from './FilePreviewContext'
+import {
+  FilePreviewContext,
+  type AttachmentGallery,
+  type AttachmentPreviewActions,
+  type MobileFilePreviewActions,
+} from './FilePreviewContext'
 import { FilePreviewPresentation } from './FilePreviewPresentation'
 import { FileBrowserModal, type FileLocation } from './FileBrowserModal'
+
+type OpenLocation = FileLocation & {
+  gallery?: AttachmentGallery & {
+    messageId?: string
+    owner: (image: Attachment) => MobileFileRequest
+    backendSession: symbol
+    requestImage: (image: Attachment) => MobileFileRequest
+  }
+}
 
 export function FilePreviewProvider({
   api,
   apiBaseUrl,
   target: targetSnapshot,
   taskAddress,
-  backendSession = apiBaseUrl,
+  backendSession: backendIdentity = apiBaseUrl,
   subscribeRevocations,
   children,
 }: {
@@ -82,19 +96,32 @@ export function FilePreviewProvider({
   )
   const store = useMemo(() => new MobileFileStore(api), [api])
   const enqueue = useMemo(createMarkdownReadQueue, [])
+  const revision = useRef(0)
+  const revokedAt = useRef(new Map<string, number>())
+  // Returning to an account must not reauthorize reads from its previous session.
+  const backendSession = useMemo(() => Symbol(), [backendIdentity])
+  const currentBackend = useRef(backendSession)
+  currentBackend.current = backendSession
+  const imageAccessRevision = useCallback(
+    (request: MobileFileRequest) => {
+      if (backendSession !== currentBackend.current && !isPhoneLocalFile(request))
+        throw new Error('账号已变化，请重新打开图片')
+      const id = mobileFileDevice(request)
+      return id === undefined ? 0 : (revokedAt.current.get(id) ?? 0)
+    },
+    [backendSession]
+  )
   const loadImageRequest = useMemo(
-    () => createBoundedImageLoader(store, enqueue),
-    [store, enqueue, backendSession]
+    () => createBoundedImageLoader(store, enqueue, imageAccessRevision),
+    [store, enqueue, imageAccessRevision]
   )
   const loadImage = useMemo(
     () => createMarkdownImageLoader(store, loadImageRequest),
     [loadImageRequest, store]
   )
-  const [locations, setLocations] = useState<FileLocation[]>([])
+  const [locations, setLocations] = useState<OpenLocation[]>([])
   const [recent, setRecent] = useState<RecentMobileFile[]>([])
   const opening = useRef(0)
-  const revision = useRef(0)
-  const revokedAt = useRef(new Map<string, number>())
   useLayoutEffect(
     () =>
       subscribeRevocations?.(ids => {
@@ -114,8 +141,6 @@ export function FilePreviewProvider({
       }),
     [subscribeRevocations, store]
   )
-  const currentBackend = useRef(backendSession)
-  currentBackend.current = backendSession
   const remoteSession = isPhoneLocalDeviceId(deviceId) ? undefined : backendSession
   const visualizationResource = useMemo(
     () =>
@@ -163,11 +188,11 @@ export function FilePreviewProvider({
     showErrorAlert(cause, { title: '无法打开文件' })
   }, [])
   const openFile = useCallback(
-    (request: MobileFileRequest) => {
+    (request: MobileFileRequest, gallery?: OpenLocation['gallery']) => {
       Keyboard.dismiss()
       opening.current += 1
       if (request.kind === 'git-diff') store.invalidate(request)
-      setLocations([{ kind: 'file', request }])
+      setLocations([{ kind: 'file', request, ...(gallery && { gallery }) }])
     },
     [store]
   )
@@ -221,7 +246,7 @@ export function FilePreviewProvider({
     [api, apiBaseUrl, backendSession, showError]
   )
   const canReadRemoteTaskAttachment = typeof api.readTaskAttachmentFileChunk === 'function'
-  const buildAttachmentRequest = useCallback(
+  const routeAttachment = useCallback(
     (attachment: Attachment): MobileFileRequest => {
       const ref = attachment.workspace_file
       if (ref) {
@@ -262,62 +287,126 @@ export function FilePreviewProvider({
     },
     [api, attachmentDeviceId, attachmentTaskId, canReadRemoteTaskAttachment, target]
   )
-  // Render-time cache checks must fail closed. Explicit opens report the original routing error.
-  const previewRequest = useCallback(
-    (attachment: Attachment) => {
-      try {
-        const request = buildAttachmentRequest(attachment)
+  // The transcript retains gallery identities while recycling cells. Pruned history must
+  // not keep the original device directories alive for the rest of the task.
+  const groups = useMemo(() => new WeakMap<object, typeof routeAttachment>(), [routeAttachment])
+  const activeGallery = useRef<OpenLocation['gallery']>(undefined)
+  const attachments = useMemo(() => {
+    // A replacement row must not restart an in-flight thumbnail read. Keep
+    // callbacks stable for a route only within this backend session.
+    const previews = new WeakMap<typeof routeAttachment, AttachmentPreviewActions>()
+    // Pin an inventory version, not the bytes or a resolved path for every sibling.
+    // A refreshed transcript can replace both the array and its attachment objects.
+    function captureRoute() {
+      const resolve = api.fileDeviceResolver()
+      const openedAt = revision.current
+      return (image: Attachment) => {
+        const request = routeAttachment(image)
+        const ref = image.workspace_file
         if (
-          request.kind === 'attachment' &&
-          !request.attachment.workspace_file &&
-          !request.deviceId &&
-          (!Number.isSafeInteger(attachment.id) || attachment.id <= 0)
+          imageAccessRevision(request) > openedAt ||
+          (ref && resolve(ref.device_id, target?.deviceId) !== mobileFileDevice(request))
         )
-          return null
+          throw new Error('此设备的文件访问权限已失效')
         return request
-      } catch {
-        return null
       }
-    },
-    [buildAttachmentRequest]
-  )
-  const isAttachmentPreviewable = useCallback(
-    (attachment: Attachment) => previewRequest(attachment) !== null,
-    [previewRequest]
-  )
-  const cachedAttachmentUri = useCallback(
-    (attachment: Attachment) => {
-      const request = previewRequest(attachment)
-      return request ? store.cachedUri(request) : null
-    },
-    [previewRequest, store]
-  )
-  const subscribeAttachmentCache = useCallback(
-    (attachment: Attachment, listener: () => void) => {
-      const request = previewRequest(attachment)
-      return request ? store.subscribeCached(request, listener) : () => {}
-    },
-    [previewRequest, store]
-  )
-  const acquireCachedAttachment = useCallback(
-    (attachment: Attachment) => {
-      const request = previewRequest(attachment)
-      return request ? store.acquireCached(request) : null
-    },
-    [previewRequest, store]
-  )
-  const acquireAttachmentImage = useCallback(
-    async (attachment: Attachment, signal: AbortSignal) =>
-      loadImageRequest(buildAttachmentRequest(attachment), signal),
-    [buildAttachmentRequest, loadImageRequest]
-  )
-  const invalidateAttachmentCache = useCallback(
-    (attachment: Attachment, uri: string) => {
-      const request = previewRequest(attachment)
-      if (request) store.invalidate(request, uri)
-    },
-    [previewRequest, store]
-  )
+    }
+    function create(
+      requestImage: typeof routeAttachment,
+      messageId?: string
+    ): AttachmentPreviewActions {
+      // Cache probes fail closed. On explicit opens report the routing error.
+      function previewRequest(image: Attachment) {
+        try {
+          const request = requestImage(image)
+          if (
+            request.kind === 'attachment' &&
+            !request.attachment.workspace_file &&
+            !request.deviceId &&
+            (!Number.isSafeInteger(image.id) || image.id <= 0)
+          )
+            return null
+          return request
+        } catch {
+          return null
+        }
+      }
+      return {
+        openAttachment(attachment, gallery) {
+          try {
+            const grouped =
+              gallery && gallery.images[gallery.index] === attachment && gallery.images.length > 1
+            const read = grouped && requestImage === routeAttachment ? captureRoute() : requestImage
+            openFile(
+              read(attachment),
+              grouped
+                ? {
+                    ...gallery,
+                    messageId,
+                    owner: routeAttachment,
+                    backendSession,
+                    requestImage: read,
+                  }
+                : undefined
+            )
+          } catch (cause) {
+            showError(cause)
+          }
+        },
+        isAttachmentPreviewable: image => previewRequest(image) !== null,
+        cachedAttachmentUri(image) {
+          const request = previewRequest(image)
+          return request ? store.cachedUri(request) : null
+        },
+        subscribeAttachmentCache(image, listener) {
+          const request = previewRequest(image)
+          return request ? store.subscribeCached(request, listener) : () => {}
+        },
+        acquireCachedAttachment(image) {
+          const request = previewRequest(image)
+          return request ? store.acquireCached(request) : null
+        },
+        acquireAttachmentImage: async (image, signal) =>
+          loadImageRequest(requestImage(image), signal),
+        invalidateAttachmentCache(image, uri) {
+          const request = previewRequest(image)
+          if (request) store.invalidate(request, uri)
+        },
+      }
+    }
+    return {
+      ...create(routeAttachment),
+      forGallery(row: { id: string }, grouped: boolean, previous?: { id: string }) {
+        const active = activeGallery.current
+        const existing =
+          groups.get(row) ??
+          (previous?.id === row.id ? groups.get(previous) : undefined) ??
+          (active?.messageId === row.id && active.owner === routeAttachment
+            ? active.requestImage
+            : undefined)
+        if (!existing && !grouped) return
+        const read = existing ?? captureRoute()
+        groups.set(row, read)
+        let preview = previews.get(read)
+        if (!preview) {
+          preview = create(read, row.id)
+          previews.set(read, preview)
+        }
+        return preview
+      },
+    }
+  }, [
+    api,
+    backendSession,
+    groups,
+    imageAccessRevision,
+    loadImageRequest,
+    openFile,
+    routeAttachment,
+    showError,
+    store,
+    target,
+  ])
   const actions = useMemo<MobileFilePreviewActions>(
     () => ({
       target,
@@ -339,7 +428,7 @@ export function FilePreviewProvider({
       },
       acquireImage: async (source, signal) =>
         loadImage(
-          typeof source === 'string' ? source : buildAttachmentRequest(source),
+          typeof source === 'string' ? source : routeAttachment(source),
           target,
           apiBaseUrl,
           signal
@@ -382,50 +471,74 @@ export function FilePreviewProvider({
           showError(cause)
         }
       },
-      openAttachment: attachment => {
-        try {
-          openFile(buildAttachmentRequest(attachment))
-        } catch (cause) {
-          showError(cause)
-        }
-      },
+      ...attachments,
       attachmentScopeKey,
-      isAttachmentPreviewable,
-      cachedAttachmentUri,
-      subscribeAttachmentCache,
-      acquireCachedAttachment,
-      acquireAttachmentImage,
-      invalidateAttachmentCache,
       openChanges: (summary, path) =>
         openFile({ kind: 'diff', summary, path, taskId: target?.taskId }),
     }),
     [
-      acquireAttachmentImage,
-      acquireCachedAttachment,
       api,
       apiBaseUrl,
       attachmentScopeKey,
-      buildAttachmentRequest,
-      cachedAttachmentUri,
-      invalidateAttachmentCache,
-      isAttachmentPreviewable,
+      attachments,
+      routeAttachment,
       loadImage,
       visualizationResource,
       target,
       openFile,
       openLinkWithTarget,
       showError,
-      subscribeAttachmentCache,
     ]
   )
 
   // Only revoking this file's owner should invalidate the modal's load callback.
   const location = locations.at(-1)
+  // Never resolve a sibling against a different task, workspace or backend.
+  const gallery =
+    location?.gallery?.owner === routeAttachment &&
+    (location.gallery.backendSession === backendSession ||
+      (location.kind === 'file' && isPhoneLocalFile(location.request)))
+      ? location.gallery
+      : undefined
+  const loadedGallery = useRef<typeof gallery>(undefined)
+  // Closing a pending or failed page must not restart its read in the chat.
+  useLayoutEffect(
+    () => () => {
+      const last = activeGallery.current
+      activeGallery.current = undefined
+      if (last && last === loadedGallery.current) last.onSelect(last.index)
+      loadedGallery.current = undefined
+    },
+    [gallery?.onSelect]
+  )
+  useLayoutEffect(() => {
+    activeGallery.current = gallery
+  }, [gallery])
+  const stepImage = (delta: -1 | 1) => {
+    if (!gallery || gallery !== activeGallery.current || (delta !== -1 && delta !== 1)) return
+    const count = gallery.images.length
+    const index = (gallery.index + delta + count) % count
+    const image = gallery.images[index]
+    if (!image) return
+    try {
+      const request = gallery.requestImage(image)
+      opening.current += 1
+      setLocations(current =>
+        current.at(-1) === location
+          ? [...current.slice(0, -1), { kind: 'file', request, gallery: { ...gallery, index } }]
+          : current
+      )
+    } catch (cause) {
+      showError(cause)
+    }
+  }
   const previewDevice = location?.kind === 'file' ? mobileFileDevice(location.request) : undefined
   const previewRevision = previewDevice && revokedAt.current.get(previewDevice)
+  const previewBackend =
+    location?.kind === 'file' && isPhoneLocalFile(location.request) ? undefined : backendSession
   const remember = useCallback(
     (request: MobileFileRequest, document: LoadedMobileFile) => {
-      if (backendSession !== currentBackend.current && !isPhoneLocalFile(request)) return
+      if (previewBackend !== currentBackend.current && !isPhoneLocalFile(request)) return
       const id = mobileFileDevice(request)
       if (id !== previewDevice || (id && revokedAt.current.get(id) !== previewRevision)) return
       const key = mobileFileKey(request)
@@ -442,7 +555,7 @@ export function FilePreviewProvider({
         ].slice(0, 30)
       )
     },
-    [backendSession, previewDevice, previewRevision]
+    [previewBackend, previewDevice, previewRevision]
   )
   const position = useCallback(
     (request: MobileFileRequest, value: number) => {
@@ -466,6 +579,17 @@ export function FilePreviewProvider({
               apiBaseUrl={apiBaseUrl}
               store={store}
               location={location}
+              gallery={
+                gallery && {
+                  index: gallery.index,
+                  count: gallery.images.length,
+                  onStep: stepImage,
+                  onDisplayChange: displayed => {
+                    if (activeGallery.current === gallery)
+                      loadedGallery.current = displayed ? gallery : undefined
+                  },
+                }
+              }
               recent={recent}
               onClose={close}
               onBack={() => {
