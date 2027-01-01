@@ -1591,14 +1591,10 @@ async function openTaskReasoning(control, trigger = '[data-testid="model-selecto
     JSON.parse(await control.command('snapshot', '[data-testid="model-selector-menu"]'))
   )
   if (menu.testIds.includes('workbench-harness-selector')) {
-    await control.command(
-      'clickWhenEnabled',
-      '[data-testid="workbench-agent-models"] [role="radio"][aria-checked="true"]',
-      {
-        visible: true,
-        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-      }
-    )
+    const checked = '[data-testid="workbench-agent-models"] [role="radio"][aria-checked="true"]'
+    const ready = { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+    await control.command('scrollIntoView', checked, ready)
+    await control.command('clickWhenEnabled', checked, ready)
   }
 }
 
