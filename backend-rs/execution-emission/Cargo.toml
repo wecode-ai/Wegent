@@ -22,4 +22,5 @@ wegent-python-compat.workspace = true
 wegent-socket-events.workspace = true
 
 [dev-dependencies]
+wegent-backend-test-support.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "time"] }

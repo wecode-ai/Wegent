@@ -169,6 +169,7 @@ impl RecordingRedis {
 }
 
 impl brz_redis::Redis for RecordingRedis {
+    wegent_backend_test_support::redis_stubs!(get, set, mget, del_many, pfcount, hget, hmget);
     async fn command<R>(&self, command: Cmd) -> brz_redis::RedisResult<R>
     where
         R: FromRedisValue + Send,
@@ -187,69 +188,6 @@ impl brz_redis::Redis for RecordingRedis {
         self.commands.lock().expect("commands").push(args);
         let reply = if command_name == "SET" { 1 } else { 0 };
         R::from_redis_value(&brz_redis::Value::Int(reply))
-    }
-
-    async fn get<K, R>(&self, _key: K) -> brz_redis::RedisResult<Option<R>>
-    where
-        K: brz_redis::EncodeRedisArg + Send,
-        R: brz_redis::FromRedisBulk + Send,
-    {
-        Ok(None)
-    }
-
-    async fn set<K, V>(&self, _key: K, _value: V) -> brz_redis::RedisResult<()>
-    where
-        K: brz_redis::EncodeRedisArg + Send,
-        V: brz_redis::EncodeRedisArg + Send,
-    {
-        Ok(())
-    }
-
-    async fn mget<K, R>(&self, _keys: K) -> brz_redis::RedisResult<Vec<Option<R>>>
-    where
-        K: brz_redis::EncodeRedisArgs + Send,
-        R: brz_redis::FromRedisBulk + Send,
-    {
-        Ok(Vec::new())
-    }
-
-    async fn del_many<K>(&self, _keys: K) -> brz_redis::RedisResult<i64>
-    where
-        K: brz_redis::EncodeRedisArgs + Send,
-    {
-        Ok(0)
-    }
-
-    async fn pfcount<K>(&self, _keys: K) -> brz_redis::RedisResult<i64>
-    where
-        K: brz_redis::EncodeRedisArgs + Send,
-    {
-        Ok(0)
-    }
-
-    async fn hget<K, F, R>(&self, _key: K, _field: F) -> brz_redis::RedisResult<Option<R>>
-    where
-        K: brz_redis::EncodeRedisArg + Send,
-        F: brz_redis::EncodeRedisArg + Send,
-        R: brz_redis::FromRedisBulk + Send,
-    {
-        Ok(None)
-    }
-
-    async fn hmget<K, F, R>(
-        &self,
-        _key: K,
-        _fields: F,
-    ) -> brz_redis::RedisResult<brz_redis::RedisValues<R>>
-    where
-        K: brz_redis::EncodeRedisArg + Send,
-        F: brz_redis::EncodeRedisArgs + Send,
-        R: brz_redis::FromRedisBulk + Send,
-    {
-        Err(brz_redis::RedisError::new(
-            brz_redis::ErrorKind::ClientError,
-            "stub does not serve HMGET",
-        ))
     }
 }
 

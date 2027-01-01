@@ -46,6 +46,12 @@ impl StatementLog {
 }
 
 impl MysqlTransaction for StatementLog {
+    wegent_backend_test_support::mysql_read_stubs! {
+        transaction;
+        fetch_one => panic!("the strategy resolution reads no single-row query"),
+        fetch_all => panic!("the strategy resolution reads no listing"),
+    }
+
     async fn execute<S, A>(&mut self, _: S, _: A) -> MysqlResult<MysqlExecution>
     where
         S: AsRef<str> + Send,
@@ -64,15 +70,6 @@ impl MysqlTransaction for StatementLog {
         Ok(None)
     }
 
-    async fn fetch_one<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<T>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        panic!("the strategy resolution reads no single-row query")
-    }
-
     fn fetch<'transaction, S, A, T>(
         &'transaction mut self,
         _: S,
@@ -84,15 +81,6 @@ impl MysqlTransaction for StatementLog {
         T: FromMysqlRow + Send + 'transaction,
     {
         futures_util::stream::once(async { panic!("the strategy resolution does not stream") })
-    }
-
-    async fn fetch_all<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<Vec<T>>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        panic!("the strategy resolution reads no listing")
     }
 }
 

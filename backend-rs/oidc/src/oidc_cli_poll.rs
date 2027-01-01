@@ -372,6 +372,7 @@ mod tests {
     struct StubRedis(StubGet);
 
     impl Redis for StubRedis {
+        wegent_backend_test_support::redis_stubs!(set, mget, del_many, pfcount, hget);
         async fn get<K, R>(&self, _key: K) -> RedisResult<Option<R>>
         where
             K: EncodeRedisArg + Send,
@@ -384,45 +385,6 @@ mod tests {
                 }
                 StubGet::Fail => Err(RedisError::new(ErrorKind::ClientError, "stub read failure")),
             }
-        }
-
-        async fn set<K, V>(&self, _key: K, _value: V) -> RedisResult<()>
-        where
-            K: EncodeRedisArg + Send,
-            V: EncodeRedisArg + Send,
-        {
-            Ok(())
-        }
-
-        async fn mget<K, R>(&self, _keys: K) -> RedisResult<Vec<Option<R>>>
-        where
-            K: EncodeRedisArgs + Send,
-            R: FromRedisBulk + Send,
-        {
-            Ok(Vec::new())
-        }
-
-        async fn del_many<K>(&self, _keys: K) -> RedisResult<i64>
-        where
-            K: EncodeRedisArgs + Send,
-        {
-            Ok(0)
-        }
-
-        async fn pfcount<K>(&self, _keys: K) -> RedisResult<i64>
-        where
-            K: EncodeRedisArgs + Send,
-        {
-            Ok(0)
-        }
-
-        async fn hget<K, F, R>(&self, _key: K, _field: F) -> RedisResult<Option<R>>
-        where
-            K: EncodeRedisArg + Send,
-            F: EncodeRedisArg + Send,
-            R: FromRedisBulk + Send,
-        {
-            Ok(None)
         }
 
         async fn hmget<K, F, R>(

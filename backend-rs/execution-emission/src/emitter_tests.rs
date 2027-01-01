@@ -14,68 +14,7 @@ use wegent_python_compat::py_json::python_dumps;
 struct StubRedis;
 
 impl brz_redis::Redis for StubRedis {
-    async fn get<K, R>(&self, _key: K) -> brz_redis::RedisResult<Option<R>>
-    where
-        K: brz_redis::EncodeRedisArg + Send,
-        R: brz_redis::FromRedisBulk + Send,
-    {
-        Ok(None)
-    }
-
-    async fn set<K, V>(&self, _key: K, _value: V) -> brz_redis::RedisResult<()>
-    where
-        K: brz_redis::EncodeRedisArg + Send,
-        V: brz_redis::EncodeRedisArg + Send,
-    {
-        Ok(())
-    }
-
-    async fn mget<K, R>(&self, _keys: K) -> brz_redis::RedisResult<Vec<Option<R>>>
-    where
-        K: brz_redis::EncodeRedisArgs + Send,
-        R: brz_redis::FromRedisBulk + Send,
-    {
-        Ok(Vec::new())
-    }
-
-    async fn del_many<K>(&self, _keys: K) -> brz_redis::RedisResult<i64>
-    where
-        K: brz_redis::EncodeRedisArgs + Send,
-    {
-        Ok(0)
-    }
-
-    async fn pfcount<K>(&self, _keys: K) -> brz_redis::RedisResult<i64>
-    where
-        K: brz_redis::EncodeRedisArgs + Send,
-    {
-        Ok(0)
-    }
-
-    async fn hget<K, F, R>(&self, _key: K, _field: F) -> brz_redis::RedisResult<Option<R>>
-    where
-        K: brz_redis::EncodeRedisArg + Send,
-        F: brz_redis::EncodeRedisArg + Send,
-        R: brz_redis::FromRedisBulk + Send,
-    {
-        Ok(None)
-    }
-
-    async fn hmget<K, F, R>(
-        &self,
-        _key: K,
-        _fields: F,
-    ) -> brz_redis::RedisResult<brz_redis::RedisValues<R>>
-    where
-        K: brz_redis::EncodeRedisArg + Send,
-        F: brz_redis::EncodeRedisArgs + Send,
-        R: brz_redis::FromRedisBulk + Send,
-    {
-        Err(brz_redis::RedisError::new(
-            brz_redis::ErrorKind::ClientError,
-            "stub does not serve HMGET",
-        ))
-    }
+    wegent_backend_test_support::redis_stubs!(get, set, mget, del_many, pfcount, hget, hmget);
 }
 
 #[test]

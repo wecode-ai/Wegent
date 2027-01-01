@@ -32,42 +32,7 @@ impl StreamRedis {
 }
 
 impl Redis for StreamRedis {
-    async fn mget<K, R>(&self, _keys: K) -> RedisResult<Vec<Option<R>>>
-    where
-        K: brz_redis::EncodeRedisArgs + Send,
-        R: FromRedisBulk + Send,
-    {
-        Ok(Vec::new())
-    }
-
-    async fn pfcount<K>(&self, _keys: K) -> RedisResult<i64>
-    where
-        K: brz_redis::EncodeRedisArgs + Send,
-    {
-        Ok(0)
-    }
-
-    async fn hget<K, F, R>(&self, _key: K, _field: F) -> RedisResult<Option<R>>
-    where
-        K: EncodeRedisArg + Send,
-        F: EncodeRedisArg + Send,
-        R: FromRedisBulk + Send,
-    {
-        Ok(None)
-    }
-
-    async fn hmget<K, F, R>(&self, _key: K, _fields: F) -> RedisResult<brz_redis::RedisValues<R>>
-    where
-        K: EncodeRedisArg + Send,
-        F: brz_redis::EncodeRedisArgs + Send,
-        R: FromRedisBulk + Send,
-    {
-        Err(brz_redis::RedisError::new(
-            brz_redis::ErrorKind::ClientError,
-            "stub does not serve HMGET",
-        ))
-    }
-
+    wegent_backend_test_support::redis_stubs!(mget, pfcount, hget, hmget);
     async fn get<K, R>(&self, key: K) -> RedisResult<Option<R>>
     where
         K: EncodeRedisArg + Send,
