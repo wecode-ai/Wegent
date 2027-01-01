@@ -1,6 +1,4 @@
 import {
-  DRAWER_DOCK_HEIGHT,
-  DRAWER_DOCK_HORIZONTAL_INSET,
   DRAWER_HEADER_BUTTON_SIZE,
   DRAWER_HEADER_HEIGHT,
   DRAWER_HEADER_HORIZONTAL_INSET,
@@ -13,6 +11,7 @@ import { useTheme } from 'react-native-paper'
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { mobileTokens } from '@/mobileTokens'
 import {
+  WorkbenchDockRow,
   WorkbenchGlassButton,
   WorkbenchGlassDock,
   WorkbenchMenuGlyph,
@@ -62,9 +61,9 @@ export function WorkbenchAppsScreen({
           testID="workbench-apps-settings"
         />
       </WorkbenchPageControls>
-      <View style={aligned ? [styles.alignedDock, { bottom: bottomDockOffset }] : styles.appDock}>
+      <WorkbenchDockRow bottom={bottomDockOffset}>
         <SearchPreview accessory="mic-outline" centered />
-      </View>
+      </WorkbenchDockRow>
     </SafeAreaView>
   )
 }
@@ -132,17 +131,5 @@ const styles = StyleSheet.create({
     zIndex: 1,
     flexDirection: 'row',
     justifyContent: 'space-between',
-  },
-  alignedDock: {
-    position: 'absolute',
-    left: DRAWER_DOCK_HORIZONTAL_INSET,
-    right: DRAWER_DOCK_HORIZONTAL_INSET,
-    height: DRAWER_DOCK_HEIGHT,
-    flexDirection: 'row',
-  },
-  appDock: {
-    marginTop: 'auto',
-    flexDirection: 'row',
-    paddingHorizontal: DRAWER_DOCK_HORIZONTAL_INSET,
   },
 })

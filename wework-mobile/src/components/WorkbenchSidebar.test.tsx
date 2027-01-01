@@ -12,7 +12,7 @@ vi.mock('expo-secure-store', () => ({
     storedPins.set(key, value)
   },
 }))
-import { Animated, ScrollView } from 'react-native'
+import { Animated, ScrollView, View } from 'react-native'
 import { DRAWER_DOCK_HORIZONTAL_INSET } from '@/domain/drawerLayout'
 import type { DeviceInfo } from '@/types/runtime'
 const scrollDeviceStrip = vi.hoisted(() => vi.fn())
@@ -23,7 +23,9 @@ import { WorkspaceContext } from './workspaceContext'
 import { MobileWorkbenchTabs } from './MobileWorkbenchTabs'
 import { MobileWorkbenchTabs as IosWorkbenchTabs } from './MobileWorkbenchTabs.ios'
 import { WorkbenchDrawer } from './WorkbenchDrawer'
+import { WorkbenchDockRow } from './WorkbenchGlassControls'
 import { WorkbenchSidebar } from './WorkbenchSidebar'
+import { WorkbenchAppsScreen } from './WorkbenchTabPages'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const navigation = vi.hoisted(() => ({
@@ -101,6 +103,7 @@ vi.mock('react-native-paper', () => ({
   useTheme: () => ({ colors: {} }),
 }))
 vi.mock('react-native-safe-area-context', () => ({
+  SafeAreaView: 'SafeAreaView',
   useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
 }))
 vi.mock('./ConversationMenuNative', () => ({ ConversationMenuNative: 'NativeMenu' }))
@@ -163,7 +166,13 @@ describe('sidebar connection retry', () => {
           failures={[]}
           onRetryFailure={vi.fn()}
         >
-          <Tabs renderHome={() => null} renderAssistant={() => null} renderApps={() => null} />
+          <Tabs
+            renderHome={() => null}
+            renderAssistant={() => null}
+            renderApps={bottom => (
+              <WorkbenchAppsScreen bottomDockOffset={bottom} onSettings={vi.fn()} />
+            )}
+          />
         </WorkbenchDrawer>
       )
       await act(() => {
@@ -180,6 +189,10 @@ describe('sidebar connection retry', () => {
         )
       const absent = (testID: string) =>
         expect(renderer.root.findAllByProps({ testID })).toHaveLength(0)
+      const appDock = () => {
+        const row = renderer.root.findByType(WorkbenchDockRow).findByType(View)
+        return Object.assign({ opacity: 1 }, ...row.props.style.flat())
+      }
       const expectCenteredPicker = () => {
         const { left, width } = Object.assign({}, ...find('device-picker-sheet').style)
         expect(left).toBe(navigation.viewport.width - left - width)
@@ -188,8 +201,12 @@ describe('sidebar connection retry', () => {
       expect(find('workbench-tab-apps').onLongPress).toBeUndefined()
       expect(find('workbench-tab-assistant').onLongPress).toBeUndefined()
       await tap('workbench-tab-apps')
+      const dock = appDock()
+      expect(dock.opacity).toBe(1)
+      expect(dock.left ?? dock.paddingHorizontal).toBe(DRAWER_DOCK_HORIZONTAL_INSET)
       await hold()
       expectCenteredPicker()
+      expect(appDock()).toEqual({ ...dock, opacity: 0 })
       absent('workbench-sidebar')
       absent('device-option-away')
       expect(find('device-option-app-record-11').accessibilityState.selected).toBe(true)
@@ -200,6 +217,7 @@ describe('sidebar connection retry', () => {
         })
       } else await tap('device-picker-backdrop')
       absent('device-picker-sheet')
+      expect(appDock()).toEqual(dock)
       expect(find('workbench-tab-apps').accessibilityState.selected).toBe(true)
       expect(onSelectDevice).not.toHaveBeenCalled()
       await hold()
@@ -215,8 +233,10 @@ describe('sidebar connection retry', () => {
 
       await tap('workbench-tab-apps')
       await hold()
+      expect(appDock().opacity).toBe(0)
       await act(() => renderer.update(page(false)))
       absent('device-picker-sheet')
+      expect(appDock()).toEqual(dock)
       expect(home().accessibilityActions).toBeUndefined()
       // React Native needs the handler through release to suppress the ordinary tap.
       await hold()

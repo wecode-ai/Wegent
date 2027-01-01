@@ -13,7 +13,11 @@ import { onlineDevicesFirst, selectedOnlineDeviceId } from '@/domain/deviceOrder
 import { sidebarDrawerWidth } from '@/domain/drawerLayout'
 import { leftEdgeSwipe } from './leftEdgeSwipe'
 import { WorkbenchSidebar } from './WorkbenchSidebar'
-import { DrawerContext, type DevicePickerRequest } from './workspaceContext'
+import {
+  DrawerContext,
+  WorkbenchDockCoveredContext,
+  type DevicePickerRequest,
+} from './workspaceContext'
 
 type Props = Omit<
   ComponentProps<typeof WorkbenchSidebar>,
@@ -190,7 +194,9 @@ export function WorkbenchDrawer({
           accessibilityElementsHidden={visible}
           importantForAccessibility={visible ? 'no-hide-descendants' : 'auto'}
         >
-          {children}
+          <WorkbenchDockCoveredContext.Provider value={!!picker}>
+            {children}
+          </WorkbenchDockCoveredContext.Provider>
         </Animated.View>
         {focused && (
           <WorkbenchSidebar

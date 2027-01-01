@@ -26,6 +26,8 @@ export interface DevicePickerRequest {
   onSelected: () => void
 }
 
+export const WorkbenchDockCoveredContext = createContext(false)
+
 export const DrawerContext = createContext<{
   open: () => void
   openDevicePicker?: (request: DevicePickerRequest) => void
