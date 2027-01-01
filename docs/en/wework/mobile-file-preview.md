@@ -15,9 +15,15 @@ not available. Closing the preview preserves the original conversation and unsen
 | Conversation top-right **More → Files (更多 → 文件)**                      | Browse the conversation or selected project's directory; disabled when no accessible workspace is available                                                                 |
 | File links in replies and file paths in tool details                       | Open the file; links with line numbers open source at that location                                                                                                         |
 | Draft attachments in the composer                                          | Tap the filename or thumbnail to preview the file. Tap the remove button next to it to remove it from the draft.                                                            |
-| Message attachments                                                        | Attachments appear in a single row within the width of the message bubble. Swipe horizontally to browse more files. Tap a thumbnail or file icon to preview it.             |
+| Message attachments                                                        | Swipe through the stack of images or tap the top image to open it. Other files appear in a horizontal row. Tap a file icon to preview it.                                   |
 | Generated images in tool output                                            | Images appear in the reply. Tap an image to view it full screen. If a read fails, tap **Retry (重试)** to reload that image.                                                |
 | **N files (N 个文件)** or **Edited N files (编辑 N 个文件)** below a reply | Expand and tap a path to inspect changes; when a historical diff is available, **More file actions → Open current file (打开当前文件)** opens the device's current contents |
+
+When you send multiple images, your message text appears below them. Tap an image to open it full
+screen, then swipe left or right to switch images in that message. The header shows the current
+image number and the total. Zoom in and drag to see details. You can also swipe past an image
+that is still loading or failed to load. Tap **Done (完成)** to return with the displayed image on top.
+If the current image is still loading or failed to display, the stack keeps its original order.
 
 Interactive prototypes and charts fit the reply width. As content expands or collapses, the text below
 moves with it. Interact directly in the reply or tap **Full screen (全屏)** below the content on the

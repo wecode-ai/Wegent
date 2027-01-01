@@ -1356,7 +1356,9 @@ describe('RuntimeStream', () => {
       if (reversed) devices.reverse()
       const listener = vi.fn()
       const lifecycle = vi.fn()
-      const stream = await createStream(config, () => devices)
+      let inventory = devices
+      const stream = await createStream(config, () => inventory)
+      const fileOwner = stream.fileDeviceResolver()
       expect(stream.resolveFileDeviceId('app-record-200', 'app-record-201')).toBe('app-record-200')
       expect(stream.resolveFileDeviceId('same-installation', 'app-record-201')).toBe(
         'app-record-201'
@@ -1383,6 +1385,9 @@ describe('RuntimeStream', () => {
         { deviceId: 'app-record-200', taskId: 'task' },
         expect.objectContaining({ name: 'response.output_text.delta' })
       )
+      inventory = devices.map(device => ({ ...device, execution_target_id: 'new-' + device.id }))
+      expect(stream.resolveFileDeviceId('registration-201')).toBe('new-201')
+      expect(fileOwner('registration-201')).toBe('app-record-201')
     }
   )
 
