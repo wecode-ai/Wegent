@@ -21,6 +21,7 @@ export interface PreviewState {
   search: string
   wrap: boolean
   initialPosition: number
+  imageNavigation?: boolean
   theme: 'light' | 'dark'
   plantumlServerUrl: string
 }
@@ -73,6 +74,7 @@ export function canSearchPreview(
 
 export type PreviewEvent =
   | { type: 'ready' }
+  | { type: 'image-step'; step: -1 | 1 }
   | { type: 'mode'; mode: 'preview' | 'source' }
   | { type: 'position'; value: number }
   | { type: 'link'; href: string }
@@ -97,6 +99,8 @@ export function parsePreviewEvent(raw: string, token: string): PreviewEvent | nu
   const event = value as Record<string, unknown>
   if (event.token !== token || !token) return null
   if (event.type === 'ready') return { type: 'ready' }
+  if (event.type === 'image-step' && (event.step === 1 || event.step === -1))
+    return { type: 'image-step', step: event.step }
   if (event.type === 'mode' && (event.mode === 'preview' || event.mode === 'source'))
     return { type: 'mode', mode: event.mode }
   if (event.type === 'position' && typeof event.value === 'number' && Number.isFinite(event.value))

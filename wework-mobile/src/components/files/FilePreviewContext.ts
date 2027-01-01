@@ -6,6 +6,12 @@ import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
 import type { MobileFileRequest } from '@/types/files'
 import type { MobileWorkspaceChanges, WorkspaceGitSelection } from '@/types/workspaceGit'
 
+export interface AttachmentGallery {
+  images: readonly Attachment[]
+  index: number
+  onSelect: (index: number) => void
+}
+
 export interface MobileFilePreviewActions {
   target: MobileWorkspaceFileTarget | null
   attachmentScopeKey?: string
@@ -22,7 +28,7 @@ export interface MobileFilePreviewActions {
   openVisualization: (location: MobileVisualizationLocation) => void
   openLink: (href: string) => void
   openWorkspaceFile: (path: string, lineStart?: number, lineEnd?: number) => void
-  openAttachment: (attachment: Attachment) => void
+  openAttachment: (attachment: Attachment, gallery?: AttachmentGallery) => void
   isAttachmentPreviewable?: (attachment: Attachment) => boolean
   cachedAttachmentUri?: (attachment: Attachment) => string | null
   subscribeAttachmentCache?: (attachment: Attachment, listener: () => void) => () => void

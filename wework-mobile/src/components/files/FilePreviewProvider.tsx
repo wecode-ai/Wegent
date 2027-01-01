@@ -36,9 +36,17 @@ import { loadMobileWorkspaceChanges } from '@/services/mobileWorkspaceGit'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { Attachment, RuntimeTaskAddress } from '@/types/runtime'
 import type { LoadedMobileFile, MobileFileRequest, RecentMobileFile } from '@/types/files'
-import { FilePreviewContext, type MobileFilePreviewActions } from './FilePreviewContext'
+import {
+  FilePreviewContext,
+  type AttachmentGallery,
+  type MobileFilePreviewActions,
+} from './FilePreviewContext'
 import { FilePreviewPresentation } from './FilePreviewPresentation'
 import { FileBrowserModal, type FileLocation } from './FileBrowserModal'
+
+type OpenLocation = FileLocation & {
+  gallery?: AttachmentGallery & { owner: MobileFilePreviewActions; revision: number }
+}
 
 export function FilePreviewProvider({
   api,
@@ -90,7 +98,7 @@ export function FilePreviewProvider({
     () => createMarkdownImageLoader(store, loadImageRequest),
     [loadImageRequest, store]
   )
-  const [locations, setLocations] = useState<FileLocation[]>([])
+  const [locations, setLocations] = useState<OpenLocation[]>([])
   const [recent, setRecent] = useState<RecentMobileFile[]>([])
   const opening = useRef(0)
   const revision = useRef(0)
@@ -163,11 +171,11 @@ export function FilePreviewProvider({
     showErrorAlert(cause, { title: '无法打开文件' })
   }, [])
   const openFile = useCallback(
-    (request: MobileFileRequest) => {
+    (request: MobileFileRequest, gallery?: OpenLocation['gallery']) => {
       Keyboard.dismiss()
       opening.current += 1
       if (request.kind === 'git-diff') store.invalidate(request)
-      setLocations([{ kind: 'file', request }])
+      setLocations([{ kind: 'file', request, ...(gallery && { gallery }) }])
     },
     [store]
   )
@@ -382,9 +390,14 @@ export function FilePreviewProvider({
           showError(cause)
         }
       },
-      openAttachment: attachment => {
+      openAttachment: (attachment, gallery) => {
         try {
-          openFile(buildAttachmentRequest(attachment))
+          openFile(
+            buildAttachmentRequest(attachment),
+            gallery && gallery.images[gallery.index] === attachment && gallery.images.length > 1
+              ? { ...gallery, owner: actions, revision: revision.current }
+              : undefined
+          )
         } catch (cause) {
           showError(cause)
         }
@@ -421,6 +434,43 @@ export function FilePreviewProvider({
 
   // Only revoking this file's owner should invalidate the modal's load callback.
   const location = locations.at(-1)
+  // Never resolve a sibling against a different task, workspace or backend.
+  const gallery = location?.gallery?.owner === actions ? location.gallery : undefined
+  const activeGallery = useRef(gallery)
+  useLayoutEffect(() => {
+    activeGallery.current = gallery
+    gallery?.onSelect(gallery.index)
+    return () => {
+      activeGallery.current = undefined
+    }
+  }, [gallery])
+  const revoked = (request: MobileFileRequest) => {
+    const device = mobileFileDevice(request)
+    return !!device && !!gallery && (revokedAt.current.get(device) ?? 0) > gallery.revision
+  }
+  const selectImage = (index: number) => {
+    if (
+      !gallery ||
+      gallery !== activeGallery.current ||
+      index === gallery.index ||
+      !Number.isInteger(index)
+    )
+      return
+    const image = gallery.images[index]
+    if (!image) return
+    try {
+      const request = buildAttachmentRequest(image)
+      if (revoked(request)) throw new Error('此设备的文件访问权限已失效')
+      opening.current += 1
+      setLocations(current =>
+        current.at(-1) === location
+          ? [...current.slice(0, -1), { kind: 'file', request, gallery: { ...gallery, index } }]
+          : current
+      )
+    } catch (cause) {
+      showError(cause)
+    }
+  }
   const previewDevice = location?.kind === 'file' ? mobileFileDevice(location.request) : undefined
   const previewRevision = previewDevice && revokedAt.current.get(previewDevice)
   const remember = useCallback(
@@ -466,6 +516,18 @@ export function FilePreviewProvider({
               apiBaseUrl={apiBaseUrl}
               store={store}
               location={location}
+              gallery={
+                gallery && {
+                  images: gallery.images,
+                  index: gallery.index,
+                  onSelect: selectImage,
+                  canLoadThumbnail: image => {
+                    if (gallery.revision === revision.current) return true
+                    const request = previewRequest(image)
+                    return !!request && !revoked(request)
+                  },
+                }
+              }
               recent={recent}
               onClose={close}
               onBack={() => {

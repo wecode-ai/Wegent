@@ -34,6 +34,7 @@ import { codeItemMetrics, codeLayout, codeStyles, codeTheme } from './codePresen
 import { HtmlPreview } from './HtmlPreview'
 import { readSourcePreview } from './sourcePreview'
 import { PreviewModes } from './PreviewModes'
+import { imageSwipe } from './imageSwipe'
 import './style.css'
 
 declare global {
@@ -213,6 +214,17 @@ function TextPreview({
 
 function BinaryPreview({ state }: { state: PreviewState }) {
   const viewer = useRef<FileViewerHandle>(null)
+  const swipe = useMemo(
+    () =>
+      state.imageNavigation
+        ? imageSwipe(
+            () =>
+              !viewer.current?.getZoomState()?.canReset && (window.visualViewport?.scale ?? 1) <= 1,
+            step => post({ type: 'image-step', step })
+          )
+        : undefined,
+    [state.imageNavigation]
+  )
   const host = useRef<HTMLDivElement>(null)
   const [file, setFile] = useState<File | null>(null)
   const [ready, setReady] = useState(false)
@@ -294,6 +306,7 @@ function BinaryPreview({ state }: { state: PreviewState }) {
     <div
       ref={host}
       className="binary-preview"
+      {...swipe}
       onScrollCapture={event => {
         const target = event.target as HTMLElement
         if (target.scrollHeight > target.clientHeight) {

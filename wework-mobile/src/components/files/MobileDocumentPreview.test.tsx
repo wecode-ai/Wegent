@@ -116,6 +116,31 @@ describe('native document WebView boundary', () => {
     await message({ type: 'mode', token: 'bridge-secret', mode: 'source' })
     expect(props.onModeChange).toHaveBeenCalledOnce()
   })
+  it('accepts authenticated adjacent steps only for a gallery in preview mode', async () => {
+    const onImageStep = vi.fn()
+    props = {
+      ...props,
+      document: { ...document, name: 'photo.png', kind: 'binary', mimeType: 'image/png' },
+    }
+    const step = (step: unknown, token = 'bridge-secret') =>
+      message({ type: 'image-step', step, token })
+    await render()
+    await step(1)
+    props = { ...props, onImageStep }
+    await act(() => renderer.update(<MobileDocumentPreview {...props} />))
+    await message({ type: 'ready', token: 'bridge-secret' })
+    expect(mocks.inject.mock.lastCall?.[0]).toContain('"imageNavigation":true')
+    await step(1, 'stale')
+    await step('1')
+    await step(2)
+    expect(onImageStep).not.toHaveBeenCalled()
+    await step(-1)
+    await step(1)
+    props = { ...props, mode: 'source' }
+    await act(() => renderer.update(<MobileDocumentPreview {...props} />))
+    await step(-1)
+    expect(onImageStep.mock.calls).toEqual([[-1], [1]])
+  })
   it('gates every top-level navigation and disables native file access', async () => {
     await render()
     const webview = view()

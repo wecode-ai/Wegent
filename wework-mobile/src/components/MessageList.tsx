@@ -14,18 +14,15 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
   type ReactElement,
   type RefObject,
 } from 'react'
 import {
   FlatList,
   type GestureResponderEvent,
-  Image,
   Keyboard,
   Platform,
   Pressable,
@@ -44,8 +41,6 @@ import { hasAppendedUserMessage } from '@/domain/messageListScroll'
 import { liveMessages, messageOrder } from '@/domain/transcriptRows'
 import { buildThinkingPreview } from '@/domain/messagePresentation'
 import { rootProcessingBlocks } from '@/domain/mobileSubagents'
-import { uploadedImagePreview } from '@/domain/mobileUploadPreview'
-import { mobileFileKey } from '@/domain/mobileFiles'
 import { isAttachmentFallbackMessage } from '@/domain/runtimeUserMessage'
 import { inputOwners, pendingMobileUserInput } from '@/domain/requestUserInput'
 import { mobileTokens } from '@/mobileTokens'
@@ -60,8 +55,10 @@ import { UserMessageBubble, UserMessageLayoutProvider } from './UserMessageBubbl
 import { ProcessingTimeline } from './ProcessingTimeline'
 import type { RequestUserInputHandlers } from './RequestUserInputCard'
 import { useMessageListDiagnostics } from './useMessageListDiagnostics'
-import { GalleryViewportContext, useGalleryViewport, useGalleryWindow } from './useGalleryViewport'
-import { useMobileFilePreview, type MobileFilePreviewActions } from './files/FilePreviewContext'
+import { MessageImageStack } from './MessageImageStack'
+import { attachmentKey } from './files/useAttachmentThumbnail'
+import { GalleryViewportContext, useGalleryViewport } from './useGalleryViewport'
+import { useMobileFilePreview } from './files/FilePreviewContext'
 import { ConversationFollowingContext, useConversationFollowing } from './useConversationReading'
 
 interface MessageListProps extends RequestUserInputHandlers {
@@ -397,33 +394,59 @@ const Message = memo(
   } & RequestUserInputHandlers) {
     const recordOutputCopy = useContext(OutputCopyContext)
 
+    const { images, files } = useMemo(() => {
+      const images: Attachment[] = []
+      const files: Attachment[] = []
+      for (const attachment of message.attachments ?? []) {
+        if (isImageAttachment(attachment)) images.push(attachment)
+        else files.push(attachment)
+      }
+      return { images, files }
+    }, [message.attachments])
+
     if (message.role === 'user') {
       const hasAttachments = Boolean(message.attachments?.length)
       const hasText =
         message.content.trim().length > 0 &&
         !(hasAttachments && isAttachmentFallbackMessage(message.content, message.attachments))
       const showBubble = hasText || !hasAttachments
+      const onAttachmentLongPress = showBubble
+        ? undefined
+        : (event: GestureResponderEvent, filename: string) => onLongPress(message, event, filename)
+      const fileRow = files.length ? (
+        <MessageFiles
+          fromUser
+          messageId={message.id}
+          files={files}
+          mixed={!!images.length}
+          onLongPress={onAttachmentLongPress}
+        />
+      ) : null
       return (
         <View
-          style={[styles.userRow, !showBubble && styles.attachmentsOnly]}
+          style={[
+            styles.userRow,
+            !!images.length && styles.imageMessage,
+            !showBubble && styles.attachmentsOnly,
+          ]}
           testID={showBubble ? undefined : `message-${message.id}`}
         >
+          {images.length ? (
+            <MessageImageStack
+              fromUser
+              messageId={message.id}
+              images={images}
+              onLongPress={onAttachmentLongPress}
+            />
+          ) : null}
+          {images.length ? fileRow : null}
           {showBubble && (
             <UserMessageBubble
               message={message}
               onLongPress={event => onLongPress(message, event)}
             />
           )}
-          {message.attachments?.length ? (
-            <MessageAttachments
-              fromUser
-              onLongPress={
-                showBubble ? undefined : (event, filename) => onLongPress(message, event, filename)
-              }
-              messageId={message.id}
-              attachments={message.attachments}
-            />
-          ) : null}
+          {!images.length ? fileRow : null}
         </View>
       )
     }
@@ -452,8 +475,9 @@ const Message = memo(
               : undefined
           }
         />
-        {message.attachments?.length ? (
-          <MessageAttachments messageId={message.id} attachments={message.attachments} />
+        {images.length ? <MessageImageStack messageId={message.id} images={images} /> : null}
+        {files.length ? (
+          <MessageFiles messageId={message.id} files={files} mixed={!!images.length} />
         ) : null}
         {message.status === 'completed' && message.fileChanges ? (
           <FileChangesSummary summary={message.fileChanges} />
@@ -560,59 +584,63 @@ const attachmentSize = 48
 const attachmentGap = 6
 const attachmentStep = attachmentSize + attachmentGap
 
-function attachmentKey(attachment: Attachment) {
-  return `${attachment.id}:${mobileFileKey({ kind: 'attachment', attachment })}:${attachment.filename}`
-}
-
-const MessageAttachments = memo(function MessageAttachments({
+const MessageFiles = memo(function MessageFiles({
   fromUser,
   messageId,
-  attachments,
+  files,
+  mixed,
   onLongPress,
 }: {
   messageId: string
   fromUser?: boolean
-  attachments: Attachment[]
+  files: Attachment[]
+  mixed: boolean
   onLongPress?: AttachmentLongPress
 }) {
   const preview = useMobileFilePreview()
-  const scope =
-    preview?.attachmentScopeKey ??
-    JSON.stringify([preview?.target?.deviceId, preview?.target?.taskId])
-  // This view is a direct child of the message root. Its y is relative to the LegendList row.
-  const { start, end, setOffset } = useGalleryWindow(messageId, 1, attachmentSize, 0)
-  const [visible, setVisible] = useState<ReadonlySet<number>>(() => new Set())
-  const single = attachments.length === 1
+  const { colors } = useTheme()
+  const testID = mixed ? `message-files-${messageId}` : `message-attachments-${messageId}`
   const tile = (attachment: Attachment, index: number) => (
-    <AttachmentTile
-      key={single ? `${scope}:${attachmentKey(attachment)}` : scope}
-      attachment={attachment}
-      preview={preview}
-      messageId={messageId}
-      visible={start < end && (single || visible.has(index))}
-      last={index === attachments.length - 1}
-      onLongPress={onLongPress}
-    />
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={preview ? `预览 ${attachment.filename}` : attachment.filename}
+      accessibilityHint={onLongPress ? '长按打开消息菜单' : undefined}
+      delayLongPress={350}
+      disabled={!preview && !onLongPress}
+      onLongPress={onLongPress ? event => onLongPress(event, attachment.filename) : undefined}
+      onPress={() => preview?.openAttachment(attachment)}
+      style={({ pressed }) => [
+        styles.attachment,
+        index < files.length - 1 && styles.attachmentSpacing,
+        { backgroundColor: colors.surfaceVariant },
+        pressed && styles.messagePressed,
+      ]}
+      testID={`message-attachment-${messageId}-${attachment.id}`}
+    >
+      <Ionicons
+        color={colors.onSurfaceVariant}
+        name={isTextAttachment(attachment) ? 'document-text-outline' : 'document-outline'}
+        size={22}
+      />
+    </Pressable>
   )
   return (
     <View
-      onLayout={event => setOffset(event.nativeEvent.layout.y)}
       style={[styles.attachments, !fromUser && styles.assistantAttachments]}
-      testID={single ? `message-attachments-${messageId}` : undefined}
+      testID={files.length === 1 ? testID : undefined}
     >
-      {single ? (
-        tile(attachments[0]!, 0)
+      {files.length === 1 ? (
+        tile(files[0]!, 0)
       ) : (
-        // Fill the space under the bubble without contributing to its intrinsic width.
         <FlatList
           horizontal
           alwaysBounceHorizontal={false}
           style={StyleSheet.absoluteFill}
           contentContainerStyle={fromUser && styles.userAttachments}
-          data={attachments}
+          data={files}
           keyExtractor={attachmentKey}
           getItemLayout={(_, index) => ({
-            length: index === attachments.length - 1 ? attachmentSize : attachmentStep,
+            length: index === files.length - 1 ? attachmentSize : attachmentStep,
             offset: attachmentStep * index,
             index,
           })}
@@ -620,171 +648,13 @@ const MessageAttachments = memo(function MessageAttachments({
           windowSize={3}
           keyboardShouldPersistTaps="handled"
           showsHorizontalScrollIndicator={false}
-          onViewableItemsChanged={({ viewableItems }) => {
-            const indices = new Set<number>()
-            for (const { index } of viewableItems) if (index !== null) indices.add(index)
-            setVisible(indices)
-          }}
           renderItem={({ item, index }) => tile(item, index)}
-          testID={`message-attachments-${messageId}`}
+          testID={testID}
         />
       )}
     </View>
   )
 })
-
-const AttachmentTile = memo(function AttachmentTile({
-  attachment,
-  preview,
-  messageId,
-  visible,
-  last,
-  onLongPress,
-}: {
-  attachment: Attachment
-  preview: MobileFilePreviewActions | null
-  messageId: string
-  visible: boolean
-  last: boolean
-  onLongPress?: AttachmentLongPress
-}) {
-  const { colors } = useTheme()
-  const image = isImageAttachment(attachment)
-  const showImage = image && visible
-  const { uri, onError, loading, status } = useAttachmentThumbnail(
-    attachment,
-    showImage ? preview : null
-  )
-  const icon = image
-    ? 'image-outline'
-    : isTextAttachment(attachment)
-      ? 'document-text-outline'
-      : 'document-outline'
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={preview ? `预览 ${attachment.filename}` : attachment.filename}
-      accessibilityHint={onLongPress ? '长按打开消息菜单' : undefined}
-      accessibilityValue={status ? { text: status } : undefined}
-      delayLongPress={350}
-      disabled={!preview && !onLongPress}
-      onLongPress={onLongPress ? event => onLongPress(event, attachment.filename) : undefined}
-      onPress={() => preview?.openAttachment(attachment)}
-      style={({ pressed }) => [
-        styles.attachment,
-        !last && styles.attachmentSpacing,
-        { backgroundColor: colors.surfaceVariant },
-        pressed && styles.messagePressed,
-      ]}
-      testID={`message-attachment-${messageId}-${attachment.id}`}
-    >
-      <View
-        testID={status ? `message-image-cache-state-${messageId}-${attachment.id}` : undefined}
-        style={styles.attachmentContent}
-      >
-        {showImage && uri ? (
-          <Image
-            source={{ uri }}
-            resizeMode="cover"
-            resizeMethod="resize"
-            style={StyleSheet.absoluteFill}
-            onError={onError}
-            testID={`message-image-cached-${messageId}-${attachment.id}`}
-          />
-        ) : loading ? (
-          <ActivityIndicator size="small" />
-        ) : (
-          <Ionicons
-            testID={image ? `message-image-placeholder-${messageId}-${attachment.id}` : undefined}
-            color={colors.onSurfaceVariant}
-            name={icon}
-            size={22}
-          />
-        )}
-      </View>
-    </Pressable>
-  )
-})
-
-function useAttachmentThumbnail(attachment: Attachment, preview: MobileFilePreviewActions | null) {
-  const current = useRef(attachment)
-  current.current = attachment
-  const [failedUri, setFailedUri] = useState<string>()
-  const [leasedUri, setLeasedUri] = useState<string | null>(null)
-  const [failedLoad, setFailedLoad] = useState(false)
-  const [loading, setLoading] = useState(false)
-  const cachedAttachmentUri = preview?.cachedAttachmentUri
-  const subscribeAttachmentCache = preview?.subscribeAttachmentCache
-  const acquireCachedAttachment = preview?.acquireCachedAttachment
-  const acquireAttachmentImage = preview?.acquireAttachmentImage
-  const subscribe = useCallback(
-    (onStoreChange: () => void) =>
-      subscribeAttachmentCache?.(current.current, onStoreChange) ?? (() => {}),
-    [subscribeAttachmentCache]
-  )
-  const getSnapshot = useCallback(
-    () => cachedAttachmentUri?.(current.current) ?? null,
-    [cachedAttachmentUri]
-  )
-  const snapshotUri = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-  const uploaded = uploadedImagePreview(attachment)
-  const previewable = preview?.isAttachmentPreviewable?.(attachment)
-  useLayoutEffect(() => {
-    if (!acquireCachedAttachment || !snapshotUri || failedUri === snapshotUri) {
-      setLeasedUri(null)
-      return
-    }
-    const lease = acquireCachedAttachment(current.current)
-    setLeasedUri(lease?.document.uri ?? null)
-    return () => lease?.release()
-  }, [acquireCachedAttachment, failedUri, snapshotUri])
-  useEffect(() => {
-    if (uploaded || !acquireAttachmentImage || !previewable || snapshotUri || failedLoad) {
-      setLoading(false)
-      return
-    }
-    const controller = new AbortController()
-    let lease: { release: () => void } | undefined
-    setLoading(true)
-    void acquireAttachmentImage(current.current, controller.signal)
-      .then(acquired => {
-        if (controller.signal.aborted) {
-          acquired.release()
-          return
-        }
-        lease = acquired
-        setLoading(false)
-      })
-      .catch(() => {
-        if (controller.signal.aborted) return
-        setFailedLoad(true)
-        setLoading(false)
-      })
-    return () => {
-      controller.abort()
-      lease?.release()
-    }
-  }, [acquireAttachmentImage, failedLoad, uploaded, previewable, snapshotUri])
-  const cached = !acquireCachedAttachment || leasedUri === snapshotUri ? snapshotUri : null
-  const uri = cached && cached !== failedUri ? cached : uploaded !== failedUri ? uploaded : null
-  const status = !cachedAttachmentUri
-    ? undefined
-    : uri
-      ? '已缓存'
-      : previewable === false
-        ? '仅桌面端可见'
-        : loading
-          ? '加载中'
-          : '未加载'
-  const onError = () => {
-    if (!uri) return
-    setFailedUri(uri)
-    if (uri === uploaded) return
-    setFailedLoad(true)
-    preview?.invalidateAttachmentCache?.(attachment, uri)
-  }
-  return { uri, onError, loading, status }
-}
 
 function ThinkingIndicator({ preview }: { preview: string }) {
   const theme = useTheme()
@@ -812,8 +682,10 @@ const styles = StyleSheet.create({
   olderMessagesLoader: { minHeight: 36, alignItems: 'center', justifyContent: 'center' },
   emptyContent: { flexGrow: 1 },
   userRow: { alignSelf: 'flex-end', maxWidth: '84%', gap: 6 },
+  imageMessage: { alignItems: 'flex-end' },
   attachmentsOnly: { width: '100%' },
   attachments: {
+    alignSelf: 'stretch',
     height: attachmentSize,
     minWidth: attachmentSize,
     alignItems: 'flex-end',
@@ -829,12 +701,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     borderRadius: 14,
     overflow: 'hidden',
-  },
-  attachmentContent: {
-    width: '100%',
-    height: '100%',
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   assistant: { width: '100%' },
   assistantActionRow: {

@@ -29,6 +29,7 @@ export function FileBrowserHeader({
   path,
   detail,
   subtitle,
+  fullScreen,
   onBack,
   onClose,
   actions,
@@ -38,6 +39,7 @@ export function FileBrowserHeader({
   path: string
   detail?: string
   subtitle?: ReactNode
+  fullScreen?: boolean
   onBack?: () => void
   onClose: () => void
   actions: FileMenuAction[]
@@ -58,9 +60,11 @@ export function FileBrowserHeader({
         centeredMenu ? event => setHeaderHeight(event.nativeEvent.layout.height) : undefined
       }
     >
-      <View style={styles.grabberRow}>
-        <View style={[styles.grabber, { backgroundColor: tokens.sheetHandle }]} />
-      </View>
+      {!fullScreen && (
+        <View style={styles.grabberRow}>
+          <View style={[styles.grabber, { backgroundColor: tokens.sheetHandle }]} />
+        </View>
+      )}
       <View style={styles.header}>
         {onBack ? (
           <FileGlassAction

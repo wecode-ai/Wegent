@@ -22,6 +22,7 @@ interface MobileDocumentPreviewProps {
   initialPosition: number
   onPositionChange: (position: number) => void
   onModeChange: (mode: 'preview' | 'source') => void
+  onImageStep?: (step: -1 | 1) => void
   onOpenLink: (href: string) => void
   onError: (message: string) => void
   onResolveResource?: (href: string) => Promise<{ uri: string; name: string; release?: () => void }>
@@ -41,6 +42,8 @@ export function MobileDocumentPreview(props: MobileDocumentPreviewProps) {
   const [ready, setReady] = useState(0)
   const sent = useRef<{ token: string; ready: number; text?: string } | null>(null)
   const [PreviewWebView, setPreviewWebView] = useState<typeof WebView | null>(null)
+  const imageNavigation =
+    !!props.onImageStep && props.document.kind === 'binary' && props.mode === 'preview'
 
   useEffect(() => {
     let cancelled = false
@@ -108,6 +111,7 @@ export function MobileDocumentPreview(props: MobileDocumentPreviewProps) {
       search: props.search,
       wrap: props.wrap,
       initialPosition: props.initialPosition,
+      imageNavigation,
       theme: theme.dark ? 'dark' : 'light',
       plantumlServerUrl: process.env.EXPO_PUBLIC_PLANTUML_SERVER_URL?.trim() ?? '',
     }
@@ -131,6 +135,7 @@ export function MobileDocumentPreview(props: MobileDocumentPreviewProps) {
     props.search,
     props.wrap,
     props.initialPosition,
+    imageNavigation,
     ready,
     session,
     theme.dark,
@@ -171,7 +176,9 @@ export function MobileDocumentPreview(props: MobileDocumentPreviewProps) {
           const message = parsePreviewEvent(event.nativeEvent.data, session.bridgeToken)
           if (!message) return
           if (message.type === 'ready') setReady(value => value + 1)
-          else if (message.type === 'mode') {
+          else if (message.type === 'image-step') {
+            if (imageNavigation) latest.current.onImageStep?.(message.step)
+          } else if (message.type === 'mode') {
             if (canSwitchPreviewMode(latest.current.document))
               latest.current.onModeChange(message.mode)
           } else if (message.type === 'position') latest.current.onPositionChange(message.value)

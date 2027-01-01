@@ -177,6 +177,39 @@ describe('FilePreviewProvider', () => {
     expect(store.acquire).toHaveBeenCalledOnce()
   })
 
+  it('isolates the gallery from revoked siblings, stale callbacks and task changes', async () => {
+    const images = ['a', 'b', 'c'].map((name, index) => ({
+      id: index + 1,
+      filename: name + '.png',
+      file_size: 3,
+      mime_type: 'image/png',
+      file_extension: '.png',
+      status: 'ready' as const,
+      created_at: '',
+      workspace_file: { device_id: 'device-' + name, workspace_path: '/repo', path: name + '.png' },
+    }))
+    const onSelect = vi.fn()
+    await act(() => actions.openAttachment(images[0], { images, index: 0, onSelect }))
+    const first = modal().props.gallery
+    await act(() => revoke(new Set(['device-b'])))
+    expect(modal().props.gallery.canLoadThumbnail(images[1])).toBe(false)
+    expect(modal().props.gallery.canLoadThumbnail(images[2])).toBe(true)
+    await act(() => first.onSelect(1))
+    expect(showErrorAlert).toHaveBeenCalledOnce()
+    expect(modal().props.location.request.path).toBe('/repo/a.png')
+    await act(() => modal().props.gallery.onSelect(2))
+    expect(modal().props.location.request.target.deviceId).toBe('device-c')
+    const last = modal().props.gallery
+    await act(() => renderer.update(tree({ ...target, taskId: 'next-task' })))
+    expect(modal().props.gallery).toBeUndefined()
+    await act(() => last.onSelect(0))
+    expect(modal().props.location.request.path).toBe('/repo/c.png')
+    await act(() => renderer.update(tree(target, 'account-b')))
+    await act(() => last.onSelect(0))
+    expect(renderer.root.findAllByType('FileBrowserModal' as never)).toHaveLength(0)
+    expect(onSelect.mock.calls).toEqual([[0], [2]])
+  })
+
   it('pins visualization reads to the selected task without listing directories or reopening across accounts', async () => {
     const part = { kind: 'visualization' as const, file: 'chart.html', title: 'Chart' }
     const change = {

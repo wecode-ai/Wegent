@@ -4,7 +4,14 @@ import { showErrorAlert } from '@/services/errorAlerts'
 import * as Clipboard from 'expo-clipboard'
 import { useEffect, useRef, useState } from 'react'
 import { Modal, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native'
-import { ActivityIndicator, Portal, Text, useTheme } from 'react-native-paper'
+import {
+  ActivityIndicator,
+  MD3DarkTheme,
+  Portal,
+  Text,
+  ThemeProvider,
+  useTheme,
+} from 'react-native-paper'
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller'
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
 import {
@@ -21,6 +28,7 @@ import type { RuntimeApi } from '@/services/runtimeApi'
 import type { LoadedMobileFile, MobileFileRequest, RecentMobileFile } from '@/types/files'
 import type { WorkspaceGitSelection } from '@/types/workspaceGit'
 import { FileDirectoryBrowser } from './FileDirectoryBrowser'
+import { AttachmentGalleryStrip, type GalleryControls } from './AttachmentGalleryStrip'
 import { MobileDocumentPreview } from './MobileDocumentPreview'
 import { MobileVisualizationPreview } from './MobileVisualizationPreview'
 import {
@@ -44,6 +52,7 @@ interface FileBrowserModalProps {
   apiBaseUrl: string
   store: MobileFileStore
   location: FileLocation
+  gallery?: GalleryControls
   recent: RecentMobileFile[]
   onClose: () => void
   onBack: () => void
@@ -55,12 +64,22 @@ interface FileBrowserModalProps {
 
 export function FileBrowserModal(props: FileBrowserModalProps) {
   const theme = useTheme()
+  return (
+    <ThemeProvider theme={props.gallery ? MD3DarkTheme : theme}>
+      <FileBrowserSheet {...props} />
+    </ThemeProvider>
+  )
+}
+
+function FileBrowserSheet(props: FileBrowserModalProps) {
+  const theme = useTheme()
   const tokens = mobileTokens(theme.dark)
   const { location } = props
+  const fullScreen = location.kind === 'visualization' || !!props.gallery
   return (
     <Modal
       visible
-      presentationStyle={location.kind === 'visualization' ? 'fullScreen' : 'pageSheet'}
+      presentationStyle={fullScreen ? 'fullScreen' : 'pageSheet'}
       animationType="slide"
       allowSwipeDismissal
       onRequestClose={Platform.OS === 'ios' ? props.onClose : props.onBack}
@@ -71,7 +90,7 @@ export function FileBrowserModal(props: FileBrowserModalProps) {
             <SafeAreaView
               testID="file-browser-safe-area"
               edges={
-                Platform.OS === 'ios' && location.kind !== 'visualization'
+                Platform.OS === 'ios' && !fullScreen
                   ? ['right', 'bottom', 'left']
                   : ['top', 'right', 'bottom', 'left']
               }
@@ -113,6 +132,7 @@ export function FileBrowserModal(props: FileBrowserModalProps) {
                   request={location.request}
                 />
               )}
+              {props.gallery && <AttachmentGalleryStrip {...props.gallery} />}
             </SafeAreaView>
           </Portal.Host>
         </InlineBack>
@@ -123,6 +143,7 @@ export function FileBrowserModal(props: FileBrowserModalProps) {
 
 function FilePreviewContent({
   request,
+  gallery,
   store,
   apiBaseUrl,
   recent,
@@ -308,6 +329,25 @@ function FilePreviewContent({
       testID: 'file-diff-open-source',
       onPress: openDiffSource,
     })
+  const browse = (tab: 'files' | 'recent') => {
+    if (workspaceTarget)
+      onNavigate({ kind: 'directory', target: workspaceTarget, ...(tab === 'recent' && { tab }) })
+  }
+  const folder = {
+    label: '浏览工作区文件',
+    icon: 'folder-outline',
+    testID: 'file-preview-folder',
+    disabled: !workspaceTarget,
+    onPress: () => browse('files'),
+  } as const
+  const history = {
+    label: '最近打开的文件',
+    icon: 'time-outline',
+    testID: 'file-preview-history',
+    disabled: !workspaceTarget,
+    onPress: () => browse('recent'),
+  } as const
+  if (gallery) menuActions.push(folder, history)
   const toggleFind = () => {
     setSearchVisible(value => !value)
     setSearch('')
@@ -339,6 +379,14 @@ function FilePreviewContent({
           mobileFileName(request)
         }
         path={displayPath}
+        fullScreen={!!gallery}
+        subtitle={
+          gallery && (
+            <Text testID="file-preview-image-count" variant="labelMedium">
+              {`${gallery.index + 1} / ${gallery.images.length}`}
+            </Text>
+          )
+        }
         detail={document ? formatFileSize(document.size) : undefined}
         onBack={onBack}
         onClose={onClose}
@@ -439,6 +487,13 @@ function FilePreviewContent({
           wrap={wrap}
           initialPosition={initialPosition.current}
           onModeChange={changeMode}
+          onImageStep={
+            gallery &&
+            (step =>
+              gallery.onSelect(
+                (gallery.index + step + gallery.images.length) % gallery.images.length
+              ))
+          }
           onPositionChange={value => onPositionChange(request, value)}
           onOpenLink={href => onLink(href, owner)}
           onResolveResource={async href => {
@@ -452,29 +507,12 @@ function FilePreviewContent({
           onError={setRendererError}
         />
       ) : null}
-      <View pointerEvents="box-none" style={styles.floatingActions}>
-        <FileGlassAction
-          label="浏览工作区文件"
-          icon="folder-outline"
-          testID="file-preview-folder"
-          large
-          disabled={!workspaceTarget}
-          onPress={() =>
-            workspaceTarget && onNavigate({ kind: 'directory', target: workspaceTarget })
-          }
-        />
-        <FileGlassAction
-          label="最近打开的文件"
-          icon="time-outline"
-          testID="file-preview-history"
-          large
-          disabled={!workspaceTarget}
-          onPress={() =>
-            workspaceTarget &&
-            onNavigate({ kind: 'directory', target: workspaceTarget, tab: 'recent' })
-          }
-        />
-      </View>
+      {!gallery && (
+        <View pointerEvents="box-none" style={styles.floatingActions}>
+          <FileGlassAction {...folder} large />
+          <FileGlassAction {...history} large />
+        </View>
+      )}
     </KeyboardAvoidingView>
   )
 }
