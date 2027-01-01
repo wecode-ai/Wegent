@@ -1,3 +1,4 @@
+export { useModelGroupPreview, MODEL_WINDOW_THRESHOLD } from './modelSourceCatalog'
 export { ActionMenu, type ActionMenuItem, type MenuPosition } from './ActionMenu'
 export {
   GitAccountConfigurationButton,
@@ -16,6 +17,8 @@ export {
   type SearchableSelectProps,
 } from './SearchableSelect'
 
+export { ModelSelectorDesktopPanel } from './ModelSelectorDesktopPanel'
+export { ModelOptionContent } from './ModelSelectorDesktopOptions'
 export { ModelSelectorDesktopSources } from './ModelSelectorDesktopSources'
 export { useChoiceSearch } from './choiceSearch'
 

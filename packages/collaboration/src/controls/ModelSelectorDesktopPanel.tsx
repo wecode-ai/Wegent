@@ -7,10 +7,10 @@ interface DesktopPanelProps {
   translate: CollaborationTranslate
   embedded: boolean
   view: Extract<DesktopModelMenuView, 'simple' | 'advanced'>
-  panelRef: Ref<HTMLDivElement>
+  panelRef?: Ref<HTMLDivElement>
+  testId?: string
   simplePanelHeight: number
-  renderSimple?: (inlineChoices?: ReactNode) => ReactNode
-  renderChoices?: (choices: ReactNode) => ReactNode
+  renderSimple?: () => ReactNode
   children: ReactNode
 }
 
@@ -19,15 +19,16 @@ export function ModelSelectorDesktopPanel({
   embedded,
   view,
   panelRef,
+  testId,
   simplePanelHeight,
   renderSimple,
-  renderChoices,
   children,
 }: DesktopPanelProps) {
   const simple = view === 'simple'
   const choices = (
     <div
       ref={panelRef}
+      data-testid={testId}
       data-model-picker-panel="advanced"
       onFocusCapture={event => {
         // Restoring popover focus prevents native scrolling. Reveal only the focused choice.
@@ -40,13 +41,11 @@ export function ModelSelectorDesktopPanel({
       {!embedded && (
         <div className={styles.sectionLabel}>{t('workbench.model_picker_title', '选择模型')}</div>
       )}
-      {renderChoices ? renderChoices(children) : children}
+      {children}
     </div>
   )
 
-  // The executor picker keeps the model list in the same column as the
-  // reasoning controls. Only the choices scroll, leaving the footer in place.
-  if (embedded) return simple && renderSimple ? renderSimple(choices) : choices
+  if (embedded) return simple && renderSimple ? renderSimple() : choices
 
   return (
     <div

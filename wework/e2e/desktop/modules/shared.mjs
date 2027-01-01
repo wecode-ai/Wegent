@@ -1788,6 +1788,15 @@ async function selectE2EModel(
       }
     )
   } else if (selectionSnapshot.testIds.includes('model-selector-menu')) {
+    if (
+      selectionSnapshot.testIds.includes('workbench-harness-selector') &&
+      selectionSnapshot.testIds.includes('model-advanced-toggle')
+    ) {
+      await control.command('clickWhenEnabled', '[data-testid="model-advanced-toggle"]', {
+        visible: true,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+    }
     await waitForE2EModelOptionSelected(control, targetSelector)
     await verifyModelPickerEscape(control, '[data-model-selector-layer="true"]', 'press', () =>
       waitForSnapshot(

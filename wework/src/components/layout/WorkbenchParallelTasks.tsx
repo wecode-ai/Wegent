@@ -1,19 +1,19 @@
-import { useMemo, useSyncExternalStore } from 'react'
-import {
-  createAsyncResource,
-  getIdleResourceSnapshot,
-  subscribeIdleResource,
-} from '@wegent/chat-core/async-resource'
 import type { UnifiedModel } from '@/types/api'
-import { ModelOptionWindow } from './ModelOptionWindow'
-import { Check, ChevronRight, Plus, X } from 'lucide-react'
-import { IconButton, ModelSelectorDesktopSources } from '@wegent/collaboration/controls'
+import { ChevronRight, Plus, X } from 'lucide-react'
+import {
+  IconButton,
+  useModelGroupPreview,
+  MODEL_WINDOW_THRESHOLD,
+  ModelSelectorDesktopPanel,
+  ModelSelectorDesktopSources,
+  ModelOptionContent,
+} from '@wegent/collaboration/controls'
 import { controlOption } from '@wegent/collaboration/controls/recipes'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { Tooltip } from '@wegent/collaboration/controls/Tooltip'
 import type { ConversationExecutionTool } from '@/providers'
 import { useTranslation } from '@/hooks/useTranslation'
-import { getModelDisplayLabel, groupModelsByFamily, previewModelGroups } from '@/lib/model-ui'
+import { getModelDisplayLabel, groupModelsByFamily } from '@/lib/model-ui'
 import { WorkbenchToolIcon } from './WorkbenchToolIcon'
 import { MAX_PARALLEL_TASKS, sameTarget, taskTarget, type TaskTarget } from './parallelTaskTargets'
 import type { ParallelTasks } from './useWorkbenchParallelModels'
@@ -167,21 +167,11 @@ export function ParallelTaskOptions({
   const { t } = useTranslation('common')
   const selectable = tool.selectableModels
   const models = selectable?.size === tool.models.length ? tool.models : selectable
-  const windowed = !!selectable && selectable.size > 64
-  const resource = useMemo(
-    () =>
-      windowed && models
-        ? createAsyncResource('parallel-models', signal => previewModelGroups(models, signal))
-        : undefined,
-    [models, windowed]
-  )
-  const { data: rows, status } = useSyncExternalStore(
-    resource?.subscribe ?? subscribeIdleResource,
-    resource?.getSnapshot ?? getIdleResourceSnapshot,
-    getIdleResourceSnapshot
-  )
+  const windowed = !!selectable && selectable.size > MODEL_WINDOW_THRESHOLD
+  const { data: rows, status } = useModelGroupPreview(windowed ? models : undefined)
   if (!models) return null
-  function option(model: UnifiedModel, rowHeight?: number, family?: string) {
+  const translate = (key: string, fallback?: string) => t(key, fallback ?? key)
+  function option(model: UnifiedModel) {
     const target = taskTarget(tool, model)
     const selected = tasks.items.some(
       (item, index) => (index !== 0 || !tasks.needsPrimary) && sameTarget(target, item)
@@ -191,18 +181,13 @@ export function ParallelTaskOptions({
         type="button"
         variant="unstyled"
         key={target.modelKey}
-        style={rowHeight ? { height: rowHeight, minHeight: rowHeight } : undefined}
         className={controlOption + ' hover:bg-muted'}
         data-testid={'workbench-parallel-model-' + (model.modelId ?? model.name)}
         aria-pressed={selected}
         disabled={selected}
         onClick={() => onChoose(target)}
       >
-        <span className="min-w-0 flex-1 truncate text-left">{getModelDisplayLabel(model)}</span>
-        {family && (
-          <span className="max-w-[40%] truncate text-xs text-text-secondary">{family}</span>
-        )}
-        {selected && <Check className="size-4 shrink-0 text-link" aria-hidden />}
+        <ModelOptionContent model={model} translate={translate} selected={selected} />
       </Button>
     )
   }
@@ -212,23 +197,21 @@ export function ParallelTaskOptions({
         {t(status === 'error' ? 'project_ai.model_unavailable' : 'common.loading')}
       </p>
     )
-  if (rows)
-    return (
-      <ModelOptionWindow
-        count={rows.count}
-        renderRow={(index, height) => {
-          const { model, label } = rows.at(index)
-          return option(model, height, label)
-        }}
-      />
-    )
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
+    <ModelSelectorDesktopPanel
+      translate={translate}
+      embedded
+      view="advanced"
+      simplePanelHeight={0}
+      testId="workbench-model-option-window"
+    >
       <ModelSelectorDesktopSources
-        translate={(key, fallback, options) => t(key, fallback ?? key, options)}
-        familyGroups={groupModelsByFamily(models)}
-        renderOptions={models => models.map(model => option(model))}
+        translate={translate}
+        executionToolLabel={tool.label}
+        windowed
+        familyGroups={rows ?? groupModelsByFamily(models)}
+        renderOptions={models => models.map(option)}
       />
-    </div>
+    </ModelSelectorDesktopPanel>
   )
 }

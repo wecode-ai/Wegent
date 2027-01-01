@@ -575,9 +575,28 @@ async function waitForProjectComposerPlugin(control) {
   return itemTestId
 }
 
+async function openTaskReasoning(control, trigger = '[data-testid="model-selector-button"]') {
+  await control.command('clickWhenEnabled', trigger, {
+    stableMs: 100,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    visible: true,
+  })
+  const menu = JSON.parse(await control.command('snapshot', 'body'))
+  if (menu.testIds.includes('workbench-harness-selector')) {
+    await control.command(
+      'clickWhenEnabled',
+      '[data-testid="workbench-agent-models"] [role="radio"][aria-checked="true"]',
+      {
+        visible: true,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      }
+    )
+  }
+}
+
 async function selectRememberedTaskModel(control) {
   await selectE2EModel(control, REMEMBERED_TASK_MODEL_ID, REMEMBERED_TASK_MODEL_LABEL)
-  await control.command('click', '[data-testid="model-selector-button"]', { visible: true })
+  await openTaskReasoning(control)
   await control.command('waitFor', '[data-testid="model-control-reasoning-high"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     visible: true,
@@ -645,7 +664,7 @@ async function verifyProjectAiSettings({
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
   await waitForE2EModelLabel(control, [REMEMBERED_TASK_MODEL_LABEL])
-  await control.command('click', '[data-testid="model-selector-button"]', { visible: true })
+  await openTaskReasoning(control)
   assert.match(
     await control.command('getText', '[data-testid="model-control-reasoning-slider"]'),
     /High|高/,
@@ -895,7 +914,7 @@ async function verifyProjectAiSettings({
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
   await waitForE2EModelLabel(control, [PROJECT_AI_MODEL_LABEL])
-  await control.command('click', '[data-testid="model-selector-button"]', { visible: true })
+  await openTaskReasoning(control)
   assert.match(
     await control.command('getText', '[data-testid="model-control-reasoning-slider"]'),
     /High|高/,
@@ -1018,11 +1037,7 @@ async function verifyLocalModelRouting({
   assert.doesNotMatch(selectedModelLabel, /下一轮|Next/)
 
   setPhase('model-catalog-chatgpt-picker')
-  await control.command('clickWhenEnabled', modelSelector, {
-    stableMs: 100,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    visible: true,
-  })
+  await openTaskReasoning(control, modelSelector)
   await control.command('waitFor', '[data-testid="model-simple-header"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     visible: true,

@@ -20,17 +20,27 @@ export function modelFieldCatalog<T>(
   getModel: (item: T) => UnifiedModel,
   getKey: (item: T, index: number) => string
 ) {
+  const catalog = createModelFieldCatalog(getModel, getKey)
+  items.forEach(catalog.add)
+  return catalog
+}
+
+export function createModelFieldCatalog<T>(
+  getModel: (item: T) => UnifiedModel,
+  getKey: (item: T, index: number) => string
+) {
   const models: UnifiedModel[] = []
   const byKey = new Map<string, UnifiedModel>()
   const byModel = new Map<UnifiedModel, { item: T; index: number; key: string }>()
-  items.forEach((item, index) => {
+  function add(item: T) {
+    const index = models.length
     const model = getModel(item)
     const key = getKey(item, index)
     models.push(model)
     byKey.set(key, model)
     byModel.set(model, { item, index, key })
-  })
-  return { models, byKey, byModel, getValue: (model: UnifiedModel) => byModel.get(model)!.key }
+  }
+  return { add, models, byKey, byModel, getValue: (model: UnifiedModel) => byModel.get(model)!.key }
 }
 
 interface ModelCatalogIndex {
@@ -461,8 +471,19 @@ export function modelCompatibilityDisabledMessage(
   );
 }
 
+export function modelSource(model: UnifiedModel) {
+  if (isCodexOfficialModel(model)) return 'account'
+  if (model.provider !== 'local') return 'cloud'
+  const family = model.runtime?.family
+  return family === 'acp' || family === 'claude_code' ? 'executor' : 'custom'
+}
+
 export function isCloudModel(model: UnifiedModel): boolean {
-  return model.provider !== "local";
+  return modelSource(model) === 'cloud'
+}
+
+export function reasoningLevelCount(model: UnifiedModel) {
+  return getControlsForModel(model).find(control => control.id === 'reasoning')?.options.length ?? 0
 }
 
 export function modelProviderId(

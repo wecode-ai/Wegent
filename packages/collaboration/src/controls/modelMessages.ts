@@ -52,7 +52,7 @@ export const modelMessages: Record<"zh-CN" | "en", Record<string, string>> = {
     "workbench.next_turn_model": "下一轮 · {{model}}",
     "workbench.no_models": "暂无可用模型",
     "workbench.manage_models": "管理模型",
-    "workbench.model_source_native_harnesses": "本机会话工具",
+    "workbench.model_source_native_harnesses": "执行器提供的模型",
     "workbench.parallel_model_count": "{{count}} 个模型",
     "workbench.no_models_add_custom": "添加自定义模型",
     "workbench.no_models_guidance":
@@ -130,7 +130,7 @@ export const modelMessages: Record<"zh-CN" | "en", Record<string, string>> = {
     "workbench.next_turn_model": "Next · {{model}}",
     "workbench.no_models": "No models available",
     "workbench.manage_models": "Manage models",
-    "workbench.model_source_native_harnesses": "Local conversation tools",
+    "workbench.model_source_native_harnesses": "Models provided by the executor",
     "workbench.parallel_model_count": "{{count}} models",
     "workbench.no_models_add_custom": "Add custom model",
     "workbench.no_models_guidance":

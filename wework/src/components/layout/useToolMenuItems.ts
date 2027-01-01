@@ -5,8 +5,6 @@ import { openExternalUrl } from '@/lib/external-links'
 import { navigateTo } from '@/lib/navigation'
 import type { ActionMenuItem } from '@/components/common/ActionMenu'
 import { useTranslation } from '@/hooks/useTranslation'
-import type { UnifiedModel } from '@/types/api'
-import type { ModelSelectorProps } from '@wegent/collaboration/controls/model-selector-types'
 import {
   getDefaultRuntimeProvider,
   getRuntimeProvider,
@@ -37,11 +35,6 @@ export interface WorkbenchHarnessSelectorProps {
   catalogError?: boolean
   onRetryCatalog?: () => void
   onConversationToolChange(tool: ConversationExecutionTool): void
-  onChooseToolModel?(
-    tool: ConversationExecutionTool,
-    model: UnifiedModel,
-    requestBoundSelection?: ModelSelectorProps['onSelectModelAndOptions']
-  ): void | false
   onOpenChange?(open: boolean): void
 }
 

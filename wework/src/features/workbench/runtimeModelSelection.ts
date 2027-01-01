@@ -2,6 +2,7 @@ export * from '@wegent/collaboration/controls/runtimeModelSelection'
 
 import {
   localHarnessModelOption,
+  harnessOptionCatalog,
   type LocalHarnessModelOption,
 } from '@/features/local-harness/localHarnessModels'
 import { providerExecutionToolId } from '@wegent/chat-core/runtime-model-selection'
@@ -110,15 +111,13 @@ function indexToolModels(models: UnifiedModel[]) {
       >
     }
   >()
-  const harnessByKey = new Map<string, LocalHarnessModelOption>()
   const harnessOptions: LocalHarnessModelOption[] = []
-  const harnessModels: UnifiedModel[] = []
+  const harness = harnessOptionCatalog(harnessOptions)
   for (const model of models) {
     const option = localHarnessModelOption(model)
-    if (option && !harnessByKey.has(option.key)) {
-      harnessByKey.set(option.key, option)
+    if (option && !harness.byKey.has(option.key)) {
+      harness.add(option)
       harnessOptions.push(option)
-      harnessModels.push(model)
     }
     const instance = conversationExecutionTool(model)
     if (!instance) continue
@@ -146,7 +145,7 @@ function indexToolModels(models: UnifiedModel[]) {
   }
   return {
     groups,
-    harness: { byKey: harnessByKey, options: harnessOptions, models: harnessModels },
+    harness: { ...harness, options: harnessOptions },
   }
 }
 

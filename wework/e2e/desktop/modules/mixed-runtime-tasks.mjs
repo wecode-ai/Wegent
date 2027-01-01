@@ -18,12 +18,7 @@ const CLAUDE_MODEL = 'claude-sonnet-4-6'
 const CODEX_REPLY = 'Codex processed the shared draft.'
 const CLAUDE_REPLY = 'Claude Code processed the shared draft.'
 
-async function chooseClaudeFromDirectory(control, captureScreenshot) {
-  const directory = testId('workbench-model-directory')
-  const option = testId('workbench-tool-model-claude_code-' + CLAUDE_MODEL)
-  await control.command('waitFor', directory, { visible: true, timeoutMs: 5000 })
-  await control.command('scrollToRatioAsUser', directory, { value: '1' })
-  await control.command('scrollIntoView', option, { visible: true, timeoutMs: 5000 })
+async function chooseClaudeTool(control, captureScreenshot) {
   await control.command(
     'waitFor',
     testId('workbench-harness-option-codex') + '[aria-pressed="true"]',
@@ -33,7 +28,12 @@ async function chooseClaudeFromDirectory(control, captureScreenshot) {
     }
   )
   await captureScreenshot?.(control, 'mixed-runtime-directory.png', testId('model-selector-menu'))
-  await control.command('clickWhenEnabled', option, { timeoutMs: 5000 })
+  const claude = testId('workbench-harness-option-claude_code')
+  await control.command('clickWhenEnabled', claude, { timeoutMs: 5000 })
+  await control.command('waitFor', claude + '[aria-pressed="true"]', {
+    visible: true,
+    timeoutMs: 3000,
+  })
 }
 
 async function verifyRestrictedToolSwitch(control, captureScreenshot) {
@@ -41,7 +41,8 @@ async function verifyRestrictedToolSwitch(control, captureScreenshot) {
   await control.command('clickWhenEnabled', permission)
   await control.command('clickWhenEnabled', testId('permission-mode-read-only'))
   await control.command('clickWhenEnabled', testId('model-selector-button'))
-  await chooseClaudeFromDirectory(control, captureScreenshot)
+  await chooseClaudeTool(control, captureScreenshot)
+  await selectE2EModel(control, CLAUDE_MODEL, CLAUDE_MODEL)
   await control.command('waitFor', testId('model-selector-menu'), { visible: false })
   await control.command('waitFor', testId('send-message-button') + ':disabled', { visible: true })
   await control.command('clickWhenEnabled', permission)
@@ -96,7 +97,12 @@ export function mixedRuntimeTasks({ executorHome, captureScreenshot, modelRespon
       await control.command('clickWhenEnabled', testId('model-selector-parallel-toggle'))
       await control.command('clickWhenEnabled', testId('workbench-parallel-add'))
       await captureScreenshot(control, 'mixed-runtime-add.png', testId('model-selector-menu'))
-      await chooseClaudeFromDirectory(control)
+      await chooseClaudeTool(control)
+      await control.command(
+        'clickWhenEnabled',
+        testId('workbench-parallel-model-' + CLAUDE_MODEL),
+        { timeoutMs: 5000 }
+      )
       for (const [index, model] of [DEFAULT_MODEL_ID, CLAUDE_MODEL].entries()) {
         await control.command(
           'waitFor',

@@ -19,7 +19,6 @@ interface WorkbenchToolListProps {
   tools: readonly Tool[]
   modelSetup?: Tool
   selectedToolId?: string
-  browsingToolId?: string
   onChoose(tool: Tool): void
   mobile: boolean
   ownershipKey?: string
@@ -34,7 +33,6 @@ function ToolRow({
   needsSetup,
   position,
   selected,
-  browsing,
   duplicate,
   showModel,
   pinned,
@@ -45,7 +43,6 @@ function ToolRow({
   needsSetup: boolean
   position: number
   selected: boolean
-  browsing?: boolean
   duplicate: boolean
   showModel: boolean
   pinned: boolean
@@ -74,9 +71,7 @@ function ToolRow({
         data-tool-position={position}
         aria-label={name}
         aria-pressed={needsSetup ? undefined : selected}
-        aria-current={browsing ? 'location' : undefined}
         data-selected={selected || undefined}
-        data-highlighted={(browsing ?? selected) || undefined}
         className={`${controlMenuOption} flex h-full min-w-0 flex-1 items-center gap-1.5 px-2 text-left text-text-primary`}
         onClick={() => onChoose(tool)}
       >
@@ -108,7 +103,6 @@ export function WorkbenchToolList({
   modelSetup,
   onChoose,
   selectedToolId,
-  browsingToolId,
   mobile,
   ownershipKey,
   enterParallel,
@@ -161,12 +155,7 @@ export function WorkbenchToolList({
     [rowTop, height]
   )
 
-  const browsingPosition = directory.position(browsingToolId)
-  const visiblePosition = term
-    ? 0
-    : browsingPosition >= 0
-      ? browsingPosition
-      : directory.position(selectedToolId)
+  const visiblePosition = term ? 0 : directory.position(selectedToolId)
   const attach = useCallback(
     (node: HTMLDivElement | null) => {
       list.current = node
@@ -319,7 +308,6 @@ export function WorkbenchToolList({
                     tool={tool}
                     needsSetup={tool === modelSetup}
                     selected={tool !== modelSetup && selectedToolId === tool.id}
-                    browsing={browsingPosition >= 0 ? browsingToolId === tool.id : undefined}
                     pinned={directory.isPinned(tool.id)}
                     duplicate={directory.duplicates.has(tool.label)}
                     showModel={mobile && !term}

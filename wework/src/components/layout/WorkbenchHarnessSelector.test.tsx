@@ -83,19 +83,15 @@ test('a model search reaches an offscreen instance with a duplicate name without
           conversationTools: [...tools.values()],
           selectedToolId: active.id,
           onConversationToolChange: select,
-          onChooseToolModel: vi.fn(),
         },
       }}
     />
   )
   fireEvent.click(screen.getByTestId('model-selector-button'))
-  const directory = await screen.findByTestId('workbench-model-directory')
-  expect(screen.getByTestId('model-option-' + selected.name)).toBeInTheDocument()
-  expect(directory.querySelectorAll('[role="radio"]').length).toBeLessThan(32)
-  fireEvent.scroll(directory, { target: { scrollTop: 0 } })
-  expect(
-    screen.getByTestId('workbench-tool-model-' + providerExecutionToolId('example-0') + '-model-0')
-  ).toBeEnabled()
+  const panel = await screen.findByTestId('workbench-agent-models')
+  expect(await screen.findByTestId('model-option-' + selected.name)).toBeInTheDocument()
+  expect(panel.querySelectorAll('[role="radio"]').length).toBeLessThan(32)
+  expect(screen.queryByTestId('model-option-model-0')).toBeNull()
 })
 
 test('only usable agents appear as the inventory changes, including managed access without login', () => {
@@ -315,7 +311,6 @@ test('a recalled task keeps its provider when a different instance has the same 
     providerModel('first', 'extra-' + i, 'First')
   )
   const second = providerModel('second', 'shared', 'Second')
-  const chooseModel = vi.fn()
   const submit = vi.fn().mockResolvedValue(true)
   const error = vi.fn()
   const choose = vi.fn()
@@ -351,7 +346,6 @@ test('a recalled task keeps its provider when a different instance has the same 
               conversationTools: [...tools.values()],
               selectedToolId: 'codex',
               onConversationToolChange: choose,
-              onChooseToolModel: chooseModel,
               conversationToolLabel: 'Codex',
             },
             parallelTasks: parallel.tasks,
@@ -373,37 +367,13 @@ test('a recalled task keeps its provider when a different instance has the same 
     await click('model-selector-parallel-toggle')
   }
   const { rerender } = render(<Composer owner="alice" />)
-  const secondId = providerExecutionToolId('second')
-  const otherModel = 'workbench-tool-model-' + secondId + '-shared'
-  await click('model-selector-button')
-  const directory = await screen.findByTestId('workbench-model-directory')
-  const scrollToLastGroup = (list: HTMLElement) => {
-    const height = parseFloat((list.firstElementChild as HTMLElement).style.height)
-    fireEvent.scroll(list, { target: { scrollTop: height - 72 } })
-  }
-  expect(screen.queryByTestId(otherModel)).toBeNull()
-  scrollToLastGroup(directory)
-  expect(
-    screen.getByTestId('workbench-conversation-tool-' + secondId).getAttribute('aria-current')
-  ).toBe('location')
-  expect(choose).not.toHaveBeenCalled()
-  expect(chooseModel).not.toHaveBeenCalled()
-  await click(otherModel)
-  expect(chooseModel).toHaveBeenCalledWith(
-    expect.objectContaining({ id: secondId }),
-    second,
-    undefined
-  )
-  await waitFor(() => expect(screen.queryByTestId('model-selector-menu')).toBeNull())
   await open()
   await click('workbench-parallel-add')
   const firstTool = 'workbench-conversation-tool-' + providerExecutionToolId('first')
   await click(firstTool)
   const firstChoice = 'workbench-parallel-model-shared'
-  expect(screen.getByTestId(firstChoice)).toBeEnabled()
-  scrollToLastGroup(screen.getByTestId('workbench-model-directory'))
-  expect(screen.queryByTestId(firstChoice)).toBeNull()
-  await click(firstTool)
+  const options = await screen.findByTestId('workbench-model-option-window')
+  expect(options.querySelectorAll('button').length).toBeLessThan(32)
   expect(screen.getByTestId(firstChoice)).toBeEnabled()
   await click('workbench-conversation-tool-' + providerExecutionToolId('second'))
   await click('workbench-parallel-model-shared')

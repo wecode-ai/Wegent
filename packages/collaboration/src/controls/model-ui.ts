@@ -893,27 +893,13 @@ type FamilyGroup = { config: ModelFamilyConfig; models: UnifiedModel[] }
 
 // The composer and its parallel preview receive the same immutable catalog
 // unless the preview must exclude inactive or incompatible entries.
-const visibleGroups = new WeakMap<Catalog, ReturnType<typeof modelGroupView>>()
+const visibleGroups = new WeakMap<Catalog, FamilyGroup[]>()
+const allGroups = new WeakMap<Catalog, FamilyGroup[]>()
 
-function modelGroupView(families: FamilyGroup[], offsets: number[], count: number) {
-  return {
-    families,
-    count,
-    at(index: number) {
-      let low = 0
-      let high = offsets.length
-      while (low + 1 < high) {
-        const middle = (low + high) >>> 1
-        if (offsets[middle] <= index) low = middle
-        else high = middle
-      }
-      const group = families[low]
-      return { model: group.models[index - offsets[low]], label: group.config.label }
-    },
-  }
-}
-
-function* buildModelGroups(catalog: Catalog, includeHidden: boolean, incremental: boolean) {
+export function* buildModelGroups(catalog: Catalog, includeHidden: boolean, incremental: boolean) {
+  const cache = includeHidden ? allGroups : visibleGroups
+  const cached = cache.get(catalog)
+  if (cached) return cached
   const groups = new Map<
     string,
     { entries: ReturnType<typeof pickerEntry>[]; familyLabel?: string }
@@ -953,40 +939,17 @@ function* buildModelGroups(catalog: Catalog, includeHidden: boolean, incremental
       a.config.label.localeCompare(b.config.label),
     incremental
   )
-  let count = 0
-  const offsets: number[] = []
-  for (const family of result) {
-    offsets.push(count)
-    count += family.models.length
-    if (incremental) yield
-  }
-  const view = modelGroupView(result, offsets, count)
-  if (!includeHidden) visibleGroups.set(catalog, view)
-  return view
+  cache.set(catalog, result)
+  return result
 }
 
 export function groupModelsByFamily(models: Catalog, includeHidden = false) {
-  const cached = !includeHidden && visibleGroups.get(models)
-  if (cached) return cached.families
+  const cached = (includeHidden ? allGroups : visibleGroups).get(models)
+  if (cached) return cached
   const builder = buildModelGroups(models, includeHidden, false)
   let next = builder.next()
   while (!next.done) next = builder.next()
-  return next.value.families
-}
-
-export async function previewModelGroups(models: Catalog, signal: AbortSignal) {
-  const cached = visibleGroups.get(models)
-  if (cached) return cached
-  const builder = buildModelGroups(models, false, true)
-  let start = performance.now()
-  for (;;) {
-    const next = builder.next()
-    if (next.done) return next.value
-    if (performance.now() - start < 4) continue
-    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
-    signal.throwIfAborted()
-    start = performance.now()
-  }
+  return next.value
 }
 
 export function isSupportedModelFamily(model: UnifiedModel): boolean {
