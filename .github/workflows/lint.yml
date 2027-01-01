@@ -35,6 +35,7 @@ jobs:
       knowledge_engine: ${{ steps.classify.outputs.knowledge_engine }}
       frontend: ${{ steps.classify.outputs.frontend }}
       wework: ${{ steps.classify.outputs.wework }}
+      mobile: ${{ steps.classify.outputs.mobile }}
 
     steps:
       - name: Checkout code
@@ -51,9 +52,26 @@ jobs:
         run: |
           if [[ "$FORCE_ALL" == "true" ]]; then
             .github/scripts/classify-ci-changes.sh --all
+            echo "mobile=true" >> "$GITHUB_OUTPUT"
           else
-            git diff --name-only "$BASE_SHA...$HEAD_SHA" |
-              .github/scripts/classify-ci-changes.sh
+            paths="$RUNNER_TEMP/lint-changed-paths"
+            git diff --name-only "$BASE_SHA...$HEAD_SHA" --no-renames > "$paths"
+            .github/scripts/classify-ci-changes.sh < "$paths"
+
+            # Mobile imports desktop and workspace sources directly.
+            mobile=false
+            while IFS= read -r path; do
+              case "$path" in
+                wework-mobile/* | wework/src/* | wework/electron/* | wework/dsh/* | packages/* | \
+                  shared/data/collaboration-templates*.json | shared/assets/codex-models/* | \
+                  package.json | pnpm-lock.yaml | pnpm-workspace.yaml | wework/package.json | \
+                  .github/workflows/lint.yml | .github/actions/setup-node-workspace/* | .github/scripts/classify-ci-changes.sh)
+                  mobile=true
+                  break
+                  ;;
+              esac
+            done < "$paths"
+            echo "mobile=$mobile" >> "$GITHUB_OUTPUT"
           fi
 
   lint-backend:
@@ -147,6 +165,20 @@ jobs:
 
       - name: Run TypeScript check
         run: pnpm --filter wework typecheck
+
+  lint-mobile:
+    name: Lint Wework Mobile (TypeScript)
+    needs: changes
+    if: needs.changes.outputs.mobile == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-node-workspace
+      - name: Install mobile dependencies
+        working-directory: wework-mobile
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Check mobile types
+        run: pnpm --dir wework-mobile typecheck
 
   check-settings-config:
     name: Check Settings Configuration
@@ -249,6 +281,7 @@ jobs:
         lint-knowledge-engine,
         lint-frontend,
         lint-wework,
+        lint-mobile,
         check-settings-config,
         check-migrations,
       ]
@@ -275,6 +308,7 @@ jobs:
           assert_result "${{ needs.changes.outputs.knowledge_engine }}" "${{ needs.lint-knowledge-engine.result }}" "Knowledge Engine lint"
           assert_result "${{ needs.changes.outputs.frontend }}" "${{ needs.lint-frontend.result }}" "Frontend lint"
           assert_result "${{ needs.changes.outputs.wework }}" "${{ needs.lint-wework.result }}" "Wework lint"
+          assert_result "${{ needs.changes.outputs.mobile }}" "${{ needs.lint-mobile.result }}" "Wework Mobile typecheck"
 
   merge-queue-summary:
     name: Lint Summary
