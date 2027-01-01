@@ -221,6 +221,8 @@ export interface RuntimeCreateRequest extends RuntimeAttachmentInput {
   schemaVersion: 2
   deviceId: string
   workspacePath?: string
+  runtimeProjectKey?: string
+  runtimeWorkspaceRoots?: string[]
   standaloneChatWorkspace?: boolean
   taskId: string
   runtime: 'codex'
@@ -349,6 +351,12 @@ export type { RuntimeWorktreePreflightResponse } from '../../../packages/chat-co
 export interface ConversationItem {
   pinThreadId?: string | null
   address: RuntimeTaskAddress
+  /** Rows observed together can share a later device read without retaining the list. */
+  inventorySnapshot?: number
+  /** A live task lookup confirmed the execution path but supplied no project metadata. */
+  workspaceFromTask?: true
+  /** The inbox supplied a task address without a matching workspace list entry. */
+  unlistedInboxTask?: { ownerId: number; roleId: string }
   sourceWorkspacePath: string
   title: string
   deviceName: string

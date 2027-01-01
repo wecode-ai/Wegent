@@ -15,6 +15,7 @@ import {
 import { Text, useTheme } from 'react-native-paper'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { mobileTokens } from '@/mobileTokens'
+import { LiquidGlassSurface } from './LiquidGlass'
 
 export interface Choice {
   id: string
@@ -57,6 +58,7 @@ export function ChoiceSheet({
   children,
   icon,
   iconTone = 'neutral',
+  liquidGlass = false,
   onDismiss,
   subtitle,
   testIDPrefix,
@@ -67,6 +69,7 @@ export function ChoiceSheet({
   children?: ReactNode
   icon?: keyof typeof Ionicons.glyphMap
   iconTone?: 'neutral' | 'warning'
+  liquidGlass?: boolean
   onDismiss: () => void
   subtitle?: string
   testIDPrefix: string
@@ -228,13 +231,27 @@ export function ChoiceSheet({
           style={[
             styles.sheet,
             {
-              backgroundColor: tokens.cardSurface,
+              backgroundColor: liquidGlass ? 'transparent' : tokens.cardSurface,
               borderColor: tokens.cardBorder,
               marginBottom: Math.max(insets.bottom, Platform.OS === 'ios' ? 12 : 10),
               transform: [{ translateY: reduceMotion ? 0 : sheetTranslateY }],
             },
           ]}
         >
+          {liquidGlass ? (
+            <LiquidGlassSurface
+              colorScheme={theme.dark ? 'dark' : 'light'}
+              glassEffectStyle="regular"
+              isInteractive={false}
+              fallbackStyle={{
+                backgroundColor: tokens.cardSurface,
+                borderColor: tokens.cardBorder,
+              }}
+              style={styles.glass}
+            >
+              {null}
+            </LiquidGlassSurface>
+          ) : null}
           <View style={styles.sheetHeader}>
             {icon ? (
               <View style={[styles.iconBadge, { backgroundColor: badgeBg }]}>
@@ -407,6 +424,7 @@ const styles = StyleSheet.create({
   sheetLayer: { flex: 1, justifyContent: 'flex-end' },
   sheetBackdrop: { position: 'absolute', inset: 0 },
   sheetDismissLayer: { position: 'absolute', inset: 0 },
+  glass: { position: 'absolute', inset: 0, borderRadius: 34 },
   sheet: {
     maxHeight: '80%',
     marginHorizontal: 12,

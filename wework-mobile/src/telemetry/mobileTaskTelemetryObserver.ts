@@ -4,6 +4,7 @@ import type {
   RuntimeTaskSummary,
   RuntimeWorkListResponse,
 } from '@/types/runtime'
+import { runtimeDeviceIndex } from '@/domain/deviceOrdering'
 import { allWorkspaces } from '@/domain/work'
 import { projectedRuntimeTaskRunning, runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
 import type {
@@ -37,6 +38,24 @@ export class MobileTaskTelemetryObserver {
   private readonly observed = new Map<string, ObservedTask>()
 
   constructor(private readonly track: MobileTaskTelemetryTracker) {}
+
+  observeHiddenStop(
+    address: RuntimeTaskAddress,
+    devices: DeviceInfo[],
+    status?: string | null,
+    now = Date.now()
+  ) {
+    const task = this.observed.get(runtimeTaskKey(address))
+    if (!task?.running) return
+    task.running = false
+    this.completeTask(
+      task,
+      address,
+      typeof status === 'string' ? status : undefined,
+      executionTarget(address.deviceId, devices),
+      now
+    )
+  }
 
   observe({
     work,
@@ -181,7 +200,7 @@ function taskAddress(key: string): RuntimeTaskAddress | null {
 }
 
 function executionTarget(deviceId: string, devices: DeviceInfo[]): MobileExecutionTarget {
-  const device = devices.find(candidate => candidate.device_id === deviceId)
+  const device = runtimeDeviceIndex(devices).byId.get(deviceId)
   if (!device) return 'unknown'
   return device.device_type === 'local' ? 'local' : 'remote'
 }

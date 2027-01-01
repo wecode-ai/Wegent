@@ -1,7 +1,12 @@
 import { normalizeWorkspaceSeparators } from '../../../packages/chat-core/src/workspace-file-contract'
 
+export function singleLineProjectName(name: string) {
+  return name.replace(/\r\n|[\r\n\u2028\u2029]/g, ' ')
+}
+
 export function projectDirectoryName(path: string) {
-  return normalizeWorkspaceSeparators(path).split('/').filter(Boolean).at(-1) ?? path
+  const name = normalizeWorkspaceSeparators(path).split('/').filter(Boolean).at(-1) ?? path
+  return singleLineProjectName(name)
 }
 
 const DEFAULT_CONVERSATION_WORKSPACE_NAME = 'new-chat'

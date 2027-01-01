@@ -283,6 +283,115 @@ fn creation_preserves_backend_proxy_policy_for_primary_and_supervisor() {
         });
 }
 
+// Keep the workspace alive until the isolated provider has released the task.
+async fn wait_for_task_release(handler: &RuntimeWorkRpcHandler, task_id: &str) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while handler
+            .turn_scheduler
+            .lock()
+            .unwrap()
+            .active_task_ids
+            .contains_key(task_id)
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("Prepared task did not settle");
+}
+
+#[test]
+fn task_creation_rechecks_the_selected_project_even_when_another_shares_its_path() {
+    use crate::runtime_work::handler::tests::{
+        initialize_test_repository, isolated_runtime_work_handler_for_device,
+    };
+
+    crate::test_env::run_with_executor_home(async {
+        let home = tempfile::tempdir().unwrap();
+        let handler = isolated_runtime_work_handler_for_device(home.path(), "creation-device");
+        let root = home.path().canonicalize().unwrap().join("source");
+        initialize_test_repository(&root);
+        let moved = root.with_file_name("moved");
+        fs::create_dir(&moved).unwrap();
+        let mut input = intent();
+        input["workspacePath"] = json!(root);
+        input["runtimeProjectKey"] = json!("selected");
+        input["runtimeWorkspaceRoots"] = json!([root]);
+        input["executionRequest"]["project_workspace_path"] = json!(root);
+        input["executionRequest"]["runtime_project_key"] = json!("selected");
+        input["executionRequest"]["runtime_workspace_roots"] = json!([root]);
+
+        let save = |key: &str, roots: Value| {
+            handler.dispatch_method(
+                "runtime.projects.upsert_local",
+                json!({"projectKey":key,"name":key,"roots":roots}),
+            )
+        };
+        save("selected", json!([root])).await.unwrap();
+        save("other", json!([root])).await.unwrap();
+        handler
+            .worktrees
+            .update_settings(WorktreeSettingsPatch {
+                worktree_root: Some(home.path().join("worktrees").display().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut worktree = input.clone();
+        worktree["executionRequest"]["workspace_source"] = json!("git_worktree");
+        worktree["execution"] = json!({"workspace":{"source":"git_worktree"}});
+        let mut planning = handler.dispatch_method("runtime.tasks.create", worktree);
+        assert!(futures_util::poll!(planning.as_mut()).is_pending());
+        save("selected", json!([moved])).await.unwrap();
+        assert_eq!(planning.await.unwrap_err().code, "invalid_creation_options");
+        assert!(handler.store.task_overview("new-task").is_none());
+        save("selected", json!([root])).await.unwrap();
+
+        let mut conflicting = input.clone();
+        conflicting["executionRequest"]["runtime_project_key"] = json!("other");
+        let error = handler
+            .dispatch_method("runtime.tasks.create", conflicting)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_creation_options");
+        assert!(handler.store.task_overview("new-task").is_none());
+
+        for roots in [json!([root, moved]), json!([moved]), Value::Null] {
+            if roots.is_null() {
+                handler
+                    .dispatch_method(
+                        "runtime.workspaces.remove",
+                        json!({"projectKey":"selected","workspacePath":moved}),
+                    )
+                    .await
+                    .unwrap();
+            } else {
+                save("selected", roots.clone()).await.unwrap();
+            }
+            let error = handler
+                .dispatch_method("runtime.tasks.create", input.clone())
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "invalid_creation_options", "{error:?}");
+            assert!(handler.store.task_overview("new-task").is_none());
+            let index = CodexGlobalProjectIndex::load_shared();
+            let saved = index
+                .project_for_key("selected")
+                .map(|project| &project.roots);
+            assert_eq!(json!(saved), roots);
+        }
+        save("selected", json!([root])).await.unwrap();
+        let created = handler
+            .dispatch_method("runtime.tasks.create", input)
+            .await
+            .unwrap();
+        assert_eq!(created["accepted"], true);
+        wait_for_task_release(&handler, "new-task").await;
+        let link = handler.store.task_overview("new-task").unwrap();
+        assert_eq!(link.runtime_project_key.as_deref(), Some("selected"));
+        assert_eq!(link.runtime_workspace_roots, [root.to_str().unwrap()]);
+    });
+}
+
 #[test]
 fn supervisor_tracks_commits_from_the_prepared_workspace() {
     use crate::runtime_work::{
@@ -335,21 +444,7 @@ fn supervisor_tracks_commits_from_the_prepared_workspace() {
                 .await
                 .unwrap();
             assert_eq!(created["accepted"], true, "{created}");
-            // The isolated provider exits without writing files. Keep its
-            // workspace alive until the detached launch has released the task.
-            tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                while handler
-                    .turn_scheduler
-                    .lock()
-                    .unwrap()
-                    .active_task_ids
-                    .contains_key(source)
-                {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .expect("Prepared task did not settle");
+            wait_for_task_release(&handler, source).await;
             let link = open().task_overview(source).unwrap();
             let checkout = Path::new(&link.workspace_path);
             assert_eq!(

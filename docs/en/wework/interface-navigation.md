@@ -21,7 +21,9 @@ available when an accessible workspace is selected. Reply file links, attachment
 paths also open previews. Interact with prototypes and charts directly in the reply or tap **Full screen (全屏)**
 below the content on the right. See [Mobile file previews](./mobile-file-preview.md) for controls and limits.
 
-Mobile project and conversation management: **Wework ▾ → New project / Archived conversations**; project row **… → Pin, Rename, Archive all chats, Remove**; conversation row **swipe left → Archive** and **long-press → Pin, Rename, Copy ID, Archive**. Removing a project preserves files and conversations. Permanent deletion requires confirmation in Archived conversations. See [Wework Mobile](./mobile.md).
+On mobile, open **Wework ▾** and choose **New project (新建项目)** or **Archived conversations (已归档会话)**. To [select a folder on an external drive](./mobile.md#mobile-project-directories) in a new project, tap **Browse (浏览)**, then choose **Root (根目录)** or a drive letter.
+
+The project row’s **…** menu offers **Pin / Unpin, Rename, Archive all project chats, and Remove project**. Removing a project preserves files and conversations. Swipe left on a conversation, then tap **Archive (归档)**. Long-press a conversation for **Pin / Unpin, Rename, Copy thread ID, and Archive**. Permanent deletion requires confirmation in **Archived conversations**. See [Wework Mobile](./mobile.md).
 
 [Web links for cloud projects and Issues](./projects.md#project-controls) · [Device overview and model and device management](./tasks.md#device-overview)
 

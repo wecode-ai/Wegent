@@ -120,6 +120,15 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function remainingMsOrAbort(deadline: number, controller: AbortController): number {
+  if (controller.signal.reason === BROWSER_OPERATION_DEADLINE) return 0
+  const remaining = Math.ceil(deadline - performance.now())
+  if (remaining > 0) return remaining
+  // An evaluation can time out before the timer runs. Cancel before cleanup clears it.
+  controller.abort(BROWSER_OPERATION_DEADLINE)
+  return 0
+}
+
 function batchTimeoutError(detail: string) {
   return {
     code: 'batch_timeout',
@@ -254,20 +263,19 @@ export async function runEmbeddedBrowserBatch(
     DEFAULT_BATCH_TIMEOUT_MS
   )
   const deadline = startedAt + batchBudgetMs
-  const remainingBudgetMs = () => Math.max(0, Math.ceil(deadline - performance.now()))
   const batchController = new AbortController()
-  let timedOut = false
-  const isBatchTimedOut = () => timedOut || remainingBudgetMs() <= 0
+  const remainingBudgetMs = () => remainingMsOrAbort(deadline, batchController)
+  const isBatchTimedOut = () => remainingBudgetMs() === 0
   const onExternalAbort = () => batchController.abort()
   if (signal.aborted) {
     batchController.abort()
   } else {
     signal.addEventListener('abort', onExternalAbort, { once: true })
   }
-  const batchTimer = setTimeout(() => {
-    timedOut = true
-    batchController.abort(BROWSER_OPERATION_DEADLINE)
-  }, batchBudgetMs)
+  const batchTimer = setTimeout(
+    () => batchController.abort(BROWSER_OPERATION_DEADLINE),
+    batchBudgetMs
+  )
   const results: BatchStepRecord[] = []
   const recordStepTimeout = (index: number, action: string, detail: string) => {
     const error = batchTimeoutError(detail)
@@ -298,7 +306,7 @@ export async function runEmbeddedBrowserBatch(
         if (signal.aborted) throw new Error('Browser operation cancelled')
         const { step: rawStep, action } = preparedSteps[index]
         const remaining = remainingBudgetMs()
-        if (timedOut || remaining <= 0) {
+        if (remaining <= 0) {
           return buildBatchResponse(false, index, rawSteps.length, results, startedAt, {
             error: batchTimeoutError(
               `Embedded browser batch exceeded its ${batchBudgetMs}ms execution budget before step ${index} (${action}).`
@@ -331,7 +339,6 @@ export async function runEmbeddedBrowserBatch(
           ? Math.min(Math.max(1, Math.ceil(rawStep.timeoutMs!)), remaining)
           : remaining
         const stepDeadline = Math.min(deadline, stepStartedAt + stepBudgetMs)
-        const remainingStepMs = () => Math.max(0, Math.ceil(stepDeadline - performance.now()))
         const hasExplicitTargetWait =
           typeof rawStep.waitForTargetMs === 'number' &&
           Number.isFinite(rawStep.waitForTargetMs) &&
@@ -348,8 +355,9 @@ export async function runEmbeddedBrowserBatch(
           : 0
         const retryDeadline =
           targetWaitMs > 0 ? Math.min(stepDeadline, stepStartedAt + targetWaitMs) : 0
-        let stepTimedOut = false
         const stepController = hasExplicitStepTimeout ? new AbortController() : null
+        const remainingStepMs = () =>
+          remainingMsOrAbort(stepDeadline, stepController ?? batchController)
         const onBatchAbortStep = () => stepController?.abort(batchController.signal.reason)
         if (stepController) {
           if (batchController.signal.aborted) {
@@ -359,10 +367,7 @@ export async function runEmbeddedBrowserBatch(
           }
         }
         const stepTimer = stepController
-          ? setTimeout(() => {
-              stepTimedOut = true
-              stepController.abort(BROWSER_OPERATION_DEADLINE)
-            }, stepBudgetMs)
+          ? setTimeout(() => stepController.abort(BROWSER_OPERATION_DEADLINE), stepBudgetMs)
           : null
         const stepSignal = stepController ? stepController.signal : batchController.signal
         const buildStepTimeoutFailure = () => {
@@ -396,7 +401,7 @@ export async function runEmbeddedBrowserBatch(
               )
             }
             const attemptRemaining = remainingStepMs()
-            if (stepTimedOut || attemptRemaining <= 0) {
+            if (attemptRemaining <= 0) {
               return buildStepTimeoutFailure()
             }
             if (stepObject && performance.now() >= retryDeadline) {
@@ -446,7 +451,7 @@ export async function runEmbeddedBrowserBatch(
                   `Embedded browser batch exceeded its ${batchBudgetMs}ms execution budget during step ${index} (${action}).`
                 )
               }
-              if (stepTimedOut || remainingStepMs() <= 0) {
+              if (remainingStepMs() <= 0) {
                 return buildStepTimeoutFailure()
               }
               const failureError = {
@@ -477,7 +482,7 @@ export async function runEmbeddedBrowserBatch(
                 `Embedded browser batch exceeded its ${batchBudgetMs}ms execution budget during step ${index} (${action}); the step may already have taken effect.`
               )
             }
-            if ((stepTimedOut || remainingStepMs() <= 0) && code !== 'approval_expired') {
+            if (remainingStepMs() <= 0 && code !== 'approval_expired') {
               return buildStepTimeoutFailure()
             }
             stepOk = stepObject?.ok !== false
@@ -501,7 +506,7 @@ export async function runEmbeddedBrowserBatch(
                   `Embedded browser batch exceeded its ${batchBudgetMs}ms execution budget during step ${index} (${action}).`
                 )
               }
-              if (stepTimedOut || remainingStepMs() <= 0) {
+              if (remainingStepMs() <= 0) {
                 return buildStepTimeoutFailure()
               }
               break
@@ -589,7 +594,7 @@ export async function runEmbeddedBrowserBatch(
           remainingBudgetMs(),
           clampNumber(request.settleMs, 0, MAX_BATCH_SETTLE_MS, DEFAULT_BATCH_SETTLE_MS)
         )
-        if (settleBudget > 0 && !timedOut && !pinnedTargetChanged(host.activeLabel(baseLabel))) {
+        if (settleBudget > 0 && !pinnedTargetChanged(host.activeLabel(baseLabel))) {
           const settleLabel = pinnedLabel ?? host.activeLabel(baseLabel)
           try {
             await host.waitForSettle(
@@ -605,7 +610,7 @@ export async function runEmbeddedBrowserBatch(
         }
       }
       const remaining = remainingBudgetMs()
-      if (timedOut || remaining <= 0) {
+      if (remaining <= 0) {
         return buildBatchResponse(false, rawSteps.length, rawSteps.length, results, startedAt, {
           error: batchTimeoutError(
             `Embedded browser batch exceeded its ${batchBudgetMs}ms execution budget before final inspect.`

@@ -13,6 +13,25 @@ pub struct IssueHumanRequestSnapshot {
     issue: Value,
 }
 
+impl LocalTaskStorePool {
+    pub fn pending_issue_human_requests_at(
+        &self,
+        path: &Path,
+        users: &[i64],
+    ) -> Result<bool, TaskRuntimeError> {
+        // Borrow only an idle handle. Opening through the normal pool on a miss
+        // could create or migrate a database just to display the pending hint.
+        #[cfg(unix)]
+        if let Some(store) = self.try_idle_store(path)? {
+            let connection = store.connection()?;
+            if connection.is_autocommit() {
+                return pending_issue_human_requests_on(&connection, users);
+            }
+        }
+        LocalTaskStore::pending_issue_human_requests_at(path, users)
+    }
+}
+
 impl LocalTaskStore {
     pub fn has_pending_issue_human_requests(
         &self,
@@ -653,6 +672,13 @@ mod tests {
     #[test]
     fn human_request_pending_hint_uses_only_active_recipient_indexes() {
         let (_directory, store, project, issue, _) = fixture();
+        let pool = LocalTaskStorePool::default();
+        drop(pool.open(store.path()).unwrap());
+        let hint = |user| {
+            pool.pending_issue_human_requests_at(store.path(), &[user])
+                .unwrap()
+        };
+        assert!(!hint(0));
         assert!(!store.has_pending_issue_human_requests(&[0]).unwrap());
         let request = store
             .report_issue_human_request(
@@ -668,6 +694,7 @@ mod tests {
             )
             .unwrap();
         assert!(store.has_pending_issue_human_requests(&[0]).unwrap());
+        assert!(hint(0));
         assert!(LocalTaskStore::pending_issue_human_requests_at(store.path(), &[0]).unwrap());
         assert!(!store.has_pending_issue_human_requests(&[7]).unwrap());
         store
@@ -685,6 +712,8 @@ mod tests {
             .unwrap();
         assert!(!store.has_pending_issue_human_requests(&[0]).unwrap());
         assert!(store.has_pending_issue_human_requests(&[7]).unwrap());
+        assert!(!hint(0));
+        assert!(hint(7));
         assert!(store.has_pending_issue_human_requests(&[0, 7]).unwrap());
         assert!(LocalTaskStore::pending_issue_human_requests_at(store.path(), &[0, 7]).unwrap());
         assert_eq!(
@@ -716,6 +745,7 @@ mod tests {
             .unwrap();
         drop(connection);
         assert!(!store.has_pending_issue_human_requests(&[7]).unwrap());
+        assert!(!hint(7));
     }
 
     #[test]

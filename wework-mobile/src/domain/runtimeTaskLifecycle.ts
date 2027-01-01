@@ -3,6 +3,7 @@ import {
   isOtherRuntimeTurn,
   runtimeSnapshotTurnPhase,
 } from '../../../packages/chat-core/src/conversation-queue'
+import { listedTaskStatuses } from './runtimeWorkAdapter'
 import type {
   RuntimeDeviceWorkspace,
   RuntimeTaskAddress,
@@ -42,9 +43,10 @@ export interface RuntimeSendTransition {
   previousRunning: boolean | undefined
 }
 
-export interface RuntimeTranscriptObservation {
+type TaskIdentity = Pick<RuntimeTaskAddress, 'deviceId' | 'taskId'>
+
+export interface RuntimeTranscriptObservation extends TaskIdentity {
   key: string
-  lifecycleRevision: number
   requestId: number
 }
 
@@ -53,58 +55,208 @@ interface ActiveTurn {
   persistent?: boolean
 }
 
+interface WorkCursor {
+  next?: {
+    taskId: string
+    confirmation?: { key: string; version: number; running?: boolean }
+    cursor: WorkCursor
+  }
+}
+
+export interface WorkRead {
+  cursor: WorkCursor
+  confirmations: Map<string, { version: number; running?: boolean }>
+  deviceId: string
+  version: number
+  candidates: Set<string>
+  onListed?: (taskId: string) => void
+}
+
 type RunningListener = (key: string, running: boolean | undefined) => void
 
 export class RuntimeTaskLifecycleProjection {
+  private readonly snapshotSettledTurns = new Map<string, Set<string>>()
   private readonly activeTurns = new Map<string, ActiveTurn>()
   private readonly runningByTask = new Map<string, boolean>()
+  private readonly runningOverrides = new Map<string, Set<string>>()
+  // Only tasks with a local override or active turn need reconciliation offscreen.
+  private readonly trackedTasks = new Map<string, Set<string>>()
   private readonly runningListeners = new Set<RunningListener>()
   private readonly revisionByTask = new Map<string, number>()
   private readonly transcriptRequestByTask = new Map<string, number>()
 
   private clock = 0
 
-  workVersion() {
-    return this.clock
+  // A read owns only changes after its start. Keep just the empty tail here:
+  // abandoned reads and their receipts need no cleanup or replay by later reads.
+  private readonly workReads = new Map<string, WorkCursor>()
+
+  private noteWorkChange(
+    address: TaskIdentity,
+    confirmation?: { key: string; version: number; running?: boolean }
+  ) {
+    const tail = this.workReads.get(address.deviceId)
+    if (!tail) return
+    const cursor = {}
+    tail.next = { taskId: address.taskId, confirmation, cursor }
+    this.workReads.set(address.deviceId, cursor)
+  }
+
+  private finishWorkRead(read: WorkRead) {
+    while (read.cursor.next) {
+      const { taskId, confirmation, cursor } = read.cursor.next
+      read.candidates.add(taskId)
+      if (confirmation) read.confirmations.set(confirmation.key, confirmation)
+      read.cursor = cursor
+    }
+    if (this.workReads.get(read.deviceId) === read.cursor) this.workReads.delete(read.deviceId)
+  }
+
+  workVersion(deviceId: string): WorkRead {
+    const cursor = this.workReads.get(deviceId) ?? {}
+    this.workReads.set(deviceId, cursor)
+    // Collect matches during decoding, before the response can be published.
+    // An older transcript or status may also settle after decoding.
+    const tracked = this.trackedTasks.get(deviceId)
+    const candidates = new Set<string>()
+    return {
+      deviceId,
+      version: ++this.clock,
+      cursor,
+      confirmations: new Map(),
+      candidates,
+      onListed: tracked
+        ? taskId => {
+            if (tracked.has(taskId)) candidates.add(taskId)
+          }
+        : undefined,
+    }
+  }
+
+  constructor(
+    private readonly currentWork?: (deviceId: string) => RuntimeWorkListResponse | undefined
+  ) {}
+
+  private readonly workStatuses = new WeakMap<
+    RuntimeWorkListResponse,
+    {
+      version: number
+      running: ReadonlyMap<
+        string,
+        Pick<RuntimeTaskSummary, 'running' | 'status' | 'executionState'>
+      >
+    }
+  >()
+
+  recordWork(work: RuntimeWorkListResponse, read: WorkRead) {
+    const running = listedTaskStatuses(work)
+    if (running) this.workStatuses.set(work, { version: read.version, running })
+    this.finishWorkRead(read)
+  }
+
+  // A disk snapshot has no read version. Keep only its open running task
+  // across sidebar switches, without making it supersede a live observation.
+  rememberCachedReply(address: RuntimeTaskAddress) {
+    const work = this.currentWork?.(address.deviceId)
+    if (!work || this.workStatuses.get(work)?.version) return
+    this.workStatuses.set(work, {
+      version: 0,
+      running: new Map([[address.taskId, { running: true }]]),
+    })
+  }
+
+  copyWorkVersion(previous: RuntimeWorkListResponse, next: RuntimeWorkListResponse) {
+    const read = this.workStatuses.get(previous)
+    if (read) this.workStatuses.set(next, read)
+  }
+
+  newerListedStatus(address: RuntimeTaskAddress, version: number) {
+    const work = this.currentWork?.(address.deviceId)
+    const read = work && this.workStatuses.get(work)
+    return read && read.version > version ? read.running.get(address.taskId)?.running : undefined
+  }
+
+  // A stop may finish via a list alone when the terminal event was missed.
+  // Only a read started after this request may settle it.
+  observeStop(address: RuntimeTaskAddress) {
+    const key = runtimeTaskKey(address)
+    const version = ++this.clock
+    return (read: WorkRead) => {
+      const work = this.currentWork?.(address.deviceId)
+      const listed = work && this.workStatuses.get(work)
+      const task = listed?.running.get(address.taskId)
+      if (
+        listed?.version !== read.version ||
+        read.version <= version ||
+        task?.running !== false ||
+        (this.revisionByTask.get(key) ?? 0) > read.version ||
+        this.pendingSends.has(key)
+      )
+        return false
+      const confirmed = read.confirmations.get(key)
+      if (confirmed && confirmed.version > read.version && confirmed.running !== false) {
+        if (confirmed.running) this.setRunning(address, key, true)
+        return false
+      }
+      this.settleFromSnapshot(key)
+      this.revisionByTask.set(key, read.version)
+      this.setRunning(address, key, undefined)
+      return task
+    }
   }
 
   private readonly pendingSends = new Map<string, number>()
 
   finishSend(transition: RuntimeSendTransition) {
-    if (this.pendingSends.get(transition.key) === transition.revision)
-      this.pendingSends.delete(transition.key)
+    const { key, revision } = transition
+    if (this.pendingSends.get(key) !== revision) return
+    this.pendingSends.delete(key)
+    // A list started before acceptance may still describe the previous idle turn.
+    if (this.revisionByTask.get(key) === revision) this.advanceRevision(key)
+    else {
+      // History or an event already settled the projection. Fence only the older
+      // directory reads, leaving that state and any scheduled status checks intact.
+      this.noteWorkChange(transition.address, { key, version: ++this.clock })
+    }
   }
 
-  private readonly statusReads = new Map<string, symbol>()
+  private readonly statusReads = new Map<string, { token: symbol; version: number }>()
 
   statusVersion(key: string) {
     return this.revisionByTask.get(key)
   }
 
-  observeStatus(key: string, token = Symbol()) {
-    const revision = this.revisionByTask.get(key)
+  observeStatus(address: RuntimeTaskAddress, token = Symbol()) {
+    const key = runtimeTaskKey(address)
+    const version = ++this.clock
     const pending = this.pendingSends.has(key)
-    this.statusReads.set(key, token)
-    return (running: boolean) => {
+    this.statusReads.set(key, { token, version })
+    return (running: boolean, previous?: boolean) => {
       if (
-        this.statusReads.get(key) !== token ||
+        this.statusReads.get(key)?.token !== token ||
         pending ||
-        this.revisionByTask.get(key) !== revision
+        this.newerListedStatus(address, version) !== undefined ||
+        (this.revisionByTask.get(key) ?? 0) > version
       )
         return false
-      if (!running) this.activeTurns.delete(key)
-      if (this.runningByTask.get(key) === running) return false
-      this.advanceRevision(key)
-      return this.setRunning(key, running)
+      this.invalidateOlderTranscript(key, version)
+      this.noteWorkChange(address, previous === running ? { key, version, running } : undefined)
+      if (previous === running) return false
+      if (!running) this.settleFromSnapshot(key)
+      this.revisionByTask.set(key, version)
+      return this.setRunning(address, key, running)
     }
   }
 
   finishStatus(key: string, token: symbol) {
-    if (this.statusReads.get(key) === token) this.statusReads.delete(key)
+    if (this.statusReads.get(key)?.token === token) this.statusReads.delete(key)
   }
 
+  private runningSnapshot?: ReadonlyMap<string, boolean>
+
   snapshot(): ReadonlyMap<string, boolean> {
-    return new Map(this.runningByTask)
+    this.runningSnapshot ??= new Map(this.runningByTask)
+    return this.runningSnapshot
   }
 
   readonly subscribeRunning = (listener: RunningListener) => {
@@ -114,16 +266,94 @@ export class RuntimeTaskLifecycleProjection {
     }
   }
 
-  private setRunning(key: string, running: boolean | undefined) {
+  private setRunning(
+    { deviceId, taskId }: TaskIdentity,
+    key: string,
+    running: boolean | undefined
+  ) {
+    const tracked = this.trackedTasks.get(deviceId)
+    if (running !== undefined || this.activeTurns.has(key)) {
+      if (tracked) tracked.add(taskId)
+      else this.trackedTasks.set(deviceId, new Set([taskId]))
+    } else if (tracked?.delete(taskId) && !tracked.size) this.trackedTasks.delete(deviceId)
     if (this.runningByTask.get(key) === running) return false
+    this.runningSnapshot = undefined
     if (running === undefined) this.runningByTask.delete(key)
     else this.runningByTask.set(key, running)
+    const active = this.runningOverrides.get(deviceId)
+    if (running) {
+      if (active) active.add(key)
+      else this.runningOverrides.set(deviceId, new Set([key]))
+    } else if (active?.delete(key) && !active.size) this.runningOverrides.delete(deviceId)
+    this.deviceVersions.set(deviceId, ++this.runningVersion)
     for (const listener of this.runningListeners) listener(key, running)
     return true
   }
 
-  isRunning(key: string, task?: RuntimeTaskSummary) {
-    return projectedRuntimeTaskRunning(task, this.runningByTask.get(key))
+  private runningVersion = 0
+  private readonly deviceVersions = new Map<string, number>()
+
+  runningVersionFor(deviceId?: string) {
+    return deviceId === undefined ? this.runningVersion : (this.deviceVersions.get(deviceId) ?? 0)
+  }
+
+  private readonly runningIndexes = new WeakMap<
+    ReadonlyMap<string, unknown>,
+    { version: number; active: Set<string> }
+  >()
+
+  // Keep the visible inventory current by delta. Reuse it on reconnect if no
+  // events arrived while hidden. A missed delta invalidates that inventory.
+  runningKeys(
+    snapshot: ReadonlySet<string>,
+    tasks: ReadonlyMap<string, unknown>,
+    deviceId?: string
+  ) {
+    const cached = this.runningIndexes.get(tasks)
+    if (cached && cached.version >= this.runningVersionFor(deviceId)) {
+      cached.version = this.runningVersion
+      return cached.active
+    }
+    const active = new Set<string>()
+    for (const key of snapshot) if (this.runningByTask.get(key) !== false) active.add(key)
+    const overrides =
+      deviceId === undefined
+        ? this.runningOverrides.values()
+        : [this.runningOverrides.get(deviceId)]
+    for (const keys of overrides) {
+      if (keys) for (const key of keys) if (tasks.has(key)) active.add(key)
+    }
+    this.runningIndexes.set(tasks, { version: this.runningVersion, active })
+    return active
+  }
+
+  trackRunningKeys(
+    snapshot: ReadonlySet<string>,
+    tasks: ReadonlyMap<string, unknown>,
+    deviceId?: string
+  ) {
+    this.runningKeys(snapshot, tasks, deviceId)
+    return this.subscribeRunning((key, running) => {
+      const index = this.runningIndexes.get(tasks)
+      if (!index || index.version !== this.runningVersion - 1) return
+      index.version = this.runningVersion
+      if (!tasks.has(key)) return
+      if (running ?? snapshot.has(key)) index.active.add(key)
+      else index.active.delete(key)
+    })
+  }
+
+  runningOverride(key: string) {
+    return this.runningByTask.get(key)
+  }
+
+  isRunning(key: string, task?: RuntimeTaskSummary, open?: RuntimeTaskAddress | null) {
+    const projected = this.runningByTask.get(key)
+    if (task || projected !== undefined || !open || runtimeTaskKey(open) !== key)
+      return projectedRuntimeTaskRunning(task, projected)
+    // The active conversation may outlive its sidebar selection.
+    const work = this.currentWork?.(open.deviceId)
+    return !!work && this.workStatuses.get(work)?.running.get(open.taskId)?.running === true
   }
 
   // An asynchronous answer can finish before its acceptance arrives.
@@ -157,8 +387,28 @@ export class RuntimeTaskLifecycleProjection {
     return this.activeTurn(runtimeTaskKey(address))?.id
   }
 
+  private settleFromSnapshot(key: string) {
+    const id = this.activeTurns.get(key)?.id
+    if (id) this.rememberSettledTurn(key, id)
+    this.activeTurns.delete(key)
+  }
+
+  private rememberSettledTurn(key: string, id: string) {
+    const settled = this.snapshotSettledTurns.get(key)
+    if (settled) settled.add(id)
+    else this.snapshotSettledTurns.set(key, new Set([id]))
+  }
+
   isOtherTurn(address: RuntimeTaskAddress, turnId?: string): boolean {
-    return isOtherRuntimeTurn(this.activeSubtaskId(address), turnId)
+    const key = runtimeTaskKey(address)
+    const active = this.activeTurn(key)?.id
+    if (active || !turnId) return isOtherRuntimeTurn(active, turnId)
+    // An idle snapshot can release the next prompt before the previous
+    // completion arrives. Still accept that completion for a closed idle queue.
+    return (
+      this.snapshotSettledTurns.get(key)?.has(turnId) === true &&
+      this.isRunning(key, undefined, address)
+    )
   }
 
   executorStarted(address: RuntimeTaskAddress, turn: ActiveTurn | null = {}): boolean {
@@ -171,18 +421,25 @@ export class RuntimeTaskLifecycleProjection {
         this.activeTurns.set(key, { id, persistent })
     }
     this.advanceRevision(key)
-    return this.setRunning(key, true)
+    return this.setRunning(address, key, true)
   }
 
   executorStopped(address: RuntimeTaskAddress): boolean {
     const key = runtimeTaskKey(address)
     this.activeTurns.delete(key)
     this.advanceRevision(key)
-    return this.setRunning(key, false)
+    return this.setRunning(address, key, false)
   }
 
   sendRequested(address: RuntimeTaskAddress): RuntimeSendTransition {
     const key = runtimeTaskKey(address)
+    // A conversation opened mid-turn may have missed response.created.
+    // Read the executor's last completed identity only for the task being sent.
+    const work = this.currentWork?.(address.deviceId)
+    const task = work && this.workStatuses.get(work)?.running.get(address.taskId)
+    const execution = task?.executionState
+    if (task?.running === false && execution?.phase === 'idle' && execution.latestTurnId)
+      this.rememberSettledTurn(key, execution.latestTurnId)
     const transition = {
       key,
       address,
@@ -191,14 +448,14 @@ export class RuntimeTaskLifecycleProjection {
       previousRunning: this.runningByTask.get(key),
     }
     this.pendingSends.set(key, transition.revision)
-    this.setRunning(key, true)
+    this.setRunning(address, key, true)
     return transition
   }
 
   sendRejected(transition: RuntimeSendTransition): boolean {
     if (this.revisionByTask.get(transition.key) !== transition.revision) return false
     this.advanceRevision(transition.key)
-    this.setRunning(transition.key, transition.previousRunning)
+    this.setRunning(transition.address, transition.key, transition.previousRunning)
     return true
   }
 
@@ -212,18 +469,25 @@ export class RuntimeTaskLifecycleProjection {
     const currentRevision = this.revisionByTask.get(transition.key) ?? 0
     const canRollback = currentRevision === transition.revision
     const currentRunning = this.runningByTask.get(transition.key)
-    this.setRunning(transition.key, undefined)
     const turn = this.activeTurns.get(transition.key)
     if (turn) {
       this.activeTurns.delete(transition.key)
       this.activeTurns.set(nextKey, turn)
     }
+    const settled = this.snapshotSettledTurns.get(transition.key)
+    if (settled) {
+      this.snapshotSettledTurns.delete(transition.key)
+      const known = this.snapshotSettledTurns.get(nextKey)
+      if (known) for (const id of settled) known.add(id)
+      else this.snapshotSettledTurns.set(nextKey, settled)
+    }
+    this.setRunning(transition.address, transition.key, undefined)
     this.finishSend(transition)
     this.revisionByTask.delete(transition.key)
     this.transcriptRequestByTask.delete(transition.key)
 
     const nextRevision = this.advanceRevision(nextKey)
-    if (currentRunning !== undefined) this.setRunning(nextKey, currentRunning)
+    if (currentRunning !== undefined || turn) this.setRunning(address, nextKey, currentRunning)
     return {
       ...transition,
       key: nextKey,
@@ -232,66 +496,95 @@ export class RuntimeTaskLifecycleProjection {
     }
   }
 
+  // Invalidate only the history status, without cancelling a queued recovery read.
+  private invalidateOlderTranscript(key: string, version: number) {
+    const transcript = this.transcriptRequestByTask.get(key)
+    if (transcript !== undefined && transcript < version) this.transcriptRequestByTask.delete(key)
+  }
+
   transcriptRequested(address: RuntimeTaskAddress): RuntimeTranscriptObservation {
     const key = runtimeTaskKey(address)
-    const requestId = (this.transcriptRequestByTask.get(key) ?? 0) + 1
+    const requestId = ++this.clock
     this.transcriptRequestByTask.set(key, requestId)
     return {
       key,
-      lifecycleRevision: this.revisionByTask.get(key) ?? 0,
+      deviceId: address.deviceId,
+      taskId: address.taskId,
       requestId,
     }
   }
 
   transcriptReceived(observation: RuntimeTranscriptObservation, running: boolean): boolean {
-    if ((this.revisionByTask.get(observation.key) ?? 0) !== observation.lifecycleRevision) {
+    if ((this.revisionByTask.get(observation.key) ?? 0) > observation.requestId) {
       return false
     }
     if (this.transcriptRequestByTask.get(observation.key) !== observation.requestId) return false
 
-    if (!running) this.activeTurns.delete(observation.key)
-    this.advanceRevision(observation.key)
-    return this.setRunning(observation.key, running)
+    this.noteWorkChange(observation)
+    if (!running) this.settleFromSnapshot(observation.key)
+    this.revisionByTask.set(observation.key, observation.requestId)
+    return this.setRunning(observation, observation.key, running)
   }
 
-  syncWork(work: RuntimeWorkListResponse, version?: number): boolean {
+  syncWork(work: RuntimeWorkListResponse, read?: WorkRead): boolean {
+    if (read) this.finishWorkRead(read)
     let changed = false
     for (const project of work.projects) {
       for (const workspace of project.deviceWorkspaces) {
-        changed = this.syncWorkspace(workspace, version) || changed
+        changed = this.syncWorkspace(workspace, read) || changed
       }
     }
-    for (const workspace of work.chats) changed = this.syncWorkspace(workspace, version) || changed
+    for (const workspace of work.chats) changed = this.syncWorkspace(workspace, read) || changed
     return changed
   }
 
-  private syncWorkspace(workspace: RuntimeDeviceWorkspace, version?: number): boolean {
+  syncHiddenWork(work: RuntimeWorkListResponse, read: WorkRead) {
+    const listed = listedTaskStatuses(work)
+    if (!listed?.size) return
+    const { deviceId, candidates } = read
+    for (const taskId of candidates) {
+      const running = listed.get(taskId)?.running
+      if (running !== undefined) this.syncTask({ deviceId, taskId }, running, read)
+    }
+  }
+
+  private syncWorkspace(workspace: RuntimeDeviceWorkspace, read?: WorkRead): boolean {
     let changed = false
     for (const task of workspace.tasks) {
       if (typeof task.running !== 'boolean') continue
-      const key = runtimeTaskKey({ deviceId: workspace.deviceId, taskId: task.taskId })
-      if (
-        version !== undefined &&
-        ((this.revisionByTask.get(key) ?? 0) > version || this.pendingSends.has(key))
-      )
-        continue
-      if (version !== undefined) this.statusReads.delete(key)
-      if (
-        version !== undefined &&
-        this.runningByTask.has(key) &&
-        this.runningByTask.get(key) !== task.running
-      ) {
-        if (!task.running) this.activeTurns.delete(key)
-        this.advanceRevision(key)
-        changed = this.setRunning(key, undefined) || changed
-        continue
-      }
-      if (task.running === false && this.runningByTask.get(key) !== true)
-        this.activeTurns.delete(key)
-      if (this.runningByTask.get(key) !== task.running) continue
-      changed = this.setRunning(key, undefined) || changed
+      const address = { deviceId: workspace.deviceId, taskId: task.taskId }
+      changed = this.syncTask(address, task.running, read) || changed
     }
     return changed
+  }
+
+  private syncTask(address: TaskIdentity, running: boolean, read?: WorkRead): boolean {
+    const key = runtimeTaskKey(address)
+    if (read) {
+      const { version, confirmations } = read
+      if ((this.revisionByTask.get(key) ?? 0) > version || this.pendingSends.has(key)) return false
+      this.invalidateOlderTranscript(key, version)
+      const status = this.statusReads.get(key)
+      if (status && status.version < version) this.statusReads.delete(key)
+      const confirmed = confirmations.get(key)
+      if (confirmed && confirmed.version > version) {
+        if (confirmed.running === undefined) return false
+        // Confirmation alone must not cancel a queued recovery for a later event.
+        return this.setRunning(
+          address,
+          key,
+          confirmed.running === running ? undefined : confirmed.running
+        )
+      }
+    }
+    const override = this.runningByTask.get(key)
+    if (override !== undefined && override !== running) {
+      if (!read) return false
+      this.revisionByTask.set(key, read.version)
+    }
+    if (override === undefined && (running || !this.activeTurns.has(key))) return false
+    if (!running) this.settleFromSnapshot(key)
+    return this.setRunning(address, key, undefined)
   }
 
   private advanceRevision(key: string): number {
@@ -301,7 +594,7 @@ export class RuntimeTaskLifecycleProjection {
   }
 }
 
-export function runtimeTaskKey(address: Pick<RuntimeTaskAddress, 'deviceId' | 'taskId'>): string {
+export function runtimeTaskKey(address: TaskIdentity): string {
   return JSON.stringify([address.deviceId, address.taskId])
 }
 

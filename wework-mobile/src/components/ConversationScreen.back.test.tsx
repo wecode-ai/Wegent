@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { useRuntimePermissionPreference } from '@/hooks/useRuntimePermissionPreference'
 import { ConversationScreen } from './ConversationScreen'
+import { runtimeProjectWorkKey } from '../../../packages/chat-core/src/runtime-project'
 import {
   worktreeCapability,
   worktreeDevice,
@@ -222,6 +223,88 @@ describe('conversation keyboard layout and model navigation', () => {
     selectedWorkspace: { ...worktreeWorkspace, id: 22 },
     selectedProjectId: 7,
     selectedProjectName: 'Repository',
+  })
+
+  it('waits for workspace confirmation before offering a new conversation on another device', async () => {
+    const current = {
+      ...projectProps(),
+      isNew: false,
+      selectedWorkspace: null,
+      selectedProjectId: null,
+      selectedProjectName: null,
+    }
+    await act(() => {
+      renderer = create(<ConversationScreen {...current} workspacePending />)
+    })
+    const header = () => renderer.root.findByType('Header' as never)
+    expect(header().props.canCreateConversation).toBe(false)
+    await act(() => renderer.update(<ConversationScreen {...projectProps()} isNew={false} />))
+    expect(header().props.canCreateConversation).toBe(true)
+  })
+
+  it('selects only the current project when two projects share a directory', async () => {
+    const handlers = projectProps()
+    const workspaces = [6, 7].map(id => ({
+      projectName: 'Project ' + id,
+      projectWork: {
+        project: { id: 7, key: 'project-' + id, name: 'Project ' + id },
+        deviceWorkspaces: [handlers.selectedWorkspace],
+      },
+      workspace: handlers.selectedWorkspace,
+    }))
+    await act(() => {
+      renderer = create(
+        <ConversationScreen
+          {...handlers}
+          selectedProjectWorkKey={runtimeProjectWorkKey(workspaces[1]!.projectWork)}
+          workspaces={workspaces}
+        />
+      )
+    })
+    await press('new-chat-project')
+    const rows = renderer.root.findAll(
+      item =>
+        item.props.accessibilityRole === 'button' &&
+        item.props.testID?.startsWith('new-chat-choice-') &&
+        item.props.testID !== 'new-chat-choice-standalone-chat' &&
+        item.props.accessibilityState?.selected !== undefined
+    )
+    expect(rows.map(row => row.props.accessibilityState.selected)).toEqual([false, true])
+    await act(() => rows[1]!.props.onPress())
+    expect(handlers.onSelectWorkspace).toHaveBeenCalledWith(
+      handlers.selectedWorkspace,
+      workspaces[1]!.projectWork.project
+    )
+  })
+
+  it('keeps worktree checks scoped to a focused workspace while switching project preferences', async () => {
+    const handlers = projectProps()
+    await act(() => {
+      renderer = create(<ConversationScreen {...handlers} />)
+    })
+    for (const id of [7, 8, 7, 8, 7]) {
+      await act(() => renderer.update(<ConversationScreen {...handlers} selectedProjectId={id} />))
+    }
+    expect(handlers.api.getWorktreeCapabilities).toHaveBeenCalledOnce()
+    expect(handlers.api.preflightWorkspace).toHaveBeenCalledOnce()
+    environment.focused = false
+    await act(() => renderer.update(<ConversationScreen {...handlers} />))
+    let complete!: (value: ReturnType<typeof worktreePreflight>) => void
+    vi.mocked(handlers.api.preflightWorkspace).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          complete = resolve
+        })
+    )
+    environment.focused = true
+    await act(() => renderer.update(<ConversationScreen {...handlers} />))
+    expect(handlers.api.preflightWorkspace).toHaveBeenCalledTimes(2)
+    const branch = () => renderer.root.findByProps({ testID: 'new-chat-branch' }).props.label
+    expect(branch()).toBe('main')
+    await act(() => complete(worktreePreflight({ currentBranch: 'release' })))
+    expect(branch()).toBe('release')
+    await act(() => renderer.update(<ConversationScreen {...handlers} backendSession="another" />))
+    expect(handlers.api.preflightWorkspace).toHaveBeenCalledTimes(3)
   })
 
   it('shows the original failed worktree check in its selector and permits an explicit retry', async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { adaptRuntimeWorkListResponse } from './runtimeWorkAdapter'
+import { adaptRuntimeWorkListResponse, listedTaskStatuses } from './runtimeWorkAdapter'
 
 describe('adaptRuntimeWorkListResponse', () => {
   it('matches the Mac cloud-device grouping and preserves runtime metadata', () => {
@@ -54,6 +54,29 @@ describe('adaptRuntimeWorkListResponse', () => {
       ],
     })
     expect(result.chats).toHaveLength(1)
+  })
+
+  it('isolates the owner status from a remote workspace with the same task ID', () => {
+    const work = adaptRuntimeWorkListResponse(
+      {
+        workspaces: [
+          {
+            workspacePath: '/local',
+            tasks: [{ task_id: 41, running: false }, { taskId: 'unknown' }],
+          },
+          {
+            workspacePath: '/shared',
+            workspaceSource: 'remote',
+            remoteHostId: 'another-device',
+            tasks: [{ taskId: '41', running: true }],
+          },
+        ],
+      },
+      'device-1'
+    )
+    const listed = listedTaskStatuses(work)!
+    expect([...listed.keys()]).toEqual(['41'])
+    expect(listed.get('41')?.running).toBe(false)
   })
 
   it('does not let an empty remote projection replace its local owner workspace', () => {
