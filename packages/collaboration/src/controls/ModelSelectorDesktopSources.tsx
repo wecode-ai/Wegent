@@ -102,7 +102,9 @@ export function ModelSelectorDesktopSources({
 }) {
   const { account, cloud, executor, custom } = desktopSources(familyGroups)
   const executorLabel = t('workbench.model_source_native_harnesses', '执行器提供的模型')
-  const sources = [
+  const sources: Array<
+    typeof account & { id: string; icon: typeof Terminal; label: string; detail?: string }
+  > = [
     {
       id: 'local-chatgpt',
       icon: Terminal,
