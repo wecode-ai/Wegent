@@ -1,3 +1,4 @@
+import { openGeneralSettings } from '../modules/preferences-automation-flows.mjs'
 import { verifyStaleTelemetryOptInRejected } from '../modules/telemetry-consent.mjs'
 import assert from 'node:assert/strict'
 import { createDesktopScenario as createStandInScenario } from './stand-in-telemetry.scenario.mjs'
@@ -64,12 +65,7 @@ export function createDesktopScenario(options) {
       assert.ok(!JSON.stringify(request.payload).includes(connection.user.email))
 
       const toggle = '[data-testid="general-telemetry-toggle"]'
-      await control.command('waitFor', '[data-testid="settings-button"]', {
-        visible: true,
-        timeoutMs: options.uiTimeoutMs,
-      })
-      await control.command('click', '[data-testid="settings-button"]')
-      await control.command('click', '[data-testid="settings-menu-button"]')
+      await openGeneralSettings(control, options.uiTimeoutMs)
       await control.command('waitFor', toggle)
       assert.equal(await control.command('getAttribute', toggle, { value: 'aria-checked' }), 'true')
       await control.command('waitFor', '[data-testid="telemetry-collection-notice"]')

@@ -122,6 +122,12 @@ async function declineInitialTelemetryConsent(control) {
   )
 }
 
+async function openGeneralSettings(control, timeoutMs = DEFAULT_STEP_TIMEOUT_MS) {
+  const ready = { visible: true, timeoutMs }
+  await control.command('clickWhenEnabled', '[data-testid="settings-button"]', ready)
+  await control.command('clickWhenEnabled', '[data-testid="settings-menu-button"]', ready)
+}
+
 async function setExperimentalFeaturesEnabled(control, enabled) {
   const settingsButtonCount = Number(
     await control.command('getElementCount', '[data-testid="settings-button"]', {
@@ -136,14 +142,7 @@ async function setExperimentalFeaturesEnabled(control, enabled) {
   }
 
   const toggleSelector = '[data-testid="general-experimental-features-toggle"]'
-  await control.command('clickWhenEnabled', '[data-testid="settings-button"]', {
-    visible: true,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
-  await control.command('clickWhenEnabled', '[data-testid="settings-menu-button"]', {
-    visible: true,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-  })
+  await openGeneralSettings(control)
   // The first settings visit loads the Core DSH settings module and its dependencies.
   await control.command('waitFor', '[data-testid="general-settings-page"]', {
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
@@ -416,6 +415,7 @@ function installedMiniProgramPlugin(deviceId = 'local-device') {
 }
 
 export {
+  openGeneralSettings,
   verifyInitialTelemetryConsent,
   declineInitialTelemetryConsent,
   ensureRuntimeTokenMetricsEnabled,
