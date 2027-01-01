@@ -746,7 +746,7 @@ export function useMobileRuntime(
     )
     clearRemoteFailures()
     const phoneId = local?.status.deviceId
-    lifecycle.resetRemoteTurns(phoneId && local?.ownsDevice(phoneId) ? phoneId : undefined)
+    lifecycle.resetRemoteDevices(phoneId && local?.ownsDevice(phoneId) ? phoneId : undefined)
     for (const [deviceId, revision] of workRequestRevisionRef.current) {
       if (!local?.ownsDevice(deviceId)) {
         verifiedSnapshots.current.delete(deviceId)
@@ -822,8 +822,8 @@ export function useMobileRuntime(
   useLayoutEffect(
     () =>
       cache.subscribeRevocations(ids => {
-        for (const id of ids) lifecycle.revokeTurns(id)
         revoke(ids)
+        for (const id of ids) lifecycle.revokeTurns(id)
       }),
     [cache, lifecycle, revoke]
   )

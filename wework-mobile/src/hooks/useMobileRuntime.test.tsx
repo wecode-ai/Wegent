@@ -2903,12 +2903,14 @@ describe('creating a conversation on the only computer', () => {
     }
   )
 
-  it.each(['listed', 'settled', 'started'])(
+  it.each(['listed', 'settled', 'started', 'unlisted'])(
     'isolates %s goals across backend accounts',
     async source => {
       let running = true
+      let empty = false
       mocks.listWork.mockImplementation(
         async (id: string, name: string, onListed?: (id: string) => void) => {
+          if (empty) return adaptRuntimeWorkListResponse(emptyWork, id, name, onListed)
           const work = workFor(id)
           Object.assign(work.chats[0]!.tasks[0]!, { running, goalStatus: 'active' })
           return adaptRuntimeWorkListResponse(work, id, name, onListed)
@@ -2923,7 +2925,7 @@ describe('creating a conversation on the only computer', () => {
         })
       for (const userId of [8, 7]) {
         await act(() => {
-          if (source === 'started') emit('response.created')
+          if (source === 'started' || source === 'unlisted') emit('response.created')
           emit('runtime.goal.cleared')
         })
         if (source === 'settled') {
@@ -2933,14 +2935,21 @@ describe('creating a conversation on the only computer', () => {
           })
           running = true
         }
+        empty = source === 'unlisted'
         await act(() => renderer.update(<Harness userId={userId} />))
+        if (empty) {
+          expect(state.pendingSignals.isRunning(address)).toBe(false)
+          expect(state.taskRunningByKey.has(runtimeTaskKey(address))).toBe(false)
+        }
         const results: unknown[] = []
         const stop = state.pendingSignals.subscribe((_target, event, _id, reminder) => {
           if (event === 'terminal') results.push(reminder)
         })
         await act(() => emit('response.completed'))
         stop()
-        expect(results).toMatchObject([{ kind: 'completed', deferred: { goal: true } }])
+        if (empty) expect(results).toEqual([undefined])
+        else expect(results).toMatchObject([{ kind: 'completed', deferred: { goal: true } }])
+        empty = false
         await act(async () => {
           await state.refreshWork(address.deviceId)
         })

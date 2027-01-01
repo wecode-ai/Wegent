@@ -102,7 +102,7 @@ export class RuntimeTaskLifecycleProjection {
   private readonly runningByTask = new Map<string, boolean>()
   private readonly runningOverrides = new Map<string, Set<string>>()
   // Collect overrides, active turns and observed tasks during list decoding.
-  private readonly trackedTasks = new Map<string, Set<string>>()
+  private readonly trackedTasks = new Map<string, Map<string, string>>()
   private readonly listedListeners = new Set<ListedListener>()
   private readonly runningListeners = new Set<RunningListener>()
   private readonly revisionByTask = new Map<string, number>()
@@ -209,13 +209,28 @@ export class RuntimeTaskLifecycleProjection {
   }
 
   revokeTurns(deviceId: string) {
+    // Revoked access can still have a pending send that must roll back.
+    // Its account owns the transition until the receipt settles.
     this.turns.delete(deviceId)
   }
 
-  resetRemoteTurns(phoneId?: string | null) {
+  resetRemoteDevices(phoneId?: string | null) {
     const phone = phoneId && this.turns.get(phoneId)
     this.turns.clear()
     if (phoneId && phone) this.turns.set(phoneId, phone)
+    // A new account can see the same device without the old task in its
+    // inventory. Clear the old overrides and their indexes before rebinding.
+    for (const [deviceId, tracked] of this.trackedTasks) {
+      if (deviceId === phoneId) continue
+      this.workReads.delete(deviceId)
+      for (const [taskId, key] of tracked) {
+        this.pendingSends.delete(key)
+        this.statusReads.delete(key)
+        this.transcriptRequestByTask.delete(key)
+        this.revisionByTask.delete(key)
+        this.setRunning({ deviceId, taskId }, key, undefined)
+      }
+    }
   }
 
   // A disk snapshot has no read version. Keep only its open running task
@@ -341,8 +356,8 @@ export class RuntimeTaskLifecycleProjection {
     const { deviceId, taskId } = address
     const tracked = this.trackedTasks.get(deviceId)
     if (running !== undefined || this.activeTurn(address) != null) {
-      if (tracked) tracked.add(taskId)
-      else this.trackedTasks.set(deviceId, new Set([taskId]))
+      if (tracked) tracked.set(taskId, key)
+      else this.trackedTasks.set(deviceId, new Map([[taskId, key]]))
     } else if (tracked?.delete(taskId) && !tracked.size) this.trackedTasks.delete(deviceId)
     if (this.runningByTask.get(key) === running) return false
     this.runningSnapshot = undefined
