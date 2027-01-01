@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { createCloudTeamMemberStory } from '../modules/cloud-team-member-devices.mjs'
 import { createLegacyCloudResultStory } from '../modules/stand-in-legacy-cloud-result.mjs'
-import { openStandInManualCreate } from '../modules/stand-in-profile-navigation.mjs'
+import {
+  configureAssistantModel,
+  openStandInManualCreate,
+} from '../modules/stand-in-profile-navigation.mjs'
 import { writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { withCloudRuntimeRequest } from '../modules/cloud-runtime-request.mjs'
@@ -401,6 +404,7 @@ export function createDesktopScenario({
       )
       await control.command('clickWhenEnabled', PRIMARY)
       await control.command('waitFor', CHAT)
+      await configureAssistantModel(control, { chat: CHAT, timeoutMs: uiTimeoutMs })
       const language = await control.command('getAttribute', 'html', { value: 'lang' })
       const english = language?.startsWith('en')
       await openStandInManualCreate(control)
