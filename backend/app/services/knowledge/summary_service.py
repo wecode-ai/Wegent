@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from sqlalchemy import LargeBinary, cast
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
 
@@ -1077,57 +1078,40 @@ class SummaryService:
             )
 
     def _get_document_aggregation(self, kb_id: int) -> "DocumentAggregation":
-        """
-        Get aggregated document summaries and count in a single query.
-
-        This method replaces separate calls to _aggregate_document_summaries and
-        _get_completed_doc_count to avoid redundant database queries.
-
-        Args:
-            kb_id: Knowledge base ID
-
-        Returns:
-            DocumentAggregation containing formatted text and completed count
-        """
+        """Read completed summaries in one query without loading document relations."""
+        summary = KnowledgeDocument.summary
         documents = (
-            self.db.query(KnowledgeDocument)
+            self.db.query(
+                KnowledgeDocument.name,
+                summary["short_summary"],
+                summary["topics"],
+            )
             .filter(
                 KnowledgeDocument.kind_id == kb_id,
                 KnowledgeDocument.is_active.is_(True),
+                # Preserve exact Python string equality across database collations.
+                cast(summary["status"].as_string(), LargeBinary) == b"completed",
             )
-            .all()
+            .yield_per(500)
         )
 
-        summaries = []
+        sections = []
+        section_chars = 0
         completed_count = 0
-
-        for doc in documents:
-            if doc.summary and doc.summary.get("status") == "completed":
-                completed_count += 1
-                short = doc.summary.get("short_summary", "")
-                topics = doc.summary.get("topics", [])
-                if short:
-                    summaries.append(
-                        {
-                            "document_name": doc.name,
-                            "short_summary": short,
-                            "topics": topics,
-                        }
-                    )
-
-        # Format as text
-        aggregated_text = None
-        if summaries:
-            lines = []
-            for i, s in enumerate(summaries, 1):
-                lines.append(f"## Document {i}: {s['document_name']}")
-                lines.append(f"Summary: {s['short_summary']}")
-                lines.append(f"Topics: {', '.join(s['topics'])}")
-                lines.append("")
-            aggregated_text = "\n".join(lines)
+        for name, short, topics in documents:
+            completed_count += 1
+            # Each character takes at least one UTF-8 byte. Keep enough text
+            # for the existing byte truncation and continue counting every row.
+            if short and section_chars <= MAX_DOCUMENT_CONTENT_LENGTH:
+                sections.append(
+                    f"## Document {len(sections) + 1}: {name}\n"
+                    f"Summary: {short}\n"
+                    f"Topics: {', '.join(topics or [])}\n"
+                )
+                section_chars += len(sections[-1])
 
         return DocumentAggregation(
-            aggregated_text=aggregated_text,
+            aggregated_text="\n".join(sections) or None,
             completed_count=completed_count,
         )
 
