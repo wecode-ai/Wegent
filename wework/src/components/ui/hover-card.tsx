@@ -34,9 +34,10 @@ interface HoverCardProps {
   pinned?: boolean
   onPinnedChange?(pinned: boolean): void
   onOpenChange?(open: boolean): void
+  showClose?: boolean
   closeLabel?: string
   cardClassName?: string
-  estimatedWidth?: number
+  estimatedWidth?: number | null
   estimatedHeight?: number
   placement?: 'anchor' | 'viewport-right'
   viewportTop?: number
@@ -54,6 +55,7 @@ export function HoverCard({
   pinned: controlledPinned,
   onPinnedChange,
   onOpenChange,
+  showClose = false,
   closeLabel = 'Close',
   cardClassName,
   estimatedWidth = 310,
@@ -136,7 +138,7 @@ export function HoverCard({
         align="start"
         sideOffset={8}
         collisionPadding={8}
-        style={{ width: estimatedWidth }}
+        style={{ width: estimatedWidth ?? undefined }}
         onKeyDownCapture={event => {
           if (!openOnFocus || event.key !== 'Tab' || !trigger.current) return
           if (event.target !== edgeTabStop(event.currentTarget, event.shiftKey)) return
@@ -160,14 +162,14 @@ export function HoverCard({
           cardClassName
         )}
       >
-        {pinned && (
+        {(showClose || pinned) && (
           <Button
             variant="ghost"
             size="icon"
             data-testid={`${testId}-close`}
             aria-label={closeLabel}
             onClick={close}
-            className="absolute right-2 top-2 h-7 w-7"
+            className="absolute right-2 top-2 z-10 h-7 w-7"
           >
             <X aria-hidden="true" className="h-4 w-4" />
           </Button>

@@ -3159,6 +3159,26 @@ async fn handle_task_runtime_request(
                 .get("after_sequence")
                 .and_then(Value::as_i64)
                 .unwrap_or(0);
+            if let Some(ids) = params.get("message_ids") {
+                let ids = string_list_field(Some(ids), "message_ids")?;
+                return serialize_task_value(
+                    runtime
+                        .stand_in_store()
+                        .list_comments_by_id(project_id, task_id, after_sequence, &ids)
+                        .map_err(task_runtime_error)?,
+                );
+            }
+            if let Some(limit) = params.get("latest_limit") {
+                let limit = limit
+                    .as_u64()
+                    .and_then(|value| usize::try_from(value).ok())
+                    .ok_or_else(|| AppIpcError::new("bad_request", "Invalid comment limit"))?;
+                let (comments, _, _) = runtime
+                    .stand_in_store()
+                    .list_comment_page(project_id, task_id, after_sequence, limit, true)
+                    .map_err(task_runtime_error)?;
+                return serialize_task_value(comments);
+            }
             serialize_task_value(
                 runtime
                     .list_comments(project_id, task_id, after_sequence)

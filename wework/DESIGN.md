@@ -484,7 +484,15 @@ In personal assistant chats, keep Schedule in the right pane header for
 managing the selected assistant’s events. The Schedule button by the composer
 starts a new event with the draft text. Leave attachments in the chat.
 Wait for confirmation before saving or running. Hide both actions in team
-chats. Switch tabs to leave Pending.
+chats. In the main window, replace the WeWork title with Back while Pending
+has a return destination. Use the same compact card for the title bar and
+sidebar. Rank pending items across sources. Keep inactive rows to one
+line with an action icon, aligned title and right-aligned issue number. Keep the row height stable on selection.
+Dismiss all archives the loaded reminders locally and never answers them. The title bar,
+initial selection and Next use the same priority order. Click a pending row to preview it. In the detail tab, clicking a row changes the full view.
+Keep each message in its original order and the primary action on the card. Full context opens in a
+temporary tab with no collapse control. Return to the origin after the final item
+clears. Keep an initially empty list and history open for browsing.
 
 In the main window, show Dismiss all in More tools only when the Pending list
 has entries. Other windows retain the button above the list. In narrow

@@ -1340,7 +1340,7 @@
     {
       "id": "openPendingPreview",
       "module": "workbench",
-      "text": "In the main window’s sidebar, select Pending to answer questions or work on issues in a popover without leaving your workspace. If a preview appears in the upper left, click it to open that item directly."
+      "text": "Select Pending in the sidebar to reply, comment or confirm completion directly in the card. Open full context in a temporary tab, then select Back or finish the last item to return to your previous page."
     },
     {
       "id": "openAnotherSmartAppTab",

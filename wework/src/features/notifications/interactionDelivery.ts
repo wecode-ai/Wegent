@@ -13,6 +13,7 @@ import type { TaskSource } from './NotificationTaskSourceContext'
 import type { RuntimeInteractionsValue } from './RuntimeInteractionsContext'
 import {
   canReplyToInteraction,
+  canRetryOwnerReply,
   interactionResponse,
   interactionReplyTarget,
   readRuntimeInteractions,
@@ -33,7 +34,7 @@ type DeliveryResult = 'sent' | 'inactive' | { settled: RuntimeInteraction }
 
 /** A pending private answer cannot be redirected to an Issue discussion or another owner. */
 async function revalidate({ item, source, t, inbox, active, options }: Delivery) {
-  const ownerReply = interactionReplyTarget(item) === 'owner'
+  const ownerReply = interactionReplyTarget(item) === 'owner' || canRetryOwnerReply(item)
   if (
     ownerReply &&
     (options?.send ||
@@ -44,7 +45,9 @@ async function revalidate({ item, source, t, inbox, active, options }: Delivery)
   const enrich = ownerReply
     ? createIssueQuestionEnricher(source.services, source.userId, inbox)
     : undefined
-  enrich?.preload(item)
+  const lookup = enrich?.preload(item)
+  if (item.replyLookupFailed && !(await lookup))
+    throw new Error(t('interactions.lookup_retry_failed'))
   const requests = await readRuntimeInteractions(
     item.task,
     source.services!.runtimeWorkApi!,
@@ -63,6 +66,7 @@ async function revalidate({ item, source, t, inbox, active, options }: Delivery)
   if (!canReplyToInteraction(live)) throw new Error(t('interactions.expired'))
   if (enrich) {
     const verified = await enrich.enrich(live)
+    if (verified?.replyLookupFailed) throw new Error(t('interactions.lookup_retry_failed'))
     if (verified?.replyUnavailable) throw new Error(t('interactions.failed'))
     if (!verified || verified.sharedRequest) throw new Error(t('interactions.expired'))
     return verified

@@ -6,6 +6,7 @@ import {
   openPrimaryWorkspaceView,
   previousWorkspaceTabId,
   workspaceDisplayTabs,
+  workspaceTabAfterClose,
 } from './workspaceDisplayTabs'
 import {
   closeWorkspaceTab,
@@ -138,6 +139,17 @@ describe('workspaceTabs', () => {
       app,
     ])
     expect(workspaceDisplayTabs(tabs, agent.id, board.id).tabs).toContain(agent)
+  })
+
+  test('closing pending detail restores its origin even across unrelated tabs', () => {
+    const origin = createWorkspaceTab('board', labels, { id: 'board-1' })
+    const other = createWorkspaceTab('auxiliary', labels, { id: 'other', contentRoute: '/sites' })
+    const detail = createWorkspaceTab('auxiliary', labels, {
+      id: 'detail',
+      contentRoute: '/pending-interactions?returnTo=board-1&interaction=42&detail=1',
+    })
+    expect(workspaceTabAfterClose([origin, other, detail], detail)).toBe(origin.id)
+    expect(workspaceTabAfterClose([other, detail], detail)).toBe(other.id)
   })
 
   test('moves tabs and selects the nearest survivor when closing the active tab', () => {

@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import { InteractionTime } from './InteractionTime'
-import { RuntimeInteractionReply } from './RuntimeInteractionReply'
+import { PendingAnswer } from './PendingAnswer'
 import type { interactionReplyTarget, RuntimeInteraction } from './runtimeInteractions'
 import { openWeworkScheme } from './schemeEvents'
 import { weworkTaskScheme } from './scheme'
@@ -34,7 +34,6 @@ export function InteractionActionSummary({
   disabled: boolean
   onDismiss: (id: string) => void
 }) {
-  const { t } = useTranslation('common')
   const thread = Boolean(item.sharedRequest || item.project?.rootCommentId) && !approval
   const quickReply = target === 'owner' || target === 'task'
   const Surface = target === 'owner' ? 'footer' : 'header'
@@ -75,42 +74,47 @@ export function InteractionActionSummary({
           <InteractionTime timestamp={item.createdAt} testId="interaction-detail-time" />
         </InteractionPrompt>
         <InteractionQuestion ref={headingRef}>{item.question}</InteractionQuestion>
-        {quickReply && <RuntimeInteractionReply item={item} detail />}
+        {quickReply && <PendingAnswer key={item.id} item={item} />}
         <InteractionActions
           context={contextButton}
           discuss={discuss}
           original={
-            <Button
-              type="button"
-              variant={target ? 'ghost' : 'primary'}
-              className={target ? 'gap-1 px-2 font-normal text-text-secondary' : undefined}
-              size="sm"
-              data-testid="interaction-open-original"
-              onClick={() =>
-                openWeworkScheme(thread ? originalUrl : weworkTaskScheme(item.task.address))
-              }
-            >
-              {t(thread ? 'interactions.open_issue' : 'interactions.open_conversation')}
-              <ArrowUpRight aria-hidden="true" />
-            </Button>
+            <OpenInteractionSource
+              item={item}
+              issueUrl={thread ? originalUrl : undefined}
+              secondary={Boolean(target)}
+            />
           }
         >
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            data-testid="interaction-move-to-handled"
-            className="ml-auto gap-1.5 px-2 font-normal text-text-secondary"
-            tooltip={t('interactions.move_to_handled_hint')}
-            disabled={disabled}
-            onClick={() => onDismiss(item.id)}
-          >
-            <CircleCheck aria-hidden="true" />
-            {t('interactions.move_to_handled')}
-          </Button>
+          <MoveToHandledButton disabled={disabled} onClick={() => onDismiss(item.id)} />
         </InteractionActions>
       </div>
     </Surface>
+  )
+}
+
+export function OpenInteractionSource({
+  item,
+  issueUrl,
+  secondary = false,
+}: {
+  item: RuntimeInteraction
+  issueUrl?: string
+  secondary?: boolean
+}) {
+  const { t } = useTranslation('common')
+  return (
+    <Button
+      type="button"
+      variant={secondary ? 'ghost' : 'primary'}
+      className={secondary ? 'gap-1 px-2 font-normal text-text-secondary' : undefined}
+      size="sm"
+      data-testid="interaction-open-original"
+      onClick={() => openWeworkScheme(issueUrl ?? weworkTaskScheme(item.task.address))}
+    >
+      {t(issueUrl ? 'interactions.open_issue' : 'interactions.open_conversation')}
+      <ArrowUpRight aria-hidden="true" />
+    </Button>
   )
 }
 
@@ -141,8 +145,41 @@ export function InteractionContextButton({
           ? 'interactions.hide_context'
           : privateReply
             ? 'interactions.view_issue'
-            : 'interactions.context'
+            : 'interactions.view_context'
       )}
+    </Button>
+  )
+}
+
+export function MoveToHandledButton({
+  compact = false,
+  disabled,
+  onClick,
+}: {
+  compact?: boolean
+  disabled: boolean
+  onClick: () => void
+}) {
+  const { t } = useTranslation('common')
+  const label = t('interactions.move_to_handled')
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      data-testid="interaction-move-to-handled"
+      className={
+        compact
+          ? 'px-2 text-xs font-normal text-text-secondary'
+          : 'ml-auto gap-1.5 px-2 font-normal text-text-secondary'
+      }
+      aria-label={label}
+      tooltip={label + ' · ' + t('interactions.move_to_handled_hint')}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {!compact && <CircleCheck aria-hidden="true" />}
+      {label}
     </Button>
   )
 }

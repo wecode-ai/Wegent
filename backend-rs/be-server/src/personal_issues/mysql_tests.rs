@@ -1002,7 +1002,7 @@ async fn verify(mysql: MysqlService) {
             &mut query,
             "1001",
             Some("another-issue"),
-            Some(&migrated[1]),
+            Some(std::slice::from_ref(&migrated[1])),
             HistoryPage::Latest { limit: 1 },
         )
         .await
