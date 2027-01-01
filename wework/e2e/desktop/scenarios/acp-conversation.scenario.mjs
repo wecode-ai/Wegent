@@ -12,6 +12,20 @@ import {
   verifyPausedAcpSequence,
 } from '../modules/acp-message-sequence.mjs'
 import { ACP_ISSUE_PROMPT, ACP_ISSUE_RESULT } from '../modules/local-issue-dispatch.mjs'
+import {
+  OPENCODE_PRESET,
+  MODEL,
+  MODEL_LABEL,
+  SOURCE,
+  SOURCE_REPLY,
+  PARALLEL_PROMPT,
+  PARALLEL_REPLY,
+  send,
+  providerPicker,
+  isolatedOpenCode,
+  prepareAcpHandoff,
+  verifyRememberedProviders,
+} from '../modules/acp-provider-tasks.mjs'
 import { verifyAntigravityAccountMenuQuota } from '../modules/antigravity-quota-menu.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { localHarnessCliPath } from '../modules/local-harness-cli.mjs'
@@ -26,7 +40,6 @@ import { testId, until } from '../modules/plugin-regression-fixture.mjs'
 import { readRequestBody } from '../modules/response-protocol.mjs'
 import {
   findRuntimeWorkTask,
-  readPersistedRuntimeWorkTask,
   waitForArchivedRuntimeTasks,
 } from '../modules/runtime-task-evidence.mjs'
 import { ACTIVE_COMPOSER_SELECTOR } from '../modules/shared.mjs'
@@ -48,13 +61,8 @@ const CLI_DIR = fileURLToPath(
   new URL('../../../../.github/claude-code-cli/node_modules/.bin/', import.meta.url)
 )
 const LABEL = 'OpenCode ACP E2E'
-const OPENCODE_PRESET = 'acp-opencode'
 const PROJECT = 'ACP conversation'
-const MODEL = 'acp-test/e2e'
-const MODEL_LABEL = 'ACP E2E Model'
 const MODEL_PATH = '/acp-conversation/v1/chat/completions'
-const SOURCE = 'Start a conversation with the custom ACP instance.'
-const SOURCE_REPLY = 'Custom ACP recorded the source turn.'
 const INITIAL = 'Check that this conversation runs through the OpenCode ACP instance.'
 const INITIAL_REPLY = 'OpenCode delivered the first ACP reply.'
 const RESUME = 'Verify that OpenCode resumed the same ACP session.'
@@ -114,12 +122,37 @@ export {
   MODEL_PATH as OPEN_CODE_MODEL_PATH,
 }
 
-async function configureOpenCode(control, executablePath, resultDir, timeoutMs, capture) {
+async function configureOpenCode(control, presetExecutable, resultDir, timeoutMs, capture) {
   await ensureExperimentalFeaturesEnabled(control)
   await control.command('clickWhenEnabled', testId('settings-button'))
   await control.command('clickWhenEnabled', testId('settings-menu-button'))
   await control.command('clickWhenEnabled', testId('settings-nav-harnesses'))
   await control.command('waitFor', testId('conversation-provider-setup-antigravity'))
+  const list = () => requestExecutor(control, 'runtime.runner.acp_provider.list', {}, timeoutMs)
+  const { provider_instances: initial } = await list()
+  const detected = initial.find(instance => instance.id === OPENCODE_PRESET)
+  assert.equal(detected?.available, false, 'Discovery must not connect OpenCode without consent')
+  assert.equal(detected.error, 'not_configured')
+  assert.equal(detected.executable, 'opencode')
+  assert.equal(await realpath(detected.resolved_executable), await realpath(presetExecutable))
+  const claude = initial.find(instance => instance.id === 'claude_code')
+  assert.equal(claude?.available, true, 'Missing Codex must not prevent Claude Code discovery')
+  assert.equal(
+    await realpath(claude.executable),
+    await realpath(localHarnessCliPath(CLI_DIR, 'claude'))
+  )
+  for (const [id, installed, expected] of [
+    ['codex', false, /Executable not detected|未检测到可执行文件/],
+    ['claude_code', true, /Ready to use|可用/],
+    [OPENCODE_PRESET, true, /Detected.*Not connected|已检测到.*未连接/],
+  ]) {
+    const status = await control.command(
+      'waitFor',
+      `${testId('conversation-provider-status-' + id)}[data-installed="${installed}"]`,
+      { visible: true }
+    )
+    assert.match(status, expected, `Unexpected installation status for ${id}`)
+  }
   await capture('acp-conversation-01-settings.png')
   await control.command('clickWhenEnabled', testId('conversation-provider-connect-opencode'))
   await control.command('waitFor', testId(`conversation-provider-refresh-${OPENCODE_PRESET}`), {
@@ -131,17 +164,25 @@ async function configureOpenCode(control, executablePath, resultDir, timeoutMs, 
     0,
     'The OpenCode preset must connect without requesting a command or arguments'
   )
+  const customExecutable = await isolatedOpenCode(presetExecutable, resultDir)
   await control.command('clickWhenEnabled', testId('conversation-provider-add-acp'))
   await control.command('fill', testId('conversation-provider-name'), { value: LABEL })
   const executable = testId('conversation-provider-executable')
   const form = testId('conversation-provider-form')
   const save = testId('conversation-provider-save')
-  await control.command('fill', executable, { value: executablePath })
+  await control.command('fill', executable, { value: customExecutable })
   await control.command('fill', testId('conversation-provider-arguments'), { value: 'acp' })
   await control.command('clickWhenEnabled', save)
   await control.command('waitFor', form, { visible: false, timeoutMs: ACP_PROBE_SETTLE_MS })
-  const list = () => requestExecutor(control, 'runtime.runner.acp_provider.list', {}, timeoutMs)
   const { provider_instances: instances } = await list()
+  const connected = instances.find(instance => instance.id === OPENCODE_PRESET)
+  assert.equal(connected?.available, true)
+  assert.equal(connected.executable, 'opencode', 'Connecting must preserve automatic lookup')
+  assert.equal(
+    connected.resolved_executable,
+    detected.resolved_executable,
+    'OpenCode must use the detected CLI'
+  )
   const antigravity = instances.findIndex(instance => instance.id === 'antigravity')
   assert.deepEqual(
     instances.slice(antigravity, antigravity + 2).map(instance => instance.id),
@@ -154,6 +195,7 @@ async function configureOpenCode(control, executablePath, resultDir, timeoutMs, 
     true,
     'Settings did not connect to the actual OpenCode process'
   )
+  assert.equal(configured.executable, customExecutable, 'Custom ACP must use its isolated launcher')
   assert.notEqual(instances.find(instance => instance.id === 'codex')?.available, true)
   const edit = testId('conversation-provider-edit-' + configured.id)
   await control.command('clickWhenEnabled', edit)
@@ -165,9 +207,13 @@ async function configureOpenCode(control, executablePath, resultDir, timeoutMs, 
   const { provider_instances: afterFailure } = await list()
   const retained = afterFailure.find(instance => instance.id === configured.id)
   assert.equal(retained?.available, true, 'A failed edit must keep the working provider available')
-  assert.equal(retained.executable, executablePath, 'A failed edit replaced the working executable')
+  assert.equal(
+    retained.executable,
+    customExecutable,
+    'A failed edit replaced the working executable'
+  )
   await capture('acp-conversation-02-provider-edit-error.png')
-  await control.command('fill', executable, { value: executablePath })
+  await control.command('fill', executable, { value: customExecutable })
   await control.command('clickWhenEnabled', save)
   await control.command('waitFor', form, { visible: false, timeoutMs: ACP_PROBE_SETTLE_MS })
   await control.command('waitFor', edit)
@@ -175,16 +221,17 @@ async function configureOpenCode(control, executablePath, resultDir, timeoutMs, 
   return configured.id
 }
 
-async function selectOpenCodeModel(control, providerId, timeoutMs, capture, scope = 'body') {
+async function selectOpenCodeModel(control, providerId, timeoutMs, capture, scope) {
   const catalog = await requestExecutor(control, 'runtime.runner.catalog', {}, timeoutMs)
   assert.ok(
     catalog.models.some(row => row.model_id === MODEL && row.provider_instance_id === providerId),
     'The real OpenCode ACP catalog did not advertise the configured model'
   )
   const target = `[data-model-provider-id="${providerId}"][data-testid^="model-option-"]`
-  const trigger = `${scope} ${testId('model-selector-button')}`
+  const trigger = `${scope ?? 'body'} ${testId('model-selector-button')}`
   const menu = testId('model-selector-menu')
-  await control.command('clickWhenEnabled', trigger)
+  // The stand-in form has a separate picker. The composer keeps its menu open after tool selection.
+  if (scope) await control.command('clickWhenEnabled', trigger)
   await control.command('waitFor', menu, { visible: true })
   const snapshot = JSON.parse(await control.command('snapshot', menu))
   if (snapshot.testIds.includes('model-advanced-toggle')) {
@@ -303,75 +350,6 @@ async function allowLocalExecution(control) {
   await control.command('clickWhenEnabled', testId('full-access-confirm-submit'))
 }
 
-async function send(control, prompt) {
-  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: prompt })
-  await control.command('clickWhenEnabled', testId('send-message-button'))
-}
-
-async function prepareAcpHandoff(control, customProviderId, executorHome, modelResponseTimeoutMs) {
-  // Both instances expose the same native model. The tool ID must select the session.
-  const custom = testId(`workbench-conversation-tool-acp:${customProviderId}`)
-  const preset = testId(`workbench-conversation-tool-acp:${OPENCODE_PRESET}`)
-  const trigger = testId('model-selector-button')
-  await control.command('setLocalHarnessExecutablePaths', 'body', {
-    value: JSON.stringify({ claude_code: localHarnessCliPath(CLI_DIR, 'claude') }),
-  })
-  await control.command('clickWhenEnabled', testId('workbench-harness-selector'))
-  await control.command('clickWhenEnabled', custom)
-  await control.command('waitFor', `${trigger}[data-model-provider-id="${customProviderId}"]`, {
-    text: MODEL_LABEL,
-  })
-  await send(control, SOURCE)
-  await control.command('waitFor', ASSISTANT, {
-    text: SOURCE_REPLY,
-    timeoutMs: modelResponseTimeoutMs,
-  })
-  const snapshot = await waitForWorkbenchDebugState(
-    control,
-    value => value.pane?.status?.canSendQueuedMessage === true,
-    'Custom ACP must finish before switching execution tools'
-  )
-  const { taskId } = currentRuntimeTaskFromDebugSnapshot(snapshot)
-  const readHandle = () => readPersistedRuntimeWorkTask(executorHome, taskId).runtime_handle
-  const source = readHandle()
-  assert.equal(source.providerInstanceId, customProviderId)
-  const sessionId = source.executorSession?.sessionId
-  assert.ok(sessionId, 'The custom ACP turn must have its own session')
-
-  await control.command('clickWhenEnabled', trigger)
-  await control.command('waitFor', `${custom}[data-checked]`)
-  const claude = testId('workbench-harness-option-claude_code')
-  const goalDraft = 'Keep this objective as a Goal.'
-  const picker = `:is(${trigger},${testId('workbench-harness-model-selector')})`
-  await control.command('clickWhenEnabled', claude)
-  await control.command('waitFor', `${claude}[data-checked]`)
-  await control.command('setExpanded', picker, { value: 'false', visible: true })
-  await control.command('waitFor', testId('model-selector-menu'), { visible: false })
-  await control.command('clickWhenEnabled', testId('add-context-button'))
-  await control.command('clickWhenEnabled', testId('set-goal-button'))
-  await control.command('waitFor', testId('goal-draft-pill'))
-  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: goalDraft })
-  await control.command('clickWhenEnabled', picker, { visible: true })
-  await control.command('clickWhenEnabled', preset)
-  await control.command('waitFor', `${preset}[data-checked]`)
-  await control.command('setExpanded', trigger, { value: 'false', visible: true })
-  await control.command('waitFor', testId('model-selector-menu'), { visible: false })
-  await control.command('waitFor', testId('pending-handoff-banner'), { text: MODEL_LABEL })
-  await control.command('clickWhenEnabled', testId('send-message-button'))
-  await control.command('waitFor', testId('chat-input-error'))
-  assert.match(
-    await control.command('getText', testId('chat-input-error')),
-    /does not support continuing a goal|暂不支持持续完成目标/
-  )
-  assert.equal(await control.command('getValueWhenReady', ACTIVE_COMPOSER_SELECTOR), goalDraft)
-  await control.command('waitFor', testId('goal-draft-pill'))
-  await control.command('waitFor', testId('pending-handoff-banner'), { text: MODEL_LABEL })
-  assert.equal(readHandle().executorSession?.sessionId, sessionId)
-  await control.command('clickWhenEnabled', testId('cancel-goal-draft-button'))
-  await control.command('waitFor', testId('goal-draft-pill'), { visible: false })
-  return { taskId, sessionId, readHandle }
-}
-
 async function replyToApproval(control, allow) {
   const option = `${ACTIVE_APPROVAL} ${testId(`request-user-input-option-__mcp_approval-${allow ? 0 : 1}`)}`
   await control.command('waitFor', option)
@@ -424,7 +402,8 @@ export async function prepareOpenCodeModel({ appEnvironment, control }, resultDi
       provider: {
         'acp-test': {
           npm: '@ai-sdk/openai-compatible',
-          name: LABEL,
+          // Both connections expose this prefix in the model name. Keep it distinct from the custom tool label.
+          name: 'ACP model service',
           options: {
             baseURL: `${control.url}/acp-conversation/v1`,
             apiKey: 'wework-e2e-fixture-key',
@@ -529,6 +508,8 @@ export async function createDesktopScenario({
     },
 
     async prepareApp({ appEnvironment, control }) {
+      delete appEnvironment.CLAUDE_BINARY_PATH
+      delete appEnvironment.CLAUDE_BIN
       if (process.env.WEWORK_E2E_WITHOUT_CODEX !== '1') {
         const unavailableCodex = join(resultDir, 'codex-not-installed')
         appEnvironment.CODEX_BINARY_PATH = unavailableCodex
@@ -549,6 +530,11 @@ export async function createDesktopScenario({
       const lastUser = body.messages.findLast(message => message.role === 'user')
       const prompt = JSON.stringify(lastUser?.content ?? '')
       beginModelStream(response)
+      if (prompt.includes(PARALLEL_PROMPT)) {
+        chunk(response, { content: PARALLEL_REPLY })
+        finishModelStream(response, 'stop')
+        return true
+      }
       if (prompt.includes(pauseGroup)) {
         const gate = sequenceGates.pause()
         response.once('close', gate.resolve)
@@ -678,19 +664,26 @@ export async function createDesktopScenario({
         capture
       )
       assert.notEqual(customProviderId, OPENCODE_PRESET, 'Custom ACP has its own instance ID')
-      const toolPicker = testId('workbench-harness-selector')
+      const toolPicker = testId('model-selector-button')
       await ensureExperimentalFeaturesDisabled(control)
-      await control.command('waitFor', testId('model-selector-button'), { visible: true })
-      await control.command('waitFor', toolPicker, { visible: true, timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', `${toolPicker}:enabled`, {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
       const providerId = OPENCODE_PRESET
       const openCodeTool = testId(`workbench-conversation-tool-acp:${providerId}`)
       if (process.env.WEWORK_E2E_WITHOUT_CODEX === '1') {
-        const modelButton = `${testId('model-selector-button')}:disabled`
-        await control.command('waitFor', modelButton, { visible: true, timeoutMs: uiTimeoutMs })
         assert.match(
-          await control.command('getText', modelButton),
-          /Choose an execution tool first|请先选择执行工具/
+          await control.command('getText', toolPicker),
+          /Choose an execution tool|选择执行器/
         )
+        await control.command('fill', ACTIVE_COMPOSER_SELECTOR, {
+          value: 'Draft before choosing an executor',
+        })
+        await control.command('waitFor', `${testId('send-message-button')}:disabled`, {
+          visible: true,
+          timeoutMs: uiTimeoutMs,
+        })
       }
       await control.command('clickWhenEnabled', toolPicker)
       await control.command('waitFor', openCodeTool, { visible: true, timeoutMs: uiTimeoutMs })
@@ -720,13 +713,33 @@ export async function createDesktopScenario({
           0,
           'A cached model must not make Codex selectable when its executable is absent'
         )
+        assert.equal(
+          Number(await control.command('getElementCount', testId('workbench-harness-setup-codex'))),
+          0,
+          'A missing executable cannot be fixed by configuring Codex models'
+        )
       }
       await capture('acp-conversation-03-execution-tools.png')
+      await control.command('clickWhenEnabled', testId('workbench-tool-add'))
+      await control.command('clickWhenEnabled', testId('workbench-tool-add-acp'))
+      await control.command('waitFor', testId('workbench-tool-executable'), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('clickWhenEnabled', testId('workbench-tool-setup-back'))
+      await control.command('waitFor', testId('workbench-tool-add-acp'), {
+        visible: true,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('clickWhenEnabled', testId('workbench-tool-setup-back'))
+      await control.command('fill', testId('workbench-tool-search'), { value: LABEL })
+      await control.command('waitFor', openCodeTool, { visible: false, timeoutMs: uiTimeoutMs })
       await control.command(
         'clickWhenEnabled',
         testId(`workbench-conversation-tool-acp:${customProviderId}`)
       )
       await control.command('waitFor', toolPicker, { text: LABEL })
+      await control.command('waitFor', openCodeTool, { visible: true, timeoutMs: uiTimeoutMs })
       await selectOpenCodeModel(control, customProviderId, uiTimeoutMs, filename =>
         capture(`custom-${filename}`)
       )
@@ -760,12 +773,12 @@ export async function createDesktopScenario({
         'Typing /goal under OpenCode must not expose Goal mode'
       )
 
-      const source = await prepareAcpHandoff(
-        control,
+      const source = await prepareAcpHandoff(control, {
         customProviderId,
         executorHome,
-        modelResponseTimeoutMs
-      )
+        modelResponseTimeoutMs,
+        claudePath: localHarnessCliPath(CLI_DIR, 'claude'),
+      })
       const readSegments = async () => {
         const { segments } = await requestExecutor(
           control,
@@ -812,7 +825,14 @@ export async function createDesktopScenario({
       )
       assert.ok(task?.taskId, 'ACP conversation did not create a standard runtime task')
       assert.equal(task.taskId, source.taskId, 'Switching ACP instances must preserve the task')
-      await control.command('waitFor', toolPicker, { visible: false, timeoutMs: uiTimeoutMs })
+      await control.command('waitFor', testId('workbench-harness-selector'), {
+        visible: false,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command('waitFor', providerPicker(providerId), {
+        text: MODEL_LABEL,
+        visible: true,
+      })
       const row = testId(`runtime-local-task-row-${task.taskId}`)
 
       await control.command('waitFor', testId('pause-response-button'), { visible: false })
@@ -859,11 +879,7 @@ export async function createDesktopScenario({
       await control.command('waitFor', ASSISTANT, { text: SOURCE_REPLY })
       await control.command('waitFor', divider, { text: MODEL_LABEL })
       await control.command('waitFor', ASSISTANT, { text: INITIAL_REPLY })
-      await control.command(
-        'waitFor',
-        `${testId('model-selector-button')}[data-model-provider-id="${providerId}"]`,
-        { text: MODEL_LABEL }
-      )
+      await control.command('waitFor', providerPicker(providerId), { text: MODEL_LABEL })
       assert.deepEqual(
         storedMessages(),
         firstTurn,
@@ -1015,6 +1031,12 @@ export async function createDesktopScenario({
         resultDir,
         probeTimeoutMs: ACP_PROBE_SETTLE_MS,
         uiTimeoutMs,
+        capture,
+      })
+      await verifyRememberedProviders(control, {
+        customProviderId,
+        executorHome,
+        modelResponseTimeoutMs,
         capture,
       })
     },

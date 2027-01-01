@@ -78,67 +78,64 @@ export function isComposerAppSelectable(app: LocalDeviceApp): boolean {
   )
 }
 
-function pluginAliases(plugin: ComposerInstalledPlugin): Set<string> {
-  const source = plugin.spec.source
-  const payload = plugin.spec.sourcePayload
-  const payloadRecord = payload && typeof payload === 'object' ? payload : {}
-  return new Set(
-    [
-      plugin.spec.displayName,
-      plugin.spec.source.pluginKey,
-      source.catalogItemId,
-      typeof payloadRecord.pluginName === 'string' ? payloadRecord.pluginName : null,
-      typeof payloadRecord.remotePluginId === 'string' ? payloadRecord.remotePluginId : null,
-      plugin.metadata.name,
-    ]
-      .map(value => normalized(typeof value === 'string' ? value : String(value ?? '')))
-      .filter(Boolean)
-  )
-}
-
-function pluginAppIds(plugin: ComposerInstalledPlugin): Set<string> {
-  const components = plugin.spec.components
+function pluginKeys(plugin: ComposerInstalledPlugin) {
+  const { source, sourcePayload, components } = plugin.spec
+  const aliases = [
+    source.pluginKey,
+    source.catalogItemId,
+    typeof sourcePayload?.pluginName === 'string' ? sourcePayload.pluginName : null,
+    typeof sourcePayload?.remotePluginId === 'string' ? sourcePayload.remotePluginId : null,
+    plugin.metadata.name,
+  ]
+    .map(value => normalized(String(value ?? '')))
+    .filter(Boolean)
   const apps = Array.isArray(components?.apps) ? components.apps : []
   const commands = Array.isArray(components?.commands) ? components.commands : []
   const templates = Array.isArray(components?.templates) ? components.templates : commands
-  return new Set(
-    [
-      ...apps.flatMap(app => [app.name, app.path]),
-      ...templates.flatMap(app => [app.name, app.path, ...(app.materializedAppIds ?? [])]),
-    ]
-      .map(value => normalized(value))
-      .filter(Boolean)
-  )
-}
-
-function pluginMatchScore(app: LocalDeviceApp, plugin: ComposerInstalledPlugin): number {
-  const appIds = pluginAppIds(plugin)
-  const aliases = pluginAliases(plugin)
-  const appId = normalized(app.id)
-  const appName = normalized(app.name)
-  const appPluginNames = (app.pluginDisplayNames ?? []).map(normalized)
-
-  if (appIds.has(appId) || appIds.has(appName)) return 4
-  if (appPluginNames.some(name => aliases.has(name))) return 3
-  if (aliases.has(appId)) return 2
-  if (aliases.has(appName)) return 1
-  return 0
-}
-
-function bestPluginForApp<Plugin extends ComposerInstalledPlugin>(
-  app: LocalDeviceApp,
-  plugins: Plugin[]
-): Plugin | null {
-  let best: Plugin | null = null
-  let bestScore = 0
-  for (const plugin of plugins) {
-    const score = pluginMatchScore(app, plugin)
-    if (score > bestScore) {
-      best = plugin
-      bestScore = score
-    }
+  const appIds = [
+    ...apps.map(app => app.path),
+    ...templates.flatMap(app => [app.path, ...(app.materializedAppIds ?? [])]),
+  ]
+    .map(normalized)
+    .filter(Boolean)
+  // Display names match picker entries but cannot bind a template to an application.
+  const identifiers = [...aliases, ...appIds]
+  const displayName = normalized(plugin.spec.displayName)
+  if (displayName) aliases.push(displayName)
+  for (const entry of [...apps, ...templates]) {
+    const name = normalized(entry.name)
+    if (name) appIds.push(name)
   }
-  return best
+  return { aliases, appIds, identifiers }
+}
+
+function firstMatch(index: Map<string, number>, keys: string[]): number | undefined {
+  let first: number | undefined
+  for (const key of keys) {
+    const position = index.get(normalized(key))
+    if (position !== undefined && (first === undefined || position < first)) first = position
+  }
+  return first
+}
+
+function indexComposerPlugins<Plugin extends ComposerInstalledPlugin>(plugins: Plugin[]) {
+  const byApp = new Map<string, number>()
+  const byAlias = new Map<string, number>()
+  const rows = plugins.map((plugin, position) => {
+    const { aliases, appIds, identifiers } = pluginKeys(plugin)
+    for (const key of appIds) if (!byApp.has(key)) byApp.set(key, position)
+    for (const key of aliases) if (!byAlias.has(key)) byAlias.set(key, position)
+    return { plugin, appIds: new Set(appIds), identifiers: new Set(identifiers) }
+  })
+  return (app: LocalDeviceApp) => {
+    // Scores 4 through 1, with ties resolved in the original installation order.
+    const position =
+      firstMatch(byApp, [app.id, app.name]) ??
+      firstMatch(byAlias, app.pluginDisplayNames ?? []) ??
+      byAlias.get(normalized(app.id)) ??
+      byAlias.get(normalized(app.name))
+    return position === undefined ? undefined : rows[position]
+  }
 }
 
 export function isComposerVisiblePlugin(plugin: ComposerInstalledPlugin): boolean {
@@ -151,7 +148,7 @@ export function isComposerVisiblePlugin(plugin: ComposerInstalledPlugin): boolea
   )
 }
 
-function pluginMentionPath(plugin: ComposerInstalledPlugin): string | null {
+function pluginMentionPath(plugin: ComposerInstalledPlugin): string | undefined {
   const payload = plugin.spec.sourcePayload
   const payloadRecord = payload && typeof payload === 'object' ? payload : {}
   const metadataName = typeof plugin.metadata.name === 'string' ? plugin.metadata.name : null
@@ -169,8 +166,8 @@ function pluginMentionPath(plugin: ComposerInstalledPlugin): string | null {
     // Cloud ComposerInstalledPlugin rows use namespace "default"; composer mentions need the
     // marketplace id selected by visibility, not the Kind namespace.
     (metadataNamespace && metadataNamespace !== 'default' ? metadataNamespace : null)
-  if (typeof pluginName !== 'string' || !pluginName.trim()) return null
-  if (typeof marketplaceName !== 'string' || !marketplaceName.trim()) return null
+  if (typeof pluginName !== 'string' || !pluginName.trim()) return
+  if (typeof marketplaceName !== 'string' || !marketplaceName.trim()) return
   return `plugin://${pluginName}@${marketplaceName}`
 }
 
@@ -224,24 +221,23 @@ export function enrichComposerApps<Plugin extends ComposerInstalledPlugin>(
   installedPlugins: Plugin[],
   presentation: (plugin: Plugin) => ComposerPluginPresentation
 ): LocalDeviceApp[] {
+  if (!apps.length) return []
+  const bestPluginForApp = indexComposerPlugins(installedPlugins)
+  const seen = new Set<string>()
   return apps
     .flatMap<LocalDeviceApp>(app => {
-      const plugin = bestPluginForApp(app, installedPlugins)
+      const match = bestPluginForApp(app)
       // Composer only lists installed plugins. Remote Codex apps and authorized
       // cloud connectors are not shown unless they match an installed plugin.
-      if (!plugin) return []
-      if (!isComposerVisiblePlugin(plugin)) {
-        return []
-      }
+      if (!match || !isComposerVisiblePlugin(match.plugin)) return []
+      const { plugin, appIds, identifiers } = match
       // Name aliases help identify packages, but are not an app dependency.
       // A package with local skills can run independently of an unrelated app.
       // Keep app authorization conservative when only a summary is available.
-      const declaredId = app.source === 'wegent-connector' ? app.id.replace(/^wegent:/, '') : app.id
-      if (
-        plugin.spec.components?.skills?.length &&
-        !pluginAppIds(plugin).has(normalized(declaredId))
+      const declaredId = normalized(
+        app.source === 'wegent-connector' ? app.id.replace(/^wegent:/, '') : app.id
       )
-        return []
+      if (plugin.spec.components?.skills?.length && !appIds.has(declaredId)) return []
 
       const pluginPresentation = presentation(plugin)
       if (app.isAccessible === false) {
@@ -263,19 +259,24 @@ export function enrichComposerApps<Plugin extends ComposerInstalledPlugin>(
           ...app,
           name: plugin.spec.displayName || app.name,
           pluginKey: plugin.spec.source.pluginKey,
+          pluginUri: identifiers.has(declaredId) ? pluginMentionPath(plugin) : undefined,
           description: shortDescription || plugin.spec.description || app.description || null,
           logoUrl: logoUrl || app.logoUrl || null,
           logoUrlDark: logoUrlDark || app.logoUrlDark || null,
-          pluginDisplayNames: [plugin.spec.displayName, ...(app.pluginDisplayNames ?? [])].filter(
-            (name, index, names): name is string => Boolean(name) && names.indexOf(name) === index
-          ),
+          pluginDisplayNames: [
+            ...new Set(
+              [plugin.spec.displayName, ...(app.pluginDisplayNames ?? [])].filter(Boolean)
+            ),
+          ],
           trialTemplates: trialTemplates,
         },
       ]
     })
-    .filter(
-      (app, index, entries) => entries.findIndex(candidate => candidate.id === app.id) === index
-    )
+    .filter(app => {
+      if (seen.has(app.id)) return false
+      seen.add(app.id)
+      return true
+    })
 }
 
 /** Include enabled installed plugins that have no Codex/app entry yet (e.g. skill-only). */
@@ -284,10 +285,25 @@ export function appendInstalledPluginsAsComposerApps<Plugin extends ComposerInst
   installedPlugins: Plugin[],
   presentation: (plugin: Plugin) => ComposerPluginPresentation
 ): LocalDeviceApp[] {
+  // Match against the projected apps, including authorization entries and renamed apps.
+  const appKeys = new Set<string>()
+  const pluginNames = new Set<string>()
+  for (const app of apps) {
+    appKeys.add(normalized(app.id))
+    appKeys.add(normalized(app.name))
+    for (const name of app.pluginDisplayNames ?? []) pluginNames.add(normalized(name))
+  }
   const extras: LocalDeviceApp[] = []
   for (const plugin of installedPlugins) {
     if (!isComposerVisiblePlugin(plugin)) continue
-    if (apps.some(app => pluginMatchScore(app, plugin) > 0)) continue
+    if (apps.length) {
+      const { appIds, aliases } = pluginKeys(plugin)
+      if (
+        appIds.some(key => appKeys.has(key)) ||
+        aliases.some(key => appKeys.has(key) || pluginNames.has(key))
+      )
+        continue
+    }
     const entry = installedPluginAsComposerApp(plugin, presentation(plugin))
     if (entry) extras.push(entry)
   }

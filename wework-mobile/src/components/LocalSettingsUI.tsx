@@ -131,11 +131,9 @@ export function Page({
   children,
   actions,
   leading,
-  bottom,
   sheet = false,
   busy = false,
   scroll = true,
-  compactHeader = false,
   keyboard = false,
   close = false,
   backID,
@@ -148,11 +146,9 @@ export function Page({
   children: ReactNode
   actions?: ReactNode
   leading?: ReactNode
-  bottom?: ReactNode
   sheet?: boolean
   busy?: boolean
   scroll?: boolean
-  compactHeader?: boolean
   keyboard?: boolean
   close?: boolean
   backID?: string
@@ -178,19 +174,12 @@ export function Page({
       style={{
         flex: 1,
         backgroundColor: c.page,
-        paddingTop: sheet && Platform.OS === 'ios' ? 16 : insets.top + 8,
+        paddingTop: Platform.OS === 'ios' ? (sheet ? 16 : 10) : insets.top + 8,
       }}
       behavior={!keyboard && Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <View style={styles.header}>
-        <View
-          style={[
-            styles.side,
-            compactHeader && { flexGrow: 0, flexBasis: 46 },
-            !compactHeader && { minWidth: 48 },
-            !!leading && { minWidth: 112 },
-          ]}
-        >
+        <View style={[styles.side, !!leading && { minWidth: 112 }]}>
           <Glass>
             <Action
               id={backID ?? (sheet ? 'local-cancel' : close ? 'close-settings' : 'settings-back')}
@@ -204,21 +193,14 @@ export function Page({
         </View>
         <Text
           accessibilityRole="header"
-          style={[styles.title, compactHeader && { marginLeft: 6 }]}
+          style={styles.title}
           variant="titleMedium"
           numberOfLines={1}
           adjustsFontSizeToFit
         >
           {title}
         </Text>
-        <View
-          style={[
-            styles.side,
-            { justifyContent: 'flex-end', minWidth: actions ? 68 : 48 },
-            compactHeader && { minWidth: 138 },
-            sheet && { minWidth: 68 },
-          ]}
-        >
+        <View style={[styles.side, { justifyContent: 'flex-end' }]}>
           {busy ? <ActivityIndicator /> : actions ? <Glass>{actions}</Glass> : null}
         </View>
       </View>
@@ -228,23 +210,15 @@ export function Page({
           testID={scrollID ?? (keyboard ? 'settings-form-scroll' : 'settings-page-scroll')}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
-          contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 24 }]}
+          contentContainerStyle={[
+            styles.content,
+            { flexGrow: 1, paddingBottom: insets.bottom + 24 },
+          ]}
         >
           {children}
         </Container>
       ) : (
         children
-      )}
-      {bottom && (
-        <View
-          style={{
-            paddingHorizontal: 22,
-            paddingVertical: 10,
-            paddingBottom: Math.max(insets.bottom, 12),
-          }}
-        >
-          {bottom}
-        </View>
       )}
     </KeyboardAvoidingView>
   )
@@ -288,7 +262,16 @@ export function Empty({
 }) {
   const c = useLocalColors()
   return (
-    <View style={{ alignItems: 'center', gap: 12, paddingTop: 74, paddingHorizontal: 16 }}>
+    <View
+      style={{
+        flexGrow: 1,
+        justifyContent: 'center',
+        alignItems: 'center',
+        gap: 12,
+        paddingVertical: 32,
+        paddingHorizontal: 16,
+      }}
+    >
       <Ionicons name={icon} size={54} color={c.onSurfaceVariant} />
       <Text variant="labelLarge">{title}</Text>
       <Text variant="bodyMedium" style={{ textAlign: 'center', color: c.muted }}>
@@ -507,7 +490,7 @@ export const styles = StyleSheet.create({
     gap: 8,
     flexGrow: 1,
     flexBasis: 0,
-    minWidth: 'auto',
+    minWidth: 68,
   },
   title: { fontSize: 17, fontWeight: '600', textAlign: 'center', flexShrink: 1, maxWidth: '48%' },
   content: { padding: 16, paddingTop: 14, gap: 22 },
@@ -524,5 +507,6 @@ export const styles = StyleSheet.create({
     paddingHorizontal: 18,
     paddingVertical: 13,
   },
+  rowSwitch: { alignSelf: 'center' },
   copy: { flex: 1, gap: 2 },
 })

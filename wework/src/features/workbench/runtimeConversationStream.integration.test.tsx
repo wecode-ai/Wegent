@@ -114,6 +114,28 @@ const previous: RuntimeConversationTurn[] = [
   },
 ]
 
+function executorStream() {
+  let handler!: (event: LocalExecutorEvent) => void
+  const stream = createRuntimeChatStream({
+    subscribe: async next => {
+      handler = next
+      return () => {}
+    },
+    request: vi.fn(),
+  })
+  return { stream, receive: (event: LocalExecutorEvent) => handler(event) }
+}
+
+function registeredExecutorStream() {
+  const { stream, receive } = executorStream()
+  const unregister = registerRuntimeConversationStream(
+    stream,
+    { onMessageAction: applyRuntimeConversationAction },
+    true
+  )
+  return { receive, unregister }
+}
+
 afterEach(clearRuntimeConversationCacheForTests)
 
 test.each(['acp', 'claude_code'] as const)(
@@ -212,14 +234,7 @@ test.each([
       executionState: 'running',
       handoffMeta: { ...failed.handoffMeta, retryAttempt: n, retryClientMessageId: 'user-' + n },
     })
-    let receive!: (event: LocalExecutorEvent) => void
-    const chatStream = createRuntimeChatStream({
-      subscribe: async handler => {
-        receive = handler
-        return () => {}
-      },
-      request: vi.fn(),
-    })
+    const { stream: chatStream, receive } = executorStream()
     const emit = (
       segment: HandoffSegmentRecord,
       modelSelection?: RuntimeTaskSummary['modelSelection']
@@ -558,14 +573,7 @@ test.each([
 )
 
 test('routes task events in registration order across scope and subscription changes', () => {
-  let receive!: (event: LocalExecutorEvent) => void
-  const stream = createRuntimeChatStream({
-    subscribe: async handler => {
-      receive = handler
-      return () => {}
-    },
-    request: vi.fn(),
-  })
+  const { stream, receive } = executorStream()
   const seen: string[] = []
   let release = () => {}
   const first = stream.subscribe({
@@ -593,19 +601,7 @@ test('routes task events in registration order across scope and subscription cha
 test.each(['', 'Review'])(
   'keeps attachments during a live handoff retry with text "%s"',
   message => {
-    let receive!: (event: LocalExecutorEvent) => void
-    const stream = createRuntimeChatStream({
-      subscribe: async handler => {
-        receive = handler
-        return () => {}
-      },
-      request: vi.fn(),
-    })
-    const unregister = registerRuntimeConversationStream(
-      stream,
-      { onMessageAction: applyRuntimeConversationAction },
-      true
-    )
+    const { receive, unregister } = registeredExecutorStream()
     const attachments = [
       {
         id: 'file',
@@ -647,14 +643,7 @@ test.each(['', 'Review'])(
 )
 
 test('a replay after transcript completion preserves the pending stream settlement', () => {
-  let receive!: (event: LocalExecutorEvent) => void
-  const stream = createRuntimeChatStream({
-    subscribe: async handler => {
-      receive = handler
-      return () => {}
-    },
-    request: vi.fn(),
-  })
+  const { stream, receive } = executorStream()
   const onAssistantSettled = vi.fn()
   const unregister = registerRuntimeConversationStream(
     stream,
@@ -701,19 +690,7 @@ test('a replay after transcript completion preserves the pending stream settleme
 })
 
 test('unlinking an older Issue preserves the store selected by the executor', () => {
-  let receive!: (event: LocalExecutorEvent) => void
-  const stream = createRuntimeChatStream({
-    subscribe: async handler => {
-      receive = handler
-      return () => {}
-    },
-    request: vi.fn(),
-  })
-  const unregister = registerRuntimeConversationStream(
-    stream,
-    { onMessageAction: applyRuntimeConversationAction },
-    true
-  )
+  const { receive, unregister } = registeredExecutorStream()
   const local = { projectId: 'example', projectStore: 'local' }
   const cloud = { projectId: '42', projectStore: 'backend' }
   const unlink = (itemId: string, selectedProject?: typeof local) =>
@@ -1168,19 +1145,7 @@ test('keeps already observed turns before the live overlay of an older page', ()
 })
 
 test('publishes a resumed native turn through transport, shared cache and pane during history paging', async () => {
-  let receive!: (event: LocalExecutorEvent) => void
-  const stream = createRuntimeChatStream({
-    subscribe: async handler => {
-      receive = handler
-      return () => {}
-    },
-    request: vi.fn(),
-  })
-  const unregister = registerRuntimeConversationStream(
-    stream,
-    { onMessageAction: applyRuntimeConversationAction },
-    true
-  )
+  const { receive, unregister } = registeredExecutorStream()
   replaceRuntimeConversationSnapshot(address, previous)
   const { result, unmount } = renderHook(() => useRuntimeConversationSnapshot(address))
   const task = {
@@ -1258,19 +1223,7 @@ test('publishes a resumed native turn through transport, shared cache and pane d
 })
 
 test('keeps one assistant message when a persisted shell result arrives before its live events', async () => {
-  let receive!: (event: LocalExecutorEvent) => void
-  const stream = createRuntimeChatStream({
-    subscribe: async handler => {
-      receive = handler
-      return () => {}
-    },
-    request: vi.fn(),
-  })
-  const unregister = registerRuntimeConversationStream(
-    stream,
-    { onMessageAction: applyRuntimeConversationAction },
-    true
-  )
+  const { receive, unregister } = registeredExecutorStream()
   const subtaskId = 'shell-turn'
   const itemId = 'msg_shell-turn'
   const first = '提示：'

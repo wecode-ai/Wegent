@@ -261,6 +261,7 @@ function ProjectTaskComposer({
     : deviceModels.providerInstances
   const toolSelection = useConversationToolSelection({
     enabled: true,
+    localDevice: !targetModelDeviceId,
     catalogEnabled: draft.active !== false && !targetModelDeviceId && !activeProviderInstances,
     canSwitchTools: true,
     scopeKey: toolSelectionScopeKey,

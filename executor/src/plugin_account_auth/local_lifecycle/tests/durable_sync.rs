@@ -48,6 +48,8 @@ async fn device_sync_survives_process_exit_and_retries_without_reopening_details
     const PHASE: &str = "WEGENT_TEST_DEVICE_SYNC_PHASE";
     if let Ok(phase) = std::env::var(PHASE) {
         let home = PathBuf::from(std::env::var_os("WEGENT_TEST_SYNC_HOME").unwrap());
+        let _capabilities =
+            crate::test_env::ScalarEnv::set("WEGENT_CAPABILITIES_HOME", home.join("capabilities"));
         let cloud = Cloud {
             other_owner: phase == "other-owner",
             ..Cloud::default()
@@ -344,7 +346,6 @@ printf '{"status":"ok"}'
             ])
             .env(PHASE, phase)
             .env("WEGENT_TEST_SYNC_HOME", &home)
-            .env("WEGENT_CAPABILITIES_HOME", &capabilities)
             .env("WEGENT_WORKBENCH_HOME", home.join("workbench"))
             .output()
             .unwrap();

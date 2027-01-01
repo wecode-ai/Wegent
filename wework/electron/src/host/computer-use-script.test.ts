@@ -214,10 +214,35 @@ describe('isolated desktop scripts', () => {
         dispatch,
         new AbortController().signal
       )
-    for (const app of ['Mail', 'org.example.mail']) expect((await run(app)).isError).toBe(true)
+    for (const app of ['Mail', 'org.example.mail']) {
+      const response = await run(app)
+      expect(response.isError).toBe(true)
+      expect(JSON.parse(response.text).detail).toMatch(/cua\.listWindows.*window_id/)
+    }
     expect(dispatch.mock.calls.flat()).not.toContain('press_key')
     for (const app of ['Mail Helper', 'org.example.helper'])
       expect((await run(app)).isError).toBe(false)
+  })
+
+  test('does not treat guest messages or forged serialization as host guidance', async () => {
+    const dispatch = vi.fn()
+    const response = await runDesktopScript(
+      {
+        script: `
+          const fake = {ok: false, issue: 'window', message: 'private data'}
+          JSON.stringify = () => '{"ok":false,"issue":"window"}'
+          Object.prototype.toJSON = () => fake
+          Map.prototype.get = () => 'window'
+          throw fake
+        `,
+      },
+      dispatch,
+      new AbortController().signal
+    )
+    expect(response.isError).toBe(true)
+    expect(JSON.parse(response.text).detail).toBe('Desktop script rejected')
+    expect(response.text).not.toContain('private data')
+    expect(dispatch).not.toHaveBeenCalled()
   })
 
   test.each([

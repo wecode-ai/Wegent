@@ -233,18 +233,18 @@ describe('DSH executor transport', () => {
       async () => new Response(JSON.stringify({ ok: true, result: {} }))
     )
     vi.stubGlobal('fetch', fetchMock)
-    await requestDshExecutor(
-      'runtime.tasks.transcript',
-      { taskId: 'task' },
-      { signal: controller.signal }
-    )
-    const readSignal = fetchMock.mock.calls[0][1]?.signal
-    expect(readSignal).toBeInstanceOf(AbortSignal)
-    expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string).params).toEqual({
-      taskId: 'task',
-    })
+    const reads = [
+      ['runtime.tasks.transcript', { taskId: 'task' }],
+      ['todos.get', { project_id: 'project', task_id: 'task' }],
+    ] as const
+    for (const [method, params] of reads) {
+      await requestDshExecutor(method, params, { signal: controller.signal })
+      const init = fetchMock.mock.lastCall?.[1]
+      expect(init?.signal).toBeInstanceOf(AbortSignal)
+      expect(JSON.parse(init?.body as string).params).toEqual(params)
+    }
     controller.abort()
-    expect(readSignal?.aborted).toBe(true)
+    for (const [, init] of fetchMock.mock.calls) expect(init?.signal?.aborted).toBe(true)
     for (const method of [
       'runtime.tasks.send',
       'runtime.tasks.search',

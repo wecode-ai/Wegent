@@ -24,14 +24,13 @@
 //!    workspace order reported by the device, and the lowercased path, then
 //!    rendered as `projects` and `chats`.
 //!
-//! A device failure (route, offline, timeout, invalid payload, or a task that
-//! fails pydantic validation) drops that device's contribution instead of
-//! failing the request, exactly like the source's
-//! `asyncio.gather(return_exceptions=True)` fan-out.
+//! Aggregate reads keep healthy devices. A failed targeted read must not
+//! replace a client's previous inventory with a successful empty snapshot.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::Read;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use brz_json::adapters::python_truthy;
@@ -172,7 +171,13 @@ pub(crate) async fn list_runtime_work(
         state.devices.as_ref().into(),
         numeric_user_id,
         &targets,
-        pending_only,
+        if pending_only {
+            ListMode::Pending
+        } else if selected.is_some() {
+            ListMode::Selected
+        } else {
+            ListMode::Aggregate
+        },
     )
     .await?;
 
@@ -238,20 +243,25 @@ struct RuntimeListTarget<'a> {
     identity: Option<&'a RuntimeRouteIdentity>,
 }
 
-/// Fan out `runtime.tasks.list` to all selected devices. Every device call is
-/// independent and one failure only drops that device's contribution, matching
-/// the source's `asyncio.gather(return_exceptions=True)` behavior.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListMode {
+    Aggregate,
+    Selected,
+    Pending,
+}
+
+/// Fan out once per target. An aggregate can contain only one online device,
+/// so the target count alone cannot determine the failure policy.
 async fn list_runtime_work_targets(
     services: RuntimeRpcServices<'_>,
     user_id: i64,
     targets: &[RuntimeListTarget<'_>],
-    pending_only: bool,
+    mode: ListMode,
 ) -> Result<WorkspaceGroups, FastApiError> {
-    let results =
-        futures_util::future::join_all(targets.iter().map(|target| {
-            list_runtime_workspaces_for_target(services, user_id, target, pending_only)
-        }))
-        .await;
+    let results = futures_util::future::join_all(targets.iter().map(|target| {
+        list_runtime_workspaces_for_target(services, user_id, target, mode == ListMode::Pending)
+    }))
+    .await;
 
     let mut grouped = WorkspaceGroups::default();
     for (target, result) in targets.iter().zip(results) {
@@ -261,18 +271,26 @@ async fn list_runtime_work_targets(
                     grouped.insert(key, listing);
                 }
             }
-            Err(_) if pending_only => {
+            Err(_) if mode == ListMode::Pending => {
                 return Err(FastApiError::detail(
                     brz_http_server::StatusCode::BAD_GATEWAY,
                     "Failed to read pending runtime work",
                 ));
             }
-            Err(reason) => tracing::warn!(
-                user_id,
-                device_id = target.device_id,
-                reason,
-                "runtime work device listing failed"
-            ),
+            Err(reason) => {
+                tracing::warn!(
+                    user_id,
+                    device_id = target.device_id,
+                    reason,
+                    "runtime work device listing failed"
+                );
+                if mode == ListMode::Selected {
+                    return Err(FastApiError::detail(
+                        brz_http_server::StatusCode::BAD_GATEWAY,
+                        "Failed to read device runtime work",
+                    ));
+                }
+            }
         }
     }
     Ok(grouped)
@@ -297,7 +315,7 @@ async fn list_runtime_workspaces_for_target(
     )
     .await?;
     let mut result = match result {
-        Value::Object(object) => object,
+        Value::Object(object) if object.get("success") != Some(&Value::Bool(false)) => object,
         _ => return Err("runtime_rpc_invalid_response".to_string()),
     };
     let Some(identity) = target.identity else {
@@ -419,6 +437,46 @@ impl std::fmt::Display for RuntimeCallError {
             Self::Decode => write!(formatter, "runtime rpc returned an unreadable payload"),
         }
     }
+}
+
+// Keep HTTP correlation local to the measured call, outside the device protocol.
+tokio::task_local! {
+    pub(crate) static RPC_WAIT: Cell<Option<RpcWait>>;
+}
+
+pub(crate) struct RpcWait {
+    request_id: Option<String>,
+    pub(crate) publish: Duration,
+    pub(crate) callback: Duration,
+}
+
+pub async fn observe_create_rpc<T>(
+    started: Instant,
+    request_id: Option<&str>,
+    method: &str,
+    rpc: impl Future<Output = T>,
+) -> T {
+    let prepared = Instant::now();
+    RPC_WAIT
+        .scope(Cell::new(None), async {
+            let result = rpc.await;
+            let finished = Instant::now();
+            if finished - started >= Duration::from_secs(3) {
+                let wait = RPC_WAIT.with(Cell::take);
+                tracing::warn!(
+                    request_id,
+                    method,
+                    rpc_request_id = wait.as_ref().and_then(|w| w.request_id.as_deref()),
+                    prepare_ms = (prepared - started).as_millis() as u64,
+                    rpc_ms = (finished - prepared).as_millis() as u64,
+                    publish_ms = wait.as_ref().map(|w| w.publish.as_millis() as u64),
+                    callback_wait_ms = wait.as_ref().map(|w| w.callback.as_millis() as u64),
+                    "slow runtime task creation"
+                );
+            }
+            result
+        })
+        .await
 }
 
 /// `runtime_rpc_service.call`: register the callback waiter, publish the
@@ -623,7 +681,19 @@ async fn call_socketio_event_with(
             tokio::time::Instant::now() + wait,
         );
     }
-    let data = python_dumps(&Value::Array(vec![request]));
+    let mut args = Value::Array(vec![request]);
+    let data = python_dumps(&args);
+    let create = matches!(
+        method.as_str(),
+        crate::runtime_rpc::RUNTIME_TASK_CREATE_METHOD | crate::runtime_rpc::CREATE_FROM_INTENT
+    );
+    // Reuse the generated correlation ID already sent to the executor.
+    let request_id = if create && let Some(Value::String(id)) = args[0].get_mut("request_id") {
+        Some(std::mem::take(id))
+    } else {
+        None
+    };
+    drop(args);
     let message = emit_message_with_callback(
         event,
         &data,
@@ -631,7 +701,7 @@ async fn call_socketio_event_with(
         socket_id,
         Some((socket_id, call.id())),
     );
-    let publishing = (method == crate::runtime_work_goal::GOAL_GET).then(std::time::Instant::now);
+    let publishing = (create || method == crate::runtime_work_goal::GOAL_GET).then(Instant::now);
     if let Err(error) = redis.publish(SOCKETIO_CHANNEL, message).await {
         tracing::warn!(%error, user_id, method, "runtime RPC publish failed");
         return Err(RuntimeCallError::Unavailable(
@@ -641,7 +711,13 @@ async fn call_socketio_event_with(
     let published = publishing.map(|_| std::time::Instant::now());
     let outcome = call.wait(wait).await;
     if let (Some(start), Some(sent)) = (publishing, published) {
-        crate::runtime_work_goal::record_goal_wait(sent - start, sent.elapsed());
+        let _ = RPC_WAIT.try_with(|wait| {
+            wait.set(Some(RpcWait {
+                request_id,
+                publish: sent - start,
+                callback: sent.elapsed(),
+            }))
+        });
     }
     match outcome {
         Ok(args) => Ok(ack_argument(args)),

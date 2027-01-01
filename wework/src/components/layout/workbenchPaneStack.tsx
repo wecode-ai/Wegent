@@ -4,13 +4,13 @@ import {
 } from '@wegent/chat-core/runtime-model-selection'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 
-import { WorkbenchSplitActionsPortal } from '@/components/topnav/TitlebarActionsPortal'
 import {
   usePortalTargetRef,
   useWorkspaceTabPortalTargetId,
 } from '@/components/topnav/workspaceTabPortalOwnership'
 import { TitlebarTooltip } from '@/components/topnav/TitlebarTooltip'
 import { useRuntimeTaskLifecycle } from '@/features/workbench/runtimeTaskLifecycle'
+import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { truncateRuntimeTaskTitle } from '@/features/workbench/workbenchRuntimeHelpers'
 import { getRuntimeTaskChatScopeKey } from '@/features/workbench/workbenchProviderHelpers'
 import {
@@ -52,13 +52,14 @@ import {
   type WorkbenchSidebarPaneDragData,
   type WorkbenchSidebarPaneDragEndData,
 } from './workbenchPaneDrag'
+import { findExactRuntimeTaskEntry } from '@wegent/chat-core/runtime-task-lookup'
 import {
   getWorkbenchPaneKey,
-  indexRuntimeWorkbenchPanes,
   workbenchPanesShareTask,
   type WorkbenchPaneIdentity,
 } from './workbenchPaneIdentity'
 import {
+  PaneSplitActionsContext,
   WorkbenchPaneHost,
   WorkbenchPanePortal,
   type WorkbenchPanePresentation,
@@ -67,7 +68,6 @@ import { PANE_HEADER_BUTTON_CLASS } from './paneHeaderStyles'
 import { WorkbenchPaneMenu } from './WorkbenchPaneMenu'
 import styles from './workbenchPaneStack.module.css'
 import {
-  collectWorkbenchPaneKeys,
   collectWorkbenchPanes,
   findWorkbenchPane,
   type WorkbenchLayoutNode,
@@ -242,21 +242,30 @@ export function SplitWorkbenchPaneStack({
     return host
   }
 
-  const panes = collectWorkbenchPanes(layout.root)
+  const splitLayoutRef = useRef<HTMLDivElement>(null)
+  const { panes, panesById, layoutPaneKeys } = useMemo(() => {
+    const panes = collectWorkbenchPanes(layout.root)
+    const panesById = new Map<string, WorkbenchPaneNode>()
+    const layoutPaneKeys = new Set<string>()
+    for (const pane of panes) {
+      panesById.set(pane.id, pane)
+      if (pane.paneKey) layoutPaneKeys.add(pane.paneKey)
+    }
+    return { panes, panesById, layoutPaneKeys }
+  }, [layout.root])
   const splitMode = panes.length > 1
-  const layoutPaneKeys = collectWorkbenchPaneKeys(layout.root)
   const retainedPaneKeys = retainedResourceKeys.filter(
-    key => !layoutPaneKeys.includes(key) && (!key.startsWith('runtime:') || runtimePanes.has(key))
+    key => !layoutPaneKeys.has(key) && (!key.startsWith('runtime:') || runtimePanes.has(key))
   )
   const mountedPaneKeys = [...layoutPaneKeys, ...retainedPaneKeys]
   const mountedPaneKeySignature = mountedPaneKeys.join('\u0000')
-  const focusedViewPane =
-    focusedViewPaneId === null ? null : findWorkbenchPane(layout.root, focusedViewPaneId)
+  const focusedViewPane = focusedViewPaneId === null ? null : panesById.get(focusedViewPaneId)
   const effectiveFocusedViewPaneId = focusedViewPane?.id ?? null
   const visibleRoot = focusedViewPane ?? layout.root
   const layoutMinimum = visibleRoot.type === 'split' ? getLayoutMinimum(visibleRoot) : null
   const presentations = collectPanePresentations(
-    layout,
+    panes,
+    layout.focusedPaneId,
     workbenchVisible,
     effectiveFocusedViewPaneId,
     retainedPaneKeys
@@ -301,26 +310,37 @@ export function SplitWorkbenchPaneStack({
 
   const focusPane = useCallback(
     (paneId: string) => {
-      const node = findWorkbenchPane(layout.root, paneId)
+      const node = panesById.get(paneId)
       if (!node?.paneKey) return
       const pane = resolveCachedPane(node.paneKey)
       if (!pane) return
       onLayoutFocus(paneId)
       onPaneFocus(pane)
     },
-    [layout.root, onLayoutFocus, onPaneFocus, resolveCachedPane]
+    [panesById, onLayoutFocus, onPaneFocus, resolveCachedPane]
   )
 
-  const closePane = useCallback(
-    (paneId: string) => {
-      setFocusedViewPaneId(current => (current === paneId ? null : current))
-      const next = onLayoutClose(paneId)
-      const nextNode = findWorkbenchPane(next.root, next.focusedPaneId)
-      const nextPane = nextNode?.paneKey ? resolveCachedPane(nextNode.paneKey) : null
-      if (nextPane) queueMicrotask(() => onPaneFocus(nextPane))
+  // Pane content and toolbar portals have different React parents but share a DOM section.
+  useWindowEvent(
+    'pointerdown',
+    event => {
+      if (!(event.target instanceof Element)) return
+      const pane = event.target.closest<HTMLElement>('section[data-workbench-pane-id]')
+      const paneId = pane?.dataset.workbenchPaneId
+      if (paneId && paneId !== layout.focusedPaneId && splitLayoutRef.current?.contains(pane)) {
+        focusPane(paneId)
+      }
     },
-    [onLayoutClose, onPaneFocus, resolveCachedPane, setFocusedViewPaneId]
+    { capture: true, enabled: workbenchVisible && splitMode }
   )
+
+  const closePane = useStableEvent((paneId: string) => {
+    setFocusedViewPaneId(current => (current === paneId ? null : current))
+    const next = onLayoutClose(paneId)
+    const nextNode = findWorkbenchPane(next.root, next.focusedPaneId)
+    const nextPane = nextNode?.paneKey ? resolveCachedPane(nextNode.paneKey) : null
+    if (nextPane) queueMicrotask(() => onPaneFocus(nextPane))
+  })
 
   const splitPane = useCallback(
     (paneId: string, direction: WorkbenchSplitDirection) => {
@@ -328,6 +348,11 @@ export function SplitWorkbenchPaneStack({
       onLayoutSplit(paneId, direction)
     },
     [onLayoutSplit, setFocusedViewPaneId]
+  )
+
+  const splitActions = useMemo(
+    () => ({ splitMode, onSplit: splitPane, onClose: closePane }),
+    [splitMode, splitPane, closePane]
   )
 
   const placeTask = useCallback(
@@ -378,7 +403,7 @@ export function SplitWorkbenchPaneStack({
   useDOMEvent('window', WORKBENCH_SIDEBAR_PANE_DRAG_END_EVENT, handleDragEnd)
 
   return (
-    <PaneTitleContext.Provider value={paneTitleData}>
+    <PaneSplitActionsContext.Provider value={splitActions}>
       {presentations.map(({ paneKey, ...presentation }) => {
         const pane = resolveCachedPane(paneKey)
         const host = getPaneHost(paneKey)
@@ -393,17 +418,8 @@ export function SplitWorkbenchPaneStack({
           />
         )
       })}
-      {workbenchVisible && !splitMode && panes[0] ? (
-        <WorkbenchSplitActionsPortal>
-          <WorkbenchPaneMenu
-            paneId={panes[0].id}
-            canClose={false}
-            onSplit={splitPane}
-            onClose={closePane}
-          />
-        </WorkbenchSplitActionsPortal>
-      ) : null}
       <div
+        ref={splitLayoutRef}
         className="relative min-h-0 min-w-0 flex-1 overflow-auto"
         data-testid="workbench-split-layout"
         data-focused-pane={effectiveFocusedViewPaneId ?? undefined}
@@ -416,40 +432,39 @@ export function SplitWorkbenchPaneStack({
               : undefined
           }
         >
-          <WorkbenchLayoutRenderer
-            node={visibleRoot}
-            canonicalLayout={layout}
-            showWorkbenchBackground={showWorkbenchBackground}
-            totalPanes={panes.length}
-            activeTestId={activeTestId}
-            dragged={draggedPaneKey !== null}
-            dropTarget={dropTarget}
-            resolvePane={resolveCachedPane}
-            getPaneHost={getPaneHost}
-            labels={labels}
-            focusedViewPaneId={effectiveFocusedViewPaneId}
-            onFocus={focusPane}
-            onClose={closePane}
-            onSplit={splitPane}
-            onToggleFocusedView={paneId =>
-              setFocusedViewPaneId(current => (current === paneId ? null : paneId))
-            }
-            onSizesChanged={onLayoutSizesChange}
-          />
+          <PaneTitleContext.Provider value={paneTitleData}>
+            <WorkbenchLayoutRenderer
+              node={visibleRoot}
+              canonicalLayout={layout}
+              showWorkbenchBackground={showWorkbenchBackground}
+              activeTestId={activeTestId}
+              dragged={draggedPaneKey !== null}
+              dropTarget={dropTarget}
+              resolvePane={resolveCachedPane}
+              getPaneHost={getPaneHost}
+              labels={labels}
+              focusedViewPaneId={effectiveFocusedViewPaneId}
+              onFocus={focusPane}
+              onToggleFocusedView={paneId =>
+                setFocusedViewPaneId(current => (current === paneId ? null : paneId))
+              }
+              onSizesChanged={onLayoutSizesChange}
+            />
+          </PaneTitleContext.Provider>
         </div>
       </div>
-    </PaneTitleContext.Provider>
+    </PaneSplitActionsContext.Provider>
   )
 }
 
 function collectPanePresentations(
-  layout: WorkbenchLayoutState,
+  panes: readonly WorkbenchPaneNode[],
+  focusedPaneId: string,
   workbenchVisible: boolean,
   focusedViewPaneId: string | null,
   retainedPaneKeys: string[]
 ): Array<WorkbenchPanePresentation & { paneKey: string }> {
-  const split = collectWorkbenchPanes(layout.root).length > 1
-  const visiblePresentations = collectWorkbenchPanes(layout.root).flatMap(pane => {
+  const visiblePresentations = panes.flatMap(pane => {
     if (!pane.paneKey) return []
     const visible = focusedViewPaneId === null || focusedViewPaneId === pane.id
     return [
@@ -457,8 +472,8 @@ function collectPanePresentations(
         paneKey: pane.paneKey,
         paneId: pane.id,
         visible: workbenchVisible && visible,
-        focused: visible && layout.focusedPaneId === pane.id,
-        headerActionsPortalId: split ? `workbench-pane-header-actions-${pane.id}` : null,
+        focused: visible && focusedPaneId === pane.id,
+        headerActionsPortalId: panes.length > 1 ? `workbench-pane-header-actions-${pane.id}` : null,
       },
     ]
   })
@@ -498,7 +513,6 @@ function WorkbenchLayoutRenderer({
   node,
   canonicalLayout,
   showWorkbenchBackground,
-  totalPanes,
   activeTestId,
   dragged,
   dropTarget,
@@ -507,15 +521,12 @@ function WorkbenchLayoutRenderer({
   labels,
   focusedViewPaneId,
   onFocus,
-  onClose,
-  onSplit,
   onToggleFocusedView,
   onSizesChanged,
 }: {
   node: WorkbenchLayoutNode
   canonicalLayout: WorkbenchLayoutState
   showWorkbenchBackground: boolean
-  totalPanes: number
   activeTestId: string | null
   dragged: boolean
   dropTarget: DropTarget | null
@@ -524,8 +535,6 @@ function WorkbenchLayoutRenderer({
   labels: LayoutLabels
   focusedViewPaneId: string | null
   onFocus: (paneId: string) => void
-  onClose: (paneId: string) => void
-  onSplit: (paneId: string, direction: WorkbenchSplitDirection) => void
   onToggleFocusedView: (paneId: string) => void
   onSizesChanged: (splitId: string, sizes: Record<string, number>) => void
 }) {
@@ -536,7 +545,6 @@ function WorkbenchLayoutRenderer({
         showWorkbenchBackground={showWorkbenchBackground}
         focused={canonicalLayout.focusedPaneId === node.id}
         focusedView={focusedViewPaneId === node.id}
-        totalPanes={totalPanes}
         activeTestId={activeTestId}
         dragged={dragged}
         dropTarget={dropTarget}
@@ -544,8 +552,6 @@ function WorkbenchLayoutRenderer({
         getPaneHost={getPaneHost}
         labels={labels}
         onFocus={onFocus}
-        onClose={onClose}
-        onSplit={onSplit}
         onToggleFocusedView={onToggleFocusedView}
       />
     )
@@ -572,7 +578,6 @@ function WorkbenchLayoutRenderer({
             node={child}
             canonicalLayout={canonicalLayout}
             showWorkbenchBackground={showWorkbenchBackground}
-            totalPanes={totalPanes}
             activeTestId={activeTestId}
             dragged={dragged}
             dropTarget={dropTarget}
@@ -581,8 +586,6 @@ function WorkbenchLayoutRenderer({
             labels={labels}
             focusedViewPaneId={focusedViewPaneId}
             onFocus={onFocus}
-            onClose={onClose}
-            onSplit={onSplit}
             onToggleFocusedView={onToggleFocusedView}
             onSizesChanged={onSizesChanged}
           />
@@ -638,7 +641,6 @@ function WorkbenchPaneView({
   showWorkbenchBackground,
   focused,
   focusedView,
-  totalPanes,
   activeTestId,
   dragged,
   dropTarget,
@@ -646,15 +648,12 @@ function WorkbenchPaneView({
   getPaneHost,
   labels,
   onFocus,
-  onClose,
-  onSplit,
   onToggleFocusedView,
 }: {
   pane: WorkbenchPaneNode
   showWorkbenchBackground: boolean
   focused: boolean
   focusedView: boolean
-  totalPanes: number
   activeTestId: string | null
   dragged: boolean
   dropTarget: DropTarget | null
@@ -662,21 +661,15 @@ function WorkbenchPaneView({
   getPaneHost: (paneKey: string) => HTMLDivElement | null
   labels: LayoutLabels
   onFocus: (paneId: string) => void
-  onClose: (paneId: string) => void
-  onSplit: (paneId: string, direction: WorkbenchSplitDirection) => void
   onToggleFocusedView: (paneId: string) => void
 }) {
+  const split = useContext(PaneSplitActionsContext)
   const identity = pane.paneKey ? resolvePane(pane.paneKey) : null
   const host = pane.paneKey ? getPaneHost(pane.paneKey) : null
   const headerActionsPortalId = useWorkspaceTabPortalTargetId(
     `workbench-pane-header-actions-${pane.id}`
   )
   const headerActionsPortalRef = usePortalTargetRef(headerActionsPortalId)
-  // Portal content bubbles through a different React tree from the pane header.
-  useDOMEvent(host, 'pointerdown', () => onFocus(pane.id), {
-    capture: true,
-    enabled: !focused,
-  })
   useDOMEvent(host, CONVERSATION_FIND_OPENED_EVENT, () => onFocus(pane.id), { enabled: !focused })
   const revealFocusedPane = useCallback((element: HTMLElement | null) => {
     if (!element) return
@@ -687,19 +680,17 @@ function WorkbenchPaneView({
   }, [])
   return (
     <section
-      ref={focused && totalPanes > 1 ? revealFocusedPane : undefined}
+      ref={focused && split?.splitMode ? revealFocusedPane : undefined}
       data-testid={`workbench-pane-${pane.id}`}
+      data-workbench-pane-id={pane.id}
       data-focused={focused ? 'true' : 'false'}
       className={cn(
         styles.paneGroup,
         'relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
         showWorkbenchBackground ? 'bg-transparent' : 'bg-background'
       )}
-      onPointerDown={event => {
-        if (!focused && !host?.contains(event.target as Node)) onFocus(pane.id)
-      }}
     >
-      {totalPanes > 1 ? (
+      {split?.splitMode ? (
         <div
           className={cn(
             'flex h-[38px] shrink-0 items-center gap-1 border-b border-border/50 bg-background/95 pl-3',
@@ -716,11 +707,10 @@ function WorkbenchPaneView({
             ref={headerActionsPortalRef}
             id={headerActionsPortalId}
             data-testid={`workbench-pane-header-actions-${pane.id}`}
-            className={cn(
-              styles.paneHeaderActions,
-              'flex h-full min-w-0 shrink-0 items-center gap-1 overflow-hidden'
-            )}
-          />
+            className="flex h-full min-w-0 shrink-0 items-center gap-1 overflow-hidden"
+          >
+            {!identity && <WorkbenchPaneMenu paneId={pane.id} />}
+          </div>
           <TitlebarTooltip label={focusedView ? labels.restoreSplit : labels.focusTask} align="end">
             <ControlButton
               variant="unstyled"
@@ -737,19 +727,13 @@ function WorkbenchPaneView({
               {focusedView ? <Columns2 className="h-4 w-4" /> : <Focus className="h-4 w-4" />}
             </ControlButton>
           </TitlebarTooltip>
-          <WorkbenchPaneMenu
-            paneId={pane.id}
-            canClose={totalPanes > 1}
-            onSplit={onSplit}
-            onClose={onClose}
-          />
           <TitlebarTooltip label={labels.closePane} align="end">
             <ControlButton
               variant="unstyled"
               type="button"
               data-testid={`workbench-close-pane-${pane.id}`}
               aria-label={labels.closePane}
-              onClick={() => onClose(pane.id)}
+              onClick={() => split.onClose(pane.id)}
               className={cn(PANE_HEADER_BUTTON_CLASS, 'mr-1')}
             >
               <X className="h-4 w-4" />
@@ -899,8 +883,7 @@ function WorkbenchPaneTitle({
   const { t } = useTranslation('common')
   const { runtimeWork, modelsByName } = usePaneTitleData()
   const address = identity?.currentRuntimeTask
-  const listedTask =
-    address && indexRuntimeWorkbenchPanes(runtimeWork).get(getWorkbenchPaneKey(identity))?.task
+  const listedTask = address && findExactRuntimeTaskEntry(runtimeWork, address)?.task
   const lifecycle = useRuntimeTaskLifecycle(listedTask ? null : address)
   const task = listedTask ?? lifecycle?.task
   const selection = task?.modelSelection ?? modelSelectionFromRuntimeHandle(task?.runtimeHandle)

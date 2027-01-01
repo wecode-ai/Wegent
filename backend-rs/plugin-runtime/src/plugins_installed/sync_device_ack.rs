@@ -11,6 +11,20 @@ pub(super) const ROUTE_CHECK_INTERVAL: std::time::Duration = std::time::Duration
 /// `MAX_ROUTE_CHANGES`.
 pub(super) const MAX_ROUTE_CHANGES: usize = 2;
 
+/// Only versioned snapshots can be replayed on a replacement socket.
+/// A legacy call is bound to its original transport for its entire lifetime.
+pub(super) fn begin_sync_call(
+    rpc: &crate::socketio_rpc::SocketIoRpc,
+    socket_id: &str,
+    versioned: bool,
+) -> Result<crate::socketio_rpc::SocketIoCall, crate::socketio_rpc::RpcError> {
+    if versioned {
+        rpc.begin_ignoring_peer_close(socket_id, SYNC_NAMESPACE)
+    } else {
+        rpc.begin(socket_id, SYNC_NAMESPACE)
+    }
+}
+
 /// `_call_on_routes`: await the acknowledgement while re-reading the device's
 /// online document once per second. A reconnected socket re-resolves the owned
 /// route and re-publishes the same payload to the new socket; a non-plugin
@@ -210,6 +224,36 @@ pub(super) fn error_text(error: &crate::socketio_rpc::RpcError) -> &'static str 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn disconnect_ends_only_non_replayable_sync_without_waiting_for_timeout() {
+        use crate::socketio_rpc::{RpcError, SocketIoRpc};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let rpc = SocketIoRpc::start(&crate::config::RedisConfig {
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(),
+            db: 0,
+            password: None,
+            slave: None,
+        });
+        let legacy = begin_sync_call(&rpc, "sid", false).unwrap();
+        let versioned = begin_sync_call(&rpc, "sid", true).unwrap();
+        let started = Instant::now();
+        rpc.disconnect("sid", SYNC_NAMESPACE, SYNC_TIMEOUT_SECONDS);
+        assert!(matches!(
+            legacy.wait(SYNC_TIMEOUT_SECONDS).await,
+            Err(RpcError::Closed)
+        ));
+        assert_eq!(started.elapsed(), std::time::Duration::ZERO);
+        assert!(matches!(
+            begin_sync_call(&rpc, "sid", false),
+            Err(RpcError::Closed)
+        ));
+        let ack = serde_json::json!([{"success": true}]);
+        assert!(rpc.deliver_local("sid", SYNC_NAMESPACE, versioned.id(), &ack));
+        assert_eq!(versioned.wait(SYNC_TIMEOUT_SECONDS).await.unwrap(), ack);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn an_ack_can_cancel_the_route_probe() {

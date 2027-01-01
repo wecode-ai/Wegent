@@ -26,6 +26,7 @@ use wegent_executor::{
     },
     services::workbench::archive_hash,
 };
+use wegent_executor_test_support as _;
 
 #[derive(Default)]
 struct DownloadMetrics {

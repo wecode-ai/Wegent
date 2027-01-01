@@ -102,6 +102,7 @@ export interface DesktopRuntimeOptions {
     principal: string
   }
   workbenchSettings?: ManagedExecutorRuntimeOptions['workbenchSettings']
+  isAway?: () => boolean
   onExecutorEvent?: (event: string, payload: Record<string, unknown>) => void
   onExecutorRestarted?: () => void
   createCoreDsh?: (options: DshRuntimeOptions) => CoreDshHandle
@@ -147,6 +148,7 @@ export interface ManagedExecutorHandle {
     sendParams: Record<string, unknown>
   ): Promise<unknown>
   invalidatePortableAccount(): Promise<unknown>
+  setAwayMode(enabled: boolean): Promise<void>
   readScopedPortableFeed(accountScope: string, params: Record<string, unknown>): Promise<unknown>
   pid(): number | null
 }
@@ -303,6 +305,12 @@ export class DesktopRuntime {
 
   async invalidatePortableAccount(): Promise<void> {
     await this.executor?.invalidatePortableAccount()
+  }
+
+  async setAwayMode(enabled: boolean): Promise<void> {
+    if (!this.executor || this.executorUnavailable)
+      throw new Error('Managed executor is unavailable')
+    await this.executor.setAwayMode(enabled)
   }
 
   readScopedPortableFeed(accountScope: string, params: Record<string, unknown>) {
@@ -686,6 +694,7 @@ export class DesktopRuntime {
           }
         : {}),
       workbenchSettings: this.options.workbenchSettings,
+      isAway: this.options.isAway,
       onEvent: this.options.onExecutorEvent,
       onRestarted: () => {
         if (

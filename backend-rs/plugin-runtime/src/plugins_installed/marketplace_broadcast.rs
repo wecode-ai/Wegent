@@ -241,6 +241,22 @@ async fn sync_destination(
     device: &str,
     destination: Destination<'_>,
 ) -> Result<Option<super::record_sync_result::SyncResult>, FastApiError> {
+    let Some(result) = dispatch(state, user, id, device, destination).await? else {
+        return Ok(None);
+    };
+    record_delivery(state, user, id, destination, &result)
+        .await
+        .map_err(super::write_coordination::http_error)?;
+    Ok(Some(result))
+}
+
+pub(super) async fn dispatch(
+    state: &PluginState,
+    user: i64,
+    id: i64,
+    device: &str,
+    destination: Destination<'_>,
+) -> Result<Option<super::record_sync_result::SyncResult>, FastApiError> {
     let resolution = destination.resolve(state, user, device).await?;
     let route = match resolution {
         OnlineRouteResolution::Ready(route) => Some(route),
@@ -329,35 +345,40 @@ async fn sync_destination(
         }
         result.ok_or_else(FastApiError::unhandled)?
     };
+    Ok(Some(result))
+}
+
+pub(super) async fn record_delivery(
+    state: &PluginState,
+    user: i64,
+    id: i64,
+    destination: Destination<'_>,
+    result: &super::record_sync_result::SyncResult,
+) -> MysqlResult<()> {
     if destination != Destination::Current
         && result
             .desired_plugin_snapshot
             .as_ref()
             .is_some_and(|p| p["mode"] == "replace" && p.get("plugin_sync").is_none())
     {
-        super::record_sync_result::delta::record_replacement(state, user, &result)
-            .await
-            .map_err(super::write_coordination::http_error)?;
+        super::record_sync_result::delta::record_replacement(state, user, result).await?;
     } else if result
         .desired_plugin_snapshot
         .as_ref()
         .is_some_and(|p| p["scope"] == "plugin_delta" && p.get("plugin_sync").is_some())
     {
-        super::record_sync_result::delta::record(state, user, id, &result)
-            .await
-            .map_err(super::write_coordination::http_error)?;
+        super::record_sync_result::delta::record(state, user, id, result).await?;
     } else {
         sync_device::record_sync_result_until(
             state,
             user,
-            &result,
+            result,
             Some(&[id]),
             Instant::now() + WRITE_BUDGET,
         )
-        .await
-        .map_err(super::write_coordination::http_error)?;
+        .await?;
     }
-    Ok(Some(result))
+    Ok(())
 }
 
 fn add_target(

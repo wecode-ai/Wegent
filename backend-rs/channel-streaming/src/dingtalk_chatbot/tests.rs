@@ -38,7 +38,7 @@ async fn binds_chatbot_identity_to_active_channel_account_and_legacy_source() {
         } else {
             assert_eq!(
                 sql,
-                "SELECT id,user_name FROM users WHERE email=? AND is_active=true LIMIT 1"
+                "SELECT id,user_name FROM users WHERE email=? AND is_active=true AND auth_source <> 'bot' LIMIT 1"
             );
             vec![
                 ("id", MysqlValue::I64(42)),

@@ -53,7 +53,7 @@ export function extractQuotaSourceLabel(value: string | null | undefined): strin
 }
 
 export function formatWegentUsageDisplay(data: QuotaData | null | undefined): WegentUsageDisplay {
-  if (!data) {
+  if (!data || !Number.isFinite(data.remaining)) {
     return {
       status: 'none',
       sourceText: '',
@@ -104,7 +104,8 @@ export function emptyWegentUsageDisplay(): WegentUsageDisplay {
 }
 
 export async function getWegentUsageDisplay(
-  connection: WegentQuotaConnection
+  connection: WegentQuotaConnection,
+  signal?: AbortSignal
 ): Promise<WegentUsageDisplay> {
   if (!connection.isConnected || !connection.apiBaseUrl || !connection.token) {
     return emptyWegentUsageDisplay()
@@ -117,5 +118,5 @@ export async function getWegentUsageDisplay(
       redirectOnUnauthorized: false,
     })
   )
-  return formatWegentUsageDisplay(await quotaApi.fetchQuota())
+  return formatWegentUsageDisplay(await quotaApi.fetchQuota(signal))
 }

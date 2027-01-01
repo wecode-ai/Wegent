@@ -324,6 +324,7 @@ const ENTERPRISE_VISIBLE_MODELS = [
 ].sort()
 
 async function openAntigravityModelMenu(control, projectRow, uiTimeoutMs) {
+  const trigger = testId('model-selector-button')
   if (projectRow) {
     // Remount the workbench pane so useConversationToolCatalog refreshes provider availability
     // after saving Antigravity via executor RPC (matching the real Settings -> Back flow).
@@ -339,19 +340,18 @@ async function openAntigravityModelMenu(control, projectRow, uiTimeoutMs) {
       'clickWhenEnabled',
       `${projectRow} ${testId('project-new-conversation-button')}`
     )
-    const tool = testId('workbench-harness-selector')
-    await control.command('waitFor', tool, { visible: true, timeoutMs: uiTimeoutMs })
+    await control.command('waitFor', trigger, { visible: true, timeoutMs: uiTimeoutMs })
     await control.command('dispatchLocalModelSettingsChangedThenMacrotask', 'body')
+  }
+  await control.command('clickWhenEnabled', trigger)
+  if (projectRow) {
     const antigravityTool = testId(`workbench-conversation-tool-acp:${ANTIGRAVITY_PROVIDER}`)
-    await control.command('clickWhenEnabled', tool)
     await control.command('waitFor', antigravityTool, { visible: true, timeoutMs: uiTimeoutMs })
     await control.command('clickWhenEnabled', antigravityTool)
-    await control.command('waitFor', tool, { text: 'Antigravity', timeoutMs: uiTimeoutMs })
+    await control.command('waitFor', trigger, { text: 'Antigravity', timeoutMs: uiTimeoutMs })
   }
-  const trigger = testId('model-selector-button')
   const menu = testId('model-selector-menu')
   const toggle = testId('model-advanced-toggle')
-  await control.command('clickWhenEnabled', trigger)
   await control.command('waitFor', menu, { visible: true, timeoutMs: uiTimeoutMs })
   if (Number(await control.command('getElementCount', toggle, { visible: true })) === 1) {
     await control.command('clickWhenEnabled', toggle)

@@ -102,7 +102,7 @@ async fn exercise(role: &'static str, duplicate: bool) -> (AddMemberResult, Vec<
 }
 
 #[tokio::test]
-async fn owner_creates_approved_membership_and_refreshes_after_commit() {
+async fn owner_creates_approved_membership_and_refreshes_on_writer() {
     let (result, sql) = exercise("Owner", false).await;
     assert!(result.success, "{}", result.message);
     let member = result.data.unwrap();
@@ -121,8 +121,8 @@ async fn owner_creates_approved_membership_and_refreshes_after_commit() {
     assert!(
         sql[insert].contains("'Namespace', 11, 'user', '24', '', 24, 'Developer', 'approved', 7")
     );
-    assert_eq!(sql[insert + 1], "COMMIT");
-    assert!(sql[insert + 2].contains("WHERE resource_members.id ="));
+    assert!(sql[insert + 1].contains("WHERE resource_members.id ="));
+    assert_eq!(sql[insert + 2], "COMMIT");
 }
 
 #[tokio::test]

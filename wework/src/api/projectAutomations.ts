@@ -1,54 +1,27 @@
 import { ApiError, type HttpClient } from './http'
-import type { AutomationEventType, RunnerSelection } from '@wegent/collaboration'
+import type {
+  AutomationEventType,
+  AutomationRunStatus,
+  RunnerSelection,
+  WorkspaceAutomationInput,
+  WorkspaceAutomationRule,
+} from '@wegent/collaboration'
 import type { LocalLoopItemExecution } from './local/localDelivery'
 import type { ProjectWorkflowDefinition } from './deliveries'
 
-export type ProjectAutomationRunStatus =
-  | 'pending'
-  | 'queued'
-  | 'waiting_runtime'
-  | 'waiting_device'
-  | 'running'
-  | 'succeeded'
-  | 'failed'
-  | 'skipped'
-  | 'cancelled'
-
-export type ProjectAutomationEventType = AutomationEventType
-
-export type ProjectAutomationTargetKind = 'human' | 'agent' | 'collaboration_group'
-
-export interface ProjectAutomationRule {
-  id: string
-  projectId: string
-  name: string
-  prompt: string
-  triggerType: 'manual' | 'schedule' | 'event' | 'workflow'
-  eventType: ProjectAutomationEventType | null
-  eventConfig: Record<string, unknown>
-  cronExpression: string | null
-  workdayOnly?: boolean
-  timezone: string
-  executionDeviceId: string | null
+// The wire format also accepts null when clearing a runner binding.
+type AutomationPayload<T> = Omit<T, 'runnerSelection'> & {
   runnerSelection?: RunnerSelection | null
-  targetKind: ProjectAutomationTargetKind
-  targetId: string
-  targetName: string
-  enabled: boolean
-  nextRunAt: string | null
-  lastRunAt: string | null
-  lastRunStatus: ProjectAutomationRunStatus | null
-  version: number
-  createdAt: string
-  updatedAt: string
 }
+type ProjectAutomationInput = AutomationPayload<WorkspaceAutomationInput>
+type ProjectAutomationRule = AutomationPayload<WorkspaceAutomationRule>
 
 export interface ProjectAutomationRun {
   id: string
   automationId: string
   projectId: string
   trigger: 'scheduled' | 'manual' | 'event'
-  status: ProjectAutomationRunStatus
+  status: AutomationRunStatus
   timezone: string
   scheduledFor: string
   expiresAt: string | null
@@ -62,24 +35,8 @@ export interface ProjectAutomationRun {
   completedAt: string | null
   retryable?: boolean
   triggerType?: 'schedule' | 'event' | 'workflow' | null
-  eventType?: ProjectAutomationEventType | null
+  eventType?: AutomationEventType | null
   eventConfig?: Record<string, unknown> | null
-}
-
-export interface ProjectAutomationInput {
-  name: string
-  prompt: string
-  triggerType: 'manual' | 'schedule' | 'event' | 'workflow'
-  eventType: ProjectAutomationEventType | null
-  eventConfig: Record<string, unknown>
-  cronExpression: string | null
-  workdayOnly?: boolean
-  timezone: string
-  executionDeviceId: string | null
-  runnerSelection?: RunnerSelection | null
-  targetKind: ProjectAutomationTargetKind
-  targetId: string
-  enabled: boolean
 }
 
 export interface ProjectAutomationWorkflowMigrationResult {

@@ -1,6 +1,6 @@
 {
   "name": "wework-image-generation-builtin",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "可配置多供应商的图片生成与编辑，支持 OpenAI Images、Seedream 和 JSON 网关适配。",
   "author": {
     "name": "Wework"

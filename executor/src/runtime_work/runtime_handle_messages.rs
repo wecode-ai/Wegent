@@ -6,6 +6,65 @@ use serde_json::{json, Map, Value};
 
 use super::response::RuntimeTaskLink;
 
+pub(crate) const PROVIDER_HISTORY_THREAD_ID: &str = "providerHistoryThreadId";
+pub(crate) const COMPLETED_TRANSCRIPT_ASSISTANT_TAIL: &str = "completedTranscriptAssistantTail";
+pub(crate) const COMPLETED_TRANSCRIPT_ASSISTANT_TAIL_MESSAGE_ID: &str =
+    "completedTranscriptAssistantTailMessageId";
+pub(crate) const COMPLETED_TRANSCRIPT_ASSISTANT_TAIL_IS_LATEST: &str =
+    "completedTranscriptAssistantTailIsLatest";
+const ASSISTANT_TAIL_WINDOW_CHARS: usize = 2400;
+
+pub(crate) fn extract_assistant_message_text(message: &Value) -> Option<&str> {
+    if message["role"].as_str() != Some("assistant") {
+        return None;
+    }
+    if let Some(text) = message["content"]
+        .as_str()
+        .or_else(|| message["text"].as_str())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        return Some(text);
+    }
+    message["blocks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rev()
+        .find_map(|block| {
+            if matches!(block["type"].as_str(), Some("text" | "output_text")) {
+                block["content"]
+                    .as_str()
+                    .or_else(|| block["text"].as_str())
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+            } else {
+                None
+            }
+        })
+}
+
+/// O(max_chars) reverse suffix truncation (never scans the whole string).
+pub(crate) fn truncate_tail_chars(text: &str, max_chars: usize) -> String {
+    let trimmed = text.trim();
+    if max_chars == 0 || trimmed.is_empty() {
+        return String::new();
+    }
+    match trimmed.char_indices().rev().nth(max_chars - 1) {
+        Some((start_idx, _)) => trimmed[start_idx..].to_owned(),
+        None => trimmed.to_owned(),
+    }
+}
+
+pub(crate) fn extract_assistant_tail_from_messages(messages: &[Value]) -> Option<String> {
+    for message in messages.iter().rev() {
+        if let Some(text) = extract_assistant_message_text(message) {
+            return Some(truncate_tail_chars(text, ASSISTANT_TAIL_WINDOW_CHARS));
+        }
+    }
+    None
+}
+
 pub(crate) fn cached_messages(link: &RuntimeTaskLink) -> Vec<Value> {
     runtime_handle_messages(&link.runtime_handle, "messages")
 }
@@ -215,6 +274,10 @@ pub(crate) fn clear_completed_transcript_messages(runtime_handle: &mut Value) {
         object.remove("completedTranscriptMessages");
         object.remove("completedTranscriptThreadId");
         object.remove(BACKGROUND_TERMINAL_COUNT);
+        object.remove(PROVIDER_HISTORY_THREAD_ID);
+        object.remove(COMPLETED_TRANSCRIPT_ASSISTANT_TAIL);
+        object.remove(COMPLETED_TRANSCRIPT_ASSISTANT_TAIL_MESSAGE_ID);
+        object.remove(COMPLETED_TRANSCRIPT_ASSISTANT_TAIL_IS_LATEST);
     }
 }
 
@@ -223,6 +286,10 @@ pub(crate) fn clear_transcript_snapshot_messages(runtime_handle: &mut Value) {
         object.remove("transcriptSnapshotMessages");
         object.remove("transcriptSnapshotThreadId");
         object.remove("transcriptSnapshotPagination");
+        object.remove(PROVIDER_HISTORY_THREAD_ID);
+        object.remove(COMPLETED_TRANSCRIPT_ASSISTANT_TAIL);
+        object.remove(COMPLETED_TRANSCRIPT_ASSISTANT_TAIL_MESSAGE_ID);
+        object.remove(COMPLETED_TRANSCRIPT_ASSISTANT_TAIL_IS_LATEST);
     }
 }
 
@@ -273,6 +340,11 @@ pub(crate) fn visit_transcript_blocks_mut(
     }
 }
 
+fn is_id_only_stub(item: &Value) -> bool {
+    item.as_object()
+        .is_some_and(|object| object.len() == 1 && object.contains_key("id"))
+}
+
 pub(crate) fn merge_assistant_transcript_message(existing: &Value, mut incoming: Value) -> Value {
     if existing.get("role").and_then(Value::as_str) != Some("assistant")
         || incoming.get("role").and_then(Value::as_str) != Some("assistant")
@@ -283,7 +355,8 @@ pub(crate) fn merge_assistant_transcript_message(existing: &Value, mut incoming:
         return incoming;
     };
     // A live projection contains only observed notifications. Preserve native
-    // history items, replacing overlapping IDs with their latest state.
+    // history items, replacing overlapping IDs with their latest state while
+    // ignoring compacted ID-only stubs from pinned completed-cache entries.
     for key in ["blocks", "runtimeItems"] {
         let mut items = existing
             .get(key)
@@ -296,6 +369,9 @@ pub(crate) fn merge_assistant_transcript_message(existing: &Value, mut incoming:
             .into_iter()
             .flatten()
         {
+            if is_id_only_stub(item) {
+                continue;
+            }
             let id = item.get("id").and_then(Value::as_str);
             if let Some(previous) = items
                 .iter_mut()
@@ -310,13 +386,15 @@ pub(crate) fn merge_assistant_transcript_message(existing: &Value, mut incoming:
             object.insert(key.to_owned(), Value::Array(items));
         }
     }
-    if object
-        .get("content")
-        .and_then(Value::as_str)
-        .is_none_or(str::is_empty)
-    {
-        if let Some(content) = existing.get("content") {
-            object.insert("content".to_owned(), content.clone());
+    for field in ["content", "text"] {
+        if object
+            .get(field)
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
+        {
+            if let Some(value) = existing.get(field) {
+                object.insert(field.to_owned(), value.clone());
+            }
         }
     }
     if let Some(previous) = existing.as_object() {

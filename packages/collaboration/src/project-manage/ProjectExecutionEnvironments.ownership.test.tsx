@@ -34,19 +34,16 @@ function project(id: string): CollaborationProject {
   } as CollaborationProject
 }
 async function render(api: SharedWorkspaceApi, id: string) {
-  await act(async () =>
-    view.root.render(
-      <ProjectExecutionEnvironments api={api} project={project(id)} translate={translate} />
-    )
+  await view.render(
+    <ProjectExecutionEnvironments api={api} project={project(id)} translate={translate} />
   )
 }
 const preparationToggle = () =>
-  view.container.querySelector<HTMLButtonElement>(`[data-testid="${prefix}-preparation-toggle"]`)!
+  view.queryByTestId<HTMLButtonElement>(`${prefix}-preparation-toggle`)!
 async function togglePreparation() {
   await act(async () => preparationToggle().click())
 }
-const field = (suffix: string) =>
-  view.container.querySelector<HTMLInputElement>(`[data-testid="${prefix}-${suffix}-0"]`)!
+const field = (suffix: string) => view.queryByTestId<HTMLInputElement>(`${prefix}-${suffix}-0`)!
 
 test('project changes reset configuration drafts even when their version numbers match', async () => {
   const f = source()

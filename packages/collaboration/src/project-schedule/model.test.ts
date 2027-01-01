@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { issueFixture } from '../test/issueFixture'
 import { describe, expect, it } from "vitest";
 
 import type { CollaborationIssue } from "../types";
@@ -28,26 +29,15 @@ function issue(
   dueAt: string | null,
   startAt: string | null = "2026-10-01T08:00:00Z",
 ): CollaborationIssue {
-  return {
+  return issueFixture({
     id,
-    cloud_project_id: "project-1",
     sequence_number: Number(id),
-    parent_id: null,
-    created_by_user_id: 1,
-    assignee_user_id: null,
     title: `Issue ${id}`,
-    description: "",
-    status: "pending",
-    priority: "none",
     start_at: startAt,
     due_at: dueAt,
-    tags: [],
-    sort_order: 0,
-    version: 1,
-    created_at: "2026-09-01T08:00:00Z",
-    updated_at: "2026-10-01T08:00:00Z",
-    completed_at: null,
-  };
+    created_at: '2026-09-01T08:00:00Z',
+    updated_at: '2026-10-01T08:00:00Z',
+  });
 }
 
 describe("project schedule model", () => {

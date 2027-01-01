@@ -28,9 +28,7 @@ jest.mock('next/link', () => {
   return MockLink
 })
 
-jest.mock('@/features/layout/hooks/useMediaQuery', () => ({
-  useIsMobile: () => false,
-}))
+jest.mock('@/features/layout/hooks/useMediaQuery')
 
 jest.mock('@/features/layout/TopNavigation', () => ({
   __esModule: true,
@@ -74,25 +72,19 @@ jest.mock('@/features/pet/components/PetSettings', () => ({
   PetSettings: () => <div>Pet Settings</div>,
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => {
-      const translations: Record<string, string> = {
-        'common:settings.title': '设置',
-        'sections.general': '通用',
-        'navigation.integrations': '集成',
-        'navigation.apiKeys': 'API 密钥',
-        'navigation.groupManager': '组管理',
-        'pet:title': '我的宠物',
-        'resourceGuide.title': '智能体管理已移到资源库',
-        'resourceGuide.description': '智能体、模型、执行器、技能和检索器现在在资源库管理。',
-        'resourceGuide.action': '前往资源库',
-      }
-
-      return translations[key] ?? key
-    },
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () =>
+  jest.requireActual('@/test/translations').translatedLabels({
+    'common:settings.title': '设置',
+    'sections.general': '通用',
+    'navigation.integrations': '集成',
+    'navigation.apiKeys': 'API 密钥',
+    'navigation.groupManager': '组管理',
+    'pet:title': '我的宠物',
+    'resourceGuide.title': '智能体管理已移到资源库',
+    'resourceGuide.description': '智能体、模型、执行器、技能和检索器现在在资源库管理。',
+    'resourceGuide.action': '前往资源库',
+  })
+)
 
 describe('Settings resource guide', () => {
   it('guides users from the old settings page to resource library management', async () => {

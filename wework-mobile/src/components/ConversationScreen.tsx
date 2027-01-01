@@ -1,9 +1,10 @@
 import Ionicons from '@expo/vector-icons/Ionicons'
+import { runtimeProjectWorkKey } from '../../../packages/chat-core/src/runtime-project'
 import { useKeyboardChatComposerInset } from '@legendapp/list/keyboard'
 import type { LegendListRef } from '@legendapp/list/react-native'
 import { useFocusEffect, useIsFocused, useNavigation } from '@react-navigation/native'
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack'
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import {
   BackHandler,
   Keyboard,
@@ -18,7 +19,11 @@ import { KeyboardGestureArea, KeyboardStickyView } from 'react-native-keyboard-c
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { reduceModelControlLayer } from '@/domain/modelControlPresentation'
-import { mobileConfigurationDevice, mobileCreatableDevices } from '@/domain/deviceOrdering'
+import {
+  mobileConfigurationDevice,
+  mobileCreatableDevices,
+  runtimeDeviceIndex,
+} from '@/domain/deviceOrdering'
 import {
   mobileCommandApproval,
   modelLabel,
@@ -50,6 +55,8 @@ import type {
   RuntimeAttachment,
   RuntimeComposerApp,
   RuntimeDeviceWorkspace,
+  RuntimeProjectRef,
+  RuntimeProjectWork,
   RuntimeTaskAddress,
   RuntimeUploadAsset,
   UnifiedModel,
@@ -85,6 +92,7 @@ import { groupModelsByFamily } from '../../../packages/collaboration/src/control
 
 export interface ConversationWorkspaceChoice {
   projectName: string
+  projectWork?: RuntimeProjectWork
   workspace: RuntimeDeviceWorkspace
 }
 
@@ -118,6 +126,7 @@ interface ConversationScreenProps {
   selectedDeviceId: string | null
   selectedProjectName: string | null
   selectedProjectId: number | null
+  selectedProjectWorkKey?: string | null
   backendSession: string | null
   selectedWorkspace: RuntimeDeviceWorkspace | null
   running: boolean
@@ -130,6 +139,7 @@ interface ConversationScreenProps {
   onRefreshConversation: () => Promise<void>
   refreshingConversation: boolean
   conversationActions: ConversationMenuActions
+  workspacePending?: boolean
   onNewConversation: () => void
   onOpenAdvancedModel: () => void
   onSelectDevice: (deviceId: string) => void
@@ -139,7 +149,7 @@ interface ConversationScreenProps {
     commandApproval?: RuntimeCommandApprovalMode
   ) => void
   onSelectCommandApproval?: (mode: RuntimeCommandApprovalMode) => void
-  onSelectWorkspace: (workspace: RuntimeDeviceWorkspace | null) => void
+  onSelectWorkspace: (workspace: RuntimeDeviceWorkspace | null, project?: RuntimeProjectRef) => void
   followUp?: import('@/hooks/mobileRuntimeTypes').MobileRuntimeState['followUp']
   onSend: (message: string, options?: NewConversationOptions) => Promise<boolean>
   onStop: () => Promise<boolean>
@@ -191,10 +201,11 @@ export function ConversationScreen(props: ConversationScreenProps) {
     })
   const worktree = useWorkspaceWorktree(
     props.api,
-    props.isNew && isFocused && !preference.loading,
+    props.isNew && isFocused,
     props.selectedWorkspace,
     props.devices,
-    selectedBranch
+    selectedBranch,
+    { loading: preference.loading, session: props.backendSession }
   )
   const needsChoice = preference.failure?.operation === 'load'
   const workModePending =
@@ -213,11 +224,13 @@ export function ConversationScreen(props: ConversationScreenProps) {
   const [bottomControlHeight, setBottomControlHeight] = useState(0)
   const [headerHeight, setHeaderHeight] = useState(CONVERSATION_HEADER_HEIGHT)
 
-  const onlineDevices = mobileCreatableDevices(props.devices)
-  const configurationDevice =
-    mobileConfigurationDevice(onlineDevices, branchDeviceId, props.selectedDeviceId) ?? null
+  const onlineDevices = useMemo(() => mobileCreatableDevices(props.devices), [props.devices])
+  const configurationDevice = useMemo(
+    () => mobileConfigurationDevice(onlineDevices, branchDeviceId, props.selectedDeviceId) ?? null,
+    [onlineDevices, branchDeviceId, props.selectedDeviceId]
+  )
   const permissionDevice = props.currentAddress
-    ? props.devices.find(device => device.device_id === props.currentAddress?.deviceId)
+    ? runtimeDeviceIndex(props.devices).byId.get(props.currentAddress.deviceId)
     : configurationDevice
   const canEditPermissions = Boolean(permissionDevice && permissionDevice.status !== 'offline')
   const permissionDeviceId =
@@ -299,16 +312,20 @@ export function ConversationScreen(props: ConversationScreenProps) {
                   item.workspace.available &&
                   worktreeWorkspaceDeviceId(item.workspace) === configurationDevice?.device_id
               )
-              .map(item => ({
-                id: `${item.workspace.deviceId}:${item.workspace.workspacePath}`,
-                label: item.projectName,
-                detail: item.workspace.workspacePath,
-                icon: 'folder-outline' as const,
-                selected:
-                  item.workspace.workspacePath === props.selectedWorkspace?.workspacePath &&
-                  item.workspace.deviceId === props.selectedWorkspace.deviceId,
-                onPress: () => props.onSelectWorkspace(item.workspace),
-              })),
+              .map(item => {
+                const key = item.projectWork && runtimeProjectWorkKey(item.projectWork)
+                return {
+                  id: JSON.stringify([key, item.workspace.deviceId, item.workspace.workspacePath]),
+                  label: item.projectName,
+                  detail: item.workspace.workspacePath,
+                  icon: 'folder-outline' as const,
+                  selected:
+                    key === (props.selectedProjectWorkKey ?? undefined) &&
+                    item.workspace.workspacePath === props.selectedWorkspace?.workspacePath &&
+                    item.workspace.deviceId === props.selectedWorkspace.deviceId,
+                  onPress: () => props.onSelectWorkspace(item.workspace, item.projectWork?.project),
+                }
+              }),
           ]
         : selector === 'workMode'
           ? [
@@ -602,7 +619,7 @@ export function ConversationScreen(props: ConversationScreenProps) {
           />
         }
         onNewConversation={props.onNewConversation}
-        canCreateConversation={onlineDevices.length > 0}
+        canCreateConversation={!props.workspacePending && onlineDevices.length > 0}
         projectName={conversationProjectName}
         style={[styles.headerOverlay, { top: headerTop }]}
         title={props.currentTitle}

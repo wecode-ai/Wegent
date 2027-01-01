@@ -1,153 +1,316 @@
-//! Native harness executable lookup using configured names and platform search paths.
+//! Native harness discovery shared by conversation runners and terminal tools.
 
-use std::{env, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    env,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock, Mutex, OnceLock, Weak},
+};
 
-const MACOS_CODEX_APP_BINARIES: [&str; 2] = [
-    "/Applications/ChatGPT.app/Contents/Resources/codex",
-    "/Applications/Codex.app/Contents/Resources/codex",
+use crate::home::configured_home_dir;
+
+const STANDARD_DEVELOPER_PATHS: &[&str] = &[
+    "/opt/homebrew/bin",
+    "/opt/homebrew/sbin",
+    "/usr/local/bin",
+    "/usr/local/sbin",
+    "/Library/Apple/usr/bin",
 ];
-const CLAUDE_USER_BINARY_SUFFIX: &str = ".local/bin/claude";
 
-#[cfg(target_os = "windows")]
-const WINDOWS_EXECUTABLE_EXTENSIONS: [&str; 4] = [".exe", ".cmd", ".bat", ".com"];
-
-pub fn resolve_codex_binary() -> String {
-    read_binary("CODEX_BINARY_PATH", "CODEX_BIN", "codex")
+/// Use the same ordered search path for discovery and child processes.
+pub fn process_search_paths<'a>(
+    current: &'a str,
+    runtime_bin: Option<&'a str>,
+    extra: Option<&'a str>,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    let mut seen = HashSet::new();
+    runtime_bin
+        .into_iter()
+        .chain([current])
+        .chain(extra)
+        .flat_map(env::split_paths)
+        .chain(STANDARD_DEVELOPER_PATHS.iter().map(PathBuf::from))
+        .filter(move |path| !path.as_os_str().is_empty() && seen.insert(path.clone()))
 }
 
-/// Resolve a codex binary name/path to an absolute executable path.
-///
-/// Explicit paths are returned unchanged. A bare `codex` name prefers the
-/// macOS app bundle when present, otherwise it is looked up on `PATH`.
-pub fn resolve_codex_binary_path(value: &str) -> String {
-    let app_candidates = if cfg!(target_os = "macos") {
-        MACOS_CODEX_APP_BINARIES
-            .iter()
-            .map(PathBuf::from)
-            .collect::<Vec<_>>()
+#[derive(Clone, Copy)]
+pub struct Harness {
+    pub id: &'static str,
+    pub command: &'static str,
+    bundles: &'static [&'static str],
+    home_dirs: &'static [&'static str],
+}
+
+pub const CODEX: Harness = Harness {
+    bundles: if cfg!(target_os = "macos") {
+        &[
+            "/Applications/ChatGPT.app/Contents/Resources/codex",
+            "/Applications/Codex.app/Contents/Resources/codex",
+        ]
     } else {
-        Vec::new()
-    };
-    let mut search_paths = env::var_os("PATH")
-        .map(|paths| env::split_paths(&paths).collect::<Vec<_>>())
-        .unwrap_or_default();
-    search_paths.extend(windows_fallback_search_paths());
+        &[]
+    },
+    ..Harness::new("codex", "codex", &[])
+};
+pub const CLAUDE: Harness =
+    Harness::new("claude_code", "claude", &[".claude/local", ".claude/bin"]);
+pub const ANTIGRAVITY: Harness = Harness::new("antigravity", "agy", &[]);
 
-    resolve_codex_binary_path_from_candidates(value, &app_candidates, &search_paths)
+/// Shared with the desktop picker. Only built-in commands and flags can be
+/// registered here. A custom ACP entry has its own device-scoped identity.
+#[derive(serde::Deserialize)]
+pub struct AcpPreset {
+    pub id: &'static str,
+    pub kind: &'static str,
+    pub label: &'static str,
+    pub command: &'static str,
+    pub args: Vec<String>,
+    pub model_list_method: Option<&'static str>,
+    pub client_meta: Option<serde_json::Value>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    home_dirs: Vec<&'static str>,
 }
 
-fn resolve_codex_binary_path_from_candidates(
-    value: &str,
-    app_candidates: &[PathBuf],
-    search_paths: &[PathBuf],
-) -> String {
-    let trimmed = value.trim();
-    if trimmed.contains('/') || trimmed.contains('\\') {
-        return trimmed.to_owned();
+pub static ACP_PRESETS: LazyLock<Vec<AcpPreset>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("acp-presets.json")).expect("Invalid built-in ACP presets")
+});
+
+impl AcpPreset {
+    pub fn by_id(id: &str) -> Option<&'static Self> {
+        ACP_PRESETS.iter().find(|preset| preset.id == id)
     }
 
-    if trimmed == "codex" {
-        if let Some(path) = app_candidates.iter().find(|path| path.is_file()) {
-            return path.display().to_string();
+    pub fn by_kind(kind: &str) -> Option<&'static Self> {
+        ACP_PRESETS.iter().find(|preset| preset.kind == kind)
+    }
+
+    pub fn harness(&'static self) -> Harness {
+        Harness::new(self.kind, self.command, &self.home_dirs)
+    }
+}
+
+pub static OPENCODE: LazyLock<Harness> =
+    LazyLock::new(|| AcpPreset::by_kind("opencode").unwrap().harness());
+pub static KIMI: LazyLock<Harness> =
+    LazyLock::new(|| AcpPreset::by_kind("kimi_code").unwrap().harness());
+
+impl Harness {
+    const fn new(
+        id: &'static str,
+        command: &'static str,
+        home_dirs: &'static [&'static str],
+    ) -> Self {
+        Self {
+            id,
+            command,
+            home_dirs,
+            bundles: &[],
         }
     }
 
-    find_executable_in_paths(trimmed, search_paths)
-        .map(|path| path.display().to_string())
-        .unwrap_or_else(|| trimmed.to_owned())
+    pub fn installed(self) -> Option<PathBuf> {
+        self.find(self.command)
+    }
+
+    /// Explicit paths are authoritative, including when the installation is gone.
+    pub fn find(self, executable: &str) -> Option<PathBuf> {
+        let name = executable.trim();
+        if name.is_empty() {
+            return None;
+        }
+        if name.contains(['/', '\\']) {
+            return executable_candidate(PathBuf::from(name));
+        }
+        if name == self.command {
+            return self
+                .default_probe()
+                .get_or_init(|| self.search(name))
+                .clone();
+        }
+        self.search(name)
+    }
+
+    // Share overlapping picker, terminal and startup lookups. Only built-in
+    // names are keys, and the last caller drops the result, including misses.
+    fn default_probe(self) -> Arc<OnceLock<Option<PathBuf>>> {
+        type Probe = Weak<OnceLock<Option<PathBuf>>>;
+        static PROBES: LazyLock<Mutex<HashMap<&'static str, Probe>>> =
+            LazyLock::new(Default::default);
+        let mut probes = PROBES.lock().unwrap_or_else(|error| error.into_inner());
+        let entry = probes.entry(self.id).or_default();
+        entry.upgrade().unwrap_or_else(|| {
+            let probe = Arc::default();
+            *entry = Arc::downgrade(&probe);
+            probe
+        })
+    }
+
+    fn search(self, name: &str) -> Option<PathBuf> {
+        let path = env::var("PATH").unwrap_or_default();
+        let runtime_bin = env::var("WEWORK_RUNTIME_BIN").ok();
+        let extra = env::var("WEGENT_EXTRA_PATHS").ok();
+        let paths = process_search_paths(&path, runtime_bin.as_deref(), extra.as_deref())
+            .chain(windows_fallback_search_paths());
+        self.find_command(name, paths, configured_home_dir().as_deref())
+    }
+
+    fn find_command(
+        self,
+        name: &str,
+        paths: impl Iterator<Item = PathBuf>,
+        home: Option<&Path>,
+    ) -> Option<PathBuf> {
+        let default = name == self.command;
+        let bundles = self.bundles.iter().filter(|_| default).map(PathBuf::from);
+        let user_dirs = home.into_iter().flat_map(|home| {
+            [".local/bin"]
+                .into_iter()
+                .chain(self.home_dirs.iter().copied().filter(|_| default))
+                .chain([
+                    ".npm-global/bin",
+                    ".volta/bin",
+                    ".bun/bin",
+                    ".local/share/pnpm",
+                ])
+                .map(move |dir| home.join(dir))
+        });
+        let directories = paths.chain(user_dirs);
+        // Never auto-select a binary relative to the current workspace.
+        bundles
+            .chain(
+                directories
+                    .filter(|dir| dir.is_absolute())
+                    .map(|dir| dir.join(name)),
+            )
+            .find_map(executable_candidate)
+    }
+
+    pub fn resolve(self, value: &str) -> String {
+        let value = value.trim();
+        if is_resolved_path(value) {
+            return value.to_owned();
+        }
+        self.find(value)
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| value.to_owned())
+    }
+}
+
+/// A complete path needs no search or platform-specific suffix expansion.
+pub fn is_resolved_path(value: &str) -> bool {
+    let path = Path::new(value);
+    path.is_absolute() && (!cfg!(windows) || path.extension().is_some())
+}
+
+pub fn resolve_codex_binary() -> String {
+    read_binary("CODEX_BINARY_PATH", "CODEX_BIN", CODEX.command)
+}
+
+pub fn resolve_codex_binary_path(value: &str) -> String {
+    CODEX.resolve(value)
 }
 
 pub fn resolve_claude_binary() -> String {
-    let binary = read_binary("CLAUDE_BINARY_PATH", "CLAUDE_BIN", "claude");
-    resolve_claude_binary_path(&binary)
+    resolve_claude_binary_path(&configured_claude_binary())
 }
 
-/// Resolve a Claude Code binary name/path to an executable path.
-///
-/// GUI-launched local executors may not inherit a user's shell PATH.
-/// `~/.local/bin` is a common user-level Claude Code installation location,
-/// so check it before falling back to PATH lookup.
+pub fn configured_claude_binary() -> String {
+    read_binary("CLAUDE_BINARY_PATH", "CLAUDE_BIN", CLAUDE.command)
+}
+
 pub fn resolve_claude_binary_path(value: &str) -> String {
-    let user_binary = dirs::home_dir().map(|home| home.join(CLAUDE_USER_BINARY_SUFFIX));
-    let mut search_paths = env::var_os("PATH")
-        .map(|paths| env::split_paths(&paths).collect::<Vec<_>>())
-        .unwrap_or_default();
-    search_paths.extend(windows_fallback_search_paths());
-
-    resolve_claude_binary_path_from_candidates(value, user_binary.as_ref(), &search_paths)
-}
-
-fn resolve_claude_binary_path_from_candidates(
-    value: &str,
-    user_binary: Option<&PathBuf>,
-    search_paths: &[PathBuf],
-) -> String {
-    let trimmed = value.trim();
-    if trimmed.contains('/') || trimmed.contains('\\') {
-        return trimmed.to_owned();
-    }
-
-    if trimmed == "claude" {
-        if let Some(path) = user_binary.filter(|path| path.is_file()) {
-            return path.display().to_string();
-        }
-    }
-
-    find_executable_in_paths(trimmed, search_paths)
-        .map(|path| path.display().to_string())
-        .unwrap_or_else(|| trimmed.to_owned())
+    CLAUDE.resolve(value)
 }
 
 fn read_binary(primary: &str, secondary: &str, default: &str) -> String {
-    env::var(primary)
-        .ok()
-        .or_else(|| env::var(secondary).ok())
+    [primary, secondary]
+        .into_iter()
+        .filter_map(|key| env::var(key).ok())
+        .find(|value| !value.trim().is_empty())
         .map(|value| value.trim().to_owned())
-        .filter(|value| !value.is_empty())
         .unwrap_or_else(|| default.to_owned())
 }
 
-/// Returns common user-level binary directories that GUI-launched processes may
-/// not have on PATH.
-#[cfg(target_os = "windows")]
 fn windows_fallback_search_paths() -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    if let Some(home) = dirs::home_dir() {
-        paths.push(home.join("AppData").join("Roaming").join("npm"));
-        paths.push(home.join(".cargo").join("bin"));
+    #[cfg(windows)]
+    {
+        let mut paths = Vec::new();
+        if let Some(home) = dirs::home_dir() {
+            paths.push(home.join("AppData/Roaming/npm"));
+            paths.push(home.join(".cargo/bin"));
+        }
+        if let Some(local) = env::var_os("LOCALAPPDATA") {
+            paths.push(PathBuf::from(local).join("npm"));
+        }
+        paths
     }
-    if let Some(local_app_data) = env::var_os("LOCALAPPDATA") {
-        paths.push(PathBuf::from(local_app_data).join("npm"));
-    }
-    paths
-}
-
-#[cfg(not(target_os = "windows"))]
-fn windows_fallback_search_paths() -> Vec<PathBuf> {
+    #[cfg(not(windows))]
     Vec::new()
 }
 
-/// Looks for `name` in `search_paths`, respecting Windows executable
-/// extensions when no extension is provided.
-fn find_executable_in_paths(name: &str, search_paths: &[PathBuf]) -> Option<PathBuf> {
-    search_paths
-        .iter()
-        .flat_map(|path| executable_candidates(path.join(name)))
-        .find(|path| path.is_file())
-}
-
-#[cfg(target_os = "windows")]
-fn executable_candidates(path: PathBuf) -> Vec<PathBuf> {
-    if path.extension().is_some() {
-        return vec![path];
+fn executable_candidate(path: PathBuf) -> Option<PathBuf> {
+    #[cfg(windows)]
+    if path.extension().is_none() {
+        return ["exe", "cmd", "bat", "com"]
+            .into_iter()
+            .map(|ext| path.with_extension(ext))
+            .find(|candidate| candidate.is_file());
     }
-    WINDOWS_EXECUTABLE_EXTENSIONS
-        .iter()
-        .map(|ext| path.with_extension(&ext[1..]))
-        .collect()
+    let metadata = path.metadata().ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return None;
+        }
+    }
+    metadata.is_file().then_some(path)
 }
 
-#[cfg(not(target_os = "windows"))]
-fn executable_candidates(path: PathBuf) -> Vec<PathBuf> {
-    vec![path]
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn discovery_tracks_user_installs_without_overriding_an_explicit_path() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let bin = home.join("path");
+        let installed = home.join(".claude/local");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&installed).unwrap();
+        let name = if cfg!(windows) {
+            "claude.cmd"
+        } else {
+            "claude"
+        };
+        let explicit = bin.join(name);
+        let user = installed.join(name);
+        let discover =
+            || CLAUDE.find_command(CLAUDE.command, [bin.clone()].into_iter(), Some(home));
+
+        #[cfg(unix)]
+        fs::write(&explicit, "not executable").unwrap();
+        assert_eq!(discover(), None);
+        fs::write(&user, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&user, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert_eq!(discover().as_ref(), Some(&user));
+        #[cfg(windows)]
+        assert_eq!(
+            CLAUDE.resolve(user.with_extension("").to_str().unwrap()),
+            user.to_string_lossy()
+        );
+        assert_eq!(CLAUDE.find(explicit.to_str().unwrap()), None);
+        fs::copy(&user, &explicit).unwrap();
+        assert_eq!(discover().as_ref(), Some(&explicit));
+        fs::remove_file(explicit).unwrap();
+        assert_eq!(discover(), Some(user));
+    }
 }

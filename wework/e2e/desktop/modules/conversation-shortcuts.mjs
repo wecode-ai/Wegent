@@ -292,7 +292,7 @@ async function assertCollapsedConversationToolbar(control) {
     'Keep New tab clear of the project header'
   )
   assert.ok(folder.left >= expand.right + 4, 'Separate the project target from the sidebar toggle')
-  assert.ok(right.right + 4 <= bell.left, 'Keep panel controls clear of notifications')
+  assert.ok(right.bottom + 4 <= bell.top, 'Keep panel controls above status bar notifications')
   assert.equal(folderIcon.left - bar.left, 8, 'Inset the project icon in the collapsed pane header')
   assert.equal(right.left - bottom.right, 4, 'Separate panel toggles by 4px')
   assert.equal(rightIcon.left - bottomIcon.right, 16, 'Keep 16px between peer icons')

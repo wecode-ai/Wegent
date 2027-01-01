@@ -435,7 +435,10 @@ pub(super) fn split_tool_output(value: &Value) -> ToolOutput {
         .filter(|part| is_tool_output_image(part))
         .cloned()
         .collect::<Vec<_>>();
-    let text = if let Some(structured_content) = structured_content {
+    let failed = value.get("isError").or_else(|| value.get("is_error")) == Some(&Value::Bool(true));
+    let text = if failed && (structured_content.is_some() || value.get("content").is_some()) {
+        failed_tool_text(&value["content"], structured_content)
+    } else if let Some(structured_content) = structured_content {
         json_string(Some(structured_content))
     } else if let Some(content) = content {
         content
@@ -449,6 +452,28 @@ pub(super) fn split_tool_output(value: &Value) -> ToolOutput {
         text_value(value)
     };
     ToolOutput { text, images }
+}
+
+// Chat has only a text field for tool results. Keep corrective text alongside partial
+// data, without repeating a server's JSON text mirror or forwarding private metadata.
+fn failed_tool_text(content: &Value, structured: Option<&Value>) -> String {
+    let mut report = String::from("Tool call failed (isError=true).");
+    let data = structured.map(|value| json_string(Some(value)));
+    let parts = content
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_else(|| std::slice::from_ref(content));
+    for part in parts {
+        if let Some(text) = part.as_str().or_else(|| part["text"].as_str()) {
+            if Some(text.trim()) != data.as_deref() {
+                append_text(&mut report, text);
+            }
+        }
+    }
+    if let Some(data) = data {
+        append_text(&mut report, &data);
+    }
+    report
 }
 
 pub(super) fn is_tool_output_image(part: &Value) -> bool {

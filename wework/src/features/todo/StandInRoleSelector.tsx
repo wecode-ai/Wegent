@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom'
 import { standInRoleName, type StandInRole } from '@/api/personalStandIn'
 import { Tooltip } from '@/components/ui/tooltip'
 import { SidebarUnreadBadge } from '@/features/workspace-tabs/SidebarUnreadBadge'
+import { standInSidebarPage } from './standInSidebarPage'
 import { useTranslation } from '@/hooks/useTranslation'
 import { StandInIcon, type CollaborationProject } from '@wegent/collaboration'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -167,6 +168,8 @@ function createProjectScopeLookup(projects: CollaborationProject[]) {
 function StandInRoleSelector({
   sidebar,
   inactive,
+  userId,
+  primaryDeviceId,
   primaryHelp,
   roles,
   unreadCount,
@@ -177,10 +180,13 @@ function StandInRoleSelector({
   matchDevice,
   chooseRole,
   onDetails,
+  onPublish,
   onCreate,
 }: {
   sidebar?: boolean
   inactive?: boolean
+  userId: number
+  primaryDeviceId?: string
   primaryHelp: string
   roles: StandInRole[]
   unreadCount(role?: StandInRole): number
@@ -190,6 +196,7 @@ function StandInRoleSelector({
   retiredRoles: ReadonlySet<string>
   matchDevice: boolean
   chooseRole(id?: string, device?: string): void
+  onPublish?(id: string, name: string, device?: string): void
   onDetails(id?: string, device?: string): void
   onCreate(trigger: HTMLElement): void
 }) {
@@ -225,6 +232,18 @@ function StandInRoleSelector({
         <DesktopSidebarActionItem
           key={testId}
           testId={testId}
+          menuItems={
+            onPublish
+              ? [
+                  {
+                    label: t('standIn.personal.publish_agent'),
+                    testId: testId + '-publish',
+                    onSelect: () =>
+                      onPublish(role?.id ?? '@primary', name, role?.executionDeviceId),
+                  },
+                ]
+              : undefined
+          }
           action={{
             label: t('standIn.workspace.details_title'),
             icon: SlidersHorizontal,
@@ -246,6 +265,11 @@ function StandInRoleSelector({
               <SidebarUnreadBadge count={count} testId="stand-in-role-unread-count" />
             ) : undefined
           }
+          page={standInSidebarPage(userId, {
+            title: name,
+            deviceId: role?.executionDeviceId ?? primaryDeviceId,
+            roleId: role?.id,
+          })}
           onClick={() => chooseRole(role?.id, role?.executionDeviceId)}
         />
       )

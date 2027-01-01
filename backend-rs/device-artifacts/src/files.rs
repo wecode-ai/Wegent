@@ -52,8 +52,8 @@ pub(super) async fn download(
             state,
             &manager,
             source,
-            metadata.task_id,
-            subtask_id,
+            ArtifactQuery::new(source, metadata.task_id, subtask_id),
+            &source.workspace_root,
             &path,
             Duration::from_secs(130),
         )
@@ -89,22 +89,21 @@ pub(super) async fn subscription_snapshot(
     state: &DeviceArtifactState,
     manager: &str,
     source: &Source,
-    task_id: i64,
-    subtask_id: i64,
+    query: ArtifactQuery,
     request: &DeclareRequest,
+    timeout: Duration,
 ) -> Result<Vec<u8>, FastApiError> {
     if request.file_size > MAX_FILE_BYTES as u64 {
         return Err(too_large());
     }
-    // Keep snapshot retrieval within the declaration caller's 30-second timeout.
     let bytes = executor_file(
         state,
         manager,
         source,
-        task_id,
-        subtask_id,
+        query,
+        &request.workspace_root,
         &request.relative_path,
-        Duration::from_secs(8),
+        timeout,
     )
     .await?;
     verify_snapshot(request, &bytes)?;
@@ -201,13 +200,12 @@ async fn executor_file(
     state: &DeviceArtifactState,
     manager: &str,
     source: &Source,
-    task_id: i64,
-    subtask_id: i64,
+    mut query: ArtifactQuery,
+    root: &str,
     path: &str,
     timeout: Duration,
 ) -> Result<Vec<u8>, FastApiError> {
-    let mut query = ArtifactQuery::new(source, task_id, subtask_id);
-    query.root_path = Some(source.workspace_root.clone());
+    query.root_path = Some(root.to_owned());
     query.path = Some(path.to_owned());
     let response = super::source::manager_artifact_request(state, manager, source, &query, timeout)
         .await
@@ -228,8 +226,8 @@ pub(super) async fn executor_file_via_manager(
         state,
         manager,
         source,
-        task_id,
-        subtask_id,
+        ArtifactQuery::new(source, task_id, subtask_id),
+        &source.workspace_root,
         path,
         Duration::from_secs(130),
     )

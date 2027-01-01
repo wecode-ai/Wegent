@@ -23,7 +23,8 @@ export interface DesktopReviewMetadata {
 
 export type DesktopReviewMode = EnvironmentDiffMode | 'previous-turn'
 
-export interface BottomPanelRenderContext {
+export interface WorkspacePanelRenderContext {
+  taskId?: string
   key: string
   currentProject: ProjectWithTasks | null
   devices: DeviceInfo[]

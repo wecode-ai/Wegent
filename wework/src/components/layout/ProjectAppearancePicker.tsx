@@ -18,6 +18,7 @@ import type { ProjectWithTasks } from '@/types/api'
 import { PROJECT_APPEARANCE_COLORS, PROJECT_APPEARANCE_COLOR_VALUES } from './desktopSidebarHelpers'
 
 const FAN_OPTIONS = [...PROJECT_APPEARANCE_COLORS, 'none'] as const
+const FOLDER_ICON_SIZE = 'size-[clamp(0.875rem,1em,1.25rem)] shrink-0'
 
 const FAN_RADIUS = 96
 const FAN_ANGLE_SPAN = 116
@@ -71,7 +72,7 @@ export function ProjectFolderAnchorIcon({
     <>
       <span
         data-testid="project-folder-anchor"
-        className="flex h-4 w-4 shrink-0 items-center justify-center"
+        className="flex min-h-4 min-w-4 shrink-0 items-center justify-center"
         style={shownColor ? { color: shownColor } : undefined}
       >
         {marker ?? (
@@ -79,7 +80,7 @@ export function ProjectFolderAnchorIcon({
             project={project}
             remote={remote}
             open={expanded}
-            className="h-3.5 w-3.5 shrink-0"
+            className={FOLDER_ICON_SIZE}
           />
         )}
       </span>
@@ -177,29 +178,19 @@ export function ProjectAppearancePicker({
             event.stopPropagation()
             onSelect(option === 'none' ? undefined : (option as ProjectAppearanceColor))
           }}
-          className="group/swatch flex h-8 w-8 items-center justify-center rounded-lg border border-transparent bg-popover text-text-secondary shadow-sm transition-[transform,border-color] duration-150 hover:-translate-y-0.5 hover:border-border motion-reduce:transition-none motion-reduce:hover:translate-y-0 focus-visible:translate-y-[-2px] motion-reduce:focus-visible:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/40"
+          className="group/swatch flex h-8 w-8 items-center justify-center rounded-lg border border-transparent bg-popover text-sidebar-text-primary shadow-sm transition-[transform,border-color] duration-150 hover:-translate-y-0.5 hover:border-border motion-reduce:transition-none motion-reduce:hover:translate-y-0 focus-visible:translate-y-[-2px] motion-reduce:focus-visible:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus/40"
         >
           <span
-            className="transition-transform duration-150 group-hover/swatch:scale-125 motion-reduce:transition-none motion-reduce:group-hover/swatch:scale-100"
+            className="inline-flex items-center justify-center transition-transform duration-150 group-hover/swatch:scale-125 motion-reduce:transition-none motion-reduce:group-hover/swatch:scale-100"
             style={tint ? { color: tint } : undefined}
           >
-            {option === 'none' ? (
-              <ProjectFolderIcon
-                project={project}
-                remote={remote}
-                open={projectOpen}
-                testId={`project-appearance-icon-${option}`}
-                className="h-3.5 w-3.5 opacity-55"
-              />
-            ) : (
-              <ProjectFolderIcon
-                project={project}
-                remote={remote}
-                open={projectOpen}
-                testId={`project-appearance-icon-${option}`}
-                className="h-3.5 w-3.5"
-              />
-            )}
+            <ProjectFolderIcon
+              project={project}
+              remote={remote}
+              open={projectOpen}
+              testId={`project-appearance-icon-${option}`}
+              className={FOLDER_ICON_SIZE}
+            />
           </span>
           {selected ? (
             <Check

@@ -9,6 +9,29 @@ mod claude_catalog;
 mod codex_catalog;
 
 use claude_catalog::add_claude_catalog;
+use wegent_runtime_config::executables::{
+    configured_claude_binary, Harness, ACP_PRESETS, CLAUDE, CODEX,
+};
+
+fn installed_claude_binary() -> Option<std::path::PathBuf> {
+    CLAUDE.find(&configured_claude_binary())
+}
+
+fn native_installations(
+    client: &crate::agents::CodexAppServerClient,
+) -> [(Harness, &'static str, Option<std::path::PathBuf>); 2] {
+    [
+        (CODEX, "Codex", client.installed_binary()),
+        (CLAUDE, "Claude Code", installed_claude_binary()),
+    ]
+}
+
+fn installation_error(_: tokio::task::JoinError) -> AppIpcError {
+    AppIpcError::new(
+        "installation_check_failed",
+        "Could not check installed tools",
+    )
+}
 
 fn unavailable_local_runner_model() -> AppIpcError {
     AppIpcError::new(
@@ -226,7 +249,7 @@ impl RuntimeWorkRpcHandler {
         let mut catalog = RunnerCatalog::default();
         match runtime {
             "codex" => self.add_codex_catalog(&mut catalog).await,
-            "claude_code" => add_claude_catalog(&mut catalog),
+            "claude_code" => add_claude_catalog(&mut catalog).await,
             _ => {}
         }
         catalog.models
@@ -236,29 +259,54 @@ impl RuntimeWorkRpcHandler {
         self.runner_catalog_snapshot(true).await
     }
 
-    pub(super) async fn runner_catalog_available_runtimes(&self) -> Value {
-        let instances = self.local_runner_installation_descriptors();
+    pub(super) async fn runner_catalog_available_runtimes(&self) -> Result<Value, AppIpcError> {
+        let (instances, acp) = self
+            .read_runner_inventory(false, super::providers::has_configured_acp_provider)
+            .await?;
         let mut runtimes: BTreeSet<_> = instances
             .iter()
             .filter(|instance| instance["available"] == true)
             .filter_map(|instance| instance["runtime"].as_str())
             .collect();
         let mut errors = Vec::new();
-        match tokio::task::spawn_blocking(super::providers::has_configured_acp_provider).await {
-            Ok(Ok(true)) => {
+        match acp {
+            Ok(true) => {
                 runtimes.insert("acp");
             }
-            Ok(Ok(false)) => {}
+            Ok(false) => {}
             _ => errors.push("acp_provider_store_unavailable"),
         }
-        json!({"runtimes": runtimes, "errors": errors})
+        Ok(json!({"runtimes": runtimes, "errors": errors}))
+    }
+
+    // A picker reopen must not enumerate saved providers, read models or change billing.
+    pub(super) async fn runner_installations(&self) -> Result<Value, AppIpcError> {
+        let client = self.codex_app_server.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut installations = json!({});
+            for (harness, _, path) in native_installations(&client) {
+                installations[harness.id] = json!(path.is_some());
+            }
+            for preset in ACP_PRESETS.iter() {
+                installations[preset.id] = json!(preset.harness().find(preset.command).is_some());
+            }
+            let mut errors = Vec::new();
+            if super::acp_providers::add_managed_installation(&mut installations).is_err() {
+                errors.push("acp_provider_store_unavailable");
+            }
+            json!({"models": [], "installations": installations, "errors": errors})
+        })
+        .await
+        .map_err(installation_error)
     }
 
     pub(super) async fn runner_catalog_inventory(&self) -> Result<Value, AppIpcError> {
-        let mut provider_instances = self.local_runner_installation_descriptors();
+        let (mut provider_instances, acp) = self
+            .read_runner_inventory(false, super::acp_providers::picker_inventory)
+            .await?;
         let mut errors = Vec::new();
-        match tokio::task::spawn_blocking(|| super::providers::acp_catalog(false, false)).await {
-            Ok(Ok((instances, _))) => provider_instances.extend(instances),
+        match acp {
+            Ok(instances) => provider_instances.extend(instances),
             _ => errors.push("acp_provider_store_unavailable"),
         }
         let runtimes: BTreeSet<_> = provider_instances
@@ -280,7 +328,7 @@ impl RuntimeWorkRpcHandler {
             self.built_in_runner_catalog().await
         } else {
             let mut catalog = RunnerCatalog::default();
-            add_claude_catalog(&mut catalog);
+            add_claude_catalog(&mut catalog).await;
             catalog
         };
         let mut provider_instances = catalog.instance_descriptors();
@@ -311,21 +359,34 @@ impl RuntimeWorkRpcHandler {
         }))
     }
 
-    pub(super) fn local_runner_installation_descriptors(&self) -> Vec<Value> {
-        let codex = std::path::Path::new(self.codex_app_server.binary()).is_file();
-        let claude =
-            std::path::Path::new(&wegent_runtime_config::executables::resolve_claude_binary())
-                .is_file();
-        vec![
-            instance_descriptor("codex", "Codex", codex),
-            instance_descriptor("claude_code", "Claude Code", claude),
-        ]
+    pub(super) async fn read_runner_inventory<T: Send + 'static>(
+        &self,
+        include_config: bool,
+        read_acp: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<(Vec<Value>, T), AppIpcError> {
+        let client = self.codex_app_server.clone();
+        tokio::task::spawn_blocking(move || {
+            let instances = native_installations(&client)
+                .into_iter()
+                .map(|(harness, label, path)| {
+                    let mut descriptor = instance_descriptor(harness.id, label, path.is_some());
+                    if include_config {
+                        descriptor["installed"] = json!(path.is_some());
+                        descriptor["executable"] = json!(path);
+                    }
+                    descriptor
+                })
+                .collect();
+            (instances, read_acp())
+        })
+        .await
+        .map_err(installation_error)
     }
 
     async fn built_in_runner_catalog(&self) -> RunnerCatalog {
         let mut catalog = RunnerCatalog::default();
         self.add_codex_catalog(&mut catalog).await;
-        add_claude_catalog(&mut catalog);
+        add_claude_catalog(&mut catalog).await;
         catalog
     }
 
@@ -989,8 +1050,8 @@ mod tests {
         let codex_home = dir.path().join("codex");
         let _codex_home =
             crate::test_env::ScalarEnv::set("WEGENT_CODEX_HOME", codex_home.to_str().unwrap());
-        let failing_codex = dir.path().join("codex-bin");
-        fs::write(&failing_codex, "#!/bin/sh\nexit 1\n").unwrap();
+        let failing_codex = dir.path().join("codex-bin.exe");
+        crate::test_env::install_codex_script(&failing_codex, "#!/bin/sh\nexit 1\n");
         let _codex_path =
             crate::test_env::ScalarEnv::set("CODEX_BINARY_PATH", failing_codex.to_str().unwrap());
         let _claude_home = crate::test_env::ScalarEnv::set(
@@ -1008,6 +1069,22 @@ mod tests {
         assert_eq!(inventory["runtimes"], json!(["codex"]));
         assert_eq!(inventory["models"], json!([]));
         assert_eq!(inventory["errors"], json!([]));
+        let probe = handler.runner_installations().await.unwrap();
+        assert_eq!(probe["installations"]["codex"], true);
+        assert_eq!(probe["installations"]["claude_code"], false);
+        for preset in ACP_PRESETS.iter() {
+            let row = inventory["provider_instances"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == preset.id)
+                .unwrap();
+            assert_eq!(row["available"], false);
+            assert!(row["installed"].is_boolean());
+            assert_eq!(row["installed"], probe["installations"][preset.id]);
+            assert!(row.get("executable").is_none());
+        }
+        assert!(!super::super::acp_providers::provider_db_path().exists());
         assert!(!codex_home.exists());
         let catalog = handler.runner_catalog().await.unwrap();
         assert!(catalog["errors"]

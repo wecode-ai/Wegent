@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { queryByTestId, getByTestId as element } from '../test/setupTestRoot'
 import { act, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -31,11 +32,6 @@ function Host({ mobile = false, externallyOpened = false }) {
   )
 }
 
-function element(id: string) {
-  const node = document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
-  if (!node) throw new Error(`Missing ${id}`)
-  return node
-}
 
 function escape(composing = false) {
   act(() =>
@@ -78,7 +74,7 @@ test.each([false, true])(
       expect(document.activeElement?.closest('[data-testid="project-work-menu"]')).not.toBeNull()
     )
     await act(async () => escape())
-    expect(document.querySelector('[data-testid="project-work-menu"]')).toBeNull()
+    expect(queryByTestId('project-work-menu')).toBeNull()
     expect(closeParent).not.toHaveBeenCalled()
     expect(document.activeElement).toBe(trigger)
     expect(draft.value).toBe('Keep this draft')
@@ -99,7 +95,7 @@ test('returns focus to the actual external anchor', () => {
   act(() => root.render(<Host externallyOpened />))
   escape()
   expect(closeParent).not.toHaveBeenCalled()
-  expect(document.querySelector('[data-testid="project-work-menu"]')).toBeNull()
+  expect(queryByTestId('project-work-menu')).toBeNull()
   expect(document.activeElement).toBe(external)
 })
 
@@ -107,9 +103,9 @@ test('leaves IME Escape to composition, then closes only the menu on ordinary Es
   act(() => root.render(<Host />))
   act(() => element('project-work-button').click())
   escape(true)
-  expect(document.querySelector('[data-testid="project-work-menu"]')).not.toBeNull()
+  expect(queryByTestId('project-work-menu')).not.toBeNull()
   expect(closeParent).not.toHaveBeenCalled()
   escape()
-  expect(document.querySelector('[data-testid="project-work-menu"]')).toBeNull()
+  expect(queryByTestId('project-work-menu')).toBeNull()
   expect(closeParent).not.toHaveBeenCalled()
 })

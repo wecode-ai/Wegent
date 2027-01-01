@@ -7,8 +7,8 @@ import {
 } from './projectViewNavigation'
 
 import { act, useState, type ReactNode } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setupTestRoot, getByTestId as byId } from '../test/setupTestRoot'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { CollaborationTheme } from '../theme'
 import {
   ProjectViewSwitcher,
@@ -42,8 +42,6 @@ const options: CollaborationProjectViewOption[] = ids.map(id => ({
   ...groupedProjectViewMetadata[id],
 }))
 
-let root: Root
-let container: HTMLDivElement
 const change = vi.fn()
 
 function Harness({ value: initialValue = 'board', ...props }: Partial<ProjectViewSwitcherProps>) {
@@ -63,18 +61,13 @@ function Harness({ value: initialValue = 'board', ...props }: Partial<ProjectVie
 }
 
 function render(node: ReactNode) {
-  act(() => root.render(node))
-}
-function byId(id: string) {
-  const node = document.querySelector<HTMLElement>(`[data-testid="${id}"]`)
-  if (!node) throw new Error(`Missing element: ${id}`)
-  return node
+  testView.renderSync(node)
 }
 async function click(id: string) {
   await act(async () => byId(id).click())
 }
 const tabLabels = (selector: string) =>
-  [...container.querySelectorAll(`${selector} [role="tab"]`)].map(node => node.textContent)
+  [...testView.container.querySelectorAll(`${selector} [role="tab"]`)].map(node => node.textContent)
 
 function stableStructure(element: HTMLElement) {
   const clone = element.cloneNode(true) as HTMLElement
@@ -107,17 +100,10 @@ function stableStructure(element: HTMLElement) {
 }
 
 beforeEach(() => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   change.mockClear()
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
 })
 
-afterEach(() => {
-  act(() => root.unmount())
-  container.remove()
-})
+const testView = setupTestRoot('sync')
 
 describe('project view selection subscriptions', () => {
   it('publishes only the changed project and releases subscriptions', () => {
@@ -167,7 +153,7 @@ describe('grouped project navigation', () => {
   it('names the primary navigation accurately and consistently while switching views', async () => {
     render(<Harness />)
     const navigation = byId('project-view-switcher')
-    const primary = container.querySelector('.project-view-switcher-primary')!
+    const primary = testView.container.querySelector('.project-view-switcher-primary')!
     expect(navigation.getAttribute('aria-label')).toBe('工作 / 计划 / 管理')
     expect(primary.getAttribute('aria-label')).toBe('工作 / 计划 / 管理')
     await click('collaboration-tab-plan')
@@ -181,7 +167,7 @@ describe('grouped project navigation', () => {
     )
     expect(byId('project-view-switcher').getAttribute('aria-label')).toBe('工作')
     expect(
-      container.querySelector('.project-view-switcher-primary')?.getAttribute('aria-label')
+      testView.container.querySelector('.project-view-switcher-primary')?.getAttribute('aria-label')
     ).toBe('工作 / 计划')
   })
   it('keeps segment aliases unique when timeline has a separate parent entry', () => {
@@ -204,19 +190,19 @@ describe('grouped project navigation', () => {
   it('shows ordered primary entries, enters gantt by default and releases the secondary row on work', async () => {
     render(<Harness />)
     expect(tabLabels('.project-view-switcher-primary')).toEqual(['工作', '计划', '管理'])
-    expect(container.querySelector('[data-testid="collaboration-project-secondary"]')).toBeNull()
+    expect(testView.queryByTestId('collaboration-project-secondary')).toBeNull()
     await click('collaboration-tab-plan')
     expect(change).toHaveBeenLastCalledWith('gantt')
     expect(tabLabels('.project-view-switcher-tabs')).toEqual(['时间线', '里程碑', '表格'])
     expect(byId('collaboration-sub-timeline').getAttribute('aria-selected')).toBe('true')
     expect(byId('view-gantt').getAttribute('aria-pressed')).toBe('true')
     expect(
-      [...container.querySelectorAll('.project-view-switcher-segments button')].map(
+      [...testView.container.querySelectorAll('.project-view-switcher-segments button')].map(
         node => node.textContent
       )
     ).toEqual(['日历', '甘特'])
     await click('view-board')
-    expect(container.querySelector('[data-testid="collaboration-project-secondary"]')).toBeNull()
+    expect(testView.queryByTestId('collaboration-project-secondary')).toBeNull()
   })
 
   it('remembers plan choices but always enters files when returning to management', async () => {
@@ -349,7 +335,7 @@ describe('compact navigation', () => {
   it('keeps timeline segments outside the menu and selects a real leaf through the menu', async () => {
     render(<Harness value="gantt" compact />)
     expect(tabLabels('.project-view-switcher-primary')).toEqual(['工作', '计划', '管理'])
-    expect(container.querySelector('.project-view-switcher-tabs')).toBeNull()
+    expect(testView.container.querySelector('.project-view-switcher-tabs')).toBeNull()
     expect(byId('view-calendar').closest('[role="listbox"]')).toBeNull()
     await click('collaboration-compact-trigger')
     expect([...document.querySelectorAll('[role="option"]')].map(node => node.textContent)).toEqual(
@@ -361,7 +347,7 @@ describe('compact navigation', () => {
     expect(document.querySelector('[role="listbox"]:not([hidden])')).toBeNull()
     expect(byId('collaboration-compact-trigger').getAttribute('aria-expanded')).toBe('false')
     expect(byId('collaboration-compact-trigger').textContent).toContain('表格')
-    expect(container.querySelector('.project-view-switcher-segments')).toBeNull()
+    expect(testView.container.querySelector('.project-view-switcher-segments')).toBeNull()
   })
 
   it('handles menu keyboard navigation and Escape', async () => {
@@ -416,7 +402,7 @@ describe('flat compatibility and themes', () => {
         )
         await sdkSelectValue(select, 'files')
       } else {
-        expect([...container.querySelectorAll('button')].map(node => node.textContent)).toEqual(
+        expect([...testView.container.querySelectorAll('button')].map(node => node.textContent)).toEqual(
           ids.map(id => names[id])
         )
         await click('view-files')
@@ -433,8 +419,8 @@ describe('flat compatibility and themes', () => {
         )}
       />
     )
-    expect(container.querySelectorAll('button')).toHaveLength(7)
-    expect(container.querySelector('[data-testid="project-view-switcher"]')).toBeNull()
+    expect(testView.container.querySelectorAll('button')).toHaveLength(7)
+    expect(testView.queryByTestId('project-view-switcher')).toBeNull()
   })
 
   it.each(ids)('shares the same structure and allowed copy across both themes for %s', view => {

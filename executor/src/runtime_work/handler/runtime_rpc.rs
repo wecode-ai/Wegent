@@ -72,7 +72,8 @@ fn manager_outcome(task: &RuntimeTaskLink, request: &str) -> Option<&'static str
     }
 }
 
-pub(super) const REMOTE_PERSONAL_RUNTIME_IDENTITY: &str = "remote_personal_runtime_identity";
+pub(in crate::runtime_work) const REMOTE_PERSONAL_RUNTIME_IDENTITY: &str =
+    "remote_personal_runtime_identity";
 pub(super) const COMPILED_CONTINUATION_ACCOUNT: &str = "compiledContinuationAccount";
 
 // Only the desktop send route can turn a handoff address into an executable task.
@@ -314,7 +315,9 @@ fn desktop_personal_create_requires_an_unbound_ordinary_request() {
     assert!(!eligible(&role));
 }
 
-fn bind_personal_runtime_token(payload: &mut Value, token: &str) {
+pub(super) const REMOTE_RUNTIME_USER: &str = "remote_runtime_user_id";
+
+fn bind_personal_runtime_token(payload: &mut Value, token: &str, user: Option<i64>) {
     let request_key = if payload.get("executionRequest").is_some() {
         "executionRequest"
     } else {
@@ -322,6 +325,7 @@ fn bind_personal_runtime_token(payload: &mut Value, token: &str) {
     };
     if let Some(request) = payload.get_mut(request_key).and_then(Value::as_object_mut) {
         request.insert("runtime_auth_token".into(), json!(token));
+        request.insert(REMOTE_RUNTIME_USER.into(), json!(user));
         request.insert(REMOTE_PERSONAL_RUNTIME_IDENTITY.into(), json!(true));
     }
 }
@@ -675,6 +679,15 @@ impl RuntimeWorkRpcHandler {
         Box::pin(async move {
             let method = string_field(&data, "method")
                 .ok_or_else(|| AppIpcError::new("bad_request", "method is required"))?;
+            if method == "runtime.claude.rate_limits.read" {
+                if app_role.is_none() {
+                    return Err(AppIpcError::new(
+                        "permission_denied",
+                        "Account usage is available only through the local app connection",
+                    ));
+                }
+                return self.read_claude_rate_limits();
+            }
             let mut payload = data
                 .get_mut("payload")
                 .map(Value::take)
@@ -865,7 +878,11 @@ impl RuntimeWorkRpcHandler {
                 )
             };
             if let Some(token) = data["personalRuntimeToken"].as_str() {
-                bind_personal_runtime_token(&mut payload, token);
+                bind_personal_runtime_token(
+                    &mut payload,
+                    token,
+                    data["personalRuntimeUserId"].as_i64(),
+                );
             }
             if let Some(compiled) = data.get("compiledContinuation") {
                 let denied = super::stand_in_role_delegation::denied;
@@ -952,7 +969,11 @@ impl RuntimeWorkRpcHandler {
                 "runtime.tasks.create" | "runtime.tasks.create_from_intent"
             );
             let actor = data.get("personalRuntimeContinuationUserId");
-            let control = if personal_control
+            let control = if let ("runtime.stand_in.conversation", Some(token)) =
+                (method.as_str(), data["personalRuntimeToken"].as_str())
+            {
+                RpcControl::PrivateAssistant(token.to_owned())
+            } else if personal_control
                 && (creating || (method == "runtime.tasks.send" && actor.is_some()))
             {
                 let denied = || {
@@ -985,9 +1006,14 @@ impl RuntimeWorkRpcHandler {
             } else {
                 RpcControl::Unscoped
             };
-            let result = self
+            let mut result = self
                 .dispatch_with_personal_control(&method, payload, control, submitted_send)
                 .await;
+            if app_role.is_some() && method == "runtime.runner.catalog" {
+                if let Ok(catalog) = &mut result {
+                    self.mark_reported_quota(catalog);
+                }
+            }
             super::submitted_model::retain_accepted_binding(pending_binding, &result);
             result
         })

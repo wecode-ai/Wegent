@@ -7,7 +7,9 @@
 mod authority_batch;
 use super::runner_eligibility::{IssueSource, RevocationChecks, check_execution};
 use crate::project_execution::{Execution, unset};
-pub(super) use authority_batch::{AuthorityBatch, DeviceChecks, SweepRows};
+pub(super) use authority_batch::{
+    AuthorityBatch, DeviceChecks, SweepAgents, SweepGrants, SweepRoles, SweepRows,
+};
 use brz_mysql::{MysqlResult, MysqlService, MysqlTransaction, MysqlTransactionService};
 use chrono::Utc;
 use futures_util::future::BoxFuture;
@@ -154,19 +156,25 @@ async fn sweep_on(
                 let rows: Vec<ExecutionRow> = tx
                     .fetch_all(scan_statement(&project_filter(&project, None)), ())
                     .await?;
+                let mut roles = SweepRoles::default();
                 let mut issues = SweepRows::default();
-                let mut agents = SweepRows::default();
+                let mut agents = SweepAgents::default();
                 for row in rows {
                     let execution = QueueExecution::from_row(&row);
                     let row = Execution::from(row);
                     let denial = if !authority.binding_current(&row).await? {
                         Some("project_coordination_revoked")
                     } else {
+                        let mysql = TransactionView::new(tx, pool);
+                        let role = match execution.cloud_project_id.parse::<i64>() {
+                            Ok(id) => roles.lookup(&mysql, id, execution.assigner_user_id).await?,
+                            Err(_) => None,
+                        };
                         check_execution(
-                            &TransactionView::new(tx, pool),
+                            &mysql,
                             redis,
                             &execution,
-                            IssueSource::Sweep(authority, &mut issues, &mut agents),
+                            IssueSource::Sweep(authority, &mut issues, &mut agents, role),
                             None,
                             None,
                             false,

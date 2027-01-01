@@ -8,7 +8,6 @@
 //! `_load_user_plugin_access_context`, `_to_marketplace_item`, and the small
 //! helpers `_matches_source`, `_search_text`, `_source_provider`,
 //! `_source_label` from the source service.
-#[cfg(test)]
 use brz_json::OpaqueJson;
 use std::collections::{HashMap, HashSet};
 
@@ -286,12 +285,34 @@ pub(super) fn can_access_plugin(
     })
 }
 
+pub(super) struct ReleaseView<'a> {
+    id: i64,
+    version: &'a str,
+    sha256: &'a str,
+    manifest: &'a OpaqueJson,
+    scan_report: &'a OpaqueJson,
+    interface: Option<&'a OpaqueJson>,
+}
+
+impl<'a> ReleaseView<'a> {
+    pub(super) fn new(plugin: &'a PluginRow, release: &'a PluginReleaseRow) -> Self {
+        Self {
+            id: release.id,
+            version: &release.version,
+            sha256: &release.sha256,
+            manifest: &release.manifest_json.0,
+            scan_report: &release.scan_report_json.0,
+            interface: interface_object(plugin, release),
+        }
+    }
+}
+
 /// The inputs of one marketplace listing row: the plugin and release
 /// documents, the requesting viewer, and the install state resolved by the
 /// caller.
 pub(super) struct MarketplaceItemInput<'a> {
     pub(super) plugin: &'a PluginRow,
-    pub(super) release: &'a PluginReleaseRow,
+    pub(super) release: ReleaseView<'a>,
     pub(super) user_id: Option<i64>,
     /// The request's device filter (non-empty), or `None` when unfiltered.
     pub(super) device_id: Option<&'a str>,
@@ -337,8 +358,8 @@ pub(super) fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceIt
             .and_then(|installed| installed.release_id)
             .is_none_or(|release_id| release_id != release.id)
             || device_row.is_some_and(|row| row.actual_release_id != release.id));
-    let interface = interface_object(plugin, release).map(plugin_interface);
-    let (components, connection_bundle) = catalog_scan(&release.scan_report_json.0);
+    let interface = release.interface.map(plugin_interface);
+    let (components, connection_bundle) = catalog_scan(release.scan_report);
     MarketplaceItem {
         id: plugin.id,
         catalog_namespace: plugin.catalog_namespace.clone(),
@@ -351,7 +372,7 @@ pub(super) fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceIt
         } else {
             plugin.description_md.clone()
         },
-        version: Some(release.version.clone()),
+        version: Some(release.version.to_owned()),
         author: None,
         visibility: plugin.visibility.clone(),
         featured: is_featured_rank(plugin.featured_rank),
@@ -372,7 +393,7 @@ pub(super) fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceIt
         source_type: "marketplace".to_owned(),
         interface,
         components,
-        manifest: release.manifest_json.0.to_raw_value(),
+        manifest: release.manifest.to_raw_value(),
         owner_user_id: plugin.owner_user_id,
         owner_display_name: owner_display_name.to_owned(),
         access_role: access_role.to_owned(),
@@ -391,7 +412,7 @@ pub(super) fn marketplace_item(input: MarketplaceItemInput<'_>) -> MarketplaceIt
         latest_release_id: Some(release.id),
         connection_release_sha256: (connection_bundle
             || installed.is_some_and(|item| item.requires_release_confirmation))
-        .then(|| release.sha256.clone()),
+        .then(|| release.sha256.to_owned()),
         listing_type: plugin.listing_type.clone(),
         origin: "market".to_owned(),
         source_provider: source_provider(plugin).to_owned(),
@@ -533,22 +554,15 @@ where
 
     // A local personal package may have no cloud ID yet. Narrow the catalog
     // before loading releases and grants, using the owner's unique slug.
-    let rows = if let Some(slug) = &query.owned_slug {
-        let Some(owner) = user_id else {
-            return Ok(MarketplaceListResponse { items: Vec::new() });
-        };
-        let rows: Vec<PluginRow> = mysql.fetch_all(
-            format!("SELECT {} FROM plugins WHERE catalog_namespace=? AND slug=? AND owner_user_id=? \
-                     AND visibility='personal' AND status='published' AND latest_release_id<>0", super::db::PLUGIN_COLUMNS),
-            (format!("personal/{owner}"), slug.as_str(), owner),
-        ).await?;
-        if rows.is_empty() {
-            return Ok(MarketplaceListResponse { items: Vec::new() });
-        }
-        rows
-    } else {
-        UserRepository::list_published_plugins(mysql).await?
+    let owned = match (user_id, query.owned_slug.as_deref()) {
+        (None, Some(_)) => return Ok(MarketplaceListResponse { items: Vec::new() }),
+        (Some(owner), Some(slug)) => Some((owner, slug)),
+        (_, None) => None,
     };
+    let rows = UserRepository::list_published_plugins(mysql, owned).await?;
+    if rows.is_empty() {
+        return Ok(MarketplaceListResponse { items: Vec::new() });
+    }
 
     let normalized_query = query
         .q
@@ -559,41 +573,14 @@ where
 
     let installed_by_plugin_id: HashMap<i64, InstalledSelection> = match user_id {
         Some(user_id) => {
-            let plugin = query.owned_slug.as_ref().map(|_| rows[0].id);
+            let plugin = query.owned_slug.as_ref().map(|_| rows[0].plugin.id);
             let installed_rows = UserRepository::installed_kinds(mysql, user_id, plugin).await?;
             select_installed(&installed_rows)
         }
         None => HashMap::new(),
     };
 
-    let release_ids: Vec<i64> = rows
-        .iter()
-        .map(|plugin| plugin.latest_release_id)
-        .filter(|release_id| *release_id != 0)
-        .collect();
-    let releases_by_id: HashMap<i64, PluginReleaseRow> =
-        UserRepository::list_releases_by_ids(mysql, &release_ids)
-            .await?
-            .into_iter()
-            .map(|release| (release.id, release))
-            .collect();
-
-    // Source: `owner_ids = {plugin.owner_user_id for plugin in rows if
-    // plugin.owner_user_id}` — a set, so each owner binds once. Keep the
-    // first-seen row order; Replay compares IN lists without value order.
-    let mut owner_ids: Vec<i64> = Vec::new();
-    for owner_id in rows.iter().map(|plugin| plugin.owner_user_id) {
-        if owner_id != 0 && !owner_ids.contains(&owner_id) {
-            owner_ids.push(owner_id);
-        }
-    }
-    let owners_by_id: HashMap<i64, UserRow> = UserRepository::list_users_by_ids(mysql, &owner_ids)
-        .await?
-        .into_iter()
-        .map(|owner| (owner.id, owner))
-        .collect();
-
-    let plugin_ids: Vec<i64> = rows.iter().map(|plugin| plugin.id).collect();
+    let plugin_ids: Vec<i64> = rows.iter().map(|row| row.plugin.id).collect();
     let grants_by_plugin_id = UserRepository::list_plugin_grants(mysql, &plugin_ids).await?;
 
     let access_context = match user_id {
@@ -632,12 +619,13 @@ where
         };
 
     let mut items = Vec::new();
-    for plugin in &rows {
+    for row in &rows {
+        let plugin = &row.plugin;
         let grants = grants_by_plugin_id
             .get(&plugin.id)
-            .cloned()
-            .unwrap_or_else(Vec::new);
-        if !can_access_plugin(plugin, user_id, &grants, access_context.as_ref()) {
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if !can_access_plugin(plugin, user_id, grants, access_context.as_ref()) {
             continue;
         }
         if let Some(listing_type) = query.listing_type.as_deref()
@@ -653,24 +641,29 @@ where
         if !normalized_query.is_empty() && !search_text(plugin).contains(&normalized_query) {
             continue;
         }
-        let Some(release) = releases_by_id.get(&plugin.latest_release_id) else {
-            continue;
-        };
         let installed = installed_by_plugin_id.get(&plugin.id);
         let device_row =
             installed.and_then(|installed| device_rows_by_kind_id.get(&installed.kind_id));
         items.push(marketplace_item(MarketplaceItemInput {
             plugin,
-            release,
+            release: ReleaseView {
+                id: plugin.latest_release_id,
+                version: &row.version,
+                sha256: &row.sha256,
+                manifest: &row.manifest.0,
+                scan_report: &row.scan_report.0,
+                interface: plugin
+                    .interface_json
+                    .0
+                    .is_nonempty_object()
+                    .then_some(&plugin.interface_json.0),
+            },
             user_id,
             device_id: device_filter,
             device_row,
             installed,
-            owner_display_name: owners_by_id
-                .get(&plugin.owner_user_id)
-                .map(|owner| owner.user_name.as_str())
-                .unwrap_or(""),
-            grants: &grants,
+            owner_display_name: &row.owner_name,
+            grants,
             external_entity_types: &external_entity_types,
         }));
     }
@@ -896,7 +889,7 @@ mod tests {
             });
             let item = marketplace_item(MarketplaceItemInput {
                 plugin: &plugin,
-                release: &release,
+                release: ReleaseView::new(&plugin, &release),
                 user_id: Some(5),
                 device_id: None,
                 device_row: None,
@@ -953,7 +946,7 @@ mod tests {
                 };
                 let item = marketplace_item(MarketplaceItemInput {
                     plugin: &plugin,
-                    release: &release,
+                    release: ReleaseView::new(&plugin, &release),
                     user_id: Some(5),
                     device_id: Some("current-device"),
                     device_row: Some(&row),

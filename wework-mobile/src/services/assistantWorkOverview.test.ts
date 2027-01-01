@@ -1,6 +1,11 @@
 import { expect, it, vi } from 'vitest'
 import { loadAssistantWorkOverview, projectAssistantWork } from './assistantWorkOverview'
-import { loadAssistantReport, projectReport, reportIssue } from './assistantReport'
+import {
+  loadAssistantReport,
+  projectReport,
+  reportConversation,
+  reportIssue,
+} from './assistantReport'
 import { reportSource } from '../../../wework/src/features/todo/standInReportModel'
 import type { DeviceInfo, RuntimeDeviceWorkspace, RuntimeTaskSummary } from '@/types/runtime'
 
@@ -31,7 +36,16 @@ it('uses the owned inbox projection once and excludes other owners and unauthori
   const rows = projectAssistantWork(
     [assistant],
     {
-      work: { projects: [], chats: [workspace], totalTasks: workspace.tasks.length },
+      work: {
+        projects: [
+          {
+            project: { key: 'source', name: 'Source', stateDeviceId: 'owner' },
+            deviceWorkspaces: [workspace],
+          },
+        ],
+        chats: [],
+        totalTasks: workspace.tasks.length,
+      },
       inbox: {
         items: [
           {
@@ -41,7 +55,11 @@ it('uses the owned inbox projection once and excludes other owners and unauthori
             status: 'sending',
             updatedAt: '2026-12-01T00:00:00Z',
             messageCount: 1,
-            task: { ...task('same'), interactionStatus: 'waitingForUserInput' },
+            task: {
+              ...task('same'),
+              workspacePath: '/checkout',
+              interactionStatus: 'waitingForUserInput',
+            },
           },
         ],
         sourceErrors: [],
@@ -50,11 +68,82 @@ it('uses the owned inbox projection once and excludes other owners and unauthori
     'Desktop'
   )
   expect(rows).toHaveLength(1)
+  expect(rows[0]!.item.unlistedInboxTask).toBeUndefined()
   expect(rows[0]).toMatchObject({
     state: 'waiting',
-    item: { title: 'Owned inbox title', address: { deviceId: 'desktop', taskId: 'same' } },
+    item: {
+      title: 'Owned inbox title',
+      address: { deviceId: 'desktop', taskId: 'same', workspacePath: '/checkout' },
+      projectKey: 'source',
+      projectStateDeviceId: 'owner',
+      sourceWorkspacePath: '/repo',
+    },
   })
 })
+
+it.each(['missing task', 'failed list', 'listed standalone'])(
+  'keeps the inbox task address without inferring project metadata (%s)',
+  scenario => {
+    const assistant = { id: '@primary', ownerId: 7, deviceId: 'desktop', name: '助理' }
+    const task = {
+      taskId: 'inbox-task',
+      title: 'Task',
+      runtime: 'codex' as const,
+      workspacePath: '/checkout',
+    }
+    const chats: RuntimeDeviceWorkspace[] =
+      scenario === 'listed standalone'
+        ? [
+            {
+              deviceId: 'desktop',
+              deviceName: 'Desktop',
+              deviceStatus: 'online',
+              available: true,
+              workspacePath: '/repo',
+              tasks: [task],
+            },
+          ]
+        : []
+    const [row] = projectAssistantWork(
+      [assistant],
+      {
+        work:
+          scenario === 'failed list'
+            ? undefined
+            : { projects: [], chats, totalTasks: chats.length },
+        inbox: {
+          items: [
+            {
+              taskId: 'inbox-task',
+              roleId: assistant.id,
+              title: 'Inbox title',
+              status: 'sending',
+              updatedAt: '2026-12-01T00:00:00Z',
+              messageCount: 1,
+              source: { name: 'Source label' },
+              task,
+            },
+          ],
+          sourceErrors: [],
+        },
+      },
+      'Desktop'
+    )
+    expect(row!.item.address).toMatchObject({
+      deviceId: 'desktop',
+      taskId: 'inbox-task',
+      workspacePath: '/checkout',
+    })
+    expect(row!.item.projectKey).toBeUndefined()
+    expect(row!.item.projectStateDeviceId).toBeUndefined()
+    if (scenario === 'listed standalone') {
+      expect(row!.item.sourceWorkspacePath).toBe('/repo')
+      expect(row!.item.unlistedInboxTask).toBeUndefined()
+    } else {
+      expect(row!.item.unlistedInboxTask).toEqual({ ownerId: 7, roleId: assistant.id })
+    }
+  }
+)
 
 it('skips offline devices and keeps completed work when the online device inbox fails', async () => {
   const online = { id: '@primary', ownerId: 7, deviceId: 'online', name: '默认助理' }
@@ -133,6 +222,7 @@ it('isolates report work by owner, device and role, using only account-approved 
     task('hidden', { inboxWorkId: 'unlisted' }),
     task('visible'),
     task('connection'),
+    task('listed', { inboxWorkId: 'mail' }),
     task('issue', { type: 'issue_dispatch', loopItemId: '123', projectStore: 'independent' }),
   ]
   const items = projectReport(assistant, {
@@ -164,14 +254,39 @@ it('isolates report work by owner, device and role, using only account-approved 
           updatedAt: '2026-12-01T12:00:00Z',
           messageCount: 1,
         },
+        ...['listed', 'wrong-owner', 'wrong-device', 'wrong-role', 'unlisted'].map(taskId => ({
+          id: taskId,
+          taskId,
+          roleId: assistant.id,
+          title: 'Approved title',
+          status: 'sent' as const,
+          updatedAt: '2026-12-01T12:00:00Z',
+          messageCount: 1,
+          task: { ...task(taskId), title: 'Approved task', workspacePath: '/checkout' },
+        })),
       ],
     },
   })
-  expect(items.map(item => item.address.taskId)).toEqual(['visible', 'issue', 'connection'])
+  expect(items.map(item => item.address.taskId)).toEqual([
+    'visible',
+    'issue',
+    'connection',
+    'listed',
+    'unlisted',
+  ])
   expect(items[0].workspace.tasks).toHaveLength(0)
   expect(reportIssue(items[1])).toEqual({ id: '123' })
   expect(items[2].task.title).toBe('Approved title')
   expect(reportSource(items[2])).toBe('email')
+  expect(reportConversation(items[3], 'PC')).toMatchObject({
+    title: 'Approved task',
+    sourceWorkspacePath: '/repo',
+    address: { workspacePath: '/checkout' },
+  })
+  expect(reportConversation(items[4], 'PC')).toMatchObject({
+    sourceWorkspacePath: '/checkout',
+    unlistedInboxTask: { ownerId: 7, roleId: 'editor' },
+  })
   const previous = projectReport(assistant, {
     deviceId: 'previous',
     work: {

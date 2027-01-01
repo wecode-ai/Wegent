@@ -1,10 +1,15 @@
+import { WorkspaceMenus } from './WorkspaceTabContextMenu'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import {
   resumeHarnessAppTab,
   stopHarnessAppTabs,
 } from '@/features/harness-apps/harnessAppLaunchState'
 import { useUnifiedWorkspace } from './useUnifiedWorkspace'
-import { workspaceDisplayTabs, workspaceTabForId } from './workspaceDisplayTabs'
+import {
+  workspaceDisplayTabs,
+  workspaceTabForId,
+  workspaceTabAfterClose,
+} from './workspaceDisplayTabs'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
@@ -238,14 +243,7 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
       const fallback = createWorkspaceTab('task', labels)
       let neighborId: string | undefined
       if (unified && current.activeTabId === tabId) {
-        const visible = workspaceDisplayTabs(
-          current.tabs,
-          current.activeTabId,
-          current.lastMainTabId
-        )
-        const index = visible.positions.get(tabId)
-        if (index !== undefined)
-          neighborId = (visible.tabs[index + 1] ?? visible.tabs[index - 1])?.id
+        neighborId = workspaceTabAfterClose(current.tabs, closingTab, current.lastMainTabId)
       }
       flushSync(() => dispatch({ type, tabId, fallback, neighborId }))
       dispatchWorkspaceTabsClosed([tabId])
@@ -361,7 +359,9 @@ function WorkspaceTabsSession({ children, ...options }: WorkspaceTabsProviderPro
     <WorkspaceTabActivityContext.Provider value={isWorkspaceTabActive}>
       <WorkspaceTabsSessionContext.Provider value={store}>
         <WorkspaceTabsReaderContext.Provider value={readTabs}>
-          <WorkspaceTabsContext.Provider value={value}>{children}</WorkspaceTabsContext.Provider>
+          <WorkspaceTabsContext.Provider value={value}>
+            <WorkspaceMenus>{children}</WorkspaceMenus>
+          </WorkspaceTabsContext.Provider>
         </WorkspaceTabsReaderContext.Provider>
       </WorkspaceTabsSessionContext.Provider>
     </WorkspaceTabActivityContext.Provider>

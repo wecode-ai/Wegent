@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
+import { stubResizeObserver } from '../test/setupEditorTestRoot'
 import { act, useState, type ReactNode } from "react";
-import { setupTestRoot } from "../test/setupTestRoot";
+import { setupTestRoot, queryByTestId, getByTestId as element } from '../test/setupTestRoot'
 import { renderToStaticMarkup } from "react-dom/server";
 import { browserMarkdownServices } from '../markdown/MarkdownServices'
 import { codeHighlightClient } from '../markdown/codeHighlightClient'
@@ -32,22 +33,13 @@ import { getAssistantRenderProjection, getAssistantSearchRegions } from './assis
 import { projectConversationSearchRegion } from './conversationSearchProjection'
 
 const view = setupTestRoot();
-function element(id: string) {
-  const target = document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
-  if (!target) throw new Error(`Missing control ${id}`);
-  return target;
-}
 function render(children: ReactNode, locale: "en" | "zh-CN" = "en") {
-  act(() =>
-    view.root.render(
-      <CollaborationTheme mode="dark">
-        <ConversationTranslationProvider
-          translate={createCollaborationTranslator(locale)}
-        >
-          {children}
-        </ConversationTranslationProvider>
-      </CollaborationTheme>,
-    ),
+  view.renderSync(
+    <CollaborationTheme mode="dark">
+      <ConversationTranslationProvider translate={createCollaborationTranslator(locale)}>
+        {children}
+      </ConversationTranslationProvider>
+    </CollaborationTheme>
   );
 }
 const summary: TurnFileChangesSummary = {
@@ -140,11 +132,7 @@ describe("shared conversation cards without Electron", () => {
 
   it('keeps example code and original search offsets when a reply also requests authorization', async ({ onTestFinished }) => {
     // The code block's scroll area observes its viewport in a browser.
-    vi.stubGlobal('ResizeObserver', class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    })
+    stubResizeObserver()
     const highlight = vi.spyOn(codeHighlightClient, 'highlight').mockImplementation(
       async (code, language) => highlightCode(code, language)
     )
@@ -233,14 +221,8 @@ describe("shared conversation cards without Electron", () => {
       expect(element("assistant-error-description").textContent).toContain(
         "Review the members’ tool settings",
       );
-      expect(
-        view.container.querySelector(
-          '[data-testid="assistant-error-switch-model-retry"]',
-        ),
-      ).toBeNull();
-      expect(
-        view.container.querySelector('[data-testid="assistant-error-retry"]'),
-      ).toBeNull();
+      expect(view.queryByTestId('assistant-error-switch-model-retry')).toBeNull();
+      expect(view.queryByTestId('assistant-error-retry')).toBeNull();
       act(() => element("assistant-error-details-toggle").click());
       expect(element("assistant-error-details").textContent).toContain(
         "reviewer-2",
@@ -277,11 +259,7 @@ describe("shared conversation cards without Electron", () => {
     );
     act(() => element("assistant-error-retry").click());
     expect(retry).toHaveBeenCalledWith(message);
-    expect(
-      view.container.querySelector(
-        '[data-testid="assistant-error-switch-model-retry"]',
-      ),
-    ).toBeNull();
+    expect(view.queryByTestId('assistant-error-switch-model-retry')).toBeNull();
   });
 
   it("shows checkout configuration guidance without raw JSON or a model-switch action", () => {
@@ -311,18 +289,12 @@ describe("shared conversation cards without Electron", () => {
     expect(element("assistant-error-description").textContent).toContain(
       "Settings → Integrations → Git accounts",
     );
-    expect(
-      document.querySelector('[data-testid="assistant-error-details"]'),
-    ).toBeNull();
+    expect(queryByTestId('assistant-error-details')).toBeNull();
     act(() => element("assistant-error-details-toggle").click());
     expect(element("assistant-error-details").textContent).not.toContain(
       "git-access:",
     );
-    expect(
-      document.querySelector(
-        '[data-testid="assistant-error-switch-model-retry"]',
-      ),
-    ).toBeNull();
+    expect(queryByTestId('assistant-error-switch-model-retry')).toBeNull();
     act(() => element("assistant-error-retry").click());
     expect(retry).toHaveBeenCalledExactlyOnceWith(message);
   });
@@ -370,8 +342,8 @@ describe("shared conversation cards without Electron", () => {
       const retry = element("assistant-error-retry");
       const switchModel = element("assistant-error-switch-model-retry");
       expect(retry.textContent).toBe("Retry");
-      const recovery = view.container.querySelector<HTMLButtonElement>(
-        '[data-testid="assistant-error-continue-in-new-conversation"]',
+      const recovery = view.queryByTestId<HTMLButtonElement>(
+        'assistant-error-continue-in-new-conversation'
       );
       if (type === "llm_error") {
         if (!recovery) throw new Error("Missing new conversation action");
@@ -390,9 +362,7 @@ describe("shared conversation cards without Electron", () => {
           Node.DOCUMENT_POSITION_FOLLOWING,
         );
       }
-      expect(
-        document.querySelector('[data-testid="assistant-error-details"]'),
-      ).toBeNull();
+      expect(queryByTestId('assistant-error-details')).toBeNull();
       expect(element("assistant-error-description").textContent).toContain(
         guidance,
       );
@@ -432,9 +402,7 @@ describe("shared conversation cards without Electron", () => {
       act(() => element("assistant-error-details-toggle").click());
       expect(element("assistant-error-details").textContent).toBe(error);
       act(() => element("assistant-error-details-toggle").click());
-      expect(
-        view.container.querySelector('[data-testid="assistant-error-details"]'),
-      ).toBeNull();
+      expect(view.queryByTestId('assistant-error-details')).toBeNull();
     },
   );
 
@@ -757,22 +725,16 @@ describe("shared conversation cards without Electron", () => {
     const second = createMarkdownWindowingScope(scrollRef, secondLayout);
     const mount = (
       scope: ReturnType<typeof createMarkdownWindowingScope>,
-      content = "Measured prose",
+      content = 'Measured prose'
     ) =>
-      act(() =>
-        view.root.render(
-          <MarkdownWindowingContext.Provider value={scope}>
-            <div data-message-row>
-              <WindowedMarkdownChunk
-                chunkIndex={0}
-                content={content}
-                eager={false}
-              >
-                <p>{content}</p>
-              </WindowedMarkdownChunk>
-            </div>
-          </MarkdownWindowingContext.Provider>,
-        ),
+      view.renderSync(
+        <MarkdownWindowingContext.Provider value={scope}>
+          <div data-message-row>
+            <WindowedMarkdownChunk chunkIndex={0} content={content} eager={false}>
+              <p>{content}</p>
+            </WindowedMarkdownChunk>
+          </div>
+        </MarkdownWindowingContext.Provider>
       );
     const placeholder = () =>
       view.container.querySelector<HTMLElement>(
@@ -827,7 +789,7 @@ describe("shared conversation cards without Electron", () => {
         expect(placeholder()).toBeNull()
       }
     } finally {
-      act(() => view.root.render(null));
+      view.renderSync(null);
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
     }
@@ -912,9 +874,7 @@ describe("shared conversation cards without Electron", () => {
     expect(popup.dataset.theme).toBe("dark");
     expect(popup.style.left).toBe("50px");
     expect(view.container.contains(popup)).toBe(false);
-    expect(
-      document.querySelector('[data-testid="ask-selection-in-sidebar-button"]'),
-    ).toBeNull();
+    expect(queryByTestId('ask-selection-in-sidebar-button')).toBeNull();
     act(() => element("add-selection-to-conversation-button").click());
     expect(add).toHaveBeenCalledOnce();
     act(() => element("share-selection-as-issue-button").click());
@@ -946,9 +906,7 @@ it.each([undefined, "assistant_message"])(
         }}
       />,
     );
-    const body = view.container.querySelector(
-      '[data-testid="assistant-message-content"]',
-    )!;
+    const body = view.queryByTestId('assistant-message-content')!;
     expect(body.querySelectorAll("br")).toHaveLength(source ? 2 : 0);
     expect(body.querySelector("a")?.getAttribute("href")).toBe(
       "https://example.com/minutes",

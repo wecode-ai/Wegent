@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import type { ReactNode } from 'react'
 
 import { adminApis, type AdminPublicModel, type AdminPublicModelListResponse } from '@/apis/admin'
 import PublicModelList from '@/features/admin/components/PublicModelList'
@@ -16,15 +15,7 @@ jest.mock('next/navigation', () => ({
   useSearchParams: () => mockSearchParamsRef.current,
 }))
 
-jest.mock('@/components/ui/dialog', () => ({
-  Dialog: ({ open, children }: { open: boolean; children: ReactNode }) =>
-    open ? <div>{children}</div> : null,
-  DialogContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  DialogDescription: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  DialogFooter: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  DialogHeader: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  DialogTitle: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-}))
+jest.mock('@/components/ui/dialog')
 
 jest.mock('@/hooks/useTranslation', () => {
   const t = (key: string, options?: { search?: string }) => {

@@ -23,6 +23,7 @@ import {
   readRequestBody,
 } from '../modules/response-protocol.mjs'
 import { CLOUD_DEVICE_ID, CLOUD_ONLY, MODEL_API_KEY } from '../modules/shared.mjs'
+import { TASK_PICKER } from '../modules/composer-picker.mjs'
 import { waitForValue as waitForApiValue } from '../modules/wait.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import {
@@ -433,9 +434,17 @@ export function createDesktopScenario({
     async verify(control) {
       try {
         await ensureExperimentalFeaturesEnabled(control)
-        await control.command('waitFor', '[data-testid="workbench-harness-selector"]', {
+        await control.command('clickWhenEnabled', TASK_PICKER, {
           visible: true,
+          timeoutMs: uiTimeoutMs,
         })
+        await control.command(
+          'waitFor',
+          '[data-testid="model-selector-menu"] [data-testid="workbench-harness-selector"]',
+          {
+            visible: true,
+          }
+        )
         assert.equal(
           Number(
             await control.command('getElementCount', '[data-testid="workbench-team-selector"]')
@@ -450,6 +459,8 @@ export function createDesktopScenario({
           1,
           'The task composer did not keep exactly one local runtime selector'
         )
+        await control.command('setExpanded', TASK_PICKER, { value: 'false', visible: true })
+        await control.command('waitFor', '[data-testid="model-selector-menu"]', { visible: false })
         await control.command('waitFor', '[data-testid="workspace-tab-select-fixed-board"]', {
           timeoutMs: workbenchReadyTimeoutMs,
         })

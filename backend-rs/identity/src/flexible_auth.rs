@@ -122,7 +122,7 @@ where
 /// their eager resolution so every credential path preserves its current
 /// behavior.
 pub enum TransactionFlexibleUser {
-    Session(String),
+    Session(crate::auth::TransactionSessionUser),
     Resolved(UserRow),
 }
 
@@ -199,9 +199,10 @@ impl brz_http_server::Authenticator<TransactionFlexibleUser> for crate::auth::Ap
         // A user-session JWT is the credential whose row the source loads on
         // the request transaction.
         if !token.is_empty()
-            && let Ok(user_name) = crate::auth::verify_token(&self.state().auth, &token)
+            && let Some(session) =
+                crate::auth::TransactionSessionUser::from_token(&self.state().auth, &token)
         {
-            return Ok(TransactionFlexibleUser::Session(user_name));
+            return Ok(TransactionFlexibleUser::Session(session));
         }
         // Task-token fallback (and every rejection detail) keeps the eager
         // dependency behavior.
@@ -453,7 +454,8 @@ where
 {
     use brz_mysql::MysqlTransaction as _;
 
-    let Some((user, key_id)) = resolve_api_key(mysql, api_key, update_last_used_at).await? else {
+    let key_hash = hex_sha256(api_key.as_bytes());
+    let Some((user, key_id)) = resolve_api_key(mysql, &key_hash, update_last_used_at).await? else {
         return Ok(None);
     };
     if !update_last_used_at {
@@ -461,21 +463,18 @@ where
     }
     let refreshed: Option<UserRow> = mysql
         .with_transaction(async |transaction| {
-            // Python reads api_key_record.name before user.user_name after commit.
-            let key: Option<ApiKeyEntityRow> = transaction
-                .fetch_optional(
-                    format!(
-                        "SELECT {API_KEY_COLUMNS} \nFROM api_keys \nWHERE api_keys.id = {key_id}"
-                    ),
-                    (),
-                )
-                .await?;
-            if key.is_none() {
-                return Ok(None);
-            }
-            transaction
-                .fetch_optional(reload_user_text_query(user.id), ())
-                .await
+            // A transaction pins this authorization check to the primary. The
+            // initial replica reads may predate a revocation or owner change.
+            let owner_id = user.id;
+            let sql = format!(
+                "SELECT {USER_LABELED_COLUMNS} FROM users \
+                 INNER JOIN api_keys ON api_keys.user_id = users.id \
+                 WHERE api_keys.id = {key_id} AND users.id = {owner_id} \
+                 AND api_keys.key_hash = '{key_hash}' AND api_keys.key_type = 'personal' \
+                 AND api_keys.is_active = true AND (api_keys.expires_at IS NULL \
+                 OR api_keys.expires_at >= UTC_TIMESTAMP(6))"
+            );
+            transaction.fetch_optional(sql, ()).await
         })
         .await?;
     Ok(refreshed.filter(|user| user.is_active != 0))
@@ -484,7 +483,7 @@ where
 /// Verify the active owner before optionally updating the key's last usage.
 async fn resolve_api_key<M>(
     mysql: &M,
-    api_key: &str,
+    key_hash: &str,
     update_last_used_at: bool,
 ) -> Result<Option<(UserRow, i32)>, brz_mysql::MysqlError>
 where
@@ -492,9 +491,8 @@ where
 {
     use brz_mysql::MysqlTransaction as _;
 
-    let key_hash = hex_sha256(api_key.as_bytes());
     let record: Option<ApiKeyEntityRow> = mysql
-        .fetch_optional(find_api_key_text_query(&key_hash), ())
+        .fetch_optional(find_api_key_text_query(key_hash), ())
         .await?;
     let Some(record) = unexpired_api_key(record) else {
         return Ok(None);
@@ -528,9 +526,11 @@ pub(crate) async fn verify_api_key_deferred<M>(
 where
     M: brz_mysql::Mysql,
 {
-    Ok(resolve_api_key(mysql, api_key, true)
-        .await?
-        .map(|(user, _)| user.id))
+    Ok(
+        resolve_api_key(mysql, &hex_sha256(api_key.as_bytes()), true)
+            .await?
+            .map(|(user, _)| user.id),
+    )
 }
 
 /// Complete a [`TransactionFlexibleUser`] on the handler's request
@@ -563,7 +563,7 @@ where
 #[derive(Clone)]
 pub enum DeferredFlexibleUser {
     Task(i32),
-    Session(String),
+    Session(crate::auth::TransactionSessionUser),
     ApiKey { user_id: i32 },
 }
 
@@ -595,9 +595,9 @@ impl DeferredFlexibleUser {
             return deferred_api_key(mysql, &token).await;
         }
         if !token.is_empty()
-            && let Ok(user_name) = crate::auth::verify_token(auth, &token)
+            && let Some(session) = crate::auth::TransactionSessionUser::from_token(auth, &token)
         {
-            return Ok(DeferredFlexibleUser::Session(user_name));
+            return Ok(DeferredFlexibleUser::Session(session));
         }
         if token.is_empty() {
             return Err(AuthError::missing_credentials());
@@ -673,7 +673,15 @@ where
 {
     let query = match principal {
         DeferredFlexibleUser::Task(id) => user_by_id_text_query(id),
-        DeferredFlexibleUser::Session(name) => crate::auth::user_by_name_text_query(&name),
+        DeferredFlexibleUser::Session(session) => {
+            return crate::auth::select_active_user(
+                session
+                    .lookup_in(transaction)
+                    .await
+                    .map_err(DeferredUserError::Mysql)?,
+            )
+            .map_err(|_| DeferredUserError::Unauthorized);
+        }
         DeferredFlexibleUser::ApiKey { user_id } => reload_user_text_query(user_id),
     };
     let user = transaction
@@ -745,12 +753,7 @@ where
     let Some(claims) = crate::auth::decode_session_claims(config, token) else {
         return Ok(None);
     };
-    let Some(user_name) = claims.username() else {
-        return Ok(None);
-    };
-    let user: Option<UserRow> = mysql
-        .fetch_optional(crate::auth::USER_BY_NAME_QUERY, (user_name,))
-        .await?;
+    let user: Option<UserRow> = crate::auth::session_user_by_claims(mysql, &claims).await?;
     Ok(match user {
         Some(user) if user.is_active != 0 => Some(user),
         _ => None,
@@ -863,6 +866,8 @@ mod tests {
     #[test]
     fn session_payload_filter() {
         let claims = |scope: Option<serde_json::Value>, token_use: Option<&str>| SessionClaims {
+            act: None,
+            user_id: None,
             sub: Some("qindi".to_string()),
             scope,
             token_use: token_use.map(str::to_string),

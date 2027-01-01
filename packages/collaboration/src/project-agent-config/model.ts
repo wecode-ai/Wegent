@@ -32,6 +32,12 @@ export interface ProjectAgentConfigurationRecord {
   mcpServers: Record<string, unknown>;
 }
 
+export function canCopyProjectAgent(agent: ProjectAgentConfigurationRecord) {
+  return (
+    agent.canEdit && agent.canUse && agent.status === 'active' && agent.executorType !== 'external'
+  )
+}
+
 /** Discovery permits selection; execution still checks current readiness. */
 export function isSelectableAgentResource(
   agent: Pick<CollaborationOwnedAgent, "status">,

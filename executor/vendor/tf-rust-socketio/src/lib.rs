@@ -1,53 +1,6 @@
 //! Rust-socket.io is a socket.io client written in the Rust Programming Language.
-//! ## Example usage
 //!
-//! ``` rust
-//! use tf_rust_socketio::{ClientBuilder, Payload, RawClient};
-//! use serde_json::json;
-//! use std::time::Duration;
-//!
-//! // define a callback which is called when a payload is received
-//! // this callback gets the payload as well as an instance of the
-//! // socket to communicate with the server
-//! let callback = |payload: Payload, socket: RawClient| {
-//!        match payload {
-//!            Payload::Text(values, _) => println!("Received: {:#?}", values),
-//!            Payload::Binary(bin_data, _) => println!("Received bytes: {:#?}", bin_data),
-//!            // This variant is deprecated, use Payload::Text instead
-//!            #[allow(deprecated)]
-//!            Payload::String(str, _) => println!("Received: {}", str),
-//!        }
-//!        socket.emit("test", json!({"got ack": true})).expect("Server unreachable")
-//! };
-//!
-//! // get a socket that is connected to the admin namespace
-//! let mut socket = ClientBuilder::new("http://localhost:4200/")
-//!      .namespace("/admin")
-//!      .on("test", callback)
-//!      .on("error", |err, _| eprintln!("Error: {:#?}", err))
-//!      .connect()
-//!      .expect("Connection failed");
-//!
-//! // emit to the "foo" event
-//! let json_payload = json!({"token": 123});
-//!
-//! socket.emit("foo", json_payload).expect("Server unreachable");
-//!
-//! // define a callback, that's executed when the ack got acked
-//! let ack_callback = |message: Payload, _: RawClient| {
-//!     println!("Yehaa! My ack got acked?");
-//!     println!("Ack data: {:#?}", message);
-//! };
-//!
-//! let json_payload = json!({"myAckData": 123});
-//!
-//! // emit with an ack
-//! let ack = socket
-//!     .emit_with_ack("test", json_payload, Duration::from_secs(2), ack_callback)
-//!     .expect("Server unreachable");
-//! ```
-//!
-//! The main entry point for using this crate is the [`ClientBuilder`] which provides
+//! The main entry point for using this crate is the [`asynchronous::ClientBuilder`] which provides
 //! a way to easily configure a socket in the needed way. When the `connect` method
 //! is called on the builder, it returns a connected client which then could be used
 //! to emit messages to certain events. One client can only be connected to one namespace.
@@ -79,19 +32,7 @@
 #![cfg_attr(
     feature = "async",
     doc = r#"
-## Async version
-This library provides an ability for being executed in an asynchronous context using `tokio` as
-the execution runtime.
-Please note that the current async implementation is in beta, the interface can be object to
-drastic changes.
-The async `Client` and `ClientBuilder` support a similar interface to the sync version and live
-in the [`asynchronous`] module. In order to enable the support, you need to enable the `async`
-feature flag:
-```toml
-tf_rust_socketio = { version = "^0.4.1", features = ["async"] }
-```
-
-The following code shows the example above in async fashion:
+## Example usage with Tokio
 
 ``` rust
 use futures_util::FutureExt;
@@ -172,8 +113,6 @@ async fn main() {
 #![allow(clippy::result_large_err)]
 
 mod ack_id;
-/// Defines client only structs
-pub mod client;
 /// Deprecated import since 0.3.0-alpha-2, use Event in the crate root instead.
 /// Defines the events that could be sent or received.
 pub mod event;
@@ -182,7 +121,6 @@ pub(crate) mod packet;
 /// Defines the types of payload (binary or string), that
 /// could be sent or received.
 pub mod payload;
-mod socket;
 
 /// Deprecated import since 0.3.0-alpha-2, use Error in the crate root instead.
 /// Contains the error type which will be returned with every result in this
@@ -206,11 +144,18 @@ pub use error::Error;
 
 pub use {event::CloseReason, event::Event, payload::Payload};
 
-pub use client::{ClientBuilder, RawClient, TransportType};
-
-// TODO: 0.4.0 remove
-#[deprecated(since = "0.3.0-alpha-2", note = "Socket renamed to Client")]
-pub use client::{ClientBuilder as SocketBuilder, RawClient as Socket};
+/// Flavor of Engine.IO transport.
+#[derive(Clone, Eq, PartialEq)]
+pub enum TransportType {
+    /// Handshakes with polling, upgrades if possible
+    Any,
+    /// Handshakes with websocket. Does not use polling.
+    Websocket,
+    /// Handshakes with polling, errors if upgrade fails
+    WebsocketUpgrade,
+    /// Handshakes with polling
+    Polling,
+}
 
 #[cfg(test)]
 pub(crate) mod test {

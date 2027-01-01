@@ -680,10 +680,7 @@ describe('project integration protocol', () => {
   })
   it('lets another startup slot proceed and rechecks a queued watch before accessing the project', async () => {
     const signal = new AbortController().signal
-    let release!: () => void
-    const blocked = new Promise<void>(resolve => {
-      release = resolve
-    })
+    const { promise: blocked, resolve: release } = Promise.withResolvers<void>()
     const order: number[] = []
     let accesses = 0
     const device = {

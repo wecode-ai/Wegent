@@ -295,6 +295,14 @@ impl EventSink for ShellRuntimeEventSink {
         }
     }
 
+    fn claude_process_started(&self) {
+        self.handler.claude_usage.reset_launch(self.execution_id);
+    }
+
+    fn claude_rate_limits_observed(&self, info: &Value) {
+        self.handler.claude_usage.observe(self.execution_id, info);
+    }
+
     fn claude_journal_observed(&self, observation: ClaudeJournalObservation) {
         if let Ok(mut transcript) = self.transcript.lock() {
             if !transcript.closed {
@@ -312,6 +320,7 @@ impl EventSink for ShellRuntimeEventSink {
         if !active.get(&self.local_task_id).is_some_and(|control| {
             control.execution_id == self.execution_id
                 && (!control.stop_requested
+                    || event.event_type == "thread/tokenUsage/updated"
                     || (event.event_type == "response.incomplete"
                         && event.data["response"]["status"] == "cancelled"))
         }) {
@@ -526,6 +535,7 @@ impl RuntimeWorkRpcHandler {
         let local_task_id = &turn.local_task_id;
         let request = &mut turn.request;
         let protected = request.stand_in_task_permissions.is_some();
+        approvals::validate_workspace_access(request)?;
         let delivered_policy = apply_claude_stand_in_policy_update(request)
             .then_some(delivered_policy)
             .flatten();
@@ -563,6 +573,14 @@ impl RuntimeWorkRpcHandler {
         }
         .map_err(invalid_model)?;
         let model_proxy = prepare_claude_model_proxy(request).map_err(invalid_model)?;
+        let quota_owner = (!protected
+            && model_proxy.is_none()
+            && wegent_native_home::instance_home::request_home(request).is_none())
+        .then(|| {
+            backend_connection
+                .as_ref()
+                .map(runtime_owner::connection_owner_key)
+        });
         let mut request = std::mem::take(request);
         let local_task_id = std::mem::take(&mut turn.local_task_id);
         let edit = turn.claude_edit.take();
@@ -591,11 +609,7 @@ impl RuntimeWorkRpcHandler {
                     let completion = guard;
                     if !protected {
                         handler.recall_stand_in_context(&mut request).await;
-                        let approval_required =
-                            crate::runtime_work::stand_in_requires_confirmation(&request);
-                        request
-                            .extra
-                            .insert("claude_tool_approval".into(), json!(approval_required));
+                        approvals::configure_tool_review(&mut request);
                     }
                     let model = string_field(&request.model_config, "model_id").unwrap_or_default();
                     let builder =
@@ -796,6 +810,9 @@ impl RuntimeWorkRpcHandler {
                             },
                         },
                         Ok(()) => {
+                            if let Some(owner) = quota_owner {
+                                handler.claude_usage.begin(execution_id, owner);
+                            }
                             let shell = crate::runner::EngineTurn {
                                 engine: handler.claude_process_engine.clone(),
                                 request: request.clone(),

@@ -6,9 +6,15 @@ sidebar_position: 11
 
 Use Wework Mobile on iPhone or Android to view and control projects and conversations on the selected device. iPhone builds containing the local runtime can also run the Executor and official Codex directly on the phone. To access a computer's tasks, enable remote access as described in [Devices and cloud work](./devices.md) and keep that computer online.
 
+<a id="mobile-project-directories"></a>
+
 ## Managing projects and conversations
 
-Choose **Wework ▾ → New project** on the home screen, select an online execution device, and enter an existing absolute project directory on that device and a project name. This supports the phone-local environment, cloud devices, and computers with remote task access enabled. The project and name are saved together through the PC interface. Computer paths are validated on that computer.
+Choose **Wework ▾ → New project (新建项目)** on the home screen. Select the phone-local environment, an online cloud device, or a computer with remote task access enabled. Enter the absolute path of an existing folder or tap **Browse (浏览)** to start in the selected device’s home directory.
+
+For an external drive on a Mac, tap **Root (根目录) → Volumes → drive name**. On Windows, tap the drive letter. Tap **Up (上级)** to go up one level or **Home (主目录)** to return to the starting folder. Enable **Show hidden directories (显示隐藏目录)** to see folders whose names start with a dot. The device account’s permissions determine which directories you can browse. If the home folder is unavailable, you can still choose a root or drive. If the root or drive shortcuts are missing, update Wework on the execution device.
+
+If you used **Browse (浏览)**, open the folder and tap **Use this directory (选用此目录)**. If you entered the absolute path directly, skip this step. Check the path and name, then tap **Create project (创建项目)**. The selected device validates the directory and saves the project.
 
 The **…** menu beside a project offers **Pin / Unpin, Rename, Archive all project chats, and Remove project**. Removal requires confirmation and removes only the Wework listing, preserving files and conversations. A multi-root project keeps one identity; same-name projects on different computers remain independent.
 

@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { issueFixture } from '../test/issueFixture'
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { SharedWorkspaceApi } from "../ports/SharedWorkspaceApi";
@@ -36,25 +37,11 @@ const project: CollaborationProject = {
   updated_at: "2026-09-10T00:00:00Z",
 };
 
-const issue: CollaborationIssue = {
-  id: "issue-1",
+const issue: CollaborationIssue = issueFixture({
   cloud_project_id: project.id,
-  sequence_number: 1,
-  parent_id: null,
-  created_by_user_id: 1,
-  assignee_user_id: null,
-  title: "Issue",
-  description: "",
-  status: "pending",
-  priority: "none",
-  due_at: null,
-  tags: [],
-  sort_order: 0,
-  version: 1,
-  created_at: "2026-09-10T00:00:00Z",
-  updated_at: "2026-09-10T00:00:00Z",
-  completed_at: null,
-};
+  created_at: '2026-09-10T00:00:00Z',
+  updated_at: '2026-09-10T00:00:00Z',
+});
 
 const comment: CollaborationComment = {
   id: "comment-1",
@@ -64,16 +51,6 @@ const comment: CollaborationComment = {
   created_at: "2026-09-10T00:00:00Z",
   updated_at: "2026-09-10T00:00:00Z",
 };
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
-    resolve = resolvePromise;
-    reject = rejectPromise;
-  });
-  return { promise, resolve, reject };
-}
 
 function createApi() {
   return {
@@ -228,7 +205,7 @@ describe("collaboration workspace controller", () => {
           ? { ...state, project: null }
           : { ...state, projectItems: {} };
       const snapshot = await api.issues.getBoardSnapshot(project.id);
-      const pending = deferred<typeof snapshot>();
+      const pending = Promise.withResolvers<typeof snapshot>();
       vi.mocked(api.issues.getBoardSnapshot).mockReturnValueOnce(
         pending.promise,
       );
@@ -253,7 +230,7 @@ describe("collaboration workspace controller", () => {
       agents: [],
       taskBindings: [],
     };
-    const pending = deferred<typeof snapshot>();
+    const pending = Promise.withResolvers<typeof snapshot>();
     vi.mocked(api.issues.getBoardSnapshot).mockReturnValueOnce(pending.promise);
 
     const initialLoad = commands.loadProject(project.id);
@@ -284,7 +261,7 @@ describe("collaboration workspace controller", () => {
       agents: [],
       taskBindings: [],
     };
-    const pending = deferred<typeof snapshot>();
+    const pending = Promise.withResolvers<typeof snapshot>();
     vi.mocked(api.issues.getBoardSnapshot).mockReturnValueOnce(pending.promise);
 
     const oldRefresh = commands.loadProjectSnapshot(project.id);
@@ -320,7 +297,7 @@ describe("collaboration workspace controller", () => {
       };
       const reassigned = { ...issue, version: 3, assignee_user_id: 1 };
       const updated = { ...previous, items: [reassigned] };
-      const pending = deferred<typeof previous>();
+      const pending = Promise.withResolvers<typeof previous>();
       vi.mocked(api.issues.getBoardSnapshot)
         .mockReturnValueOnce(pending.promise)
         .mockResolvedValueOnce(updated);
@@ -344,7 +321,7 @@ describe("collaboration workspace controller", () => {
     const { api, commands } = createController();
     const reassigned = { ...issue, version: issue.version + 1, assignee_user_id: 2 };
     const snapshot = { items: [reassigned], members: [], agents: [], taskBindings: [] };
-    const pending = deferred<typeof snapshot>();
+    const pending = Promise.withResolvers<typeof snapshot>();
     vi.mocked(api.issues.getBoardSnapshot).mockReturnValueOnce(pending.promise);
 
     const refresh = commands.loadProjectSnapshot(project.id, { invalidate: true });
@@ -366,7 +343,7 @@ describe("collaboration workspace controller", () => {
       taskBindings: [],
     };
     const reassigned = { ...issue, version: 3, assignee_user_id: 1 };
-    const pending = deferred<typeof previous>();
+    const pending = Promise.withResolvers<typeof previous>();
     vi.mocked(api.issues.getBoardSnapshot)
       .mockReturnValueOnce(pending.promise)
       .mockResolvedValueOnce({ ...previous, items: [reassigned] });
@@ -421,7 +398,7 @@ describe("collaboration workspace controller", () => {
     };
     const reassigned = { ...issue, version: 3, assignee_user_id: 1 };
     const updated = { ...previous, items: [reassigned] };
-    const pending = deferred<typeof previous>();
+    const pending = Promise.withResolvers<typeof previous>();
     vi.mocked(api.issues.getBoardSnapshot)
       .mockReturnValueOnce(pending.promise)
       .mockResolvedValue(updated);
@@ -462,7 +439,7 @@ describe("collaboration workspace controller", () => {
       taskBindings: [],
     };
     const reassigned = { ...issue, version: 3, assignee_user_id: 1 };
-    const pending = deferred<typeof previous>();
+    const pending = Promise.withResolvers<typeof previous>();
     const api = createApi();
     vi.mocked(api.issues.getBoardSnapshot)
       .mockReturnValueOnce(pending.promise)
@@ -645,7 +622,7 @@ describe("collaboration workspace controller", () => {
         version,
         content_revision: 3,
       };
-      const response = deferred<CollaborationIssue>();
+      const response = Promise.withResolvers<CollaborationIssue>();
       const { api, commands } = createController();
       vi.mocked(api.issues.markRead).mockReturnValue(response.promise);
       state = {
@@ -684,8 +661,8 @@ describe("collaboration workspace controller", () => {
         status: "in_progress",
         content_revision: 3,
       };
-      const readResponse = deferred<CollaborationIssue>();
-      const snapshotResponse = deferred<{
+      const readResponse = Promise.withResolvers<CollaborationIssue>();
+      const snapshotResponse = Promise.withResolvers<{
         items: CollaborationIssue[];
         members: [];
         agents: [];
@@ -802,7 +779,7 @@ describe("collaboration workspace controller", () => {
 
   it("does not mark an issue read if navigation closes it before detail loads", async () => {
     const { api, commands } = createController();
-    const response = deferred<CollaborationIssue>();
+    const response = Promise.withResolvers<CollaborationIssue>();
     vi.mocked(api.issues.get).mockReturnValue(response.promise);
     const load = commands.loadSelectedIssue(issue.id);
     commands.clearSelectedIssue();
@@ -817,7 +794,7 @@ describe("collaboration workspace controller", () => {
       project,
       issues: [issue],
     };
-    const issueResponse = deferred<CollaborationIssue>();
+    const issueResponse = Promise.withResolvers<CollaborationIssue>();
     const api = createApi();
     api.issues.get = vi.fn().mockReturnValue(issueResponse.promise);
     const { commands } = createController(api);
@@ -835,7 +812,7 @@ describe("collaboration workspace controller", () => {
   it("retries a failed description load and shows the body before comments finish", async () => {
     const summary = { ...issue, description: "", detail_loaded: false };
     const detail = { ...summary, description: "Issue body", detail_loaded: true };
-    const comments = deferred<CollaborationComment[]>();
+    const comments = Promise.withResolvers<CollaborationComment[]>();
     const api = createApi();
     vi.mocked(api.issues.get)
       .mockRejectedValueOnce(new Error("Detail unavailable"))
@@ -885,7 +862,7 @@ describe("collaboration workspace controller", () => {
     expect(api.issues.get).toHaveBeenCalledTimes(1);
 
     listed = { ...summary, version: detail.version + 1 };
-    const response = deferred<CollaborationIssue>();
+    const response = Promise.withResolvers<CollaborationIssue>();
     vi.mocked(api.issues.get).mockReturnValueOnce(response.promise);
     const refresh = commands.loadProject(project.id, false);
     await vi.waitFor(() => expect(state.issues).toEqual([listed]));
@@ -903,7 +880,7 @@ describe("collaboration workspace controller", () => {
       project,
       issues: [issue],
     };
-    const assignmentsResponse = deferred<CollaborationAssignment[]>();
+    const assignmentsResponse = Promise.withResolvers<CollaborationAssignment[]>();
     const api = createApi();
     api.comments.list = vi.fn().mockResolvedValue([]);
     api.assignments = {
@@ -944,7 +921,7 @@ describe("collaboration workspace controller", () => {
 
   it("keeps a saved issue when an older detail load finishes afterward", async () => {
     state = { ...state, project, issues: [issue] };
-    const assignmentsResponse = deferred<CollaborationAssignment[]>();
+    const assignmentsResponse = Promise.withResolvers<CollaborationAssignment[]>();
     const api = createApi();
     api.assignments = {
       list: vi.fn().mockReturnValue(assignmentsResponse.promise),
@@ -970,7 +947,7 @@ describe("collaboration workspace controller", () => {
   });
 
   it("keeps an assignment saved from the board before the first detail load finishes", async () => {
-    const response = deferred<CollaborationIssue>();
+    const response = Promise.withResolvers<CollaborationIssue>();
     const api = createApi();
     api.issues.get = vi.fn().mockReturnValue(response.promise);
     const { commands } = createController(api);
@@ -1029,7 +1006,7 @@ describe("collaboration workspace controller", () => {
       selectedIssue: issue,
       comments: [comment],
     };
-    const issueResponse = deferred<CollaborationIssue>();
+    const issueResponse = Promise.withResolvers<CollaborationIssue>();
     const api = createApi();
     api.issues.get = vi.fn().mockReturnValue(issueResponse.promise);
     const { commands } = createController(api);
@@ -1260,7 +1237,7 @@ describe("collaboration workspace controller", () => {
       const externalProject = { ...project, task_provider: "github" as const };
       const child = { ...issue, parent_id: "parent" };
       const saved = { ...child, version: 3, title: "Saved child" };
-      const pending = deferred<CollaborationIssue>();
+      const pending = Promise.withResolvers<CollaborationIssue>();
       state = { ...state, projects: [externalProject] };
       const api = createApi();
       api.projects.get = vi.fn().mockResolvedValue(externalProject);
@@ -1494,7 +1471,7 @@ describe("collaboration workspace controller", () => {
   });
 
   it("rejects a project snapshot started before a successful issue mutation", async () => {
-    const staleSnapshot = deferred<{
+    const staleSnapshot = Promise.withResolvers<{
       items: CollaborationIssue[];
       members: [];
       agents: [];

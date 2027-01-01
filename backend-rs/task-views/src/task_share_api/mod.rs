@@ -20,6 +20,7 @@
 mod auth;
 pub use auth::ExecutorUser;
 pub(crate) mod handler;
+mod info;
 mod models;
 mod public;
 pub(crate) use public::PublicShareQuery;

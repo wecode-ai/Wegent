@@ -1,7 +1,7 @@
-import { Activity } from 'react'
+import { Activity, useContext } from 'react'
 import { WorkspaceTabsSessionContext } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { createWorkspaceTabsSession } from '@/features/workspace-tabs/workspaceTabsSession'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, test, vi } from 'vitest'
 import { createCollaborationTranslator } from '@wegent/collaboration'
 import { GitAccountConfigurationButton } from '@wegent/collaboration/controls'
@@ -14,12 +14,18 @@ import {
 } from '@/features/cloud-connection/CloudConnectionContext'
 import type { RuntimeWorkListResponse } from '@/types/api'
 import { WorkbenchProvider, type WorkbenchServices } from './WorkbenchProvider'
+import { createWorkbenchDataRefreshSource } from './workbenchDataRefreshSource'
+import { createExecutorClientForWorkbenchServices } from './workbenchServices'
+import { createWorkbenchSessionState } from './workbenchSessionState'
 import {
   RuntimeTaskLifecycleStore,
   useRuntimeTaskLifecycleStore,
   useRuntimeTaskSummaryResolver,
 } from './runtimeTaskLifecycle'
 import { useWorkbench } from './useWorkbench'
+import { TaskHomeContext } from './workbenchContexts'
+import { TaskHomeProvider } from './WorkbenchContextProviders'
+import { useFirstUseGuide } from '@/features/discovery/useFirstUseGuide'
 
 const ADDRESS = { deviceId: 'same-device', taskId: 'same-task', workspacePath: '/workspace' }
 const EMPTY_WORK: RuntimeWorkListResponse = { projects: [], chats: [], totalTasks: 0 }
@@ -97,6 +103,7 @@ function setup() {
   let currentStore: RuntimeTaskLifecycleStore | undefined
   function Probe() {
     const { state } = useWorkbench()
+    const history = useContext(TaskHomeContext)?.inventory
     const toolServices = useToolInteractionServices()
     currentStore = useRuntimeTaskLifecycleStore()
     const resolveTask = useRuntimeTaskSummaryResolver(state.runtimeWork)
@@ -104,6 +111,7 @@ function setup() {
       <>
         <output data-testid="owner-ready">{`${state.user?.id}:${state.runtimeWorkLoad.phase}:${state.runtimeWork?.totalTasks}`}</output>
         <output data-testid="owner-summary">{resolveTask(ADDRESS)?.title ?? 'none'}</output>
+        <output data-testid="owner-task-history">{history}</output>
         <output data-testid="owner-question-renderer">
           {String(Boolean(toolServices.renderRequestUserInput))}
         </output>
@@ -144,6 +152,86 @@ function setup() {
 }
 
 describe('workbench lifecycle ownership', () => {
+  test('keeps an open guide through project selection but ends it on entering a task', () => {
+    function Launcher() {
+      const session = useContext(TaskHomeContext)!
+      const guide = useFirstUseGuide('guide.session', session, undefined)
+      return (
+        <button aria-expanded={guide.expanded} onClick={guide.toggle}>
+          Guide
+        </button>
+      )
+    }
+    const tab = (pane: string) => (
+      <TaskHomeProvider ready total={0} inTask={pane === 'task' || pane === 'split'}>
+        {pane !== 'task' && <Launcher key={pane} />}
+      </TaskHomeProvider>
+    )
+    const { rerender } = render(tab('blank'))
+    const toggle = () => screen.getByRole('button', { name: 'Guide' })
+    fireEvent.click(toggle())
+    rerender(tab('project'))
+    expect(toggle()).toHaveAttribute('aria-expanded', 'true')
+    rerender(tab('task'))
+    rerender(tab('next'))
+    expect(toggle()).toHaveAttribute('aria-expanded', 'false')
+    rerender(tab('split'))
+    fireEvent.click(toggle())
+    expect(toggle()).toHaveAttribute('aria-expanded', 'true')
+    localStorage.removeItem('guide.session')
+  })
+
+  test('publishes queued creations despite a work event and busy background probes', async () => {
+    const local = services(EMPTY_WORK)
+    const read = vi.mocked(local.runtimeWorkApi!.listRuntimeWork)
+    const stateSource = createWorkbenchSessionState(
+      LOCAL_USER,
+      new RuntimeTaskLifecycleStore('creation-confirmation'),
+      true
+    )
+    const options = {
+      user: LOCAL_USER,
+      services: local,
+      executorClient: createExecutorClientForWorkbenchServices(local),
+      stateSource,
+    }
+    const source = createWorkbenchDataRefreshSource(options)
+    const first = Promise.withResolvers<RuntimeWorkListResponse>()
+    const passive = Promise.withResolvers<RuntimeWorkListResponse>()
+    const confirm = () =>
+      source.commands.refreshWorkLists({ priority: 'foreground', refreshDevices: false })
+    try {
+      source.setViewActive(true, false)
+      source.observe(options)
+      await vi.waitFor(() =>
+        expect(stateSource.getSnapshot().state.runtimeWorkLoad.phase).toBe('ready')
+      )
+      read
+        .mockClear()
+        .mockReturnValueOnce(first.promise)
+        .mockImplementation(request =>
+          request?.priority === 'foreground' ? Promise.resolve(OWNER_A_WORK) : passive.promise
+        )
+      const started = confirm()
+      await Promise.resolve()
+      const queued = confirm()
+      const changed = source.invalidateWork()
+      await Promise.resolve()
+      first.resolve(EMPTY_WORK)
+      await Promise.all([started, queued])
+      expect(stateSource.getSnapshot().state.runtimeWork?.totalTasks).toBe(1)
+      expect(read).toHaveBeenCalledTimes(2)
+      passive.resolve(EMPTY_WORK)
+      await changed
+      await source.invalidateWork()
+      expect(stateSource.getSnapshot().state.runtimeWork?.totalTasks).toBe(0)
+    } finally {
+      first.resolve(EMPTY_WORK)
+      passive.resolve(EMPTY_WORK)
+      source.stop()
+    }
+  })
+
   test('keeps the accepted inventory read when the tab hides before it completes', async () => {
     const fixture = setup()
     const tabs = createWorkspaceTabsSession({
@@ -302,6 +390,7 @@ describe('workbench lifecycle ownership', () => {
     )
     await waitFor(() => expect(screen.getByTestId('owner-ready')).toHaveTextContent('7:ready:0'))
     expect(nextStore.getTask(ADDRESS)).toBeNull()
+    expect(screen.getByTestId('owner-task-history')).toHaveTextContent('empty')
     expect(screen.getByTestId('owner-summary')).toHaveTextContent(/^none$/)
   })
 
@@ -327,6 +416,7 @@ describe('workbench lifecycle ownership', () => {
     )
     await waitFor(() => expect(screen.getByTestId('owner-ready')).toHaveTextContent('7:ready:0'))
     expect(fixture.store()).toBe(previousStore)
+    expect(screen.getByTestId('owner-task-history')).toHaveTextContent('populated')
     expect(screen.getByTestId('owner-summary')).toHaveTextContent('Owner A private task')
     expect(sharedStore.getTask(ADDRESS)?.task?.modelSelection?.modelName).toBe('owner-a-model')
   })

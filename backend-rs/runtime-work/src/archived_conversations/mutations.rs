@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Mutation RPCs use the same owned route and consent checks as the Runtime relay.
-use super::{archive_selection, mutation_request, projects::integer};
+use super::{SLOW_REQUEST, archive_selection, mutation_request, projects::integer};
 use crate::{
     CallFailure, NormalizedAddress, RuntimeWorkState,
     auth::SessionUser,
@@ -17,6 +17,8 @@ use crate::{
 use brz_http_server::StatusCode;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+
+use std::time::Instant;
 
 const TIMEOUT_SECONDS: i64 = 30;
 const ARCHIVE: &str = "runtime.tasks.archive";
@@ -72,12 +74,13 @@ impl<'a> Targets<'a> {
         identity: &RuntimeRouteIdentity,
         method: &str,
         payload: Value,
+        route_error: fn(CallFailure) -> Error,
     ) -> Result<Value, Error> {
         let app = services(self.state);
         // Refresh online status and consent immediately before each sequential RPC.
         let route = online_route(&app, self.owner, identity.clone())
             .await
-            .map_err(|failure| rpc_error(*failure))?;
+            .map_err(|failure| route_error(*failure))?;
         call_routed(
             &app,
             self.owner,
@@ -100,6 +103,8 @@ impl<'a> Targets<'a> {
         address: &NormalizedAddress,
         method: &str,
         cleanup: bool,
+        route_error: fn(CallFailure) -> Error,
+        timing: Option<(Instant, Instant)>,
     ) -> Result<Value, Error> {
         let identity = self
             .routes
@@ -113,10 +118,39 @@ impl<'a> Targets<'a> {
         {
             update_workspace_mapping(self.state, self.owner, address).await?;
         }
+        let timing = timing.map(|(start, loaded)| (start, loaded, Instant::now()));
         let reply = self
-            .rpc(identity, method, payload(address, cleanup))
-            .await?;
-        Ok(response(address, &reply))
+            .rpc(identity, method, payload(address, cleanup), route_error)
+            .await;
+        if let Some((started, loaded, rpc_started)) = timing
+            && started.elapsed() >= SLOW_REQUEST
+        {
+            tracing::warn!(
+                request_id = ?super::log_request_id(),
+                total_ms = started.elapsed().as_millis() as u64,
+                routes_ms = (loaded - started).as_millis() as u64,
+                mapping_ms = (rpc_started - loaded).as_millis() as u64,
+                routed_rpc_ms = rpc_started.elapsed().as_millis() as u64,
+                cleanup,
+                rpc_failed = reply.is_err(),
+                "slow conversation archive"
+            );
+        }
+        Ok(response(address, &reply?))
+    }
+}
+
+fn single_route_error(failure: CallFailure) -> Error {
+    match failure {
+        CallFailure::Rpc(error)
+            if matches!(
+                error.code.as_str(),
+                "device_offline" | "runtime_route_missing"
+            ) =>
+        {
+            Error::detail(StatusCode::SERVICE_UNAVAILABLE, error.message)
+        }
+        other => rpc_error(other),
     }
 }
 
@@ -170,10 +204,14 @@ async fn mutate(
     body: Value,
     method: &str,
 ) -> Result<Value, Error> {
+    let started = (method == ARCHIVE).then(Instant::now);
     let (address, cleanup) =
         mutation_request::address(&body, method == ARCHIVE).map_err(Error::request_validation)?;
     let mut targets = Targets::load(state, user, std::slice::from_ref(&address)).await?;
-    targets.single(&address, method, cleanup).await
+    let timing = started.map(|start| (start, Instant::now()));
+    targets
+        .single(&address, method, cleanup, single_route_error, timing)
+        .await
 }
 
 #[brz_http_server::post("/api/runtime-work/archived-conversations/archive")]
@@ -213,7 +251,9 @@ async fn archive_project(
     let mut results = Vec::with_capacity(addresses.len());
     let mut accepted = 0;
     for address in &addresses {
-        let mut result = targets.single(address, ARCHIVE, false).await?;
+        let mut result = targets
+            .single(address, ARCHIVE, false, rpc_error, None)
+            .await?;
         accepted += usize::from(result["accepted"] == true);
         if let Some(fields) = result.as_object_mut() {
             fields.retain(|_, value| !value.is_null());
@@ -251,7 +291,9 @@ async fn delete_bulk(
     }
     let targets = &targets;
     dispatch_deletes(&addresses, |id, body| async move {
-        targets.rpc(targets.owned(id)?, DELETE_BULK, body).await
+        targets
+            .rpc(targets.owned(id)?, DELETE_BULK, body, rpc_error)
+            .await
     })
     .await
 }
@@ -283,6 +325,24 @@ async fn dispatch_deletes<'a, F: Future<Output = Result<Value, Error>>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_mutation_distinguishes_unavailable_routes_from_rpc_failures() {
+        for code in ["device_offline", "runtime_route_missing"] {
+            let failure = || {
+                CallFailure::Rpc(crate::RuntimeRpcError {
+                    code: code.into(),
+                    message: "Device unavailable".into(),
+                    retryable: Some(true),
+                    details: None,
+                })
+            };
+            let error = single_route_error(failure());
+            assert_eq!(error.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(error.body_json(), json!({"detail":"Device unavailable"}));
+            assert_eq!(rpc_error(failure()).status(), StatusCode::BAD_GATEWAY);
+        }
+    }
 
     #[test]
     fn task_aliases_keep_only_the_team_and_archive_cleanup() {

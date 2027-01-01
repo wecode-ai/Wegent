@@ -90,6 +90,7 @@ const APP_IPC_REQUEST_TIMEOUT_SECONDS: u64 = 75;
 const TRANSCRIPT_EXPORT_TIMEOUT_SECONDS: u64 = 10 * 60;
 const RESTORE_ACCOUNT_NATIVE: &str = "runtime.tasks.transcript.restore_account_native";
 const WORKBENCH_SETTINGS: &str = "runtime.workbench.settings";
+const SET_AWAY_MODE: &str = "runtime.workbench.set_away_mode";
 const ASSISTANT_SCHEDULE_CONFIRMATION: &str = "runtime.assistant_schedule.confirmation";
 // Python provisioning (uv + CPython) precedes the adapter's own action deadline.
 const PYTHON_AUTH_REQUEST_TIMEOUT_SECONDS: u64 =
@@ -372,6 +373,32 @@ impl Default for AppIpcServer {
 impl AppIpcServer {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn new_with_event_channels(
+        event_tx: broadcast::Sender<Value>,
+        event_hub: ExecutorEventHub,
+    ) -> Self {
+        Self {
+            device_id: DEFAULT_DEVICE_ID.to_owned(),
+            device_name: None,
+            runtime_instance_id: None,
+            device_route_id: None,
+            runtime_work_handler: None,
+            backend_connection_handler: None,
+            command_handler: Arc::new(CommandHandler),
+            event_tx,
+            event_hub,
+            bundled_plugin_marketplace: Arc::new(BlockingSingleFlight::default()),
+            project_listing: Arc::new(Mutex::new(())),
+            project_import: Arc::new(Mutex::new(())),
+            task_store_pool: Arc::default(),
+            history_read_admission: new_history_read_admission(),
+            connection_read_admission: new_connection_read_admission(),
+            connection_read_only: false,
+            personal_coordination_owner: None,
+            connection_provider_declarations: Arc::default(),
+        }
     }
 
     pub(crate) fn with_connection_read_only(mut self) -> Self {
@@ -701,7 +728,10 @@ impl AppIpcServer {
         if method == "executor.harnesses.list" {
             let request = serde_json::from_value::<ListLocalHarnessesRequest>(params)
                 .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
-            return serde_json::to_value(list_local_harnesses(request).await)
+            let harnesses = list_local_harnesses(request)
+                .await
+                .map_err(|error| AppIpcError::new("harness_detection_failed", error.to_string()))?;
+            return serde_json::to_value(harnesses)
                 .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()));
         }
 
@@ -1163,7 +1193,10 @@ impl AppIpcServer {
             };
         }
 
-        if matches!(method, ASSISTANT_SCHEDULE_CONFIRMATION | WORKBENCH_SETTINGS) {
+        if matches!(
+            method,
+            ASSISTANT_SCHEDULE_CONFIRMATION | WORKBENCH_SETTINGS | SET_AWAY_MODE
+        ) {
             return Err(AppIpcError::new(
                 "permission_denied",
                 "This operation requires the desktop owner stream",
@@ -1642,11 +1675,17 @@ impl AppIpcServer {
                         && request_id.is_some() && self.private_endpoint_scope().is_none()
                     {
                         match method.as_deref() {
-                            Some(ASSISTANT_SCHEDULE_CONFIRMATION | WORKBENCH_SETTINGS) => {
+                            Some(ASSISTANT_SCHEDULE_CONFIRMATION | WORKBENCH_SETTINGS | SET_AWAY_MODE) => {
                                 let result = serde_json::from_str::<serde_json::Map<String, Value>>(&request_line)
                                     .map_err(|_| AppIpcError::new("bad_request", "Invalid desktop owner response"))
                                     .and_then(|message| request_from_message(&message))
                                     .and_then(|(method, params)| {
+                                        if method == SET_AWAY_MODE {
+                                            let enabled = params["enabled"].as_bool().ok_or_else(||
+                                                AppIpcError::new("bad_request", "Expected a boolean away mode"))?;
+                                            wegent_model_proxy::away_mode::set_enabled(enabled);
+                                            return Ok(json!(enabled));
+                                        }
                                         let owner = calendar_owner.as_ref()
                                             .ok_or_else(|| AppIpcError::new("permission_denied", "Desktop owner stream required"))?;
                                         if method == WORKBENCH_SETTINGS {
@@ -2361,6 +2400,11 @@ where
             None
         }
     });
+    // Restore this desktop session's state before acknowledging a replacement
+    // executor. Ordinary clients cannot claim owner settings during authentication.
+    if role == Some(LocalEndpointRole::Owner) && request.as_ref().is_some_and(|r| r.away_mode) {
+        wegent_model_proxy::away_mode::set_enabled(true);
+    }
     let response = if role.is_some() {
         json!({
             "type": "authenticated",
@@ -2419,6 +2463,7 @@ where
 }
 
 struct LocalEndpointAuthRequest {
+    away_mode: bool,
     token: String,
     event_stream: bool,
     after_sequence: u64,
@@ -2439,6 +2484,7 @@ fn parse_auth_request(frame: &[u8]) -> Option<LocalEndpointAuthRequest> {
         .and_then(Value::as_str)
         .map(str::to_owned)?;
     Some(LocalEndpointAuthRequest {
+        away_mode: value["away_mode"] == true,
         token,
         event_stream: value
             .get("event_stream")
@@ -3113,6 +3159,26 @@ async fn handle_task_runtime_request(
                 .get("after_sequence")
                 .and_then(Value::as_i64)
                 .unwrap_or(0);
+            if let Some(ids) = params.get("message_ids") {
+                let ids = string_list_field(Some(ids), "message_ids")?;
+                return serialize_task_value(
+                    runtime
+                        .stand_in_store()
+                        .list_comments_by_id(project_id, task_id, after_sequence, &ids)
+                        .map_err(task_runtime_error)?,
+                );
+            }
+            if let Some(limit) = params.get("latest_limit") {
+                let limit = limit
+                    .as_u64()
+                    .and_then(|value| usize::try_from(value).ok())
+                    .ok_or_else(|| AppIpcError::new("bad_request", "Invalid comment limit"))?;
+                let (comments, _, _) = runtime
+                    .stand_in_store()
+                    .list_comment_page(project_id, task_id, after_sequence, limit, true)
+                    .map_err(task_runtime_error)?;
+                return serialize_task_value(comments);
+            }
             serialize_task_value(
                 runtime
                     .list_comments(project_id, task_id, after_sequence)
@@ -4644,6 +4710,7 @@ mod tests {
         app_ipc_request_metadata, app_ipc_request_timeout_seconds, is_bulk_app_ipc_event,
         local_app_command, AppIpcRequestMetadata, AppIpcServer, BlockingSingleFlight,
         APP_IPC_RENDERER_METHODS, APP_IPC_REQUEST_TIMEOUT_SECONDS, ASSISTANT_SCHEDULE_CONFIRMATION,
+        SET_AWAY_MODE,
     };
     use crate::runtime_work::CONTEXT_COMPACTION_ACTION_BUDGET_SECONDS;
 
@@ -4679,6 +4746,7 @@ mod tests {
                 "runtime.tasks.send_personal_scoped",
                 "runtime.tasks.sync_account_scope",
                 ASSISTANT_SCHEDULE_CONFIRMATION,
+                SET_AWAY_MODE,
             ] {
                 let request = json!({"type":"request","id":"test","method":method,"params":{}});
                 write
@@ -4689,7 +4757,9 @@ mod tests {
                 reader.read_line(&mut line).await.unwrap();
                 assert_eq!(
                     serde_json::from_str::<Value>(&line).unwrap()["error"]["code"],
-                    if method == ASSISTANT_SCHEDULE_CONFIRMATION {
+                    if method == SET_AWAY_MODE && auth_token == "owner" {
+                        "bad_request"
+                    } else if method == ASSISTANT_SCHEDULE_CONFIRMATION {
                         // A client cannot self-assert Owner support. Even the
                         // real Owner cannot authorize a nonexistent prompt.
                         "permission_denied"

@@ -233,11 +233,6 @@ export function personalNativeMatrix({
           observed: {},
         }
         const settings = await rpc('runtime.stand_in.personal.get', { userId })
-        const role = {
-          ...standInRoleFixture(settings.executionDeviceId, id),
-          name: id,
-          migrationSource: JSON.stringify(['source-device', userId, id]),
-        }
         const bots = [
           {
             id: 1,
@@ -279,6 +274,12 @@ export function personalNativeMatrix({
               },
             },
           },
+        }
+        const role = {
+          ...standInRoleFixture(settings.executionDeviceId, id),
+          name: id,
+          model: team.model_policy.model,
+          migrationSource: JSON.stringify(['source-device', userId, id]),
         }
         const saved = await rpc('runtime.stand_in.personal.save', {
           userId,

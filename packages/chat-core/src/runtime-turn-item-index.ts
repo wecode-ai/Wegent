@@ -77,6 +77,11 @@ function indexOfItems(items: Item[]) {
   return indexes.get(items) ?? indexSuffix(items, 0)
 }
 
+// Dense snapshots are copied on every delta. Positions survive content and
+// status edits, but a change of ID, kind or order needs a new directory.
+type Positions = Map<string, { first: number; blocks: number[] }>
+const densePositions = new WeakMap<Item[], Positions>()
+
 export function findTurnItem(items: Item[], id: string, blockOnly = false) {
   if (items.length > limit) {
     const index = indexOfItems(items).ids.get(id)
@@ -85,21 +90,36 @@ export function findTurnItem(items: Item[], id: string, blockOnly = false) {
       return blockOnly ? (index.find(i => items[i].type === 'block') ?? -1) : index[0]
     return !blockOnly || items[index].type === 'block' ? index : -1
   }
+  const entry = densePositions.get(items)?.get(id)
+  if (entry) return blockOnly ? (entry.blocks[0] ?? -1) : entry.first
   return items.findIndex((item) => (!blockOnly || item.type === 'block') && item.id === id)
 }
 
-export function turnBlockIndexes(items: Item[], id: string): number[] {
+export function turnBlockIndexes(items: Item[], id: string): readonly number[] {
   if (items.length > limit) {
     const entry = indexOfItems(items).ids.get(id)
     if (entry === undefined) return []
     if (Array.isArray(entry)) return entry.filter(index => items[index].type === 'block')
     return items[entry].type === 'block' ? [entry] : []
   }
-  const matches: number[] = []
-  items.forEach((item, index) => {
-    if (item.type === 'block' && item.id === id) matches.push(index)
-  })
-  return matches
+  const positions = densePositions.get(items)
+  const cached = positions?.get(id)
+  if (cached) return cached.blocks
+  const blocks: number[] = []
+  let first = -1
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index]
+    if (item.id !== id) continue
+    if (first < 0) first = index
+    if (item.type === 'block') blocks.push(index)
+  }
+  // Only retain requested IDs that exist, never arbitrary misses from the stream.
+  if (first >= 0) {
+    const directory: Positions = positions ?? new Map()
+    directory.set(id, { first, blocks })
+    if (!positions) densePositions.set(items, directory)
+  }
+  return blocks
 }
 
 export function mayHaveGuidance(items: Item[], createdAt: number) {
@@ -126,6 +146,9 @@ export function replaceTurnItem(items: Item[], index: number, item: Item) {
   if (items.length <= limit) {
     const next = items.slice()
     next[index] = item
+    const positions = densePositions.get(items)
+    if (positions && items[index].id === item.id && items[index].type === item.type)
+      densePositions.set(next, positions)
     return next
   }
   const next = replaceHistoryRow(items, index, item)

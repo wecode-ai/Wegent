@@ -4,7 +4,7 @@ import { sdkSelectValue } from '../test/selectControl'
 // SPDX-License-Identifier: Apache-2.0
 
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import { setupTestRoot } from '../test/setupTestRoot'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createCollaborationTranslator } from '../i18n'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
@@ -29,8 +29,6 @@ const translate = createCollaborationTranslator('en')
 const commands = {
   updateMember: vi.fn(async () => ({ ...member, role: 'Viewer' })),
 } as unknown as WorkspaceResourceCommands
-let root: Root
-let container: HTMLDivElement
 function apiFor() {
   return {
     workspaces: {
@@ -40,48 +38,32 @@ function apiFor() {
     },
   } as unknown as SharedWorkspaceApi
 }
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  let reject!: (cause: unknown) => void
-  const promise = new Promise<T>((yes, no) => {
-    resolve = yes
-    reject = no
-  })
-  return { promise, resolve, reject }
-}
 async function renderMembers(api: SharedWorkspaceApi, id = workspace.id, panelCommands = commands) {
-  await act(async () =>
-    root.render(
-      <WorkspaceMembersPanel
-        api={api}
-        workspace={{ ...workspace, id }}
-        commands={panelCommands}
-        locale="en"
-        translate={translate}
-      />
-    )
+  await view.render(
+    <WorkspaceMembersPanel
+      api={api}
+      workspace={{ ...workspace, id }}
+      commands={panelCommands}
+      locale="en"
+      translate={translate}
+    />
   )
 }
 async function click(id: string) {
-  await act(async () =>
-    container.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click()
-  )
+  await act(async () => view.queryByTestId<HTMLButtonElement>(id)!.click())
 }
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
 })
-afterEach(async () => {
-  await act(async () => root.unmount())
-  container.remove()
+afterEach(() => {
   vi.unstubAllGlobals()
 })
+
+const view = setupTestRoot()
 it('loads members without requesting agents or groups', async () => {
   const api = apiFor()
   await renderMembers(api)
-  expect(container.textContent).toContain('Alice')
+  expect(view.container.textContent).toContain('Alice')
   expect(api.workspaces!.listMembers).toHaveBeenCalledExactlyOnceWith('space')
   expect(api.workspaces!.listAgents).not.toHaveBeenCalled()
   expect(api.workspaces!.listCollaborationGroups).not.toHaveBeenCalled()
@@ -90,52 +72,48 @@ it('distinguishes a failed request from an empty roster and retries only members
   const api = apiFor()
   vi.mocked(api.workspaces!.listMembers).mockRejectedValueOnce(new Error('Unavailable'))
   await renderMembers(api)
-  expect(container.querySelector('[data-testid="workspace-members-error"]')).not.toBeNull()
-  expect(container.textContent).not.toContain('No members')
+  expect(view.queryByTestId('workspace-members-error')).not.toBeNull()
+  expect(view.container.textContent).not.toContain('No members')
   await click('workspace-members-retry')
-  expect(container.textContent).toContain('Alice')
-  expect(container.querySelector('[role="alert"]')).toBeNull()
+  expect(view.container.textContent).toContain('Alice')
+  expect(view.container.querySelector('[role="alert"]')).toBeNull()
   expect(api.workspaces!.listAgents).not.toHaveBeenCalled()
 })
 it('ignores late results from the previous workspace and API identity', async () => {
   const oldApi = apiFor()
-  const pending = deferred<CollaborationWorkspaceMember[]>()
+  const pending = Promise.withResolvers<CollaborationWorkspaceMember[]>()
   vi.mocked(oldApi.workspaces!.listMembers).mockReturnValue(pending.promise)
   await renderMembers(oldApi)
-  expect(container.querySelector('[data-testid="workspace-members-loading"]')).not.toBeNull()
+  expect(view.queryByTestId('workspace-members-loading')).not.toBeNull()
   const nextApi = apiFor()
   vi.mocked(nextApi.workspaces!.listMembers).mockResolvedValue([{ ...member, user_name: 'Bob' }])
   await renderMembers(nextApi, 'other')
   await act(async () => pending.resolve([member]))
-  expect(container.textContent).toContain('Bob')
-  expect(container.textContent).not.toContain('Alice')
+  expect(view.container.textContent).toContain('Bob')
+  expect(view.container.textContent).not.toContain('Alice')
 })
 it('loads the leader tree on entry, isolates participant failures and leaves members usable', async () => {
   const api = apiFor()
-  const pending = deferred<never[]>()
+  const pending = Promise.withResolvers<never[]>()
   vi.mocked(api.workspaces!.listAgents).mockReturnValue(pending.promise)
-  await act(async () =>
-    root.render(
-      <WorkspaceGroupsPanel
-        api={api}
-        workspace={workspace}
-        commands={commands}
-        locale="en"
-        translate={translate}
-      />
-    )
+  await view.render(
+    <WorkspaceGroupsPanel
+      api={api}
+      workspace={workspace}
+      commands={commands}
+      locale="en"
+      translate={translate}
+    />
   )
-  expect(container.querySelector('[data-testid="workspace-group-participants-loading"]')).not.toBeNull()
-  expect(container.querySelector('[data-testid="collaboration-group-open-create"]')).toBeNull()
+  expect(view.queryByTestId('workspace-group-participants-loading')).not.toBeNull()
+  expect(view.queryByTestId('collaboration-group-open-create')).toBeNull()
   expect(api.workspaces!.listMembers).toHaveBeenCalledExactlyOnceWith(workspace.id)
   expect(api.workspaces!.listAgents).toHaveBeenCalledOnce()
   await act(async () => pending.reject(new Error('Agent service failed')))
-  expect(
-    container.querySelector('[data-testid="workspace-group-participants-error"]')
-  ).not.toBeNull()
+  expect(view.queryByTestId('workspace-group-participants-error')).not.toBeNull()
   await renderMembers(api)
-  expect(container.textContent).toContain('Alice')
-  expect(container.querySelector('[role="alert"]')).toBeNull()
+  expect(view.container.textContent).toContain('Alice')
+  expect(view.container.querySelector('[role="alert"]')).toBeNull()
 })
 
 it('preserves the visible roster when ownership refresh fails and recovers locally', async () => {
@@ -146,18 +124,14 @@ it('preserves the visible roster when ownership refresh fails and recovers local
     .mockResolvedValueOnce([{ ...member, role: 'Owner' }])
   const transferOwnership = vi.fn(async () => undefined)
   await renderMembers(api, workspace.id, { ...commands, transferOwnership })
-  const select = container.querySelector<HTMLSelectElement>(
-    '[data-testid="collaboration-workspace-transfer-user"]'
-  )!
+  const select = view.queryByTestId<HTMLSelectElement>('collaboration-workspace-transfer-user')!
   await sdkSelectValue(select, '1')
   await click('collaboration-workspace-transfer-submit')
   expect(transferOwnership).toHaveBeenCalledExactlyOnceWith(1, 1)
-  expect(container.textContent).toContain('Alice')
-  expect(container.querySelector('[data-testid="workspace-members-error"]')).not.toBeNull()
+  expect(view.container.textContent).toContain('Alice')
+  expect(view.queryByTestId('workspace-members-error')).not.toBeNull()
   await click('workspace-members-retry')
-  expect(container.querySelector('[data-testid="workspace-members-error"]')).toBeNull()
-  expect(
-    container.querySelector('[data-testid="collaboration-workspace-member-role-1"]')
-  ).toBeNull()
+  expect(view.queryByTestId('workspace-members-error')).toBeNull()
+  expect(view.queryByTestId('collaboration-workspace-member-role-1')).toBeNull()
   expect(api.workspaces!.listMembers).toHaveBeenCalledTimes(3)
 })

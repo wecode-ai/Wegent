@@ -37,6 +37,78 @@ async fn next_event(receiver: &mut mpsc::UnboundedReceiver<EventEnvelope>) -> Ev
         .unwrap()
 }
 
+#[test]
+fn claude_usage_excludes_inherited_and_explicit_credentials() {
+    #[derive(Debug, Default)]
+    struct Host(HashMap<String, String>);
+    impl ChildEnvironment for Host {
+        fn environment(&self, extra: &[(String, String)]) -> HashMap<String, String> {
+            let mut env = self.0.clone();
+            env.extend(extra.iter().cloned());
+            env
+        }
+    }
+    let spec = CommandSpec::new("claude").env(
+        "CLAUDE_CONFIG_DIR",
+        crate::claude_code::default_claude_config_dir()
+            .display()
+            .to_string(),
+    );
+    let local = Host::default();
+    let inherited = Host(HashMap::from([(
+        "CLAUDE_CODE_OAUTH_TOKEN".into(),
+        "fixture".into(),
+    )]));
+    assert!(command_from_spec(&spec, &local).1);
+    assert!(!command_from_spec(&spec, &inherited).1);
+    assert!(!command_from_spec(&spec.env("ANTHROPIC_API_KEY", "fixture"), &local).1);
+}
+
+#[tokio::test]
+async fn claude_usage_is_excluded_from_output_and_conversation_events() {
+    #[derive(Clone)]
+    struct UsageSink(RecordingSink, mpsc::UnboundedSender<Value>);
+    impl EventSink for UsageSink {
+        type SendFuture = std::future::Ready<Result<(), String>>;
+        fn send(&self, event: EventEnvelope) -> Self::SendFuture {
+            self.0.send(event)
+        }
+        fn claude_rate_limits_observed(&self, info: &Value) {
+            self.1.send(info.clone()).unwrap();
+        }
+    }
+    let frames = br#"{"type":"rate_limit_event", "rate_limit_info":{"utilization":0.25}
+}
+{"type":"rate_limit_event","parent_tool_use_id":"child","rate_limit_info":{"utilization":1}}
+"#;
+    for report_account_usage in [false, true] {
+        let (events, mut conversation) = mpsc::unbounded_channel();
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let read = read_streaming_stdout(
+            &frames[..],
+            UsageSink(RecordingSink(events), sender),
+            ResponsesEventBuilder::new("1", "2", "test"),
+            ("1".into(), "2".into()),
+            StreamingOutputOptions {
+                report_account_usage,
+                ..Default::default()
+            },
+            None,
+            None,
+        )
+        .await;
+        assert!(matches!(read, StreamingStdoutOutcome::Success(output) if output.is_empty()));
+        assert!(
+            conversation.try_recv().is_err(),
+            "unexpected conversation event"
+        );
+        if report_account_usage {
+            assert_eq!(receiver.try_recv().unwrap(), json!({"utilization":0.25}));
+        }
+        assert!(receiver.try_recv().is_err());
+    }
+}
+
 #[tokio::test]
 async fn native_partial_text_and_thinking_are_emitted_before_snapshots_and_eof() {
     let (mut writer, reader) = tokio::io::duplex(8192);

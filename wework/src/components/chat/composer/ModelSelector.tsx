@@ -1,12 +1,11 @@
 import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
 import {
-  HandoffModelOptions,
   WorkbenchHarnessSelector,
   type WorkbenchModelPicker,
 } from '@/components/layout/WorkbenchHarnessSelector'
-import { getModelUiMetadata } from '@/lib/model-ui'
+import { harnessModelFieldProps } from '@/components/layout/harnessModelFieldProps'
 import { Button } from '@wegent/collaboration/markdown/Button'
-import { memo, useCallback, type ReactNode } from 'react'
+import { memo, useCallback, useContext, type ReactNode } from 'react'
 import { ModelSelector as SharedModelSelector } from '@wegent/collaboration/controls/ModelSelector'
 import type { ModelSelectorProps } from '@wegent/collaboration/controls/model-selector-types'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -17,6 +16,8 @@ import { useIsMobile } from '@/hooks/useIsMobile'
 import { navigateTo } from '@/lib/navigation'
 import { TOGGLE_MODEL_SELECTOR_COMMAND } from '@/lib/keybindings'
 import { findPanelSlideTransition } from '@/components/layout/workspace-panels/rightWorkspacePanelGeometry'
+
+import { ComposerAvailabilityContext, useMenuRequest } from './composerAvailability'
 
 const EMPTY_MODELS: ModelSelectorProps['models'] = []
 
@@ -79,6 +80,8 @@ export const ModelSelector = memo(function ModelSelector({
   hasConversationContext?: boolean
 }) {
   recordComponentRenderDiagnostic('model-selector')
+  const availability = useContext(ComposerAvailabilityContext)
+  const request = useMenuRequest<void>(props.disabled ? undefined : availability?.models)
   const model = props.selectedModel
   const provider = model?.config?.providerInstanceId ?? model?.runtime?.provider
   const compactAntigravity =
@@ -89,9 +92,30 @@ export const ModelSelector = memo(function ModelSelector({
   const toolMenu = workbenchPicker?.toolMenu
   const harness = workbenchPicker?.harness
   const native = workbenchPicker?.nativeCliSession
-  const customState = harness ? (
-    (close: () => void) => <HandoffModelOptions {...harness} close={close} />
-  ) : native ? (
+  const needsTool = toolMenu?.requiresSelection
+  const parallelTasks = workbenchPicker?.parallelTasks
+  const providerCount =
+    parallelTasks && parallelTasks.items.length > 1
+      ? new Set(parallelTasks.items.map(item => item.toolId)).size
+      : 0
+  const harnessProps =
+    harness && !needsTool
+      ? {
+          ...harnessModelFieldProps(
+            harness.models,
+            harness.selectedModel?.key ?? (harness.selectionUnavailable ? 'unavailable' : ''),
+            harness.onModelChange,
+            t('workbench.harness_model_required'),
+            t('workbench.harness_model_unspecified'),
+            'workbench-harness-model-option-' + harness.harnessId + '-'
+          ),
+          buttonTestId: 'workbench-harness-model-selector',
+          onSelectModelOption: undefined,
+          onSelectModelAndOptions: undefined,
+          parallelSelection: undefined,
+        }
+      : undefined
+  const customState = harnessProps ? null : native ? (
     <Button
       data-testid="native-cli-open-model-settings"
       onClick={() => navigateTo('/settings/personal/models')}
@@ -110,28 +134,37 @@ export const ModelSelector = memo(function ModelSelector({
   return (
     <SharedModelSelector
       {...props}
-      {...(harness || native
-        ? {
-            models: EMPTY_MODELS,
-            selectedModel: null,
-            buttonTestId: harness ? 'workbench-harness-model-selector' : props.buttonTestId,
-            emptyTriggerLabel: harness?.selectedModel
-              ? getModelUiMetadata(harness.selectedModel.model).modelLabel
-              : t(
-                  harness?.selectionUnavailable
-                    ? 'workbench.harness_model_required'
-                    : 'workbench.harness_model_unspecified'
-                ),
-          }
-        : {})}
-      preferredMenuWidth={toolMenu ? 360 : undefined}
-      closeOnModelSelect={Boolean(toolMenu)}
+      openSignal={request ? (props.openSignal ?? 0) + request.signal : props.openSignal}
+      parallelSelection={parallelTasks}
+      {...(harnessProps ??
+        (native || needsTool
+          ? {
+              models: EMPTY_MODELS,
+              selectedModel: null,
+              parallelSelection: undefined,
+              emptyTriggerLabel: t(
+                needsTool ? 'workbench.tool_choose' : 'workbench.harness_model_unspecified'
+              ),
+            }
+          : {}))}
+      preferredMenuWidth={toolMenu ? 554 : undefined}
       showModelNameOnly={showModelNameOnly}
-      executionToolLabel={toolMenu?.conversationToolLabel}
+      executionToolLabel={
+        providerCount > 1
+          ? t('workbench.parallel_tool_count', { count: providerCount })
+          : toolMenu?.conversationToolLabel
+      }
       renderMenu={
         toolMenu
-          ? (close, models) => (
-              <WorkbenchHarnessSelector {...toolMenu} closeParent={close} mobile={isMobile}>
+          ? (close, models, navigation) => (
+              <WorkbenchHarnessSelector
+                key={JSON.stringify([toolMenu.scopeKey, toolMenu.ownershipKey, toolMenu.deviceId])}
+                {...toolMenu}
+                closeParent={close}
+                mobile={isMobile}
+                parallelTasks={navigation?.showPrimarySettings ? parallelTasks : undefined}
+                {...navigation}
+              >
                 {models}
               </WorkbenchHarnessSelector>
             )
@@ -142,7 +175,7 @@ export const ModelSelector = memo(function ModelSelector({
       isMobile={isMobile}
       persistentModeEnabled={persistentModeEnabled}
       shortcut={shortcut}
-      catalogNotice={catalogNotice}
+      catalogNotice={harnessProps ? undefined : catalogNotice}
       {...(customState === undefined
         ? { onOpenModelSettings: () => navigateTo('/settings/personal/models') }
         : { emptyState: customState })}

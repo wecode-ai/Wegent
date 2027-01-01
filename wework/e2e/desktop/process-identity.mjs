@@ -23,19 +23,23 @@ export function linuxProcessClock() {
   throw new Error('Linux process clock is unavailable')
 }
 
+function confirmedProcessExit(pid) {
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
+    return error.code === 'ESRCH'
+  }
+}
+
 function linuxIdentity(pid, readFile, { bootSeconds, ticksPerSecond }) {
   let stat
   try {
     stat = readFile(`/proc/${pid}/stat`, 'utf8')
   } catch (error) {
     // A process may exit between opening its procfs stat file and reading it.
-    if (error.code === 'ENOENT' || error.code === 'ESRCH') {
-      try {
-        process.kill(pid, 0)
-      } catch (probeError) {
-        if (probeError.code === 'ESRCH') return null
-      }
-    }
+    if ((error.code === 'ENOENT' || error.code === 'ESRCH') && confirmedProcessExit(pid))
+      return null
     throw error
   }
   const end = stat.lastIndexOf(')')
@@ -54,11 +58,16 @@ function linuxIdentity(pid, readFile, { bootSeconds, ticksPerSecond }) {
     !Number.isSafeInteger(startedAt) ||
     startedAt <= 0 ||
     !/^\d+$/.test(fields[1]) ||
-    !Number.isSafeInteger(Number(fields[1])) ||
-    !/^\d+$/.test(fields[2]) ||
-    !Number.isSafeInteger(Number(fields[2]))
+    !Number.isSafeInteger(Number(fields[1]))
   ) {
+    if (stat === '' && confirmedProcessExit(pid)) return null
     throw new Error(`Process ${pid} has no readable kernel start identity`)
+  }
+  // do_task_stat can lose the signal handlers during exit and report PPID 0,
+  // PGID -1 even though the process still had a start time when sampled.
+  if (!/^\d+$/.test(fields[2]) || !Number.isSafeInteger(Number(fields[2]))) {
+    if (fields[1] === '0' && fields[2] === '-1' && confirmedProcessExit(pid)) return null
+    throw new Error(`Process ${pid} has no readable kernel process group`)
   }
   return {
     pid,
@@ -120,11 +129,7 @@ export function readNativeProcessIdentity(
   } catch (error) {
     // ps exits with status 1 for an absent macOS PID. Confirm exit separately.
     // Permission errors, malformed output, and timeouts must remain failures.
-    try {
-      process.kill(pid, 0)
-    } catch (probeError) {
-      if (probeError.code === 'ESRCH') return null
-    }
+    if (confirmedProcessExit(pid)) return null
     throw new Error(`Could not verify process ${pid} identity: ${error.code ?? error.message}`, {
       cause: error,
     })

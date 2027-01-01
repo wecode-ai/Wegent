@@ -8,7 +8,14 @@ sidebar_position: 7
 <!-- ui-source: dsh/ui-cloud-work/src/ConnectionsDeviceSettingsPage.tsx -->
 <!-- ui-source: dsh/ui-cloud-work/src/CloudWorkPage.tsx -->
 
-If the device list fails to load, it shows the error and a **Retry** action. A failed refresh preserves devices already read for the current connection; switching cloud accounts never carries over the previous account’s list.
+In the full desktop workspace, open **My devices** from the [bottom status bar](./workbench.md#workspace-status-bar) to check each device’s status or select **Add device**.
+
+- If this computer is your only device, choose **Account and settings → My devices**. Open the menu by clicking your username or email on the left. If signed out, click the arrow beside **Sign in to Wegent**. With a local-only account, click the profile icon.
+- If you have another computer, a remote device or a cloud device, click the cloud beside **Plugins** on the left. It counts other online devices, including busy ones, and excludes this computer and offline devices. If all other devices are offline, the cloud shows **0** and still opens the list.
+
+Once connected to the cloud, select **Cloud work** at the bottom of the **My devices** popover to manage devices. If the popover shows a sync error, open **Task → More tools → Cloud work**. If the device list on that page fails to load, click **Retry** beside the error message.
+
+A failed refresh preserves devices already loaded for the current connection. Switching cloud accounts clears the previous account’s list.
 
 ## Filter and manage devices
 
@@ -131,7 +138,11 @@ The startup command writes the backend address into the device's environment (`W
 
 When running a self-hosted backend, set `WEGENT_BACKEND_PUBLIC_URL` (and `WEGENT_SOCKET_URL` when it differs) to an address reachable from devices so newly generated commands carry the correct address.
 
-Use **Copy to another device** in the task menu to continue work elsewhere. A running response is stopped before the copy is created.
+<a id="copy-task-to-device"></a>
+
+## Continue on another device
+
+Enable **Settings → Personal → General → Experimental features**. In an editable task that supports copying, select **More (…) → Copy to another device** in the title bar. Choose a project workspace on the target device and click **Copy**. If the task is running, **Stop and copy** stops the current response before creating the copy on the target device.
 
 <a id="collaboration-device-defaults"></a>
 

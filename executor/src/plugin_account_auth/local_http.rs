@@ -928,7 +928,11 @@ impl PluginAuthTransport for LocalAuthContext {
                     return Err(BACKEND_UNAVAILABLE.into());
                 }
                 (
-                    state.session.clone().filter(|_| !state.remote),
+                    // Execution renewals require the registered device socket, even on desktop.
+                    state
+                        .session
+                        .clone()
+                        .filter(|_| !state.remote && operation != "runtime:request"),
                     state.socket.clone(),
                     state.generation,
                     state.owner_generation,

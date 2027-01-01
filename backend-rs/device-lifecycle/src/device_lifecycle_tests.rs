@@ -423,6 +423,7 @@ fn registration_fingerprints_trim_the_source_fields() {
 #[test]
 fn the_registration_ack_carries_the_canonical_route_id() {
     let ack = serde_json::to_value(RegisterAck {
+        server_time_ms: 123,
         success: true,
         device_id: "reported-device",
         device_route_id: "canonical-route",
@@ -438,6 +439,7 @@ fn the_registration_ack_carries_the_canonical_route_id() {
             "device_route_id": "canonical-route",
             "device_type": "cloud",
             "device_record_id": 42,
+            "server_time_ms": 123,
         })
     );
 }

@@ -69,6 +69,15 @@ pub(crate) async fn is_member(
                 .unwrap_or("user_id"),
         )
         .map_err(|error| internal(&error))?;
+    is_member_of_active_task(mysql, task_id, owner, user_id).await
+}
+
+pub(super) async fn is_member_of_active_task(
+    mysql: &MysqlService,
+    task_id: i64,
+    owner: i64,
+    user_id: i64,
+) -> Result<bool, FastApiError> {
     if owner == user_id {
         return Ok(true);
     }

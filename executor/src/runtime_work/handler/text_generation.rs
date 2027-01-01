@@ -437,11 +437,8 @@ impl RuntimeWorkRpcHandler {
             "/api/model-runtime/responses",
         )
         .map_err(|error| AppIpcError::new("invalid_configuration", error))?;
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| {
+        let client =
+            crate::agents::backend_url::backend_http_client_no_redirects().map_err(|_| {
                 AppIpcError::new(
                     "invalid_configuration",
                     "Cannot configure the model connection",

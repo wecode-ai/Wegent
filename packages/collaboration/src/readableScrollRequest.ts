@@ -125,8 +125,11 @@ export function observeReadableScrollRequest(
     const bounds = readingBounds(viewport, occlusionSelector)
     const rect = anchor.getBoundingClientRect()
     if (bounds.width <= 0 || bounds.height <= 0 || rect.height <= 0) return
-    const visible =
-      memory.located && isReadable(rect, bounds) ? rect : revealTarget(anchor, viewport, bounds)
+    const before = viewport?.scrollTop
+    // Align tall messages at the start. At the scroll limit, accept the closest readable position.
+    const positioned =
+      rect.height > bounds.height ? Math.abs(rect.top - bounds.top) <= 1 : isReadable(rect, bounds)
+    const visible = memory.located && positioned ? rect : revealTarget(anchor, viewport, bounds)
     if (!isReadable(visible, bounds)) return
     // Include a related form above the message only when the source stays fully readable.
     const context = leadingContext?.current
@@ -135,6 +138,9 @@ export function observeReadableScrollRequest(
       if (form.height > 0 && form.top < bounds.top && visible.bottom - form.top <= bounds.height)
         viewport.scrollTop += form.top - bounds.top
     }
+    // Positioning can move a sticky overlay without resizing it. Check its settled bounds
+    // only after our own scroll, leaving reader-initiated scrolling alone.
+    if (occlusionSelector && viewport && viewport.scrollTop !== before) schedule()
     if (memory.located) return
     onLocated()
     memory.located = true

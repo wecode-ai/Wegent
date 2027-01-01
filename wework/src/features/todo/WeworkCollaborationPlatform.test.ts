@@ -1078,9 +1078,14 @@ describe('Wework collaboration workspace API', () => {
       screen.getByTestId('collaboration-platform-open-local-workspace').click()
     })
 
-    expect(onActiveProjectChange).toHaveBeenCalledWith(null)
+    expect(onActiveProjectChange).toHaveBeenCalledWith(
+      null,
+      '/todo?workspaceId=wework-local-workspace'
+    )
     expect(getProject).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('collaboration-platform-location')).toHaveTextContent('workspace')
+    fireEvent.click(screen.getByTestId('collaboration-platform-open-agents'))
+    expect(onActiveProjectChange).toHaveBeenLastCalledWith(null, '/todo?rootView=agents')
   })
 
   it.each([
@@ -1109,7 +1114,7 @@ describe('Wework collaboration workspace API', () => {
       })
       expect(get).toHaveBeenCalledWith('previous-project')
       if (reset) {
-        expect(onActiveProjectChange).toHaveBeenCalledWith(null)
+        expect(onActiveProjectChange).toHaveBeenCalledWith(null, '/todo')
         expect(screen.getByTestId('collaboration-platform-location')).not.toHaveTextContent(
           'previous-project'
         )
@@ -1249,7 +1254,8 @@ describe('Wework collaboration workspace API', () => {
       expect.objectContaining({
         id: 'project-b',
         location: 'cloud',
-      })
+      }),
+      '/todo?projectStore=backend&projectId=project-b'
     )
   })
 
@@ -1697,7 +1703,7 @@ describe('Wework collaboration workspace API', () => {
     }
   )
 
-  it('advances drawer openRequestKey when reopening the same Issue via navigation without cancelling on focus clear', () => {
+  function issueDrawerFixture() {
     const project = {
       id: 'reopen-issue-project',
       name: 'Reopen issue project',
@@ -1720,8 +1726,73 @@ describe('Wework collaboration workspace API', () => {
       services: {} as never,
       setLocation: vi.fn(),
       userId: 1,
-      workspace: { id: 'workspace', name: 'Workspace' } as never,
+      workspace: {
+        id: 'workspace',
+        public_id: 'ws',
+        location: 'cloud' as const,
+        name: 'Workspace',
+      },
     }
+    return { project, issue, baseProps }
+  }
+
+  it('keeps the open Issue loaded when its workspace resolves and scopes late project lists', async () => {
+    const { project, baseProps } = issueDrawerFixture()
+    const projects = [project, { ...project, id: 'sibling' }]
+    const list = vi.fn(async () => projects)
+    const getBoardSnapshot = vi.fn(async () => ({ items: [{ status: 'ready' }], taskBindings: [] }))
+    const api = {
+      projects: { list },
+      issues: { getBoardSnapshot },
+    } as unknown as SharedWorkspaceApi
+    const workspace = { ...baseProps.workspace, access_role: 'Owner' as const }
+    const selected = {
+      ...project,
+      workspace_id: workspace.id,
+      version: 1,
+      access_role: 'Maintainer',
+    }
+    const page = (parent: typeof baseProps.workspace | null, item = selected) =>
+      createElement(WeworkSharedProject, {
+        ...baseProps,
+        api,
+        project: item as never,
+        workspace: parent,
+      })
+    const view = render(page(null))
+    const probe = screen.getByTestId(`collaboration-app-refresh-probe-${project.id}`)
+    await waitFor(() => expect(probe).toHaveAttribute('data-snapshot-statuses', 'ready'))
+    expect(probe).toHaveAttribute('data-project-ids', project.id)
+    view.rerender(page(baseProps.workspace))
+    expect(probe).toHaveAttribute('data-snapshot-statuses', 'ready')
+    view.rerender(page(workspace))
+    expect(probe).toHaveAttribute('data-snapshot-statuses', 'ready')
+    expect(getBoardSnapshot).toHaveBeenCalledTimes(1)
+    const catalog = renderedProjectApis.get(project.id)!.projects
+    await expect(catalog.list()).resolves.toEqual(projects)
+    expect(list).toHaveBeenLastCalledWith(baseProps.workspace.id)
+
+    const pending = deferred<typeof projects>()
+    list.mockReturnValueOnce(pending.promise)
+    const request = catalog.list()
+    view.rerender(page(baseProps.workspace))
+    pending.resolve(projects)
+    await expect(request).resolves.toEqual([selected])
+    await expect(renderedProjectApis.get(project.id)!.projects.list()).resolves.toEqual([project])
+
+    // A viewer's role can change without a new project version.
+    const stale = deferred<typeof projects>()
+    list.mockReturnValueOnce(stale.promise)
+    const previous = catalog.list()
+    view.rerender(page(baseProps.workspace, { ...selected, access_role: 'Viewer' }))
+    stale.resolve(projects)
+    await expect(previous).resolves.toEqual([])
+    await waitFor(() => expect(probe).toHaveAttribute('data-snapshot-statuses', 'ready'))
+    expect(getBoardSnapshot).toHaveBeenCalledTimes(2)
+  })
+
+  it('advances drawer openRequestKey when reopening the same Issue via navigation without cancelling on focus clear', () => {
+    const { project, issue, baseProps } = issueDrawerFixture()
     const readOpenRequestKey = () =>
       (
         renderedProjectControls.get(project.id)?.renderIssueDetail?.({
@@ -3206,6 +3277,39 @@ describe('Wework collaboration workspace API', () => {
     )
     expect(JSON.stringify(diagnostic.mock.calls)).not.toMatch(/list unavailable|agent unavailable/)
     diagnostic.mockRestore()
+  })
+
+  it('reads local assistant templates without provisioning a default agent', async () => {
+    const ensureDefault = vi.fn().mockResolvedValue(null)
+    const details = {
+      ...createLocalDetailServices(),
+      localProjectChatAgentApi: {
+        list: async () => [
+          {
+            id: 'LA-reviewer',
+            name: 'reviewer',
+            displayName: 'Reviewer',
+            status: 'active',
+            systemPrompt: 'Review the release',
+            plugins: [{ id: 'checklist' }],
+          },
+        ],
+        listAvailableRuntimes: async () => ['codex'],
+        ensureDefault,
+      },
+    } as unknown as ProjectSpaceDetailServices
+    const api = createLocalWorkspaceApi(createLocalDeliveryApi(), 1, 'admin', null, details)!
+    const result = await api.resources!.list({ market: true, existingDefinitions: true })
+    expect(ensureDefault).not.toHaveBeenCalled()
+    expect(result.agents).toMatchObject([
+      {
+        localTemplate: {
+          name: 'Reviewer',
+          prompt: 'Review the release',
+          plugins: [{ id: 'checklist' }],
+        },
+      },
+    ])
   })
 
   it('shares one default-Agent bootstrap across concurrent local resource reads', async () => {

@@ -17,7 +17,7 @@ fn next(identity: &str, previous: &str) -> String {
     )
 }
 
-fn is_rotated_identity_task_id(task: &str, identity: &str) -> bool {
+pub(crate) fn is_rotated_identity_task_id(task: &str, identity: &str) -> bool {
     task.strip_prefix(identity)
         .and_then(|rest| rest.strip_prefix("-session-"))
         .is_some_and(|hex| {

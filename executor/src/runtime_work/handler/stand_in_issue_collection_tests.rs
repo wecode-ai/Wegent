@@ -398,10 +398,23 @@ async fn remote_comment_scopes_are_cached_and_revoked_sources_retry_from_a_new_b
     let fail_discovery = Arc::new(AtomicBool::new(false));
     let revoke_selected = Arc::new(AtomicBool::new(false));
     let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let independent_reads = Arc::new(AtomicUsize::new(0));
+    let independent = independent_reads.clone();
     let discover = (discoveries.clone(), fail_discovery.clone());
     let feeds = (requests.clone(), revoke_selected.clone());
     let router = Router::new()
         .route("/api/v1/personal-assistant", get(|| async { axum::http::StatusCode::NOT_FOUND }))
+        .route("/api/v1/personal-issues", get(move |request: Request| {
+            let attempt = independent.fetch_add(1, Ordering::SeqCst);
+            async move {
+                assert_eq!(request.uri().query(), Some("scope=participating&include_completed=true"));
+                if attempt < 2 {
+                    axum::http::StatusCode::UNAUTHORIZED.into_response()
+                } else {
+                    Json(json!({"items":[]})).into_response()
+                }
+            }
+        }))
         .route("/api/v1/cloud-projects", get(move || {
             let (count, fail) = discover.clone();
             async move {
@@ -449,6 +462,7 @@ async fn remote_comment_scopes_are_cached_and_revoked_sources_retry_from_a_new_b
     let mut settings = store.personal_stand_in(52, "mac").unwrap();
     settings["primary"] = json!({"enabled":true,"prompt":"Review","preferences":"",
         "collaboration":{"enabled":true,"allProjects":true,"projects":[],"excludedProjects":[],
+        "includeIndependentIssues":true,"independentCommentMode":"all",
         "projectCommentMode":"all","tags":[],"policy":{"automatic":true,"askBeforeAct":true}}});
     store.save_personal_stand_in(52, "mac", settings).unwrap();
     let polled = || std::mem::take(&mut *requests.lock().unwrap());
@@ -477,6 +491,30 @@ async fn remote_comment_scopes_are_cached_and_revoked_sources_retry_from_a_new_b
     assert_eq!(ids(&polled()), ["1001", "1002"]);
     assert_eq!(discoveries.load(Ordering::SeqCst), 1);
 
+    // An unauthorized list must not be retried on every feed tick.
+    assert_eq!(independent_reads.load(Ordering::SeqCst), 1);
+
+    // Projects refresh after one minute, but the denied list waits five.
+    let age_cache = |seconds| {
+        handler
+            .remote_comment_scope_cache
+            .lock()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .age(Duration::from_secs(seconds));
+    };
+    age_cache(60);
+    handler.collect_stand_in_issue_events().await.unwrap();
+    assert_eq!(ids(&polled()), ["1001", "1002"]);
+    assert_eq!(discoveries.load(Ordering::SeqCst), 2);
+    assert_eq!(independent_reads.load(Ordering::SeqCst), 1);
+    age_cache(240);
+    handler.collect_stand_in_issue_events().await.unwrap();
+    assert_eq!(ids(&polled()), ["1001", "1002"]);
+    assert_eq!(discoveries.load(Ordering::SeqCst), 3);
+    assert_eq!(independent_reads.load(Ordering::SeqCst), 2);
+
     // An owner connection change invalidates even a fresh candidate inventory.
     handler
         .backend_connection
@@ -487,7 +525,8 @@ async fn remote_comment_scopes_are_cached_and_revoked_sources_retry_from_a_new_b
         .auth_token = "renewed".into();
     handler.collect_stand_in_issue_events().await.unwrap();
     assert_eq!(ids(&polled()), ["1001", "1002"]);
-    assert_eq!(discoveries.load(Ordering::SeqCst), 2);
+    assert_eq!(discoveries.load(Ordering::SeqCst), 4);
+    assert_eq!(independent_reads.load(Ordering::SeqCst), 3);
     handler
         .remote_comment_scope_cache
         .lock()
@@ -498,7 +537,7 @@ async fn remote_comment_scopes_are_cached_and_revoked_sources_retry_from_a_new_b
     fail_discovery.store(true, Ordering::SeqCst);
     handler.collect_stand_in_issue_events().await.unwrap();
     assert_eq!(ids(&polled()), ["1001", "1002"]);
-    assert_eq!(discoveries.load(Ordering::SeqCst), 3);
+    assert_eq!(discoveries.load(Ordering::SeqCst), 5);
     assert_eq!(subscription("1002")["activation"], activation);
     assert_eq!(subscription("1002")["status"], "active");
     fail_discovery.store(false, Ordering::SeqCst);
@@ -509,7 +548,7 @@ async fn remote_comment_scopes_are_cached_and_revoked_sources_retry_from_a_new_b
     store.save_personal_stand_in(52, "mac", settings).unwrap();
     handler.collect_stand_in_issue_events().await.unwrap();
     assert_eq!(ids(&polled()), ["1001"]);
-    assert_eq!(discoveries.load(Ordering::SeqCst), 4);
+    assert_eq!(discoveries.load(Ordering::SeqCst), 6);
     assert_eq!(subscription("1002")["status"], "closed");
 
     let mut settings = store.personal_stand_in(52, "mac").unwrap();
@@ -519,7 +558,7 @@ async fn remote_comment_scopes_are_cached_and_revoked_sources_retry_from_a_new_b
     store.save_personal_stand_in(52, "mac", settings).unwrap();
     handler.collect_stand_in_issue_events().await.unwrap();
     assert_eq!(ids(&polled()), ["1001", "1003"]);
-    assert_eq!(discoveries.load(Ordering::SeqCst), 4);
+    assert_eq!(discoveries.load(Ordering::SeqCst), 6);
     assert_eq!(subscription("1003")["cursor"], 10);
     let activation = subscription("1003")["activation"].clone();
 
@@ -557,7 +596,7 @@ async fn remote_comment_scopes_are_cached_and_revoked_sources_retry_from_a_new_b
         .unwrap();
     assert!(resumed["after"].is_null());
     assert_eq!(resumed["since"], restored["activation"]);
-    assert_eq!(discoveries.load(Ordering::SeqCst), 4);
+    assert_eq!(discoveries.load(Ordering::SeqCst), 6);
     server.abort();
 }
 

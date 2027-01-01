@@ -4,6 +4,7 @@ import type { PendingWorkQueue } from './pendingWorkRows'
 interface PageState {
   originId: string | null
   nextId: string | null
+  followFirst: boolean
   history: boolean
   selected: string | null
   closedId: string | null
@@ -48,10 +49,15 @@ function projectState(state: PageState, view: PageView): PageState {
           }
         : {}),
     }
-  if (next.routeId !== view.selectedId || next.originId !== view.originId)
+  if (
+    next.routeId !== view.selectedId ||
+    next.originId !== view.originId ||
+    (!view.active && view.originId && !view.selectedId && next.selected)
+  )
     next = {
       ...next,
       originId: view.originId,
+      followFirst: Boolean(view.originId && !view.selectedId),
       nextId: null,
       routeId: view.selectedId,
       closedId: null,
@@ -65,7 +71,11 @@ function projectState(state: PageState, view: PageView): PageState {
   if (!next.history && view.active) {
     const { byId, rows, successor } = view.queue
     const retained = next.selected && byId.has(next.selected)
-    if (!retained && (!next.selected || next.nextId !== null)) {
+    // Follow the displayed order during the initial merge, until the user interacts.
+    if (next.followFirst) {
+      const selected = rows[0]?.id ?? null
+      if (selected !== next.selected) next = { ...next, selected }
+    } else if (!retained && (!next.selected || next.nextId !== null)) {
       const selected = next.nextId && byId.has(next.nextId) ? next.nextId : (rows[0]?.id ?? null)
       if (next.selected !== selected) next = { ...next, selected }
     }
@@ -95,6 +105,7 @@ export function createRuntimeInteractionsPageState(
   let state: PageState = {
     nextId: null,
     originId: null,
+    followFirst: false,
     history: false,
     selected: selectedId ?? null,
     closedId: null,
@@ -167,6 +178,14 @@ export function createRuntimeInteractionsPageState(
           const previousSuccessor = state.nextId
           state = getSnapshot()
           if (
+            state.followFirst &&
+            previous?.active &&
+            (previous.interactions?.loading || previous.interactions?.projectIssues?.loading) &&
+            !view.interactions?.loading &&
+            !view.interactions?.projectIssues?.loading
+          )
+            state = { ...state, followFirst: false }
+          if (
             !view.active ||
             !view.onComplete ||
             state.history ||
@@ -185,9 +204,12 @@ export function createRuntimeInteractionsPageState(
           synchronize()
           if (
             view.active &&
-            (!previous?.active || previous.interactions?.refresh !== view.interactions?.refresh)
-          )
-            void view.interactions?.refresh()
+            view.interactions &&
+            (!previous?.active || previous.interactions?.refresh !== view.interactions.refresh) &&
+            !(view.originId && view.selectedId && view.queue.byId.has(view.selectedId))
+          ) {
+            void view.interactions.refresh()
+          }
           const interactions = view.interactions
           // Failed reads retain pending rows. An unrelated source error must not
           // block a completed queue once all reads and writes have settled.
@@ -216,6 +238,8 @@ export function createRuntimeInteractionsPageState(
             queueMicrotask(() => {
               if (listeners.size) return
               // A hidden Activity can detach without publishing an inactive view.
+              if (current?.originId && !current.selectedId)
+                state = { ...state, originId: null, nextId: null, selected: null, viewed: null }
               current = undefined
               // Escape only closes the preview for this visit, even when the tab is retained.
               if (state.closedId !== null) state = { ...state, closedId: null }
@@ -246,10 +270,20 @@ export function createRuntimeInteractionsPageState(
     failDismiss: () => change({ dismissFailed: true }),
     setHistory(history: boolean) {
       finishPending = false
-      change({ history, selected: null, nextId: null, closedId: null })
+      change({
+        history,
+        followFirst: false,
+        selected: null,
+        nextId: null,
+        closedId: null,
+      })
     },
-    closePreview: (closedId: string) => change({ closedId }),
-    setSelected: (selected: string) => change({ selected, nextId: null, closedId: null }),
+    pinSelection() {
+      if (state.followFirst) change({ followFirst: false })
+    },
+    closePreview: (closedId: string) => change({ closedId, followFirst: false }),
+    setSelected: (selected: string) =>
+      change({ selected, followFirst: false, nextId: null, closedId: null }),
     setShowList(value: boolean) {
       change({ showList: value, focusListRequested: false })
     },

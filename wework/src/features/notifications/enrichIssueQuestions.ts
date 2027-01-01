@@ -2,9 +2,14 @@ import {
   isAsyncRequestUserInputPayload,
   isImplementationPlanRequestUserInput,
 } from '@wegent/chat-core/runtime-user-input'
-import type { IssueHumanRequestList, IssueHumanRequestsApi } from '@/api/issueHumanRequests'
+import {
+  issueHumanRequestRetryAt,
+  type IssueHumanRequestList,
+  type IssueHumanRequestsApi,
+} from '@/api/issueHumanRequests'
 import { isTerminalIssueStatus } from '@wegent/collaboration'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import type { TaskSource } from './NotificationTaskSourceContext'
 import {
   issueHumanInteraction,
   issueQuestionIdentities,
@@ -33,8 +38,36 @@ function issueClosure(
   if (item.createdAt > 0 && item.createdAt < at) return { status: issue.status, at }
 }
 
-async function readQuestions(api: IssueHumanRequestsApi, item: RuntimeInteraction) {
+interface QuestionPoll {
+  retryAt: Map<string, number>
+  force: boolean
+}
+
+const MAX_MISSING_ISSUES = 256
+
+/** Keep negative results within one account and cloud API, never across reply checks. */
+export function createIssueQuestionPoller(inbox: () => readonly RuntimeInteraction[]) {
+  let cloud: IssueHumanRequestsApi | undefined
+  let retryAt = new Map<string, number>()
+  return ({ services, userId }: TaskSource, force: boolean) => {
+    if (cloud !== services?.issueHumanRequestsApi) {
+      cloud = services?.issueHumanRequestsApi
+      retryAt = new Map()
+    }
+    return createIssueQuestionEnricher(services, userId, inbox, { retryAt, force })
+  }
+}
+
+async function readQuestions(
+  api: IssueHumanRequestsApi,
+  item: RuntimeInteraction,
+  key: string,
+  poll?: QuestionPoll
+) {
   const project = item.project!
+  const retryAt = project.store === 'backend' ? poll?.retryAt : undefined
+  if (retryAt && !poll?.force && (retryAt.get(key) ?? 0) > Date.now()) return null
+  retryAt?.delete(key)
   try {
     const { items, issue } = await api.list(project.projectId, project.issueId)
     if (issue && (issue.project_id !== project.projectId || issue.issue_id !== project.issueId))
@@ -46,7 +79,12 @@ async function readQuestions(api: IssueHumanRequestsApi, item: RuntimeInteractio
     }
     return { issue, byRequest }
   } catch (error) {
-    logInteractionLoadFailure('transcript', error, item.task.address)
+    const nextRead = issueHumanRequestRetryAt(project.store, error)
+    if (retryAt && nextRead) {
+      if (retryAt.size >= MAX_MISSING_ISSUES) retryAt.delete(retryAt.keys().next().value!)
+      retryAt.set(key, nextRead)
+    }
+    logInteractionLoadFailure('issue-access', error, item.task.address)
     return null
   }
 }
@@ -55,7 +93,8 @@ async function readQuestions(api: IssueHumanRequestsApi, item: RuntimeInteractio
 export function createIssueQuestionEnricher(
   services: WorkbenchServices | undefined,
   userId: number | undefined,
-  inbox: () => readonly RuntimeInteraction[]
+  inbox: () => readonly RuntimeInteraction[],
+  poll?: QuestionPoll
 ) {
   const reads = new Map<string, ReturnType<typeof readQuestions>>()
   const read = (question: RuntimeInteraction) => {
@@ -66,7 +105,7 @@ export function createIssueQuestionEnricher(
         : services?.issueHumanRequestsApi
     if (!api) return
     const key = JSON.stringify([project.store, project.projectId, project.issueId])
-    if (!reads.has(key)) reads.set(key, readQuestions(api, question))
+    if (!reads.has(key)) reads.set(key, readQuestions(api, question, key, poll))
     return reads.get(key)
   }
   const enrich = async (question: RuntimeInteraction): Promise<RuntimeInteraction | null> => {
@@ -81,7 +120,7 @@ export function createIssueQuestionEnricher(
     if (!listed) {
       const identity = issueQuestionIdentity(question)
       if (identity && issueQuestionIdentities(inbox()).has(identity)) return null
-      return { ...question, replyUnavailable: true }
+      return { ...question, replyUnavailable: true, replyLookupFailed: true }
     }
     const itemId = question.payload.itemId ?? question.payload.item_id
     const shared = listed.byRequest.get(JSON.stringify([question.task.address.taskId, itemId]))

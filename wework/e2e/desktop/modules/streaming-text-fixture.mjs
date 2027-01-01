@@ -12,6 +12,7 @@ import {
   WORKBENCH_READY_TIMEOUT_MS,
 } from './shared.mjs'
 import { waitForWorkbenchDebugState } from './workspace-flows.mjs'
+import { waitForValue } from './wait.mjs'
 import assert from 'node:assert/strict'
 
 export { sse, writeSseEvents } from './model-sse.mjs'
@@ -410,15 +411,17 @@ export function requestContainsToolOutputForCall(body, callId) {
 }
 
 export async function waitForRuntimePaneReadyToSend(control, timeoutMs) {
-  const startedAt = Date.now()
-  let lastStatus = null
-  while (Date.now() - startedAt < timeoutMs) {
-    const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
-    lastStatus = snapshot.pane?.status ?? null
-    if (lastStatus?.isBusy === false && lastStatus.canSendQueuedMessage === true) return
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  throw new Error(`The runtime turn did not settle before follow-up: ${JSON.stringify(lastStatus)}`)
+  await waitForValue(
+    async () => {
+      const snapshot = await control.command('getWorkbenchDebugSnapshot', 'body', {
+        value: 'state-only',
+      })
+      return JSON.parse(snapshot).pane?.status ?? null
+    },
+    status => status?.isBusy === false && status.canSendQueuedMessage === true,
+    'The runtime turn did not settle before follow-up',
+    timeoutMs
+  )
 }
 
 export async function waitForRuntimeAssistantText(control, address, expectedText, timeoutMs) {
@@ -656,14 +659,19 @@ export async function waitForProjectBranch(control, timeoutMs) {
 }
 
 export async function waitForVisualizationBlob(control, selector, timeoutMs) {
-  const startedAt = Date.now()
-  let source = ''
-  while (Date.now() - startedAt < timeoutMs) {
-    source = await control.command('getAttribute', selector, { value: 'src' })
-    if (source.startsWith('blob:')) return source
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  throw new Error(`The absolute visualization did not load through the asset protocol: ${source}`)
+  // A completed message can replace the streaming frame between control commands.
+  const [frame] = JSON.parse(
+    await control.command('getElementMetrics', `${selector}[src^="blob:"]`, {
+      timeoutMs,
+      value: JSON.stringify({ waitForMatch: true, attributeNames: ['title', 'sandbox'] }),
+    })
+  )
+  assert.equal(
+    frame.attributes.sandbox,
+    'allow-scripts',
+    'The visualization iframe lost its sandbox'
+  )
+  return frame.attributes
 }
 
 export async function createLocalProject(control, workspacePath, timeoutMs) {

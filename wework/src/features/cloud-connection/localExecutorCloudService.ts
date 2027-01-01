@@ -1,5 +1,5 @@
 import { createPoller } from '@/lib/createPoller'
-import { DshExecutorTransportError } from '@/api/dsh/executorTransport'
+import { DshExecutorTransportError, subscribeDshExecutorEvents } from '@/api/dsh/executorTransport'
 import {
   CONNECTOR_AUTHORIZATION_CHANGED_EVENT,
   CONNECTOR_TOOLS_READY_EVENT,
@@ -68,11 +68,13 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
   let cancelled = false
   let refreshTimer: ReturnType<typeof setTimeout> | null = null
   let pluginAuthorizationTimer: ReturnType<typeof setTimeout> | null = null
-  let applyingConnection = false
-  let recheckStatusRequested = false
+  type ConnectionUpdate = 'setup' | 'refresh'
+  let applyingConnection: ConnectionUpdate | undefined
+  let recheckStatusRequested = connected
   let retryScheduled = false
   let needsConnectorResync = false
   let needsRuntimeConfigResync = false
+  let writingRuntimeConfig = false
   let refreshingPluginAuthorization = false
   const isCurrentConnectionAttempt = () => !cancelled
 
@@ -130,18 +132,22 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
   }
 
   const resyncRuntimeConfig = async () => {
-    if (!needsRuntimeConfigResync || !isCurrentConnectionAttempt()) return
+    if (!needsRuntimeConfigResync || writingRuntimeConfig || !isCurrentConnectionAttempt()) return
+    // A new restart can request another sync while the current write is pending.
+    needsRuntimeConfigResync = false
+    writingRuntimeConfig = true
     try {
       await reconfigureLocalExecutor()
-      if (!isCurrentConnectionAttempt()) return
-      needsRuntimeConfigResync = false
     } catch (error) {
       if (isCurrentConnectionAttempt()) {
+        needsRuntimeConfigResync = true
         console.warn(
           '[CloudConnection] Failed to reconfigure restarted runtime configuration',
           error
         )
       }
+    } finally {
+      writingRuntimeConfig = false
     }
   }
 
@@ -154,7 +160,7 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
       // so a persistent configuration failure cannot trigger a tight loop.
       needsConnectorResync = true
       needsRuntimeConfigResync = true
-      if (!(await applyConnection())) {
+      if (!(await applyConnection('setup'))) {
         return retryScheduled
           ? CONNECTION_STATUS_POLL_INTERVAL_MS
           : CONNECTION_STATUS_RETRY_INTERVAL_MS
@@ -165,14 +171,18 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
     if (!status) return CONNECTION_STATUS_RETRY_INTERVAL_MS
     if (status.explicitly_disconnected) return CONNECTION_STATUS_POLL_INTERVAL_MS
     if (status.configured === true) await resyncRuntimeConfig()
-    return !status.connected || status.configured === false || needsRuntimeConfigResync
+    // A concurrent renewal may still fail after this status read completes.
+    return !status.connected ||
+      status.configured === false ||
+      needsRuntimeConfigResync ||
+      writingRuntimeConfig
       ? CONNECTION_STATUS_RETRY_INTERVAL_MS
       : CONNECTION_STATUS_POLL_INTERVAL_MS
   })
 
-  const applyConnection = async (): Promise<boolean> => {
+  const applyConnection = async (mode: ConnectionUpdate = 'refresh'): Promise<boolean> => {
     if (applyingConnection || retryScheduled) return false
-    applyingConnection = true
+    applyingConnection = mode
     try {
       const result = await applyLocalExecutorCloudConnection(
         {
@@ -232,7 +242,7 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
       console.error('[CloudConnection] Failed to disconnect runtime task service from cloud', error)
       return false
     } finally {
-      applyingConnection = false
+      applyingConnection = undefined
       if (restoreRequested && isCurrentConnectionAttempt()) {
         restoreRequested = false
         void applyConnection()
@@ -261,11 +271,8 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
     }
     if (!apiBaseUrl) return false
     needsRuntimeConfigResync = true
-    if (applyingConnection) {
-      recheckStatusRequested = true
-      return true
-    }
-    void statusPoller.wake()
+    if (applyingConnection) recheckStatusRequested = true
+    else void statusPoller.wake()
     return true
   }
 
@@ -273,10 +280,19 @@ function startConnection(input: LocalExecutorCloudInput, refreshConnectors: () =
     apiBaseUrl: apiBaseUrl || '',
     connected: false,
   })
-  void applyConnection().then(() => statusPoller.wake())
+  // Initial setup and recovery both verify status immediately afterwards.
+  // Credential refresh may wait on the network, so keep notifications live.
+  const unsubscribe = connected
+    ? subscribeDshExecutorEvents(({ event }) => {
+        if (event === 'executor.backend.status_changed' && applyingConnection !== 'setup')
+          void statusPoller.wake()
+      })
+    : undefined
+  void applyConnection('setup')
   return {
     stop: () => {
       cancelled = true
+      unsubscribe?.()
       if (refreshTimer) clearTimeout(refreshTimer)
       statusPoller.stop()
       clearPluginAuthorizationTimer()

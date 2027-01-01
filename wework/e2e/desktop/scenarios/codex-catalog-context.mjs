@@ -6,6 +6,7 @@ import {
   ACTIVE_COMPOSER_SELECTOR,
   ACTIVE_SEND_BUTTON_SELECTOR,
   DEFAULT_STEP_TIMEOUT_MS,
+  openTaskReasoning,
   createSingleRootLocalProject,
   selectE2EModel,
   waitForLogPattern,
@@ -317,7 +318,7 @@ export function createCatalogContextVerification({
       try {
         for (const [index, effort] of ['persistent', 'high'].entries()) {
           const before = persistentRequests.length
-          await control.command('clickWhenEnabled', picker, { timeoutMs })
+          await openTaskReasoning(control, picker)
           await control.command('clickWhenEnabled', `${toggle}[aria-pressed="${index === 1}"]`, {
             timeoutMs,
           })

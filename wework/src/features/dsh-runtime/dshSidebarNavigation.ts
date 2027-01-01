@@ -27,6 +27,7 @@ export type WeworkDshSidebarNavigationItem =
       module: string
       path: string
       surface: 'module'
+      accountMenu?: boolean
       workspaceSidebarTab?: never
     })
   | (WeworkDshSidebarNavigationItemBase & {
@@ -48,7 +49,7 @@ type WeworkDshSidebarNavigationModuleItem = Extract<
 >
 
 export interface WeworkDshSidebarNavigationModuleProps {
-  presentation?: 'account' | 'menu'
+  presentation?: 'account' | 'account-menu' | 'menu'
   cloudWorkStatus?: CloudWorkStatus
   devices: DeviceInfo[]
   deviceSummary: WorkbenchDeviceSummary

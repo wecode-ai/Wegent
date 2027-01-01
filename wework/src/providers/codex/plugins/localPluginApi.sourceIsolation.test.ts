@@ -112,16 +112,19 @@ describe('local plugin source isolation', () => {
   let failures: Set<string>
   let empty: Set<string>
   beforeEach(() => {
-    vi.mocked(getLocalCodexAuthStatus).mockReset().mockResolvedValue({
-      runtime: 'codex',
-      targetPath: 'auth.json',
-      exists: true,
-      updatedAt: null,
-      sha256: 'test-account',
-      catalogScope: null,
-      sizeBytes: null,
-      error: null,
-    })
+    vi.mocked(getLocalCodexAuthStatus)
+      .mockReset()
+      .mockResolvedValue({
+        runtime: 'codex',
+        targetPath: 'auth.json',
+        exists: true,
+        updatedAt: null,
+        sha256: 'test-account',
+        catalogScope: null,
+        quota: { available: false, scope: null },
+        sizeBytes: null,
+        error: null,
+      })
     clearPluginMarketplaceCache()
     clearLocalCodexPluginsReadStateCache()
     mocks.deviceId = 'device-a'

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { writeFile } from 'node:fs/promises'
-import { join, resolve as resolvePath } from 'node:path'
+import { dirname, join, parse, resolve as resolvePath } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 
 import {
@@ -267,7 +267,13 @@ export function createDesktopScenario({
         return decode(response.result)
       }
       const browse = path => files.browseProjectDirectory(requestFile, route, path)
+      const browseFilesystem = path =>
+        files.browseProjectDirectory(requestFile, route, path, {
+          scope: 'filesystem',
+          showHidden: false,
+        })
       await assert.rejects(browse(), /remote_control_disabled/)
+      await assert.rejects(browseFilesystem(), /remote_control_disabled/)
       const createDenied = await rpc('runtime.tasks.create', {
         taskId: randomUUID(),
         message: CREATE_PROMPT,
@@ -548,6 +554,14 @@ export function createDesktopScenario({
       const folders = await browse(documents.path)
       assert.equal(folders.parentPath, home.path)
       assert.ok(folders.entries.some(entry => entry.name === 'Codex'))
+      const deviceHome = await browseFilesystem()
+      assert.equal(deviceHome.path, home.path)
+      assert.equal(deviceHome.parentPath, dirname(home.path))
+      assert.ok(deviceHome.rootPaths.includes(parse(home.path).root))
+      await assert.rejects(browse(deviceHome.parentPath), /workspace_access_denied/)
+      const outsideHome = await browseFilesystem(deviceHome.parentPath)
+      assert.equal(outsideHome.path, deviceHome.parentPath)
+      assert.ok(outsideHome.entries.some(entry => entry.path === home.path))
       const createdLocalWork = JSON.parse(await control.command('getLocalRuntimeWork', 'body'))
       assert.ok(tasks(createdLocalWork).some(item => taskId(item) === createdTaskId))
 
@@ -647,6 +661,7 @@ export function createDesktopScenario({
       const calendarRevoked = await rpc('runtime.automations.list')
       assert.equal(calendarRevoked.error?.code, 'remote_control_disabled')
       await assert.rejects(browse(documents.path), /remote_control_disabled/)
+      await assert.rejects(browseFilesystem(deviceHome.parentPath), /remote_control_disabled/)
       await assert.rejects(readImage(0), /remote_control_disabled/)
       const revoked = await rpc('runtime.tasks.transcript', address)
       assert.equal(

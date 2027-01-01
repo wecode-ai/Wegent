@@ -11,7 +11,7 @@ use brz_mysql::MysqlExecutor;
 use std::collections::HashMap;
 use wegent_backend_persistence::sql_support::quote_sql_literal;
 
-use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
+use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlRow};
 
 pub use brz_mysql::Mysql as MysqlCapability;
 use chrono::NaiveDateTime;
@@ -318,7 +318,10 @@ pub(super) const USER_COLUMNS: &str = "users.id AS users_id, users.user_name AS 
      users_role, users.auth_source AS users_auth_source, users.preferences AS \
      users_preferences, users.created_at AS users_created_at, users.updated_at AS \
      users_updated_at";
-pub const PLUGIN_COLUMNS: &str = "plugins.id AS plugins_id, plugins.catalog_namespace AS \
+macro_rules! plugin_columns {
+    ($interface:literal) => {
+        concat!(
+            "plugins.id AS plugins_id, plugins.catalog_namespace AS \
      plugins_catalog_namespace, plugins.slug AS plugins_slug, plugins.name AS plugins_name, \
      plugins.display_name AS plugins_display_name, plugins.summary AS plugins_summary, \
      plugins.description_md AS plugins_description_md, plugins.listing_type AS \
@@ -326,12 +329,48 @@ pub const PLUGIN_COLUMNS: &str = "plugins.id AS plugins_id, plugins.catalog_name
      AS plugins_source_provider, plugins.owner_user_id AS plugins_owner_user_id, \
      plugins.origin_plugin_id AS plugins_origin_plugin_id, plugins.category AS \
      plugins_category, plugins.keywords_json AS plugins_keywords_json, \
-     plugins.interface_json AS plugins_interface_json, plugins.visibility AS \
+     ",
+            $interface,
+            " AS plugins_interface_json, plugins.visibility AS \
      plugins_visibility, plugins.allow_copy AS plugins_allow_copy, plugins.status AS \
      plugins_status, plugins.latest_release_id AS plugins_latest_release_id, \
      plugins.featured_rank AS plugins_featured_rank, plugins.created_at AS \
      plugins_created_at, plugins.updated_at AS plugins_updated_at, plugins.published_at AS \
-     plugins_published_at";
+     plugins_published_at"
+        )
+    };
+}
+pub const PLUGIN_COLUMNS: &str = plugin_columns!("plugins.interface_json");
+
+// Match interface_object: a nonempty release object takes precedence. Only
+// transfer the selected document, including when both contain embedded icons.
+const LIST_COLUMNS: &str = plugin_columns!(
+    "CASE WHEN JSON_TYPE(r.interface_json) = 'OBJECT' AND JSON_LENGTH(r.interface_json) > 0 \
+     THEN r.interface_json ELSE plugins.interface_json END"
+);
+
+pub(super) struct ListingRow {
+    pub plugin: PluginRow,
+    pub owner_name: String,
+    pub version: String,
+    pub manifest: Json<OpaqueJson>,
+    pub sha256: String,
+    pub scan_report: Json<OpaqueJson>,
+}
+
+impl FromMysqlRow for ListingRow {
+    fn from_mysql_row(row: MysqlRow) -> MysqlResult<Self> {
+        Ok(Self {
+            owner_name: row.get("owner_name")?.unwrap_or_default(),
+            version: row.get_required("version")?,
+            manifest: row.get_required("manifest_json")?,
+            sha256: row.get_required("sha256")?,
+            scan_report: row.get_required("scan_report_json")?,
+            plugin: PluginRow::from_mysql_row(row)?,
+        })
+    }
+}
+
 pub const RELEASE_COLUMNS: &str = "plugin_releases.id AS plugin_releases_id, \
      plugin_releases.plugin_id AS plugin_releases_plugin_id, plugin_releases.version AS \
      plugin_releases_version, plugin_releases.manifest_json AS plugin_releases_manifest_json, \
@@ -450,22 +489,34 @@ impl UserRepository {
             .await
     }
 
-    /// Load published marketplace plugins in source listing order.
-    pub async fn list_published_plugins<M>(mysql: &M) -> MysqlResult<Vec<PluginRow>>
-    where
-        M: Mysql,
-    {
-        mysql
-            .fetch_all(
-                format!(
-                    "SELECT {PLUGIN_COLUMNS} FROM plugins WHERE plugins.status = 'published' \
-                     AND plugins.latest_release_id != 0 AND plugins.visibility IN ('personal', \
-                     'workspace', 'public') ORDER BY plugins.featured_rank = 0, \
-                     plugins.featured_rank DESC, plugins.id DESC"
-                ),
-                (),
-            )
-            .await
+    pub(super) async fn list_published_plugins(
+        mysql: &impl Mysql,
+        owned: Option<(i64, &str)>,
+    ) -> MysqlResult<Vec<ListingRow>> {
+        let sql = format!(
+            "SELECT {LIST_COLUMNS}, u.user_name AS owner_name, r.version, r.manifest_json, \
+             r.sha256, r.scan_report_json FROM plugins \
+             JOIN plugin_releases r ON r.id = plugins.latest_release_id \
+             LEFT JOIN users u ON u.id = plugins.owner_user_id AND plugins.owner_user_id <> 0 \
+             WHERE plugins.status = 'published' AND plugins.latest_release_id <> 0 \
+             AND r.status = 'ready' AND r.scan_status = 'passed'"
+        );
+        if let Some((owner, slug)) = owned {
+            return mysql
+                .fetch_all(
+                    format!(
+                        "{sql} AND plugins.catalog_namespace=? AND plugins.slug=? \
+                         AND plugins.owner_user_id=? AND plugins.visibility='personal'"
+                    ),
+                    (format!("personal/{owner}"), slug, owner),
+                )
+                .await;
+        }
+        mysql.fetch_all(
+            format!("{sql} AND plugins.visibility IN ('personal', 'workspace', 'public') \
+                     ORDER BY plugins.featured_rank = 0, plugins.featured_rank DESC, plugins.id DESC"),
+            (),
+        ).await
     }
 
     /// `db.get(Plugin, plugin_id)`: one plugin by primary key, unfiltered.
@@ -557,47 +608,6 @@ impl UserRepository {
                      plugin_releases.published_at DESC, plugin_releases.id DESC"
                 ),
                 (),
-            )
-            .await
-    }
-
-    /// Load ready, scan-passed releases for the given release IDs.
-    pub async fn list_releases_by_ids<M>(
-        mysql: &M,
-        release_ids: &[i64],
-    ) -> MysqlResult<Vec<PluginReleaseRow>>
-    where
-        M: Mysql,
-    {
-        if release_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let placeholders = vec!["?"; release_ids.len()].join(", ");
-        mysql
-            .fetch_all(
-                format!(
-                    "SELECT {RELEASE_COLUMNS} FROM plugin_releases WHERE plugin_releases.id IN \
-                     ({placeholders}) AND plugin_releases.status = 'ready' AND \
-                     plugin_releases.scan_status = 'passed'"
-                ),
-                release_ids.to_vec(),
-            )
-            .await
-    }
-
-    /// Load owners for the given user IDs.
-    pub async fn list_users_by_ids<M>(mysql: &M, ids: &[i64]) -> MysqlResult<Vec<UserRow>>
-    where
-        M: Mysql,
-    {
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let placeholders = vec!["?"; ids.len()].join(", ");
-        mysql
-            .fetch_all(
-                format!("SELECT {USER_COLUMNS} FROM users WHERE users.id IN ({placeholders})"),
-                ids.to_vec(),
             )
             .await
     }

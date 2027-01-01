@@ -79,10 +79,6 @@ export async function listTemplates(category?: string): Promise<TemplateListResp
   return apiClient.get<TemplateListResponse>(url)
 }
 
-export async function getTemplate(id: number): Promise<Template> {
-  return apiClient.get<Template>(`/templates/${id}`)
-}
-
 export async function instantiateTemplate(id: number): Promise<TemplateInstantiateResponse> {
   return apiClient.post<TemplateInstantiateResponse>(`/templates/${id}/instantiate`)
 }

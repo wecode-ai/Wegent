@@ -702,6 +702,7 @@ async fn next_callback(subscription: &mut brz_redis::RedisSubscription) -> Value
 }
 
 async fn event_ack(client: &PollClient, id: u8, event: &str, payload: Value) -> Value {
+    let sent_at = chrono::Utc::now().timestamp_millis();
     let args = json!([event, payload]);
     client
         .post(&format!("42{NAMESPACE},{id}{args}"))
@@ -711,7 +712,22 @@ async fn event_ack(client: &PollClient, id: u8, event: &str, payload: Value) -> 
     loop {
         for packet in client.poll_packets().await.unwrap() {
             if packet.starts_with(&prefix) {
-                let [ack]: [Value; 1] = serde_json::from_str(&packet[prefix.len() - 1..]).unwrap();
+                let [mut ack]: [Value; 1] =
+                    serde_json::from_str(&packet[prefix.len() - 1..]).unwrap();
+                if matches!(event, "device:register" | "device:heartbeat") && ack["success"] == true
+                {
+                    let received_at = chrono::Utc::now().timestamp_millis();
+                    let server_time = ack
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("server_time_ms")
+                        .and_then(|value| value.as_i64())
+                        .expect("successful device ACK must include server_time_ms");
+                    assert!(
+                        (sent_at..=received_at).contains(&server_time),
+                        "{event}: server time {server_time} outside {sent_at}..={received_at}"
+                    );
+                }
                 return ack;
             }
         }

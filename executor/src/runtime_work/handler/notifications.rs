@@ -124,10 +124,13 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn ensure_notification_router(&self) {
-        if !self.codex_app_server.binary_available().await {
-            return;
+        if let Some(client) = self.codex_app_server.startup_client().await {
+            self.ensure_notification_router_for(&client).await;
         }
-        if let Err(error) = self.try_ensure_notification_router().await {
+    }
+
+    pub(super) async fn ensure_notification_router_for(&self, client: &CodexAppServerClient) {
+        if let Err(error) = self.subscribe_notification_router(client).await {
             log_executor_event(
                 "runtime work notification router subscribe failed",
                 &[("error", error)],
@@ -136,6 +139,18 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn try_ensure_notification_router(&self) -> Result<(), String> {
+        let client = self
+            .codex_app_server
+            .startup_client()
+            .await
+            .ok_or_else(|| "Codex is not installed on this device".to_owned())?;
+        self.subscribe_notification_router(&client).await
+    }
+
+    async fn subscribe_notification_router(
+        &self,
+        client: &CodexAppServerClient,
+    ) -> Result<(), String> {
         if self
             .notification_router
             .lock()
@@ -146,13 +161,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(());
         }
 
-        if !self.codex_app_server.binary_available().await {
-            return Err("Codex is not installed on this device".to_owned());
-        }
-        let notification_rx = self
-            .codex_app_server
-            .subscribe_runtime_notifications()
-            .await?;
+        let notification_rx = client.subscribe_runtime_notifications().await?;
 
         let mut router = self
             .notification_router
@@ -624,6 +633,7 @@ impl RuntimeWorkRpcHandler {
                         &local_task_id,
                         &message,
                         Some(&route_request),
+                        &event_mapper,
                     );
                     if codex_notification_requires_user_input(&message)
                         || message["method"] == "mcpServer/elicitation/request"

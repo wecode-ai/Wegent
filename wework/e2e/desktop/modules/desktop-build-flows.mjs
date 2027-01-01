@@ -1,4 +1,5 @@
 import { openSidebarTools, closeSidebarTools } from './sidebar-tools.mjs'
+import { closeWorkspaceOpenerMenu, openWorkspaceOpenerMenu } from './workbench-navigation.mjs'
 import { verifyDeviceManagementScope } from './device-management.mjs'
 import {
   openProjectConversation,
@@ -1161,11 +1162,13 @@ export async function verifyDisabledRemoteSessionCapabilities(
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
 
+  await openWorkspaceOpenerMenu(control, 'remote')
   await assertDisabledControl(
     control,
     '[data-testid="open-code-server-titlebar-button"]',
     'The project IDE action remained enabled after the Executor disabled code-server sessions'
   )
+  await closeWorkspaceOpenerMenu(control, 'remote')
   await control.command('click', '[data-testid="toggle-bottom-workspace-panel-button"]')
   await assertDisabledControl(
     control,

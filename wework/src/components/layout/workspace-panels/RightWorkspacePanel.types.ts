@@ -24,9 +24,9 @@ import {
 } from '@/lib/embedded-browser'
 
 import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchContextTypes'
-import type { DeviceInfo, ProjectWithTasks, RuntimeTaskAddress } from '@/types/api'
+import type { RuntimeTaskAddress } from '@/types/api'
 import type { GitPatchAction } from '@/api/environment'
-import type { DesktopReviewState } from '../desktopWorkbenchPaneTypes'
+import type { DesktopReviewState, WorkspacePanelRenderContext } from '../desktopWorkbenchPaneTypes'
 import {
   type FileWorkspacePanelHandle,
   type FileWorkspacePanelSelection,
@@ -111,16 +111,12 @@ export interface RightWorkspacePanelProps {
   allowTemporaryChat?: boolean
   activeView: RightWorkspacePanelView
   openTabs: RightWorkspacePanelTab[]
-  currentProject: ProjectWithTasks | null
+  panelContext: WorkspacePanelRenderContext
   canBrowseFiles: boolean
   projectChatOverride?: WorkbenchPaneContextValue['projectChat']
   currentRuntimeTask: RuntimeTaskAddress | null
-  devices: DeviceInfo[]
-  workspaceTarget: WorkspaceTarget | null
   fileWorkspaceTarget?: WorkspaceTarget | null
   fileWorkspaceTargets?: WorkspaceTarget[]
-  preferLocalTerminal?: boolean
-  terminalContextTitle?: string | null
   workspaceActions?: WorkspaceAddMenuItem[]
   harnessSessions?: LocalHarnessWorkbenchSession[]
   workspaceSessionApi?: WorkspaceSessionApi

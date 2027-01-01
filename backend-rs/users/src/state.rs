@@ -14,6 +14,17 @@ pub trait DefaultDeviceNotifier: Send + Sync {
     async fn changed(&self, user_id: i32, target: &str);
 }
 
+/// Revoke live delegated sessions only after a change of authority commits.
+#[async_trait::async_trait]
+pub trait BotAccessNotifier: Send + Sync {
+    async fn revoked(&self, actor_id: i32, bot_id: i32);
+}
+
+pub struct AccountNotifications {
+    pub default_device: Arc<dyn DefaultDeviceNotifier>,
+    pub bot_access: Arc<dyn BotAccessNotifier>,
+}
+
 /// Services shared by profile edits and first-login Git account updates.
 pub struct ProfileUpdates {
     pub mysql: brz_mysql::MysqlService,

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { defaultKb, mockPush, mockPage, resetPage } from './knowledgePageMocks'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { KnowledgeDocumentPageDesktop } from '@/features/knowledge/document/components/KnowledgeDocumentPageDesktop'
@@ -17,57 +18,14 @@ import type {
   PermissionResponse,
 } from '@/types/knowledge'
 
-const mockPush = jest.fn(),
-  mockReplace = jest.fn()
-let mockParams = new URLSearchParams(),
-  mockPathname = '/knowledge'
-let mockUser = { id: 1 },
-  mockScope = 'backend:session-1'
-const mockT = (key: string, options?: { count?: number }) =>
-  options?.count === undefined ? key : `${key}: ${options.count}`
-jest.mock('next/navigation', () => ({
-  useRouter: () => ({ push: mockPush, replace: mockReplace }),
-  useSearchParams: () => mockParams,
-  usePathname: () => mockPathname,
-}))
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: mockT, i18n: { language: 'en' } }),
-}))
-jest.mock('@/features/common/UserContext', () => ({ useUser: () => ({ user: mockUser }) }))
-jest.mock('@/apis/client', () => ({
-  __esModule: true,
-  ApiError: class extends Error {},
-  default: { getCacheScope: () => mockScope },
-}))
-jest.mock('@/apis/knowledge-base', () => ({ knowledgeBaseApi: { getAllGrouped: jest.fn() } }))
 jest.mock('@/apis/knowledge', () => ({
   getKnowledgeBase: jest.fn(),
   createKnowledgeBase: jest.fn(),
   migrateKnowledgeBaseToGroup: jest.fn(),
 }))
-jest.mock('@/apis/groups', () => ({
-  searchGroups: jest.fn(async () => ({ items: [] })),
-  listGroups: jest.fn(async () => ({
-    items: [
-      { name: 'team', my_role: 'Owner' },
-      { name: 'company', my_role: 'Owner' },
-    ],
-  })),
-}))
+
 jest.mock('@/apis/user', () => ({ userApis: { getDefaultTeams: () => new Promise(() => {}) } }))
-jest.mock('@/features/tasks/service/teamService', () => ({
-  teamService: { getTeams: () => new Promise(() => {}) },
-}))
-jest.mock('@/lib/runtime-config', () => ({
-  getRuntimeConfigSync: () => ({ enableCodeWiki: true }),
-}))
-jest.mock('@/features/knowledge/document/hooks/useAdvancedKnowledgeMode', () => ({
-  ...jest.requireActual('@/features/knowledge/document/hooks/useAdvancedKnowledgeMode'),
-  useAdvancedKnowledgeMode: () => ({
-    showAdvancedKnowledge: true,
-    setShowAdvancedKnowledge: jest.fn(),
-  }),
-}))
+
 jest.mock('@/features/knowledge/document/components/KnowledgeDetailPanel', () => ({
   KnowledgeDetailPanel: ({
     selectedKb,
@@ -87,26 +45,7 @@ jest.mock('@/features/knowledge/document/components/KnowledgeDetailPanel', () =>
     </div>
   ),
 }))
-jest.mock('@/features/knowledge/code-wiki/CodeWikiReader', () => ({
-  CodeWikiReader: ({
-    wiki,
-    canConfigure,
-    onConfigure,
-  }: {
-    wiki: KnowledgeBase
-    canConfigure: boolean
-    onConfigure: () => void
-  }) => (
-    <div data-testid="mock-code-wiki-reader">
-      {wiki.name}
-      {canConfigure && (
-        <button data-testid="open-code-wiki-config" onClick={onConfigure}>
-          Configure
-        </button>
-      )}
-    </div>
-  ),
-}))
+
 jest.mock('@/apis/knowledge-permission', () => ({
   knowledgePermissionApi: {
     batchAddPermission: jest.fn(),
@@ -130,6 +69,7 @@ jest.mock('@/apis/knowledge-permission', () => ({
     })),
   },
 }))
+
 jest.mock('@/features/knowledge/document/components/CreateKnowledgeBaseDialog', () => ({
   CreateKnowledgeBaseDialog: ({
     open,
@@ -165,30 +105,14 @@ jest.mock('@/features/knowledge/document/components/CreateKnowledgeBaseDialog', 
       </div>
     ) : null,
 }))
+
 jest.mock('@/features/knowledge/document/components/EditKnowledgeBaseDialog', () => ({
   EditKnowledgeBaseDialog: ({ open, spaceName }: { open: boolean; spaceName?: string }) =>
     open ? <div data-testid="mock-edit-knowledge-base-dialog">{spaceName}</div> : null,
 }))
-jest.mock('@/apis/code-wiki', () => ({
-  codeWikiApi: { create: jest.fn(), configureScheduledUpdate: jest.fn() },
-}))
 
-const baseKb: KnowledgeBase = {
-  id: 7,
-  name: 'Docs',
-  description: null,
-  user_id: 1,
-  namespace: 'default',
-  knowledge_level: 'personal',
-  document_count: 0,
-  is_active: true,
-  summary_enabled: false,
-  kb_type: 'classic',
-  max_calls_per_conversation: 10,
-  exempt_calls_before_check: 5,
-  created_at: '2026-11-04T00:00:00Z',
-  updated_at: '2026-11-04T00:00:00Z',
-}
+const baseKb: KnowledgeBase = { ...defaultKb, knowledge_level: 'personal' }
+
 function row(kb = baseKb, level = 'personal'): KnowledgeBaseWithGroupInfo {
   return {
     ...kb,
@@ -221,23 +145,7 @@ afterEach(async () => {
 })
 
 beforeEach(() => {
-  localStorage.clear()
-  jest.clearAllMocks()
-  mockParams = new URLSearchParams()
-  mockPathname = '/knowledge'
-  mockUser = { id: 1 }
-  mockScope = 'backend:session-1'
-  data = {
-    personal: { created_by_me: [row()], shared_with_me: [] },
-    groups: [],
-    organization: {
-      namespace: 'company',
-      display_name: 'Company',
-      kb_count: 0,
-      knowledge_bases: [],
-    },
-    summary: { total_count: 1, personal_count: 1, group_count: 0, organization_count: 0 },
-  }
+  data = resetPage(row())
   jest
     .mocked(knowledgeBaseApi.getAllGrouped)
     .mockReset()
@@ -277,7 +185,7 @@ it('renders the shared relationship list as readable mobile rows and keeps migra
 })
 
 it('opens a personal deep link and returns to the list using the existing route', async () => {
-  mockPathname = '/knowledge/default/Docs'
+  mockPage.pathname = '/knowledge/default/Docs'
   render(
     <KnowledgeDocumentPageMobile
       initialKbNamespace="default"
@@ -305,7 +213,7 @@ it.each(['group', 'organization'])(
       ]
     else data.organization.knowledge_bases = [row(kb, level)]
     data.personal.created_by_me = []
-    mockPathname = `/knowledge/${kb.namespace}/Docs`
+    mockPage.pathname = `/knowledge/${kb.namespace}/Docs`
     jest.mocked(getKnowledgeBase).mockResolvedValue(kb)
     render(<KnowledgeDocumentPageMobile initialKbNamespace={kb.namespace} initialKbName="Docs" />)
     expect(await screen.findByTestId('mock-detail-panel')).toHaveTextContent('Docs')
@@ -324,7 +232,7 @@ it('opens code Wiki settings with the owning space instead of a matching navigat
     },
   ]
   jest.mocked(getKnowledgeBase).mockResolvedValue(kb)
-  mockPathname = '/knowledge/shared/Docs'
+  mockPage.pathname = '/knowledge/shared/Docs'
   render(<KnowledgeDocumentPageMobile initialKbNamespace="shared" initialKbName="Docs" />)
   expect(await screen.findByTestId('mock-code-wiki-reader')).toHaveTextContent('Docs')
   await userEvent.setup().click(await screen.findByTestId('open-code-wiki-config'))
@@ -359,7 +267,7 @@ it('retains document creation settings and the dedicated code creation endpoint'
 it('keeps the public company link distinct from a personal library with the same name', async () => {
   const company = { ...baseKb, id: 8, namespace: 'company' }
   data.organization.knowledge_bases = [row(company, 'organization')]
-  mockPathname = '/knowledge/public/Docs'
+  mockPage.pathname = '/knowledge/public/Docs'
   jest.mocked(getKnowledgeBase).mockResolvedValue(company)
   render(<KnowledgeDocumentPageMobile initialKbName="Docs" />)
   await screen.findByTestId('mock-detail-panel')
@@ -530,8 +438,8 @@ it.each([false, true])(
   async mobile => {
     const renamed = { ...baseKb, id: 81, name: 'Renamed library', user_id: 2 }
     data.personal.shared_with_me = [row(renamed)]
-    mockPathname = '/knowledge/default/Old%20name/folder/readme.md'
-    mockParams = new URLSearchParams({ kb: '81', taskId: 'task-one' })
+    mockPage.pathname = '/knowledge/default/Old%20name/folder/readme.md'
+    mockPage.params = new URLSearchParams({ kb: '81', taskId: 'task-one' })
     jest.mocked(getKnowledgeBase).mockResolvedValue(renamed)
     const replace = jest.spyOn(window.history, 'replaceState')
     const Component = mobile ? KnowledgeDocumentPageMobile : KnowledgeDocumentPageDesktop
@@ -552,7 +460,7 @@ it.each([false, true])(
   'reports an ambiguous link instead of choosing the first library (mobile=%s)',
   async mobile => {
     data.personal.shared_with_me = [row({ ...baseKb, id: 82, user_id: 2 })]
-    mockPathname = '/knowledge/default/Docs'
+    mockPage.pathname = '/knowledge/default/Docs'
     const Component = mobile ? KnowledgeDocumentPageMobile : KnowledgeDocumentPageDesktop
     render(<Component initialKbNamespace="default" initialKbName="Docs" />)
     expect(await screen.findByTestId('knowledge-url-ambiguous')).toBeInTheDocument()
@@ -562,8 +470,8 @@ it.each([false, true])(
 )
 
 it('retries a failed initial link lookup and recovers the requested detail', async () => {
-  mockPathname = '/knowledge/default/Docs'
-  mockParams = new URLSearchParams({ kb: '7' })
+  mockPage.pathname = '/knowledge/default/Docs'
+  mockPage.params = new URLSearchParams({ kb: '7' })
   jest.mocked(knowledgeBaseApi.getAllGrouped).mockRejectedValueOnce(new Error('offline'))
   render(<KnowledgeDocumentPageMobile initialKbNamespace="default" initialKbName="Docs" />)
   expect(await screen.findByTestId('knowledge-url-error')).toBeInTheDocument()
@@ -572,8 +480,8 @@ it('retries a failed initial link lookup and recovers the requested detail', asy
 })
 
 it('retains the mounted detail through a same-scope refresh failure and retries', async () => {
-  mockPathname = '/knowledge/default/Docs'
-  mockParams = new URLSearchParams({ kb: '7' })
+  mockPage.pathname = '/knowledge/default/Docs'
+  mockPage.params = new URLSearchParams({ kb: '7' })
   render(<KnowledgeDocumentPageMobile initialKbNamespace="default" initialKbName="Docs" />)
   const detail = await screen.findByTestId('mock-detail-panel')
   const calls = jest.mocked(getKnowledgeBase).mock.calls.length
@@ -598,8 +506,8 @@ it('retains the mounted detail through a same-scope refresh failure and retries'
 it.each([500, 403, 404])(
   'terminates failed detail loading and retries the selected ID (%s)',
   async status => {
-    mockPathname = '/knowledge/default/Docs'
-    mockParams = new URLSearchParams({ kb: '7' })
+    mockPage.pathname = '/knowledge/default/Docs'
+    mockPage.params = new URLSearchParams({ kb: '7' })
     const { ApiError } = jest.requireMock('@/apis/client')
     const error = Object.assign(new ApiError('detail unavailable'), { status })
     jest.mocked(getKnowledgeBase).mockRejectedValueOnce(error)
@@ -904,11 +812,11 @@ it.each(
       }
       phase = 'switch session: ' + mode
       if (mode === 'account') {
-        mockUser = { id: 2 }
+        mockPage.user = { id: 2 }
         rerender(<KnowledgeDocumentPageMobile />)
       }
       if (mode === 'backend') {
-        mockScope = 'backend:session-2'
+        mockPage.scope = 'backend:session-2'
         rerender(<KnowledgeDocumentPageMobile />)
       }
       if (mode === 'unmount') unmount()

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Immutable personal MCP definitions. A shared reference conveys no grant.
-use super::{FastApiError, InstalledAppsUser, Services, detail, internal, provider, session};
+use super::{FastApiError, Services, SessionUser, detail, internal, provider, session};
 use crate::apps_installed::{
     db::{KIND_COLUMNS, KindRow, USER_COLUMNS, UserRow},
     service,
@@ -74,10 +74,10 @@ struct Registration {
 #[brz_http_server::post("/api/connector-apps/personal")]
 async fn register(
     #[inject(state)] services: Services<'_>,
-    #[auth] principal: InstalledAppsUser,
+    #[auth] principal: SessionUser,
     body: Registration,
 ) -> Result<crate::apps_catalog::models::ConnectorAppResponse, FastApiError> {
-    let user = principal.into_row();
+    let user_id = i64::from(principal.id);
     let invalid = || {
         detail(
             StatusCode::BAD_REQUEST,
@@ -94,16 +94,16 @@ async fn register(
     {
         return Err(invalid());
     }
-    let metadata = provider::discover(url.as_str(), Some((services.state, user.users_id))).await?;
+    let metadata = provider::discover(url.as_str(), Some((services.state, user_id))).await?;
     if metadata.registration_endpoint.is_none() {
         return Err(detail(
             StatusCode::UNPROCESSABLE_ENTITY,
             "OAuth server requires a pre-registered client",
         ));
     }
-    let row = publish(&services.mysql, user.users_id, &url).await?;
+    let row = publish(&services.mysql, user_id, &url).await?;
     let app = service::row_to_app(&row);
-    crate::apps_catalog::service::user_responses(&services.mysql, &[app], user.users_id)
+    crate::apps_catalog::service::user_responses(&services.mysql, &[app], user_id)
         .await
         .map_err(internal)?
         .pop()

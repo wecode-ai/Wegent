@@ -66,6 +66,18 @@ describe('message-level stand-in receipts', () => {
     expect(store.observe('chat', [message('c', 1300)], false)).toHaveLength(1)
   })
 
+  it('limits acknowledged history per conversation without dropping unread messages', () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1000)
+    const store = new RuntimeMessageReceipts('history')
+    const messages = Array.from({ length: 2001 }, (_, i) => message(String(i), 1100 + i))
+    for (const key of ['selected', 'other']) store.observe(key, messages, false)
+    store.markManyRead(['selected'])
+    const saved = JSON.parse(localStorage.getItem('history')!)
+    expect(Object.keys(saved.selected.messages)).toHaveLength(2000)
+    expect(saved.selected.messages['0']).toBeUndefined()
+    expect(new RuntimeMessageReceipts('history').unreadCount('other')).toBe(2001)
+  })
+
   it('does not publish repeated read acknowledgements when unread state is unchanged', () => {
     vi.spyOn(Date, 'now').mockReturnValue(1000)
     const store = new RuntimeMessageReceipts('idempotent-read')

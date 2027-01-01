@@ -40,6 +40,7 @@ window.__ModuleLoader__.load({
       id: 'plugin-center.navigation',
       activeItem: 'plugins',
       placement: 'account',
+      accountOrder: 5,
       icon: 'puzzle',
       labelKey: 'workbench.plugins',
       label: '插件',
@@ -56,7 +57,7 @@ window.__ModuleLoader__.load({
           ctx.wework.contributions.register(ctx, 'wework.settings.page', {
             id: 'plugins',
             path: '/settings/plugins',
-            icon: 'package',
+            icon: 'puzzle',
             labelKey: 'settings_nav_plugins',
             label: '插件',
             category: 'integrations',

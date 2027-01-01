@@ -6,9 +6,9 @@ import { useCallback, useMemo } from 'react'
 import {
   getModelDisplayLabel,
   getModelUiMetadata,
-  groupModelsByFamily,
   modelSelectionKey,
 } from '../controls/model-ui'
+import { modelPickerOrder } from '../controls/useModelSelectorCatalog'
 import { modelProviderId } from '../controls/model-selector-utils'
 import type { CollaborationTranslate } from '../i18n'
 import { Tooltip } from '../controls/Tooltip'
@@ -97,10 +97,7 @@ export function SlashModelMenu({
   getCompatibilityDisabledMessage,
 }: SlashModelMenuProps) {
   const resolveLabel = useCallback((key: string, fallback: string) => t(key, fallback), [t])
-  const orderedModels = useMemo(
-    () => groupModelsByFamily(models).flatMap(group => group.models),
-    [models]
-  )
+  const { desktopModels: orderedModels } = modelPickerOrder(models)
   const filteredModelIndex = useMemo(() => {
     const filtered = filterModels(orderedModels, query, selectedModelOptions, resolveLabel)
     const entries = filtered.map(model => ({ model, key: modelSelectionKey(model) }))

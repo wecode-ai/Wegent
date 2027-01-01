@@ -204,6 +204,29 @@ async fn claim(
     }))
 }
 
+/// Validate before rendering the prompt and again at dispatch, since the source
+/// can be removed or made private while the execution is queued.
+pub(super) async fn rental_source(
+    mysql: &mut impl MysqlTransaction,
+    subscription: &Subscription,
+) -> Result<Option<Subscription>> {
+    let internal = &subscription.json.0["_internal"];
+    if internal["is_rental"] != true {
+        return Ok(None);
+    }
+    let id = internal["source_subscription_id"]
+        .as_i64()
+        .filter(|id| *id > 0)
+        .ok_or(Permanent("missing rental source id"))?;
+    let source = active_subscription(mysql, id)
+        .await?
+        .ok_or(Permanent("missing rental source"))?;
+    if source.json.0["spec"]["visibility"] != "market" {
+        bail!(Permanent("rental source is not public"))
+    }
+    Ok(Some(source))
+}
+
 async fn load_inputs(
     mysql: &mut impl MysqlTransaction,
     input: &Execute,
@@ -211,22 +234,7 @@ async fn load_inputs(
     let subscription = active_subscription(mysql, input.subscription_id)
         .await?
         .ok_or(Permanent("missing or inactive subscription"))?;
-    let internal = &subscription.json.0["_internal"];
-    let source = if internal["is_rental"] == true {
-        let id = internal["source_subscription_id"]
-            .as_i64()
-            .filter(|id| *id > 0)
-            .ok_or(Permanent("missing rental source id"))?;
-        let source = active_subscription(mysql, id)
-            .await?
-            .ok_or(Permanent("missing rental source"))?;
-        if source.json.0["spec"]["visibility"] != "market" {
-            bail!(Permanent("rental source is not public"))
-        }
-        Some(source)
-    } else {
-        None
-    };
+    let source = rental_source(mysql, &subscription).await?;
     Ok(claim(mysql, input, subscription.user_id)
         .await?
         .map(|execution| (subscription, source, execution)))

@@ -8,15 +8,6 @@ import type { RuntimeWorkListResponse } from '@wegent/chat-core/runtime-task-api
 import type { SharedWorkspaceRuntimeApi } from '../ports/SharedWorkspaceApi'
 import { useBrowserCommentExecution } from './useBrowserCommentExecution'
 
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  let reject!: (cause: unknown) => void
-  const promise = new Promise<T>((accept, refuse) => {
-    resolve = accept
-    reject = refuse
-  })
-  return { promise, resolve, reject }
-}
 const device = (id: string): DeviceInfo => ({
   id: id === 'device-a' ? 1 : 2,
   device_id: id,
@@ -85,7 +76,7 @@ function selectSecondProject() {
 
 test('waits for the execution catalog before reading the selected device models', async () => {
   const f = fixture(),
-    pending = deferred<RuntimeWorkListResponse>()
+    pending = Promise.withResolvers<RuntimeWorkListResponse>()
   f.listRuntimeWork.mockReturnValue(pending.promise)
   await mount(f.runtime)
   expect(result.current!.loading).toBe(true)
@@ -100,7 +91,7 @@ test('waits for the execution catalog before reading the selected device models'
 
 test('keeps execution readiness independent of slow or failed model discovery', async () => {
   const f = fixture(),
-    pending = deferred<UnifiedModel[]>()
+    pending = Promise.withResolvers<UnifiedModel[]>()
   f.listModels.mockReturnValue(pending.promise)
   await mount(f.runtime)
   expect(result.current!.catalogCurrent).toBe(true)
@@ -136,7 +127,7 @@ test('retains valid same-source data when a catalog refresh fails and recovers o
 
 test('keeps visible model metadata during refresh and treats a successful empty result as authoritative', async () => {
   const f = fixture(),
-    pending = deferred<UnifiedModel[]>()
+    pending = Promise.withResolvers<UnifiedModel[]>()
   await mount(f.runtime)
   const previous = result.current!.models
   f.listModels.mockReturnValueOnce(pending.promise)
@@ -152,7 +143,7 @@ test('keeps visible model metadata during refresh and treats a successful empty 
 test('does not expose old model metadata for a new runtime with the same device ID', async () => {
   const old = fixture('Old'),
     next = fixture('Next'),
-    pending = deferred<RuntimeWorkListResponse>()
+    pending = Promise.withResolvers<RuntimeWorkListResponse>()
   await mount(old.runtime)
   expect(result.current!.models[0].name).toContain('Old')
   next.listRuntimeWork.mockReturnValue(pending.promise)
@@ -168,7 +159,7 @@ test('does not expose old model metadata for a new runtime with the same device 
 test('aborts old catalog ownership and ignores its late response after changing runtimes', async () => {
   const old = fixture('Old'),
     next = fixture('Next'),
-    pending = deferred<RuntimeWorkListResponse>()
+    pending = Promise.withResolvers<RuntimeWorkListResponse>()
   old.listRuntimeWork.mockReturnValue(pending.promise)
   await mount(old.runtime)
   const signal = old.listRuntimeWork.mock.calls[0][0]?.signal
@@ -181,7 +172,7 @@ test('aborts old catalog ownership and ignores its late response after changing 
 
 test('refreshes only active model readers and ignores a former device response', async () => {
   const f = fixture(),
-    oldModels = deferred<UnifiedModel[]>()
+    oldModels = Promise.withResolvers<UnifiedModel[]>()
   f.listModels.mockReturnValueOnce(oldModels.promise)
   await mount(f.runtime)
   const retry = result.current!.retry

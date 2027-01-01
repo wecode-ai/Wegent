@@ -10,6 +10,7 @@ import {
   localPathExists,
   startLocalTerminal,
 } from '@/lib/local-terminal'
+import { closeRemoteTerminal } from '@/lib/remote-terminal-socket'
 import { formatTerminalStartError } from '@/lib/terminal-start-error'
 import type { ProjectWithTasks } from '@/types/api'
 import {
@@ -17,24 +18,22 @@ import {
   getTerminalSessionLabel,
   type WorkspacePanelMenuActions,
   type WorkspaceTerminalSession,
-  type WorkspaceTool,
 } from './workspace-panel-tools'
 
 export interface WorkspacePanelCardsContext {
-  projectKey: string
+  launchKey: string
   currentProject: ProjectWithTasks | null
   activeWorkspaceDeviceId?: string
   activeWorkspacePath?: string
-  activeWorkspaceTaskId?: string | null
+  activeWorkspaceTaskId?: string
   hasWorkspaceContext: boolean
   localTerminalSupported: boolean
   localTerminalRuntimeAvailable: boolean
   localTerminalCheckKey: string
   projectTerminalAvailable: boolean
   useDeviceTerminalSession: boolean
-  defaultOpenTool?: WorkspaceTool
   panelActive: boolean
-  hideTerminalChrome: boolean
+  panelVisible: boolean
   terminalContextTitle?: string | null
   workspaceSessionApi?: WorkspaceSessionApi
   showTerminalEntry: boolean
@@ -52,9 +51,8 @@ interface LocalTerminalCheck {
   executorDeviceId: string | null
   pathExists: boolean
 }
-type CloseReason = 'workspace-panel-unmount' | 'workspace-target-changed' | 'user-closed-session'
+type CloseReason = 'workspace-panel-unmount' | 'workspace-target-changed' | 'session-exited'
 interface LaunchOwner {
-  version: number
   closeReason?: CloseReason
 }
 const emptyCheck = (): LocalTerminalCheck => ({
@@ -63,13 +61,73 @@ const emptyCheck = (): LocalTerminalCheck => ({
   pathExists: false,
 })
 function closeSession(session: WorkspaceTerminalSession, reason: CloseReason) {
-  if (session.terminal_kind !== 'local') return
-  void closeLocalTerminal(session.session_id, {
+  if (session.kind === 'remote') {
+    const { client } = session
+    // Allow the exit listener to acknowledge the server before releasing its socket.
+    if (reason === 'session-exited') queueMicrotask(() => client.dispose())
+    else closeRemoteTerminal(client)
+    return
+  }
+  void closeLocalTerminal(session.sessionId, {
     reason,
-    taskId: session.diagnostic_task_id,
+    taskId: session.taskId,
     workspacePath: session.cwd,
   }).catch(error => console.error('Failed to close local terminal:', error))
 }
+async function launchLocal(
+  input: WorkspacePanelCardsContext,
+  check: LocalTerminalCheck
+): Promise<WorkspaceTerminalSession> {
+  const sessionId = await startLocalTerminal({
+    cwd: input.activeWorkspacePath,
+    env: buildLocalTerminalEnv({
+      title: input.terminalContextTitle,
+      projectName: input.currentProject?.name,
+      workspacePath: input.activeWorkspacePath,
+    }),
+    diagnosticContext: {
+      taskId: input.activeWorkspaceTaskId,
+      workspacePath: input.activeWorkspacePath,
+    },
+  })
+  return {
+    kind: 'local',
+    sessionId,
+    taskId: input.activeWorkspaceTaskId,
+    deviceId: input.activeWorkspaceDeviceId ?? check.executorDeviceId ?? 'local',
+    workspacePath: input.activeWorkspacePath,
+    cwd: input.activeWorkspacePath,
+  }
+}
+
+async function launchRemote(input: WorkspacePanelCardsContext): Promise<WorkspaceTerminalSession> {
+  const api = input.workspaceSessionApi
+  if (!api) throw new Error('Remote workspace session service is unavailable')
+  let started
+  if (input.useDeviceTerminalSession) {
+    if (!input.activeWorkspaceDeviceId || !input.activeWorkspacePath)
+      throw new Error('Remote workspace target is missing')
+    started = await api.startDeviceTerminal(
+      input.activeWorkspaceDeviceId,
+      input.activeWorkspacePath
+    )
+  } else {
+    if (!input.currentProject) throw new Error('Remote workspace target is missing')
+    started = await api.startProjectTerminal(input.currentProject.id)
+  }
+  if (started.transport !== 'socketio')
+    throw new Error('Terminal session transport is not supported')
+  return {
+    kind: 'remote',
+    sessionId: started.session_id,
+    taskId: input.activeWorkspaceTaskId,
+    deviceId: started.device_id,
+    workspacePath: input.activeWorkspacePath,
+    cwd: started.path || input.activeWorkspacePath,
+    client: api.createRemoteTerminalClient(started.session_id),
+  }
+}
+
 function sameFields(first: object | null, second: object | null): boolean {
   if (!first || !second) return first === second
   const keys = Object.keys(first)
@@ -79,27 +137,23 @@ function sameFields(first: object | null, second: object | null): boolean {
   )
 }
 
-/** Session subscribers own native terminals; catalog subscribers consume checks, availability and launch state. */
+/** A tab owns one shell. Its workspace target only governs launches and the tools menu. */
 export function createWorkspacePanelCardsState() {
   const sessionListeners = new Set<() => void>()
   const toolListeners = new Set<() => void>()
   let context: WorkspacePanelCardsContext | undefined
-  let version = 0
   let launch: LaunchOwner | null = null
   let defaultOpenedKey: string | null = null
   let automaticScheduled = false
   let extensionAction: DeviceSurfaceLaunchAction | null = null
   let checkRequest: { key: string; promise: Promise<LocalTerminalCheck> } | null = null
-  let sessions = {
-    projectKey: '',
-    terminalSessions: [] as WorkspaceTerminalSession[],
-    activeTerminalSessionId: null as string | null,
-  }
+  let session: WorkspaceTerminalSession | null = null
+  let pendingTitle: string | undefined
   let tools = {
-    projectKey: '',
+    launchKey: '',
     availableTools: { terminal: true },
     error: null as string | null,
-    loadingTool: null as WorkspaceTool | 'extension' | null,
+    loadingTool: null as 'terminal' | 'extension' | null,
     localTerminalCheck: emptyCheck(),
     menuActions: {
       terminal: { visible: false, disabled: true },
@@ -116,7 +170,7 @@ export function createWorkspacePanelCardsState() {
     | { callback: WorkspacePanelCardsContext['onTerminalTitleChange']; title: string }
     | undefined
   const active = () => sessionListeners.size > 0
-  const scoped = (key: string) => active() && context?.projectKey === key
+  const scoped = (key: string) => active() && context?.launchKey === key
   const report = () => {
     if (!active() || !context) return
     if (
@@ -127,13 +181,7 @@ export function createWorkspacePanelCardsState() {
       lastMenu = { callback: context.onMenuActionsChange, actions: tools.menuActions }
       context.onMenuActionsChange?.(tools.menuActions)
     }
-    const current =
-      sessions.terminalSessions.find(
-        session => session.session_id === sessions.activeTerminalSessionId
-      ) ??
-      sessions.terminalSessions[0] ??
-      null
-    const title = getTerminalSessionLabel(current)
+    const title = getTerminalSessionLabel(session)
     if (!title) lastTitle = undefined
     else if (
       !lastTitle ||
@@ -178,8 +226,9 @@ export function createWorkspacePanelCardsState() {
     report()
     scheduleDefault()
   }
-  const publishSessions = (patch: Partial<typeof sessions>) => {
-    sessions = { ...sessions, ...patch }
+  const publishSession = (next: WorkspaceTerminalSession | null) => {
+    pendingTitle = undefined
+    session = next
     sessionListeners.forEach(listener => listener())
     report()
     scheduleDefault()
@@ -214,28 +263,21 @@ export function createWorkspacePanelCardsState() {
     })
     return promise
   }
-  async function startTerminal(projectKey: string) {
+  async function startTerminal(launchKey: string) {
     const input = context
     if (
       !input ||
-      !scoped(projectKey) ||
+      !scoped(launchKey) ||
+      session ||
       !input.hasWorkspaceContext ||
       tools.loadingTool ||
       !input.projectTerminalAvailable ||
       !tools.availableTools.terminal
     )
       return
-    const owner: LaunchOwner = { version }
+    const owner: LaunchOwner = {}
     launch = owner
-    const owns = () =>
-      active() &&
-      launch === owner &&
-      owner.version === version &&
-      context?.projectKey === projectKey &&
-      context.localTerminalCheckKey === input.localTerminalCheckKey &&
-      context.localTerminalSupported === input.localTerminalSupported &&
-      context.localTerminalRuntimeAvailable === input.localTerminalRuntimeAvailable &&
-      context.useDeviceTerminalSession === input.useDeviceTerminalSession
+    const owns = () => launch === owner && scoped(launchKey)
     publishTools({ loadingTool: 'terminal', error: null })
     try {
       let check = tools.localTerminalCheck
@@ -246,79 +288,15 @@ export function createWorkspacePanelCardsState() {
       )
         check = await readCheck(input)
       if (!owns()) return
-      if (canUseCheck(check, input)) {
-        const sessionId = await startLocalTerminal({
-          cwd: input.activeWorkspacePath,
-          env: buildLocalTerminalEnv({
-            title: input.terminalContextTitle,
-            projectName: input.currentProject?.name,
-            workspacePath: input.activeWorkspacePath,
-          }),
-          diagnosticContext: {
-            taskId: input.activeWorkspaceTaskId,
-            workspacePath: input.activeWorkspacePath,
-          },
-        })
-        const session: WorkspaceTerminalSession = {
-          terminal_kind: 'local',
-          session_id: sessionId,
-          project_id: input.currentProject?.id ?? 0,
-          device_id: input.activeWorkspaceDeviceId ?? check.executorDeviceId ?? 'local',
-          type: 'terminal',
-          path: input.activeWorkspacePath ?? '',
-          url: '',
-          transport: 'socketio',
-          cwd: input.activeWorkspacePath,
-          diagnostic_task_id: input.activeWorkspaceTaskId ?? undefined,
-        }
-        if (!owns()) {
-          closeSession(
-            session,
-            owner.closeReason ?? (active() ? 'workspace-target-changed' : 'workspace-panel-unmount')
-          )
-          return
-        }
-        publishSessions({
-          terminalSessions: [...sessions.terminalSessions, session],
-          activeTerminalSessionId: sessionId,
-        })
-        return
-      }
-      if (input.localTerminalSupported) {
+      if (input.localTerminalSupported && !canUseCheck(check, input)) {
         publishTools({ availableTools: { terminal: false }, error: input.localUnavailableMessage })
         return
       }
-      const api = input.workspaceSessionApi
-      if (!api) throw new Error('Remote workspace session service is unavailable')
-      let started
-      if (input.useDeviceTerminalSession) {
-        if (!input.activeWorkspaceDeviceId || !input.activeWorkspacePath)
-          throw new Error('Remote workspace target is missing')
-        started = {
-          ...(await api.startDeviceTerminal(
-            input.activeWorkspaceDeviceId,
-            input.activeWorkspacePath
-          )),
-          project_id: input.currentProject?.id ?? 0,
-        }
-      } else {
-        if (!input.currentProject) return
-        started = await api.startProjectTerminal(input.currentProject.id)
-      }
-      if (!owns() || context?.workspaceSessionApi !== api) return
-      if (started.transport !== 'socketio')
-        throw new Error('Terminal session transport is not supported')
-      publishSessions({
-        terminalSessions: [
-          ...sessions.terminalSessions,
-          {
-            ...started,
-            terminal_kind: 'remote',
-            remoteClientFactory: api.createRemoteTerminalClient,
-          },
-        ],
-        activeTerminalSessionId: started.session_id,
-      })
+      const started = input.localTerminalSupported
+        ? await launchLocal(input, check)
+        : await launchRemote(input)
+      if (!owns()) closeSession(started, owner.closeReason ?? 'workspace-target-changed')
+      else publishSession(started)
     } catch (error) {
       if (!owns()) return
       publishTools({ error: formatTerminalStartError(error, input.activeWorkspacePath) })
@@ -330,7 +308,7 @@ export function createWorkspacePanelCardsState() {
     }
   }
   function scheduleDefault() {
-    if (automaticScheduled || !active()) return
+    if (session || automaticScheduled || !active()) return
     automaticScheduled = true
     queueMicrotask(() => {
       automaticScheduled = false
@@ -338,10 +316,9 @@ export function createWorkspacePanelCardsState() {
       if (
         !input ||
         !active() ||
-        input.defaultOpenTool !== 'terminal' ||
         !input.panelActive ||
-        defaultOpenedKey === input.projectKey ||
-        sessions.terminalSessions.length ||
+        defaultOpenedKey === input.launchKey ||
+        session ||
         !input.hasWorkspaceContext ||
         tools.loadingTool ||
         !input.projectTerminalAvailable ||
@@ -351,44 +328,24 @@ export function createWorkspacePanelCardsState() {
           tools.localTerminalCheck.key !== input.localTerminalCheckKey)
       )
         return
-      defaultOpenedKey = input.projectKey
-      void startTerminal(input.projectKey)
+      defaultOpenedKey = input.launchKey
+      void startTerminal(input.launchKey)
     })
-  }
-  const removeSession = (key: string, sessionId: string) => {
-    if (!scoped(key)) return
-    const previous = sessions.terminalSessions
-    const index = previous.findIndex(session => session.session_id === sessionId)
-    if (index < 0) return
-    const remaining = previous.filter(session => session.session_id !== sessionId)
-    const shouldSelectNext =
-      sessions.activeTerminalSessionId === sessionId ||
-      !remaining.some(session => session.session_id === sessions.activeTerminalSessionId)
-    const next = remaining[Math.max(index - 1, 0)] ?? remaining[0] ?? null
-    publishSessions({
-      terminalSessions: remaining,
-      activeTerminalSessionId: shouldSelectNext
-        ? (next?.session_id ?? null)
-        : sessions.activeTerminalSessionId,
-    })
-    if (context?.hideTerminalChrome && previous.length <= 1) context.onRequestClose?.()
   }
   return {
-    getSessionsSnapshot: () => sessions,
+    getSessionSnapshot: () => session,
     getToolsSnapshot: () => tools,
-    subscribeSessions(listener: () => void) {
+    subscribeSession(listener: () => void) {
       sessionListeners.add(listener)
       return () => {
         sessionListeners.delete(listener)
         if (active()) return
-        version += 1
         if (launch) launch.closeReason = 'workspace-panel-unmount'
         launch = null
         checkRequest = null
-        sessions.terminalSessions.forEach(session =>
-          closeSession(session, 'workspace-panel-unmount')
-        )
-        sessions = { ...sessions, terminalSessions: [], activeTerminalSessionId: null }
+        if (session) closeSession(session, 'workspace-panel-unmount')
+        session = null
+        pendingTitle = undefined
         tools = { ...tools, loadingTool: null }
         defaultOpenedKey = null
         context?.onMenuActionsChange?.(null)
@@ -397,21 +354,17 @@ export function createWorkspacePanelCardsState() {
     },
     subscribeTools(listener: () => void, next: WorkspacePanelCardsContext) {
       toolListeners.add(listener)
-      if (context && context.projectKey !== next.projectKey) {
-        version += 1
+      if (
+        context &&
+        (context.launchKey !== next.launchKey ||
+          (!next.localTerminalSupported &&
+            context.workspaceSessionApi !== next.workspaceSessionApi))
+      ) {
         if (launch) launch.closeReason = 'workspace-target-changed'
         launch = null
-        sessions.terminalSessions.forEach(session =>
-          closeSession(session, 'workspace-target-changed')
-        )
-        sessions = {
-          projectKey: next.projectKey,
-          terminalSessions: [],
-          activeTerminalSessionId: null,
-        }
         tools = {
           ...tools,
-          projectKey: next.projectKey,
+          launchKey: next.launchKey,
           loadingTool: null,
           error: null,
           availableTools: { terminal: true },
@@ -422,14 +375,15 @@ export function createWorkspacePanelCardsState() {
         }
         defaultOpenedKey = null
         extensionAction = null
-        sessionListeners.forEach(active => active())
       }
       if (context?.onMenuActionsChange && context.onMenuActionsChange !== next.onMenuActionsChange)
         context.onMenuActionsChange(null)
       context = next
-      if (sessions.projectKey !== next.projectKey) publishSessions({ projectKey: next.projectKey })
-      publishTools({ projectKey: next.projectKey })
+      if (next.panelVisible && pendingTitle && session)
+        publishSession({ ...session, title: pendingTitle })
+      publishTools({ launchKey: next.launchKey })
       if (
+        !session &&
         next.localTerminalSupported &&
         next.localTerminalRuntimeAvailable &&
         tools.localTerminalCheck.key !== next.localTerminalCheckKey
@@ -440,30 +394,20 @@ export function createWorkspacePanelCardsState() {
       }
     },
     startTerminal,
-    selectSession(key: string, sessionId: string) {
-      if (
-        scoped(key) &&
-        sessions.terminalSessions.some(session => session.session_id === sessionId)
-      )
-        publishSessions({ activeTerminalSessionId: sessionId })
+    exited(sessionId: string) {
+      if (!active() || session?.sessionId !== sessionId) return
+      defaultOpenedKey = context?.launchKey ?? null
+      closeSession(session, 'session-exited')
+      publishSession(null)
+      context?.onRequestClose?.()
     },
-    closeSession(key: string, sessionId: string) {
-      if (!scoped(key)) return
-      const session = sessions.terminalSessions.find(session => session.session_id === sessionId)
-      if (session) closeSession(session, 'user-closed-session')
-      removeSession(key, sessionId)
-    },
-    exited: removeSession,
-    titleChanged(key: string, sessionId: string, title: string) {
-      if (!scoped(key) || !title.trim()) return
+    titleChanged(sessionId: string, title: string) {
+      if (!active() || session?.sessionId !== sessionId) return
       const normalized = title.trim()
-      publishSessions({
-        terminalSessions: sessions.terminalSessions.map(session =>
-          session.session_id === sessionId && session.title !== normalized
-            ? { ...session, title: normalized }
-            : session
-        ),
-      })
+      if (!normalized) return
+      if (!context?.panelVisible) {
+        pendingTitle = normalized === session.title ? undefined : normalized
+      } else if (normalized !== session.title) publishSession({ ...session, title: normalized })
     },
     extensionBusy(key: string, busy: boolean) {
       if (scoped(key))

@@ -12,6 +12,7 @@ import { createConcurrencyExecutionVerification } from '../modules/runtime-concu
 import { createGoalConcurrencyVerification } from '../modules/runtime-goal-concurrency.mjs'
 import { createBoardRefreshVerification } from '../modules/board-refresh-isolation.mjs'
 import { verifyIndependentConcurrencySettings } from '../modules/runtime-concurrency-settings.mjs'
+import { openSettingsFromAccountMenu } from '../modules/preferences-automation-flows.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { readRequestBody } from '../modules/response-protocol.mjs'
 import assert from 'node:assert/strict'
@@ -24,7 +25,19 @@ import {
   readPersistedRuntimeWorkTask,
   waitForCompletedRuntimeTaskThread,
 } from '../modules/runtime-task-evidence.mjs'
-import { createSingleRootLocalProject, selectE2EModel } from '../modules/shared.mjs'
+import {
+  commandOutput,
+  createSingleRootLocalProject,
+  DEFAULT_STEP_TIMEOUT_MS,
+  selectE2EModel,
+} from '../modules/shared.mjs'
+import {
+  ACTIVE_LOCAL_TERMINAL as TERMINAL,
+  BOTTOM_PANEL,
+  closeActiveTerminalTab,
+  waitForTerminalOutput,
+} from '../modules/terminal-compatibility-flows.mjs'
+import { waitForValue } from '../modules/wait.mjs'
 import {
   assertProjectRunningStatus,
   waitForWorkbenchDebugState,
@@ -37,6 +50,7 @@ const ACTIVE_WORKBENCH_SELECTOR =
   '[data-testid="desktop-workbench-main"][data-active-workbench-pane="true"]'
 const ACTIVE_WORKSPACE_TAB_SELECTOR = '[data-workspace-tab-content][aria-hidden="false"]'
 const COMPOSER_SELECTOR = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="chat-message-input"][contenteditable="true"]`
+const SHELL_PID = process.platform === 'win32' ? '$PID' : '$$'
 const PROMPTS = {
   first: 'QUEUE_1_RUNNING_WEWORK_DESKTOP_E2E',
   second: 'QUEUE_2_WAITING_WEWORK_DESKTOP_E2E',
@@ -70,6 +84,58 @@ async function pathExists(path) {
     if (error?.code === 'ENOENT') return false
     throw error
   }
+}
+
+async function openQueuedTerminal(control) {
+  await control.command('clickWhenEnabled', '[data-testid="toggle-bottom-workspace-panel-button"]')
+  await control.command('waitFor', `${TERMINAL} .xterm-helper-textarea`)
+  const sessionId = await control.command('getAttribute', TERMINAL, { value: 'data-session-id' })
+  assert.ok(sessionId, 'The queued task did not expose its terminal session')
+  await control.command('terminalInput', TERMINAL, { value: `echo "<queued:${SHELL_PID}>"\r` })
+  const pid = await waitForValue(
+    async () => /<queued:(\d+)>/.exec(await control.command('getTerminalText', TERMINAL))?.[1],
+    Boolean,
+    'The queued task shell did not report its PID',
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+  return { sessionId, pid }
+}
+
+async function verifyQueuedTerminal(control, { sessionId, pid }, worktreePath) {
+  const original = `${TERMINAL}[data-session-id="${sessionId}"]`
+  await control.command('waitFor', original, { visible: true })
+  await control.command('terminalInput', original, { value: `echo "<resumed:${SHELL_PID}>"\r` })
+  const text = await waitForTerminalOutput(
+    () => control.command('getTerminalText', original),
+    `<resumed:${pid}>`,
+    'The original shell did not respond after switching tasks and starting the queued Worktree'
+  )
+  assert.ok(text.includes(`<queued:${pid}>`), 'Switching tasks lost the original terminal output')
+
+  await waitForWorkbenchDebugState(
+    control,
+    ({ workbench }) =>
+      workbench?.activeTask?.workspacePath === worktreePath &&
+      workbench.activeTask.status !== 'queued',
+    'The workbench did not publish the prepared Worktree for the new terminal'
+  )
+  await control.command(
+    'clickWhenEnabled',
+    `${BOTTOM_PANEL} [data-testid="workspace-terminal-new-tab-button"]`
+  )
+  await control.command('clickWhenEnabled', '[data-testid="workspace-add-terminal-option"]')
+  const next = `${TERMINAL}:not([data-session-id="${sessionId}"])`
+  await control.command('waitFor', `${next} .xterm-helper-textarea`)
+  // Each linked Worktree has a unique .git file even when its tracked files match the project.
+  const expected = commandOutput('git', ['hash-object', '.git'], { cwd: worktreePath })
+  await control.command('terminalInput', next, { value: 'git hash-object .git\r' })
+  await waitForTerminalOutput(
+    () => control.command('getTerminalText', next),
+    expected,
+    'A new terminal did not start in the prepared Worktree'
+  )
+  await closeActiveTerminalTab(control, original)
+  await closeActiveTerminalTab(control)
 }
 
 async function sendNewTask(
@@ -161,8 +227,7 @@ export function createDesktopScenario({
           timeoutMs: uiTimeoutMs,
         })
       }
-      await control.command('click', '[data-testid="settings-button"]')
-      await control.command('click', '[data-testid="settings-menu-button"]')
+      await openSettingsFromAccountMenu(control)
       await control.command(
         'waitFor',
         '[data-testid="general-max-concurrent-tasks-select"]:enabled',
@@ -313,6 +378,7 @@ export function createDesktopScenario({
         false,
         'The queued task created its worktree before a concurrency slot was available'
       )
+      const queuedTerminal = await openQueuedTerminal(control)
       const third = await sendNewTask(
         control,
         newConversationSelector,
@@ -428,6 +494,7 @@ export function createDesktopScenario({
           timeoutMs: uiTimeoutMs,
         }
       )
+      await verifyQueuedTerminal(control, queuedTerminal, queuedWorktreePath)
       await prepareScreenshot(control)
       await captureScreenshot(control, 'runtime-queue-05-drained-in-order.png', 'body')
 
@@ -535,9 +602,9 @@ export function createDesktopScenario({
       )
       assert.equal(requests.length, 5, 'The regression task did not wait at concurrency one')
 
-      await control.command('click', '[data-testid="settings-button"]')
-      await control.command('click', '[data-testid="settings-menu-button"]')
+      await openSettingsFromAccountMenu(control)
       await control.command('waitFor', '[data-testid="general-max-concurrent-tasks-select"]', {
+        enabled: true,
         timeoutMs: uiTimeoutMs,
       })
       await control.command('select', '[data-testid="general-max-concurrent-tasks-select"]', {

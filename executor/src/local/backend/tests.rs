@@ -458,6 +458,8 @@ async fn socket_close_invalidates_ready_status_and_reconnects_before_heartbeat()
         record_id: Some(42),
         device_type: "app".to_owned(),
     });
+    let hub = runner.runtime_event_hub.as_ref().unwrap();
+    let mut events = hub.subscribe_from_now();
     runner.register_handlers();
     let on_close = transport
         .close_handler
@@ -477,6 +479,12 @@ async fn socket_close_invalidates_ready_status_and_reconnects_before_heartbeat()
             .expect("closed transport must reconnect before the heartbeat interval");
     assert!(!stable_connection);
     assert_eq!(transport.disconnect_calls.load(AtomicOrdering::Acquire), 1);
+    let disconnected = tokio::time::timeout(Duration::from_secs(1), events.receiver.recv())
+        .await
+        .expect("connection loss must invalidate local status")
+        .unwrap();
+    assert_eq!(disconnected["event"], "executor.backend.status_changed");
+    assert!(hub.subscribe_after(events.resume_after).replay.is_empty());
 }
 
 #[tokio::test]
@@ -546,7 +554,7 @@ fn local_project_request_keeps_device_without_backend_context() {
 
 #[test]
 fn project_group_execution_keeps_callback_without_borrowing_device_login() {
-    let config = backend_config("local-device");
+    let mut config = backend_config("local-device");
     let mut request = ExecutionRequest {
         auth_token: Some("dispatch-only".into()),
         ..Default::default()
@@ -555,6 +563,16 @@ fn project_group_execution_keeps_callback_without_borrowing_device_login() {
     normalize_local_task_request(&mut request, &config);
     assert_eq!(request.auth_token.as_deref(), Some("dispatch-only"));
     assert!(request.runtime_auth_token.is_none());
+    request
+        .extra
+        .insert("user_id".into(), serde_json::json!(73));
+    config.authenticated_user_id = Some(42);
+    normalize_local_task_request(&mut request, &config);
+    assert!(request.runtime_auth_token.is_none());
+    config.authenticated_user_id = Some(73);
+    normalize_local_task_request(&mut request, &config);
+    assert_eq!(request.runtime_auth_token.as_deref(), Some("runtime-token"));
+    assert_eq!(request.auth_token.as_deref(), Some("dispatch-only"));
     request.auth_token = None;
     normalize_local_task_request(&mut request, &config);
     assert!(request.auth_token.is_none());

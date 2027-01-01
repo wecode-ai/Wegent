@@ -531,7 +531,9 @@ async fn upstream_catalog(client_version: Option<&str>) -> Result<Option<Value>,
     }) {
         return Ok(Some(entry.catalog.clone()));
     }
-    let mut request = reqwest::Client::new()
+    static CATALOG_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    let mut request = CATALOG_HTTP_CLIENT
+        .get_or_init(reqwest::Client::new)
         .get(format!("{upstream_id}/models"))
         .timeout(Duration::from_secs(5))
         .bearer_auth(api_key);

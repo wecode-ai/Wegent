@@ -19,7 +19,8 @@ impl CodexAppServerClient {
     ) -> Result<Vec<Value>, String> {
         let preview = tempfile::tempdir().map_err(|error| error.to_string())?;
         let proxy = self.state.lock().await.runtime_proxy_env.clone();
-        let mut add = self.marketplace_preview_command(preview.path(), &proxy);
+        let binary = codex_launch_binary(&self.binary).await?;
+        let mut add = Self::marketplace_preview_command(&binary, preview.path(), &proxy);
         add.args(["plugin", "marketplace", "add", "--json"]);
         if let Some(reference) = git_ref {
             add.args(["--ref", reference]);
@@ -33,7 +34,7 @@ impl CodexAppServerClient {
             return Err("The configured Git source returned a different marketplace name".into());
         }
 
-        let mut list = self.marketplace_preview_command(preview.path(), &proxy);
+        let mut list = Self::marketplace_preview_command(&binary, preview.path(), &proxy);
         list.args([
             "plugin",
             "list",
@@ -62,11 +63,11 @@ impl CodexAppServerClient {
     }
 
     fn marketplace_preview_command(
-        &self,
+        binary: &str,
         preview: &Path,
         proxy: &BTreeMap<String, String>,
     ) -> Command {
-        let mut command = Command::new(&self.binary);
+        let mut command = Command::new(binary);
         for key in EXECUTOR_INTERNAL_ENV_KEYS
             .iter()
             .chain(TASK_SCOPED_ENV_KEYS)

@@ -6,11 +6,13 @@ import { issueGroupLabel } from '../issueGroupLabel'
 import type { IssueParticipationSource } from '../issueParticipation'
 import { parseBackendTimestamp } from '../issue-detail/issueTimestamp'
 import { localDateKey } from '../project-schedule/model'
-import type { CollaborationPriority } from '../types'
+import type { CollaborationPriority, CollaborationProject } from '../types'
 
 export interface CollaborationIssueCardItem extends IssueParticipationSource {
   id: string
   title: string
+  cloud_project_id?: string
+  project_store?: CollaborationProject['project_store']
   priority: CollaborationPriority
   due_at?: string | null
   updated_at?: string | null

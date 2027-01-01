@@ -1,6 +1,4 @@
-export const COMPOSER_SKILL_ICON_PATHS = [
-  "M16.5 9.4 7.55 4.24",
-  "M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z",
-  "M3.29 7 12 12l8.71-5",
-  "M12 22V12",
-] as const;
+import geometry from "../icons/geometry.json";
+
+const { lid, sides, seam } = geometry;
+export const COMPOSER_SKILL_ICON_PATHS = [lid + sides, seam] as const;

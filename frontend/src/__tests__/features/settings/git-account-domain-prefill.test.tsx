@@ -5,13 +5,10 @@ import GitHubEdit from '@/features/settings/components/GitHubEdit'
 const mockUser = { id: 1, git_info: [] }
 const mockRefresh = jest.fn()
 const mockToast = jest.fn()
-const mockTranslate = (key: string) => key
 jest.mock('@/features/common/UserContext', () => ({
   useUser: () => ({ user: mockUser, refresh: mockRefresh }),
 }))
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: mockTranslate }),
-}))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').stableKeys)
 jest.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast: mockToast }) }))
 jest.mock('@/features/common/Modal', () => ({
   __esModule: true,

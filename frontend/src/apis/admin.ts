@@ -43,7 +43,7 @@ export type {
 
 // Admin User Types
 export type UserRole = 'admin' | 'user'
-export type AuthSource = 'password' | 'oidc' | 'unknown'
+export type AuthSource = import('@/types/api').AuthSource
 
 export interface AdminUser {
   id: number
@@ -80,10 +80,6 @@ export interface PasswordResetRequest {
   new_password: string
 }
 
-export interface RoleUpdateRequest {
-  role: UserRole
-}
-
 // Public Model Types
 export interface AdminPublicModel {
   id: number
@@ -117,15 +113,6 @@ export interface AdminPublicModelUpdate {
   is_active?: boolean
   is_visible?: boolean
   is_advanced?: boolean
-}
-
-// System Stats Types
-export interface SystemStats {
-  total_users: number
-  active_users: number
-  admin_count: number
-  total_tasks: number
-  total_public_models: number
 }
 
 export interface TaskRunFailureReason {
@@ -991,13 +978,6 @@ export const adminApis = {
   },
 
   /**
-   * Get user by ID
-   */
-  async getUserById(userId: number): Promise<AdminUser> {
-    return apiClient.get(`/admin/users/${userId}`)
-  },
-
-  /**
    * Create a new user
    */
   async createUser(userData: AdminUserCreate): Promise<AdminUser> {
@@ -1030,13 +1010,6 @@ export const adminApis = {
    */
   async toggleUserStatus(userId: number): Promise<AdminUser> {
     return apiClient.post(`/admin/users/${userId}/toggle-status`)
-  },
-
-  /**
-   * Update user role
-   */
-  async updateUserRole(userId: number, data: RoleUpdateRequest): Promise<AdminUser> {
-    return apiClient.put(`/admin/users/${userId}/role`, data)
   },
 
   // ==================== Public Model Management ====================
@@ -1080,15 +1053,6 @@ export const adminApis = {
    */
   async deletePublicModel(modelId: number): Promise<void> {
     return apiClient.delete(`/admin/public-models/${modelId}`)
-  },
-
-  // ==================== System Stats ====================
-
-  /**
-   * Get system statistics
-   */
-  async getSystemStats(): Promise<SystemStats> {
-    return apiClient.get('/admin/stats')
   },
 
   /**
@@ -1582,13 +1546,6 @@ export const adminApis = {
       params.append('channel_type', channelType)
     }
     return apiClient.get(`/admin/im-channels?${params.toString()}`)
-  },
-
-  /**
-   * Get a specific IM channel by ID
-   */
-  async getIMChannel(channelId: number): Promise<IMChannel> {
-    return apiClient.get(`/admin/im-channels/${channelId}`)
   },
 
   /**

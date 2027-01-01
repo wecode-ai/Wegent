@@ -5,17 +5,47 @@ import type {
   RuntimeWorkListResponse,
 } from '@/types/runtime'
 
+// Capture only the requested device's explicit lifecycle flags while decoding.
+// A late response must not build and sort an offscreen conversation list.
+const runningIndexes = new WeakMap<
+  RuntimeWorkListResponse,
+  ReadonlyMap<string, RuntimeTaskSummary>
+>()
+
+export function listedTaskStatuses(work: RuntimeWorkListResponse) {
+  return runningIndexes.get(work)
+}
+
 export function adaptRuntimeWorkListResponse(
   response: unknown,
   deviceId: string,
-  deviceName = 'Cloud Executor'
+  deviceName = 'Cloud Executor',
+  onListed?: (taskId: string) => void
+): RuntimeWorkListResponse {
+  const running = new Map<string, RuntimeTaskSummary>()
+  const work = normalizeWork(response, deviceId, deviceName, (id, task) => {
+    running.set(id, task)
+    onListed?.(id)
+  })
+  runningIndexes.set(work, running)
+  return work
+}
+
+type RecordStatus = (taskId: string, task: RuntimeTaskSummary) => void
+
+function normalizeWork(
+  response: unknown,
+  deviceId: string,
+  deviceName: string,
+  running: RecordStatus
 ): RuntimeWorkListResponse {
   const record = recordValue(response)
   if (Array.isArray(record.projects) && Array.isArray(record.chats)) {
     return normalizeProjectedWork(
       record as unknown as RuntimeWorkListResponse,
       deviceId,
-      deviceName
+      deviceName,
+      running
     )
   }
 
@@ -45,14 +75,19 @@ export function adaptRuntimeWorkListResponse(
     const workspace = recordValue(rawWorkspace)
     const workspacePath = workspacePathValue(workspace)
     if (!workspacePath) continue
-    const tasks = normalizeTasks(workspace.tasks, workspacePath)
-    const workspaceKind =
-      stringValue(workspace.workspaceKind ?? workspace.workspace_kind) ??
-      (tasks.some(task => task.workspaceKind === 'chat') ? 'chat' : 'workspace')
+
     const label = workspaceLabel(workspacePath, workspace.label)
     const workspaceSource = stringValue(workspace.workspaceSource ?? workspace.workspace_source)
     const remoteHostId = stringValue(workspace.remoteHostId ?? workspace.remote_host_id)
     const workspaceDeviceId = workspaceSource === 'remote' && remoteHostId ? remoteHostId : deviceId
+    const tasks = normalizeTasks(
+      workspace.tasks,
+      workspacePath,
+      workspaceDeviceId === deviceId ? running : undefined
+    )
+    const workspaceKind =
+      stringValue(workspace.workspaceKind ?? workspace.workspace_kind) ??
+      (tasks.some(task => task.workspaceKind === 'chat') ? 'chat' : 'workspace')
     if (tasks.length === 0 && workspaceSource === 'remote' && localWorkspaceLabels.has(label)) {
       continue
     }
@@ -116,7 +151,8 @@ export function adaptRuntimeWorkListResponse(
 function normalizeProjectedWork(
   work: RuntimeWorkListResponse,
   deviceId: string,
-  deviceName: string
+  deviceName: string,
+  running: RecordStatus
 ): RuntimeWorkListResponse {
   const normalizeWorkspace = (workspace: RuntimeDeviceWorkspace): RuntimeDeviceWorkspace => ({
     ...workspace,
@@ -124,7 +160,7 @@ function normalizeProjectedWork(
     deviceName: workspace.deviceName || deviceName,
     deviceStatus: workspace.deviceStatus || 'online',
     available: workspace.available !== false,
-    tasks: normalizeTasks(workspace.tasks, workspace.workspacePath),
+    tasks: normalizeTasks(workspace.tasks, workspace.workspacePath, running),
   })
   return {
     ...work,
@@ -137,7 +173,11 @@ function normalizeProjectedWork(
   }
 }
 
-function normalizeTasks(value: unknown, fallbackWorkspacePath: string): RuntimeTaskSummary[] {
+function normalizeTasks(
+  value: unknown,
+  fallbackWorkspacePath: string,
+  running?: RecordStatus
+): RuntimeTaskSummary[] {
   if (!Array.isArray(value)) return []
   return value.flatMap(item => {
     const task = recordValue(item)
@@ -151,32 +191,32 @@ function normalizeTasks(value: unknown, fallbackWorkspacePath: string): RuntimeT
       ? task.interactionStatus
       : task.interaction_status
     const runtimeHandle = task.runtimeHandle ?? task.runtime_handle
-    return [
-      {
-        ...task,
-        taskId,
-        title: stringValue(task.title) ?? taskId,
-        runtime: stringValue(task.runtime) ?? 'codex',
-        workspacePath,
-        ...(threadId ? { threadId } : {}),
-        ...(workspaceKind ? { workspaceKind } : {}),
-        ...(worktreeId ? { worktreeId } : {}),
-        ...(runtimeHandle && typeof runtimeHandle === 'object' ? { runtimeHandle } : {}),
-        ...(interactionStatus === 'waitingForUserInput' ||
-        interactionStatus === 'awaitingUserReply' ||
-        interactionStatus === null
-          ? { interactionStatus }
-          : {}),
-        ...(task.goal_execution_status && !task.goalExecutionStatus
-          ? { goalExecutionStatus: task.goal_execution_status }
-          : {}),
-        ...(task.completed_at != null && task.completedAt == null
-          ? { completedAt: timestampValue(task.completed_at) }
-          : {}),
-        updatedAt: timestampValue(task.updatedAt ?? task.updated_at),
-        createdAt: timestampValue(task.createdAt ?? task.created_at),
-      } as RuntimeTaskSummary,
-    ]
+    const summary = {
+      ...task,
+      taskId,
+      title: stringValue(task.title) ?? taskId,
+      runtime: stringValue(task.runtime) ?? 'codex',
+      workspacePath,
+      ...(threadId ? { threadId } : {}),
+      ...(workspaceKind ? { workspaceKind } : {}),
+      ...(worktreeId ? { worktreeId } : {}),
+      ...(runtimeHandle && typeof runtimeHandle === 'object' ? { runtimeHandle } : {}),
+      ...(interactionStatus === 'waitingForUserInput' ||
+      interactionStatus === 'awaitingUserReply' ||
+      interactionStatus === null
+        ? { interactionStatus }
+        : {}),
+      ...(task.goal_execution_status && !task.goalExecutionStatus
+        ? { goalExecutionStatus: task.goal_execution_status }
+        : {}),
+      ...(task.completed_at != null && task.completedAt == null
+        ? { completedAt: timestampValue(task.completed_at) }
+        : {}),
+      updatedAt: timestampValue(task.updatedAt ?? task.updated_at),
+      createdAt: timestampValue(task.createdAt ?? task.created_at),
+    } as RuntimeTaskSummary
+    if (typeof summary.running === 'boolean') running?.(taskId, summary)
+    return [summary]
   })
 }
 

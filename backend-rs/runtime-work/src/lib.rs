@@ -29,6 +29,7 @@ mod runtime_rpc_policy;
 mod runtime_settings;
 mod runtime_transcript_search;
 mod runtime_work;
+pub use runtime_work::observe_create_rpc;
 mod runtime_work_goal;
 mod runtime_work_guidance;
 mod runtime_work_http;

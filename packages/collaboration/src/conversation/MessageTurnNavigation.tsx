@@ -6,7 +6,7 @@ import {
   cancelSafeAnimationFrame,
   type SafeAnimationFrameHandle,
 } from '../markdown/safeAnimationFrame'
-import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
 import { useCollaborationPortalTheme } from '../theme/CollaborationTheme'
@@ -46,7 +46,10 @@ interface PreviewClampMeasurement {
 }
 
 export function MessageTurnNavigation(props: MessageTurnNavigationProps) {
-  const userTurns = buildUserTurnsForNavigation(props.messages, props.turnNavigation)
+  const userTurns = useMemo(
+    () => buildUserTurnsForNavigation(props.messages, props.turnNavigation),
+    [props.messages, props.turnNavigation]
+  )
   const hasNavigation = userTurns.length >= 2 || (userTurns.length > 0 && props.onRequestTurnNavigation)
   if (!hasNavigation && !props.messageTarget) return null
   return <ConversationTurnNavigation {...props} userTurns={userTurns} />
@@ -318,7 +321,7 @@ function ConversationTurnNavigation({
     scrollToMessageId,
   ])
 
-  const userTurnsSignature = getUserTurnsSignature(userTurns)
+  const userTurnsSignature = useMemo(() => getUserTurnsSignature(userTurns), [userTurns])
 
   useLayoutEffect(() => {
     messagesRef.current = messages

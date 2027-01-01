@@ -2,12 +2,8 @@ import Ionicons from '@expo/vector-icons/Ionicons'
 import { useDeferredValue, useMemo, useRef, useState } from 'react'
 import { FlatList, Keyboard, Platform, Pressable, TextInput, View } from 'react-native'
 import { Text, ActivityIndicator } from 'react-native-paper'
-import {
-  assistantConversationItem,
-  canReadAssistantDevice,
-  indexAssistantDevices,
-} from '@/domain/mobileAssistant'
-import type { ReportSnapshot } from '@/services/assistantReport'
+import { canReadAssistantDevice, indexAssistantDevices } from '@/domain/mobileAssistant'
+import { reportConversation, type ReportSnapshot } from '@/services/assistantReport'
 import {
   groupReportRows,
   activityOutcome,
@@ -476,10 +472,7 @@ function Report(props: ReportProps & { cache: Map<string, ReportSnapshot> }) {
                   disabled={unavailable || !!origin?.inboxStatus}
                   onPress={() => {
                     dismiss()
-                    onOpenTask({
-                      ...assistantConversationItem(item.address, item.task.title, host?.name ?? ''),
-                      projectName: item.projectName,
-                    })
+                    onOpenTask(reportConversation(item, host?.name ?? item.address.deviceId))
                   }}
                 >
                   <Text variant="titleSmall">{item.task.title}</Text>

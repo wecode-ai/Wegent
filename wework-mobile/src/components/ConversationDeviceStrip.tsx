@@ -9,19 +9,16 @@ import {
   type LayoutChangeEvent,
 } from 'react-native'
 import { ActivityIndicator, Text, useTheme } from 'react-native-paper'
+import Animated, { FadeInDown } from 'react-native-reanimated'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { DRAWER_EDGE_INSET } from '@/domain/drawerLayout'
 import { useDevicePins } from '@/hooks/useDevicePins'
 import { mobileTokens } from '@/mobileTokens'
 import { isPhoneLocalDeviceId } from '@/services/localRuntime'
 import type { DeviceInfo } from '@/types/runtime'
 import { LiquidGlassSurface } from './LiquidGlass'
 
-export interface DevicePickerAnchor {
-  x: number
-  y: number
-  width: number
-  height: number
-}
+export type DevicePickerAnchor = { x: number; y: number }
 
 interface ConversationDeviceTriggerProps {
   devices: DeviceInfo[]
@@ -32,12 +29,13 @@ interface ConversationDeviceTriggerProps {
 
 interface ConversationDeviceStripProps {
   pinScope: string
-  anchor?: DevicePickerAnchor | null
+  anchor: 'bottom' | DevicePickerAnchor | null
   devices: DeviceInfo[]
   selectedDeviceId: string | null
   allDevicesSelected: boolean
   onSelectDevice: (deviceId: string) => void
   onSelectAllDevices: () => void
+  onSelected: () => void
   onDismiss: () => void
   onRefreshDevices?: () => Promise<void>
   refreshingDevices?: boolean
@@ -47,6 +45,35 @@ const POPOVER_GAP = 10
 const POPOVER_EDGE_INSET = 16
 const POPOVER_MAX_WIDTH = 304
 const POPOVER_MAX_HEIGHT = 360
+
+function pickerLayout(
+  anchor: ConversationDeviceStripProps['anchor'],
+  { width, height }: ReturnType<typeof useWindowDimensions>,
+  insets: ReturnType<typeof useSafeAreaInsets>
+) {
+  if (anchor === 'bottom') {
+    const side = Math.max(DRAWER_EDGE_INSET, insets.left, insets.right)
+    return {
+      left: side,
+      right: side,
+      bottom: DRAWER_EDGE_INSET,
+      maxHeight: Math.min(height * 0.8, height - insets.top - 2 * DRAWER_EDGE_INSET),
+    }
+  }
+
+  const { x = POPOVER_EDGE_INSET, y = 0 } = anchor ?? {}
+  const popoverWidth = Math.min(POPOVER_MAX_WIDTH, Math.max(220, width - POPOVER_EDGE_INSET * 2))
+  const bottom =
+    y > 0
+      ? Math.max(insets.bottom + 16, height - y + POPOVER_GAP)
+      : Math.max(insets.bottom, 16) + 64
+  return {
+    left: Math.max(POPOVER_EDGE_INSET, Math.min(x, width - popoverWidth - POPOVER_EDGE_INSET)),
+    width: popoverWidth,
+    bottom,
+    maxHeight: Math.max(180, Math.min(POPOVER_MAX_HEIGHT, height - bottom - insets.top - 24)),
+  }
+}
 
 function deviceIcon(device: DeviceInfo): keyof typeof Ionicons.glyphMap {
   if (isPhoneLocalDeviceId(device.device_id)) return 'phone-portrait-outline'
@@ -124,12 +151,13 @@ export const ConversationDeviceTrigger = memo(function ConversationDeviceTrigger
 
 export const ConversationDeviceStrip = memo(function ConversationDeviceStrip({
   pinScope,
-  anchor = null,
+  anchor,
   devices,
   selectedDeviceId,
   allDevicesSelected,
   onSelectDevice,
   onSelectAllDevices,
+  onSelected,
   onDismiss,
   onRefreshDevices,
   refreshingDevices = false,
@@ -137,8 +165,17 @@ export const ConversationDeviceStrip = memo(function ConversationDeviceStrip({
   const { colors, dark } = useTheme()
   const tokens = mobileTokens(dark)
   const insets = useSafeAreaInsets()
-  const { width: windowWidth, height: windowHeight } = useWindowDimensions()
+  const layout = pickerLayout(anchor, useWindowDimensions(), insets)
+  const sheet = anchor === 'bottom'
   const selected = allDevicesSelected ? null : (selectedDeviceId ?? undefined)
+  const selectDevice = useCallback(
+    (id: string) => {
+      onDismiss()
+      onSelectDevice(id)
+      onSelected()
+    },
+    [onDismiss, onSelectDevice, onSelected]
+  )
   const onlineCount = useMemo(
     () => devices.filter(device => device.status !== 'offline').length,
     [devices]
@@ -179,48 +216,62 @@ export const ConversationDeviceStrip = memo(function ConversationDeviceStrip({
     [toggle]
   )
 
-  const popoverWidth = Math.min(
-    POPOVER_MAX_WIDTH,
-    Math.max(220, windowWidth - POPOVER_EDGE_INSET * 2)
-  )
-  const left = anchor
-    ? Math.max(
-        POPOVER_EDGE_INSET,
-        Math.min(anchor.x, windowWidth - popoverWidth - POPOVER_EDGE_INSET)
-      )
-    : POPOVER_EDGE_INSET
-  const bottom =
-    anchor && anchor.y > 0
-      ? Math.max(insets.bottom + 16, windowHeight - anchor.y + POPOVER_GAP)
-      : Math.max(insets.bottom, 16) + 64
-  const maxHeight = Math.max(
-    180,
-    Math.min(POPOVER_MAX_HEIGHT, windowHeight - bottom - insets.top - 24)
-  )
   const selectedRowBg = dark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(15, 23, 42, 0.08)'
+  const allDevicesAction = {
+    accessibilityLabel: '显示所有设备任务',
+    accessibilityRole: 'button',
+    accessibilityState: { selected: allDevicesSelected },
+    onPress: () => {
+      onDismiss()
+      onSelectAllDevices()
+      onSelected()
+    },
+    testID: 'device-option-all',
+  } as const
+  const status = onlineCount > 0 ? `${onlineCount} 台在线` : '暂无在线'
+  const backdrop = dark ? 'rgba(0, 0, 0, 0.24)' : 'rgba(15, 23, 42, 0.04)'
+  const Positioner = sheet ? Animated.View : View
+  const refreshColor = sheet ? colors.onSurface : colors.onSurfaceVariant
+  const refresh = onRefreshDevices ? (
+    <Pressable
+      accessibilityLabel="刷新设备列表"
+      accessibilityRole="button"
+      disabled={refreshingDevices}
+      hitSlop={sheet ? undefined : 8}
+      onPress={() => void onRefreshDevices()}
+      style={({ pressed }) => [
+        sheet ? styles.sheetAction : [styles.refreshChip, { backgroundColor: selectedRowBg }],
+        pressed && styles.pressed,
+        refreshingDevices && styles.optionDisabled,
+      ]}
+      testID="device-picker-refresh"
+    >
+      {refreshingDevices ? (
+        <ActivityIndicator size={sheet ? 18 : 11} color={refreshColor} />
+      ) : (
+        <Ionicons color={refreshColor} name="refresh-outline" size={sheet ? 22 : 13} />
+      )}
+      {!sheet && <Text style={[styles.refreshText, { color: refreshColor }]}>刷新</Text>}
+    </Pressable>
+  ) : null
 
   return (
-    <View style={styles.overlayLayer} testID="device-carousel">
+    <View style={styles.overlayLayer} testID="device-carousel" onAccessibilityEscape={onDismiss}>
       <Pressable
         accessibilityLabel="关闭执行设备选择"
         accessibilityRole="button"
         onPress={onDismiss}
-        style={[
-          styles.backdrop,
-          { backgroundColor: dark ? 'rgba(0, 0, 0, 0.24)' : 'rgba(15, 23, 42, 0.04)' },
-        ]}
+        style={[styles.backdrop, { backgroundColor: sheet ? tokens.sheetBackdrop : backdrop }]}
         testID="device-picker-backdrop"
       />
-      <View
+      <Positioner
         accessibilityViewIsModal
+        entering={sheet ? FadeInDown.duration(180) : undefined}
         style={[
           styles.popoverPositioner,
-          {
-            left,
-            bottom,
-            width: popoverWidth,
-            maxHeight,
-          },
+          sheet && styles.sheetPositioner,
+          sheet && { backgroundColor: tokens.canvasMist },
+          layout,
         ]}
         testID="device-picker-sheet"
       >
@@ -232,80 +283,76 @@ export const ConversationDeviceStrip = memo(function ConversationDeviceStrip({
           }}
           glassEffectStyle="regular"
           isInteractive
-          style={[styles.glassMenu, { maxHeight }]}
+          style={[styles.glassMenu, sheet && styles.sheet, { maxHeight: layout.maxHeight }]}
         >
-          <View style={styles.menuHeader}>
-            <Text style={[styles.menuHeaderLabel, { color: colors.onSurfaceVariant }]}>
-              {onlineCount > 0 ? `执行设备 · ${onlineCount} 台在线` : '执行设备 · 暂无在线'}
-            </Text>
-            {onRefreshDevices ? (
-              <Pressable
-                accessibilityLabel="刷新设备列表"
-                accessibilityRole="button"
-                disabled={refreshingDevices}
-                hitSlop={8}
-                onPress={() => void onRefreshDevices()}
-                style={({ pressed }) => [
-                  styles.refreshChip,
-                  { backgroundColor: selectedRowBg },
-                  pressed && styles.pressed,
-                  refreshingDevices && styles.optionDisabled,
-                ]}
-                testID="device-picker-refresh"
+          {sheet ? (
+            <View style={[styles.sheetHeader, { borderBottomColor: tokens.separator }]}>
+              {refresh ?? <View style={styles.sheetAction} />}
+              <Text
+                accessibilityRole="header"
+                style={[styles.sheetTitle, { color: colors.onSurface }]}
               >
-                {refreshingDevices ? (
-                  <ActivityIndicator size={11} color={colors.onSurfaceVariant} />
-                ) : (
-                  <Ionicons color={colors.onSurfaceVariant} name="refresh-outline" size={13} />
-                )}
-                <Text style={[styles.refreshText, { color: colors.onSurfaceVariant }]}>刷新</Text>
+                执行设备
+              </Text>
+              <Pressable
+                accessibilityLabel="关闭执行设备选择"
+                accessibilityRole="button"
+                onPress={onDismiss}
+                style={({ pressed }) => [styles.sheetAction, pressed && styles.pressed]}
+                testID="device-picker-close"
+              >
+                <Ionicons color={colors.onSurface} name="close" size={26} />
               </Pressable>
-            ) : null}
-          </View>
-
-          <View style={styles.allDevices}>
-            <Pressable
-              accessibilityLabel="显示所有设备任务"
-              accessibilityRole="button"
-              accessibilityState={{ selected: allDevicesSelected }}
-              onPress={onSelectAllDevices}
-              style={({ pressed }) => [
-                styles.optionRow,
-                allDevicesSelected && { backgroundColor: selectedRowBg },
-                pressed && { backgroundColor: tokens.rowHighlight },
-              ]}
-              testID="device-option-all"
-            >
-              <View style={styles.optionIconSlot}>
-                <Ionicons color={colors.onSurface} name="albums-outline" size={19} />
+            </View>
+          ) : (
+            <>
+              <View style={styles.menuHeader}>
+                <Text style={[styles.menuHeaderLabel, { color: colors.onSurfaceVariant }]}>
+                  执行设备 · {status}
+                </Text>
+                {refresh}
               </View>
-              <View style={styles.optionCopy}>
-                <Text
-                  numberOfLines={1}
-                  style={[
-                    styles.optionTitle,
-                    { color: colors.onSurface },
-                    allDevicesSelected && styles.optionTitleSelected,
+              <View style={styles.allDevices}>
+                <Pressable
+                  {...allDevicesAction}
+                  style={({ pressed }) => [
+                    styles.optionRow,
+                    allDevicesSelected && { backgroundColor: selectedRowBg },
+                    pressed && { backgroundColor: tokens.rowHighlight },
                   ]}
                 >
-                  全部设备
-                </Text>
-                <Text
-                  numberOfLines={1}
-                  style={[styles.optionSubtitle, { color: colors.onSurfaceVariant }]}
-                >
-                  查看所有在线设备
-                </Text>
-              </View>
-              {allDevicesSelected ? (
-                <Ionicons color={colors.onSurface} name="checkmark" size={18} />
-              ) : null}
-            </Pressable>
+                  <View style={styles.optionIconSlot}>
+                    <Ionicons color={colors.onSurface} name="albums-outline" size={19} />
+                  </View>
+                  <View style={styles.optionCopy}>
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.optionTitle,
+                        { color: colors.onSurface },
+                        allDevicesSelected && styles.optionTitleSelected,
+                      ]}
+                    >
+                      全部设备
+                    </Text>
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.optionSubtitle, { color: colors.onSurfaceVariant }]}
+                    >
+                      查看所有在线设备
+                    </Text>
+                  </View>
+                  {allDevicesSelected ? (
+                    <Ionicons color={colors.onSurface} name="checkmark" size={18} />
+                  ) : null}
+                </Pressable>
 
-            {devices.length > 0 ? (
-              <View style={[styles.divider, { backgroundColor: tokens.separator }]} />
-            ) : null}
-          </View>
+                {devices.length > 0 ? (
+                  <View style={[styles.divider, { backgroundColor: tokens.separator }]} />
+                ) : null}
+              </View>
+            </>
+          )}
 
           <ScrollView
             ref={scroll}
@@ -317,7 +364,7 @@ export const ConversationDeviceStrip = memo(function ConversationDeviceStrip({
               revealSelection()
             }}
             bounces={false}
-            contentContainerStyle={styles.menuContent}
+            contentContainerStyle={sheet ? styles.sheetContent : styles.menuContent}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
             style={styles.deviceList}
@@ -326,24 +373,50 @@ export const ConversationDeviceStrip = memo(function ConversationDeviceStrip({
               <DeviceOption
                 key={device.device_id}
                 device={device}
+                sheet={sheet}
                 selectedRowBg={selectedRowBg}
                 isSelected={device.device_id === selected}
                 pinned={pins?.has(device.device_id) ?? false}
                 disabled={disabled}
                 togglePin={togglePin}
                 trackSelection={trackSelection}
-                onSelectDevice={onSelectDevice}
+                onSelectDevice={selectDevice}
               />
             ))}
           </ScrollView>
+          {sheet && (
+            <View
+              style={[
+                styles.sheetFooter,
+                { paddingBottom: Math.max(20, insets.bottom - layout.bottom) },
+              ]}
+            >
+              <Pressable
+                {...allDevicesAction}
+                style={({ pressed }) => [
+                  styles.sheetAll,
+                  { backgroundColor: selectedRowBg },
+                  pressed && styles.pressed,
+                ]}
+              >
+                <Text style={[styles.sheetAllLabel, { color: colors.onSurface }]}>
+                  全部设备 · {status}
+                </Text>
+                {allDevicesSelected && (
+                  <Ionicons color={tokens.accentInk} name="checkmark-circle" size={22} />
+                )}
+              </Pressable>
+            </View>
+          )}
         </LiquidGlassSurface>
-      </View>
+      </Positioner>
     </View>
   )
 })
 
 const DeviceOption = memo(function DeviceOption({
   device,
+  sheet,
   selectedRowBg,
   isSelected,
   pinned,
@@ -353,6 +426,7 @@ const DeviceOption = memo(function DeviceOption({
   onSelectDevice,
 }: {
   device: DeviceInfo
+  sheet: boolean
   selectedRowBg: string
   isSelected: boolean
   pinned: boolean
@@ -379,14 +453,20 @@ const DeviceOption = memo(function DeviceOption({
         style={({ pressed }) => [
           styles.optionRow,
           styles.deviceOption,
-          isSelected && { backgroundColor: selectedRowBg },
+          sheet && styles.sheetOption,
+          isSelected && !sheet && { backgroundColor: selectedRowBg },
           !online && styles.optionDisabled,
           pressed && { backgroundColor: tokens.rowHighlight },
         ]}
         testID={`device-option-${device.device_id}`}
       >
-        <View style={styles.optionIconSlot}>
-          <Ionicons color={colors.onSurface} name={deviceIcon(device)} size={19} />
+        <View
+          style={[
+            styles.optionIconSlot,
+            sheet && [styles.sheetIcon, { backgroundColor: selectedRowBg }],
+          ]}
+        >
+          <Ionicons color={colors.onSurface} name={deviceIcon(device)} size={sheet ? 21 : 19} />
           <View
             style={[
               styles.optionStatusDot,
@@ -401,6 +481,7 @@ const DeviceOption = memo(function DeviceOption({
           <Text
             style={[
               styles.optionTitle,
+              sheet && styles.sheetOptionTitle,
               { color: colors.onSurface },
               isSelected && styles.optionTitleSelected,
             ]}
@@ -409,12 +490,22 @@ const DeviceOption = memo(function DeviceOption({
           </Text>
           <Text
             numberOfLines={1}
-            style={[styles.optionSubtitle, { color: colors.onSurfaceVariant }]}
+            style={[
+              styles.optionSubtitle,
+              sheet && styles.sheetSubtitle,
+              { color: colors.onSurfaceVariant },
+            ]}
           >
             {deviceKindLabel(device)}
           </Text>
         </View>
-        {isSelected ? <Ionicons color={colors.onSurface} name="checkmark" size={18} /> : null}
+        {isSelected && (
+          <Ionicons
+            color={sheet ? tokens.accentInk : colors.onSurface}
+            name={sheet ? 'checkmark-circle' : 'checkmark'}
+            size={sheet ? 23 : 18}
+          />
+        )}
       </Pressable>
       <Pressable
         accessibilityLabel={`${pinned ? '取消置顶' : '置顶'}设备 ${device.name}`}
@@ -486,6 +577,41 @@ const styles = StyleSheet.create({
     borderRadius: 24,
     overflow: 'hidden',
   },
+  sheetPositioner: {
+    borderRadius: 36,
+    shadowColor: '#000',
+    shadowOpacity: 0.15,
+    shadowRadius: 22,
+    shadowOffset: { width: 0, height: 4 },
+  },
+  sheet: { borderRadius: 36 },
+  sheetHeader: {
+    marginHorizontal: 20,
+    minHeight: 60,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  sheetAction: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+  sheetTitle: { flex: 1, textAlign: 'center', fontSize: 18, fontWeight: '600' },
+  sheetContent: { paddingHorizontal: 18, paddingVertical: 10 },
+  sheetOption: { minHeight: 68, paddingHorizontal: 10 },
+  sheetIcon: { width: 36, height: 36, borderRadius: 18 },
+  sheetOptionTitle: { fontSize: 16, lineHeight: 22, fontWeight: '600' },
+  sheetSubtitle: { fontSize: 13, lineHeight: 18 },
+  sheetFooter: { paddingHorizontal: 20, paddingTop: 6 },
+  sheetAll: {
+    minHeight: 46,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 24,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 8,
+  },
+  sheetAllLabel: { flexShrink: 1, fontSize: 16, fontWeight: '600', textAlign: 'center' },
   menuHeader: {
     flexDirection: 'row',
     alignItems: 'center',

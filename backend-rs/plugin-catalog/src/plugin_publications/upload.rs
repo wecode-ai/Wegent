@@ -43,16 +43,15 @@ fn database_error(_: brz_mysql::MysqlError) -> FastApiError {
 
 /// Lock the aggregate and its pointer target together. A stale path takes
 /// precedence over a missing target. Uploads do not need review metadata.
-async fn lock<R: FromMysqlRow>(
+pub(super) async fn lock<R: FromMysqlRow>(
     tx: &mut impl MysqlTransaction,
     user_id: i64,
     request_id: i64,
-    revision: i64,
+    revision: Option<i64>,
     extra_fields: &'static str,
 ) -> Result<R, FastApiError> {
     let sql = format!(
-        "SELECT p.current_revision, r.id, r.status, r.staging_storage_key, \
-         r.size_bytes, r.snapshot_sha256{extra_fields} \
+        "SELECT p.current_revision, r.id, r.status{extra_fields} \
          FROM plugin_publication_requests p LEFT JOIN plugin_publication_revisions r \
          ON r.id = p.current_revision_id AND r.request_id = p.id \
          WHERE p.id = ? AND p.submitter_user_id = ? FOR UPDATE"
@@ -62,10 +61,11 @@ async fn lock<R: FromMysqlRow>(
         .await
         .map_err(database_error)?
         .ok_or_else(|| FastApiError::not_found("Publication request not found"))?;
-    if row
-        .get_required::<i64>("current_revision")
-        .map_err(database_error)?
-        != revision
+    if let Some(revision) = revision
+        && row
+            .get_required::<i64>("current_revision")
+            .map_err(database_error)?
+            != revision
     {
         return Err(FastApiError::detail(
             StatusCode::CONFLICT,
@@ -84,8 +84,8 @@ pub(super) async fn owned_current_revision(
     request_id: i64,
     revision: i64,
 ) -> Result<LockedRevision, FastApiError> {
-    lock(tx, user_id, request_id, revision,
-        ", p.source_plugin_id, r.source_release_id, r.requested_version, r.risk_declaration, r.test_notes",
+    lock(tx, user_id, request_id, Some(revision),
+        ", r.staging_storage_key, r.size_bytes, r.snapshot_sha256, p.source_plugin_id, r.source_release_id, r.requested_version, r.risk_declaration, r.test_notes",
     ).await
 }
 
@@ -169,7 +169,14 @@ async fn upload_plugin_publication_revision(
     transaction_outcome::run(
         &state.mysql,
         async |tx| {
-            let row: Artifact = lock(tx, user_id, request_id, revision, "").await?;
+            let row: Artifact = lock(
+                tx,
+                user_id,
+                request_id,
+                Some(revision),
+                ", r.staging_storage_key, r.size_bytes, r.snapshot_sha256",
+            )
+            .await?;
             validate(&row, bytes).await?;
             Storage::new()
                 .map_err(storage_error)?

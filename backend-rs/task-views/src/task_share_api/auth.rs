@@ -32,7 +32,7 @@ use chrono::Utc;
 use wegent_backend_config::AuthConfig;
 use wegent_backend_persistence::sql_support::quote_sql_literal;
 use wegent_http_compat::FastApiError;
-use wegent_identity::auth::verify_token;
+use wegent_identity::auth::TransactionSessionUser;
 use wegent_storage::s3_signing::hex_sha256;
 
 /// `app.core.auth_utils.API_KEY_PREFIX`: raw keys carry this prefix.
@@ -263,27 +263,15 @@ async fn verify_jwt_token_with_db<M: Mysql>(
     mysql: &M,
     token: &str,
 ) -> Result<ExecutorUser, ()> {
-    let user_name = verify_token(config, token).map_err(|_| ())?;
-    let user: Result<Option<MysqlRow>, ()> = mysql
-        .fetch_optional(&user_by_name_sql(&user_name), ())
+    let user = TransactionSessionUser::from_token(config, token)
+        .ok_or(())?
+        .load(mysql)
         .await
-        .map_err(|_| ());
-    let Ok(user) = user else {
-        return Err(());
-    };
-    let Some(user) = user else {
-        return Err(());
-    };
-    let id: i32 = user.get_required("users_id").map_err(|_| ())?;
-    let user_name: String = user.get_required("users_user_name").map_err(|_| ())?;
-    let is_active: i8 = user.get_required("users_is_active").map_err(|_| ())?;
-    if is_active == 0 {
-        return Err(());
-    }
+        .map_err(|_| ())?;
     Ok(ExecutorUser {
-        id,
-        user_name,
-        preferences: user.get_required("users_preferences").unwrap_or_default(),
+        id: user.id,
+        user_name: user.user_name,
+        preferences: user.preferences,
     })
 }
 
@@ -327,21 +315,6 @@ fn user_by_id_sql(user_id: i32) -> String {
          users.`role` AS users_role, users.auth_source AS users_auth_source, \
          users.preferences AS users_preferences, users.created_at AS users_created_at, \
          users.updated_at AS users_updated_at \nFROM users \nWHERE users.id = {user_id} \n LIMIT 1"
-    )
-}
-
-/// `db.query(User).filter(User.user_name == ...).first()`: the same labeled
-/// projection selected by name.
-fn user_by_name_sql(user_name: &str) -> String {
-    format!(
-        "SELECT users.id AS users_id, users.user_name AS users_user_name, \
-         users.password_hash AS users_password_hash, users.email AS users_email, \
-         users.git_info AS users_git_info, users.is_active AS users_is_active, \
-         users.`role` AS users_role, users.auth_source AS users_auth_source, \
-         users.preferences AS users_preferences, users.created_at AS users_created_at, \
-         users.updated_at AS users_updated_at \nFROM users \n\
-         WHERE users.user_name = {} \n LIMIT 1",
-        quote_sql_literal(user_name),
     )
 }
 

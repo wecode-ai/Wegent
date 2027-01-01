@@ -52,6 +52,8 @@ export const modelMessages: Record<"zh-CN" | "en", Record<string, string>> = {
     "workbench.next_turn_model": "下一轮 · {{model}}",
     "workbench.no_models": "暂无可用模型",
     "workbench.manage_models": "管理模型",
+    "workbench.model_source_native_harnesses": "原生模型",
+    "workbench.parallel_model_count": "{{count}} 个模型",
     "workbench.no_models_add_custom": "添加自定义模型",
     "workbench.no_models_guidance":
       "添加自定义模型，或登录 Wegent 同步云端模型。",
@@ -128,6 +130,8 @@ export const modelMessages: Record<"zh-CN" | "en", Record<string, string>> = {
     "workbench.next_turn_model": "Next · {{model}}",
     "workbench.no_models": "No models available",
     "workbench.manage_models": "Manage models",
+    "workbench.model_source_native_harnesses": "Native models",
+    "workbench.parallel_model_count": "{{count}} models",
     "workbench.no_models_add_custom": "Add custom model",
     "workbench.no_models_guidance":
       "Add a custom model, or sign in to Wegent to sync cloud models.",

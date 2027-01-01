@@ -88,7 +88,7 @@ fn mutation_hash(target: i64, order: i64, update: Option<Value>) -> String {
 
 pub(super) fn operation_hash(
     action: &str,
-    target: i64,
+    target: impl serde::Serialize,
     order: i64,
     update: Option<Value>,
 ) -> String {
@@ -209,13 +209,13 @@ impl Mutation {
     }
 }
 
-pub(super) struct LocalIntentRequest<'a> {
+pub(super) struct LocalIntentRequest<'a, T = i64> {
     pub(super) user: i64,
     pub(super) name: &'a str,
     pub(super) instance: &'a str,
     pub(super) operation: &'a str,
     pub(super) hash: &'a str,
-    pub(super) target: i64,
+    pub(super) target: T,
     pub(super) order: i64,
 }
 
@@ -247,7 +247,7 @@ impl LocalIntentRequest<'_> {
     }
 }
 
-impl LocalIntentRequest<'_> {
+impl<T: std::fmt::Display + Sync> LocalIntentRequest<'_, T> {
     fn unaccepted(&self, state: &Value, only_target: bool) -> MysqlResult<bool> {
         let conflict = || coordination_error("plugin_write_conflict");
         let accepted = lookup_operation(state, self.instance, self.operation)?.is_some();

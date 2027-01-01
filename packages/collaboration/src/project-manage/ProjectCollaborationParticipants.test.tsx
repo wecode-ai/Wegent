@@ -16,29 +16,24 @@ import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
 import { ProjectAgentConfiguration } from '../project-agent-config/ProjectAgentConfiguration'
 
 describe('CollaborationParticipantsTabs', () => {
-
   const view = setupTestRoot()
 
   async function renderTabs() {
-    await act(async () => {
-      view.root.render(
-        <CollaborationParticipantsTabs
-          agentsContent={<div>Agents content</div>}
-          agentsLabel="智能体"
-          ariaLabel="协作成员"
-          membersContent={<div>Members content</div>}
-          membersLabel="项目成员"
-          groupsContent={<div>Groups content</div>}
-          groupsLabel="团队分工"
-        />
-      )
-    })
+    await view.render(
+      <CollaborationParticipantsTabs
+        agentsContent={<div>Agents content</div>}
+        agentsLabel="智能体"
+        ariaLabel="协作成员"
+        membersContent={<div>Members content</div>}
+        membersLabel="项目成员"
+        groupsContent={<div>Groups content</div>}
+        groupsLabel="团队分工"
+      />
+    )
   }
 
   function tab(id: 'agents' | 'members' | 'groups') {
-    return view.container.querySelector<HTMLButtonElement>(
-      `[data-testid="collaboration-participants-tab-${id}"]`
-    )!
+    return view.queryByTestId<HTMLButtonElement>(`collaboration-participants-tab-${id}`)!
   }
 
   async function press(element: HTMLElement, key: string) {
@@ -152,11 +147,9 @@ describe('CollaborationParticipantsTabs', () => {
       },
     ]
     const render = (id?: string) =>
-      act(async () => {
-        view.root.render(
-          <ProjectSettingsShell ariaLabel="项目设置" sections={sections} selectedSectionId={id} />
-        )
-      })
+      view.render(
+        <ProjectSettingsShell ariaLabel="项目设置" sections={sections} selectedSectionId={id} />
+      )
     await render()
     expect(Array.from(view.container.querySelectorAll('aside h2'), node => node.textContent)).toEqual([
       '项目设置',

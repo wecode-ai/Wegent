@@ -13,6 +13,7 @@ import '@/styles/markdown.css'
 import '@/features/common/scrollbar.css'
 import MockInit from '@/features/mock/MockInit'
 import AuthGuard from '@/features/common/AuthGuard'
+import ImpersonationStatus from '@/features/common/ImpersonationStatus'
 import I18nProvider from '@/components/I18nProvider'
 import { ThemeProvider } from '@/features/theme/ThemeProvider'
 import { ThemeScript } from '@/features/theme/ThemeScript'
@@ -63,6 +64,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <RuntimeConfigInit>
                 <MockInit>
                   <I18nProvider>
+                    <ImpersonationStatus />
                     <AuthGuard>
                       <SchemeURLDialogBridgeClient />
                       {children}

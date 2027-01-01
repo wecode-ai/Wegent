@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { issueFixture } from '../test/issueFixture'
 import { act, useState, type ComponentProps } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
@@ -383,26 +384,15 @@ it('keeps focus on the real IssueBoardCard detail button after a cross-column sa
     const [issues, setIssues] = useState<
       ComponentProps<typeof ProjectBoardAdapter>['issues']
     >([
-      {
+      issueFixture({
         id: 'real-moving',
         cloud_project_id: 'focus-project',
-        sequence_number: 1,
-        parent_id: null,
-        created_by_user_id: 1,
-        assignee_user_id: null,
         title: 'Real card',
-        description: '',
-        status: 'pending',
-        priority: 'none',
-        due_at: null,
         tags: ['keep-tag'],
-        sort_order: 0,
-        version: 1,
         created_at: '2026-11-01',
         updated_at: '2026-11-01',
-        completed_at: null,
         can_edit: true,
-      },
+      }),
     ])
     return (
       <ProjectBoardAdapter

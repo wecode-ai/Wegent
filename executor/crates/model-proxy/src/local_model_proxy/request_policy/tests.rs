@@ -57,6 +57,59 @@ fn codex_request() -> Value {
     })
 }
 
+#[test]
+fn away_mode_excludes_question_declarations_across_catalog_updates_without_editing_history() {
+    let original = json!({
+        "instructions":"User approvals required",
+        "tools":[{"type":"function", "name":"request_user_input"},
+                 {"type":"namespace", "name":"other", "tools":[{"type":"function","name":"question"}]}],
+        "input":[
+            {"type":"additional_tools", "tools":[
+                {"type":"namespace", "name":"message_user", "tools":[{"type":"function","name":"request_user_input"}]},
+                {"type":"namespace", "name":"functions", "tools":[
+                    {"type":"function", "name":"request_user_input_async"},
+                    {"type":"custom", "name":"exec", "description":"run"}
+                ]}
+            ]},
+            {"type":"tool_search_output","call_id":"search","tools":[{"type":"function","name":"request_user_input_async"}]},
+            {"type":"function_call", "name":"request_user_input", "call_id":"old", "arguments":"{}"},
+            {"type":"function_call_output", "call_id":"old", "output":"answered"}
+        ]
+    });
+    let body = original
+        .to_string()
+        .replace("\"answered\"", r#""\u0061nswered""#);
+    let prepare = |away| {
+        let bytes =
+            super::super::progressive_tools::prepare(body.as_bytes(), false, away, Some("routed"))
+                .unwrap();
+        assert!(std::str::from_utf8(&bytes)
+            .unwrap()
+            .contains(r#""\u0061nswered""#));
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    };
+    let away = prepare(true);
+    assert_eq!(away["model"], "routed");
+    assert_eq!(
+        away["instructions"],
+        format!(
+            "User approvals required\n\n{}",
+            crate::away_mode::INSTRUCTIONS
+        )
+    );
+    assert_eq!(away["tools"], json!([original["tools"][1]]));
+    assert_eq!(
+        away["input"][0]["tools"],
+        json!([{"type":"namespace", "name":"functions","tools":[
+            {"type":"custom","name":"exec","description":"run"}
+        ]}])
+    );
+    assert_eq!(away["input"][1]["tools"], json!([]));
+    assert_eq!(away["input"][2], original["input"][2]);
+    assert_eq!(away["input"][3], original["input"][3]);
+    assert_eq!(prepare(false), original);
+}
+
 #[tokio::test]
 async fn official_chatgpt_normalizes_foreign_reasoning_before_forwarding() {
     let upstream = super::super::upstream_from_model_config(&json!({

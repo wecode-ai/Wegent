@@ -5,167 +5,39 @@
 import '@testing-library/jest-dom'
 import { act, render, waitFor } from '@testing-library/react'
 
-import { taskApis } from '@/apis/tasks'
-import { TaskSessionProvider, useTaskSession } from '@/features/tasks/session/TaskSession'
-import type { Task, TaskDetail } from '@/types/api'
-import type { TaskCreatedPayload, TaskStatusPayload } from '@/types/socket'
+import { setupTaskSession } from './taskSessionFixture'
 
-let mockTaskHandlers: {
-  onTaskCreated?: (payload: TaskCreatedPayload) => void
-  onTaskStatus?: (payload: TaskStatusPayload) => void
-} | null = null
-let mockVisibleHandler: ((wasHiddenFor: number) => void) | null = null
-let mockReconnectHandler: (() => void) | null = null
-let mockIsConnected = true
+const {
+  mockSocketContext,
+  callbacks,
+  mockedTaskApis,
+  sessionProbe: contextProbe,
+  createTask,
+  renderTree,
+} = setupTaskSession(42)
+const { joinTask: mockJoinTask } = mockSocketContext
 
-const mockJoinTask = jest.fn()
-
-const mockSocketContext = {
-  registerTaskHandlers: jest.fn(handlers => {
-    mockTaskHandlers = handlers
-    return jest.fn()
-  }),
-  get isConnected() {
-    return mockIsConnected
-  },
-  joinTask: mockJoinTask,
-  leaveTask: jest.fn(),
-  sendChatMessage: jest.fn(),
-  cancelChatStream: jest.fn(),
-  registerChatHandlers: jest.fn(() => jest.fn()),
-  registerSkillHandlers: jest.fn(() => jest.fn()),
-  sendSkillResponse: jest.fn(),
-  ensureConnected: jest.fn(),
-  onReconnect: jest.fn((callback: () => void) => {
-    mockReconnectHandler = callback
-    return jest.fn()
-  }),
+async function openRuntimeTask() {
+  const view = render(renderTree())
+  await waitFor(() => expect(contextProbe.current).not.toBeNull())
+  act(() => {
+    contextProbe.current?.selectTask(createTask())
+  })
+  await waitFor(() => expect(mockedTaskApis.getTaskDetail).toHaveBeenCalledWith(42))
+  return view
 }
 
-jest.mock('@/contexts/SocketContext', () => ({
-  useSocket: () => mockSocketContext,
-}))
-
-jest.mock('@/apis/tasks', () => ({
-  taskApis: {
-    getTasksLite: jest.fn(),
-    getGroupTasksLite: jest.fn(),
-    getPersonalTasksLite: jest.fn(),
-    searchTasks: jest.fn(),
-    getTaskDetail: jest.fn(),
-    getTaskRuntimeCheck: jest.fn(),
-  },
-}))
-
-jest.mock('@/hooks/usePageVisibility', () => ({
-  usePageVisibility: jest.fn(options => {
-    mockVisibleHandler = options.onVisible
-    return {
-      isVisible: true,
-      wasHidden: false,
-      hiddenAt: null,
-      lastHiddenDuration: null,
-    }
-  }),
-}))
-
-jest.mock('@/utils/notification', () => ({
-  notifyTaskCompletion: jest.fn(),
-}))
-
-jest.mock('@/utils/taskViewStatus', () => ({
-  markTaskAsViewed: jest.fn(),
-  getUnreadCount: jest.fn(() => 0),
-  markAllTasksAsViewed: jest.fn(),
-  initializeTaskViewStatus: jest.fn(),
-  getTaskViewStatus: jest.fn(),
-}))
-
-const mockedTaskApis = taskApis as jest.Mocked<typeof taskApis>
-
-const createTask = (overrides: Partial<Task> = {}): Task => ({
-  id: 42,
-  title: 'Runtime task',
-  team_id: 1,
-  git_url: '',
-  git_repo: '',
-  git_repo_id: 0,
-  git_domain: '',
-  branch_name: '',
-  prompt: '',
-  status: 'RUNNING',
-  task_type: 'chat',
-  progress: 20,
-  batch: 0,
-  result: {},
-  error_message: '',
-  user_id: 1,
-  user_name: 'user',
-  created_at: '2026-05-31T09:00:00.000Z',
-  updated_at: '2026-05-31T09:00:00.000Z',
-  completed_at: '',
-  is_group_chat: false,
-  ...overrides,
-})
-
-const createTaskDetail = (overrides: Partial<TaskDetail> = {}): TaskDetail =>
-  ({
-    ...createTask(overrides),
-    user: {
-      id: 1,
-      user_name: 'user',
-      email: 'user@example.com',
-      is_active: true,
-      created_at: '2026-05-31T09:00:00.000Z',
-      updated_at: '2026-05-31T09:00:00.000Z',
-      git_info: [],
-    },
-    team: {
-      id: 1,
-      name: 'team',
-      description: '',
-      bots: [],
-      workflow: {},
-      is_active: true,
-      user_id: 1,
-      created_at: '2026-05-31T09:00:00.000Z',
-      updated_at: '2026-05-31T09:00:00.000Z',
-    },
-    ...overrides,
-  }) as TaskDetail
-
-const taskListResponse = (items: Task[]) => ({
-  total: items.length,
-  items,
-})
-
-const contextProbe: {
-  current: ReturnType<typeof useTaskSession> | null
-} = {
-  current: null,
-}
-
-function ContextProbe() {
-  contextProbe.current = useTaskSession()
-  return null
+async function listenForStatus() {
+  render(renderTree())
+  await waitFor(() => expect(callbacks.task?.onTaskStatus).toBeDefined())
+  act(() => {
+    contextProbe.current?.selectTask(createTask())
+  })
+  await waitFor(() => expect(contextProbe.current?.taskState?.taskId).toBe(42))
 }
 
 describe('TaskSessionContext runtime state machine sync', () => {
   beforeEach(() => {
-    jest.clearAllMocks()
-    contextProbe.current = null
-    mockTaskHandlers = null
-    mockVisibleHandler = null
-    mockReconnectHandler = null
-    mockIsConnected = true
-    mockSocketContext.ensureConnected.mockClear()
-    mockJoinTask.mockResolvedValue({ subtasks: [] })
-
-    mockedTaskApis.getGroupTasksLite.mockResolvedValue(taskListResponse([]))
-    mockedTaskApis.getPersonalTasksLite.mockResolvedValue(taskListResponse([createTask()]))
-    mockedTaskApis.getTasksLite.mockResolvedValue(taskListResponse([]))
-    mockedTaskApis.searchTasks.mockResolvedValue(taskListResponse([]))
-    mockedTaskApis.getTaskDetail.mockResolvedValue(createTaskDetail())
     mockedTaskApis.getTaskRuntimeCheck.mockResolvedValue({
       task_id: 42,
       task_status: 'RUNNING',
@@ -178,16 +50,12 @@ describe('TaskSessionContext runtime state machine sync', () => {
     'keeps websocket task project %i out of unrelated personal history',
     async projectId => {
       mockedTaskApis.getPersonalTasksLite.mockResolvedValue({ total: 0, items: [] })
-      render(
-        <TaskSessionProvider>
-          <ContextProbe />
-        </TaskSessionProvider>
-      )
-      await waitFor(() => expect(mockTaskHandlers?.onTaskCreated).toBeDefined())
+      render(renderTree())
+      await waitFor(() => expect(callbacks.task?.onTaskCreated).toBeDefined())
       await waitFor(() => expect(contextProbe.current?.taskLoading).toBe(false))
 
       act(() => {
-        mockTaskHandlers?.onTaskCreated?.({
+        callbacks.task?.onTaskCreated?.({
           task_id: 99,
           title: 'API task',
           team_id: 3,
@@ -205,26 +73,10 @@ describe('TaskSessionContext runtime state machine sync', () => {
   )
 
   it('updates selected task runtime from task status websocket events', async () => {
-    render(
-      <TaskSessionProvider>
-        <ContextProbe />
-      </TaskSessionProvider>
-    )
-
-    await waitFor(() => {
-      expect(mockTaskHandlers?.onTaskStatus).toBeDefined()
-    })
+    await listenForStatus()
 
     act(() => {
-      contextProbe.current?.selectTask(createTask())
-    })
-
-    await waitFor(() => {
-      expect(contextProbe.current?.taskState?.taskId).toBe(42)
-    })
-
-    act(() => {
-      mockTaskHandlers?.onTaskStatus?.({
+      callbacks.task?.onTaskStatus?.({
         task_id: 42,
         status: 'COMPLETED',
         progress: 100,
@@ -241,26 +93,10 @@ describe('TaskSessionContext runtime state machine sync', () => {
   })
 
   it('does not stamp active task runtime events with client time', async () => {
-    render(
-      <TaskSessionProvider>
-        <ContextProbe />
-      </TaskSessionProvider>
-    )
-
-    await waitFor(() => {
-      expect(mockTaskHandlers?.onTaskStatus).toBeDefined()
-    })
+    await listenForStatus()
 
     act(() => {
-      contextProbe.current?.selectTask(createTask())
-    })
-
-    await waitFor(() => {
-      expect(contextProbe.current?.taskState?.taskId).toBe(42)
-    })
-
-    act(() => {
-      mockTaskHandlers?.onTaskStatus?.({
+      callbacks.task?.onTaskStatus?.({
         task_id: 42,
         status: 'RUNNING',
         progress: 50,
@@ -276,46 +112,13 @@ describe('TaskSessionContext runtime state machine sync', () => {
   })
 
   it('syncs selected task detail snapshots into the current state machine', async () => {
-    render(
-      <TaskSessionProvider>
-        <ContextProbe />
-      </TaskSessionProvider>
-    )
-
-    await waitFor(() => {
-      expect(contextProbe.current).not.toBeNull()
-    })
-
-    act(() => {
-      contextProbe.current?.selectTask(createTask())
-    })
-
-    await waitFor(() => {
-      expect(mockedTaskApis.getTaskDetail).toHaveBeenCalledWith(42)
-    })
+    await openRuntimeTask()
 
     expect(contextProbe.current?.taskState?.runtime.taskStatus).toBe('RUNNING')
   })
 
   it('checks runtime health and selected task detail when the socket reconnects', async () => {
-    const renderTree = () => (
-      <TaskSessionProvider>
-        <ContextProbe />
-      </TaskSessionProvider>
-    )
-    const { rerender } = render(renderTree())
-
-    await waitFor(() => {
-      expect(contextProbe.current).not.toBeNull()
-    })
-
-    act(() => {
-      contextProbe.current?.selectTask(createTask())
-    })
-
-    await waitFor(() => {
-      expect(mockedTaskApis.getTaskDetail).toHaveBeenCalledWith(42)
-    })
+    const { rerender } = await openRuntimeTask()
 
     mockedTaskApis.getTaskRuntimeCheck.mockClear()
     mockJoinTask.mockClear()
@@ -323,12 +126,12 @@ describe('TaskSessionContext runtime state machine sync', () => {
     mockedTaskApis.getTaskDetail.mockClear()
 
     act(() => {
-      mockIsConnected = false
+      mockSocketContext.isConnected = false
       rerender(renderTree())
     })
 
     act(() => {
-      mockIsConnected = true
+      mockSocketContext.isConnected = true
       rerender(renderTree())
     })
 
@@ -339,29 +142,13 @@ describe('TaskSessionContext runtime state machine sync', () => {
   })
 
   it('checks runtime health when the socket reconnect callback fires', async () => {
-    render(
-      <TaskSessionProvider>
-        <ContextProbe />
-      </TaskSessionProvider>
-    )
-
-    await waitFor(() => {
-      expect(contextProbe.current).not.toBeNull()
-    })
-
-    act(() => {
-      contextProbe.current?.selectTask(createTask())
-    })
-
-    await waitFor(() => {
-      expect(mockedTaskApis.getTaskDetail).toHaveBeenCalledWith(42)
-    })
+    await openRuntimeTask()
 
     mockedTaskApis.getTaskRuntimeCheck.mockClear()
     mockedTaskApis.getPersonalTasksLite.mockClear()
 
     act(() => {
-      mockReconnectHandler?.()
+      callbacks.reconnect?.()
     })
 
     await waitFor(() => {
@@ -371,23 +158,7 @@ describe('TaskSessionContext runtime state machine sync', () => {
   })
 
   it('uses the same health-check path when the page becomes visible after the hidden threshold', async () => {
-    render(
-      <TaskSessionProvider>
-        <ContextProbe />
-      </TaskSessionProvider>
-    )
-
-    await waitFor(() => {
-      expect(contextProbe.current).not.toBeNull()
-    })
-
-    act(() => {
-      contextProbe.current?.selectTask(createTask())
-    })
-
-    await waitFor(() => {
-      expect(mockedTaskApis.getTaskDetail).toHaveBeenCalledWith(42)
-    })
+    await openRuntimeTask()
 
     mockedTaskApis.getTaskRuntimeCheck.mockClear()
     mockJoinTask.mockClear()
@@ -395,7 +166,7 @@ describe('TaskSessionContext runtime state machine sync', () => {
     mockedTaskApis.getTaskDetail.mockClear()
 
     act(() => {
-      mockVisibleHandler?.(3000)
+      callbacks.visible?.(3000)
     })
 
     await waitFor(() => {
@@ -415,36 +186,19 @@ describe('TaskSessionContext runtime state machine sync', () => {
         last_activity_at: '2026-05-31T10:00:01.000Z',
       },
     })
-    const renderTree = () => (
-      <TaskSessionProvider>
-        <ContextProbe />
-      </TaskSessionProvider>
-    )
-    const { rerender } = render(renderTree())
-
-    await waitFor(() => {
-      expect(contextProbe.current).not.toBeNull()
-    })
-
-    act(() => {
-      contextProbe.current?.selectTask(createTask())
-    })
-
-    await waitFor(() => {
-      expect(mockedTaskApis.getTaskDetail).toHaveBeenCalledWith(42)
-    })
+    const { rerender } = await openRuntimeTask()
 
     mockedTaskApis.getTaskRuntimeCheck.mockClear()
     mockSocketContext.ensureConnected.mockClear()
     mockJoinTask.mockClear()
 
     act(() => {
-      mockIsConnected = false
+      mockSocketContext.isConnected = false
       rerender(renderTree())
     })
 
     act(() => {
-      mockVisibleHandler?.(3000)
+      callbacks.visible?.(3000)
     })
 
     await waitFor(() => {
@@ -457,7 +211,7 @@ describe('TaskSessionContext runtime state machine sync', () => {
     expect(mockJoinTask).not.toHaveBeenCalled()
 
     act(() => {
-      mockIsConnected = true
+      mockSocketContext.isConnected = true
       rerender(renderTree())
     })
 
@@ -475,29 +229,13 @@ describe('TaskSessionContext runtime state machine sync', () => {
   it('refreshes server snapshots even if runtime health check is still pending', async () => {
     mockedTaskApis.getTaskRuntimeCheck.mockImplementationOnce(() => new Promise(() => {}))
 
-    render(
-      <TaskSessionProvider>
-        <ContextProbe />
-      </TaskSessionProvider>
-    )
-
-    await waitFor(() => {
-      expect(contextProbe.current).not.toBeNull()
-    })
-
-    act(() => {
-      contextProbe.current?.selectTask(createTask())
-    })
-
-    await waitFor(() => {
-      expect(mockedTaskApis.getTaskDetail).toHaveBeenCalledWith(42)
-    })
+    await openRuntimeTask()
 
     mockedTaskApis.getPersonalTasksLite.mockClear()
     mockedTaskApis.getTaskDetail.mockClear()
 
     act(() => {
-      mockVisibleHandler?.(3000)
+      callbacks.visible?.(3000)
     })
 
     await waitFor(() => {

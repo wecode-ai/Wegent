@@ -13,7 +13,7 @@ use std::sync::Arc;
 use jsonwebtoken::Algorithm;
 
 use crate::auth::SessionClaims;
-use crate::plugins_marketplace::db::{MysqlCapability, UserRepository, UserRow};
+use crate::plugins_marketplace::db::{MysqlCapability, UserRow};
 
 /// Result of optional authentication: the active user row or `None`.
 pub type OptionalUser = Option<UserRow>;
@@ -89,11 +89,21 @@ where
     };
     let claims: SessionClaims =
         crate::jwt_compat::decode_jose(token, keys.iter().map(|key| key.as_bytes()), algorithm)?;
-    let sub = claims.username()?;
-    match UserRepository::find_by_username(mysql, &sub).await {
-        Ok(Some(user)) if user.is_active => Some(user),
-        _ => None,
-    }
+    let session = crate::auth::TransactionSessionUser::from_claims(&claims).ok()?;
+    let row = session.load(mysql).await.ok()?;
+    Some(UserRow {
+        id: i64::from(row.id),
+        user_name: row.user_name,
+        password_hash: row.users_password_hash,
+        email: row.email,
+        git_info: row.git_info,
+        is_active: true,
+        role: row.role,
+        auth_source: row.auth_source,
+        preferences: row.preferences,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+    })
 }
 
 #[cfg(test)]
@@ -111,6 +121,8 @@ mod tests {
     #[test]
     fn session_payload_rejects_service_scopes() {
         let user = SessionClaims {
+            act: None,
+            user_id: None,
             sub: Some("u".to_owned()),
             scope: None,
             token_use: None,
@@ -118,6 +130,8 @@ mod tests {
         };
         assert!(user.is_user_session_payload());
         let service = SessionClaims {
+            act: None,
+            user_id: None,
             sub: Some("u".to_owned()),
             scope: Some(serde_json::json!("read")),
             token_use: None,
@@ -125,6 +139,8 @@ mod tests {
         };
         assert!(!service.is_user_session_payload());
         let api = SessionClaims {
+            act: None,
+            user_id: None,
             sub: Some("u".to_owned()),
             scope: None,
             token_use: Some("api".to_owned()),

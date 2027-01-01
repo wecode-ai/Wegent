@@ -60,10 +60,6 @@
   flex-wrap: nowrap;
 }
 
-.popout-window-compact [data-testid='workbench-harness-selector'] {
-  max-width: 8rem;
-}
-
 .popout-window-compact [data-composer-toolbar-group] :is(button, [role='combobox']) {
   height: 28px;
   min-width: 28px;

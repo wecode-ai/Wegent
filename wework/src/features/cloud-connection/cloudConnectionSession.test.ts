@@ -7,8 +7,18 @@ import {
 } from './CloudConnectionContext'
 import { createCloudConnectionSession } from './cloudConnectionSession'
 import { startManagedPlugins } from './managedPlugins'
+import {
+  clearStoredCloudConnection,
+  normalizeCloudBackendUrl,
+  readStoredCloudConnection,
+  saveStoredCloudConnection,
+} from './cloudConnectionStorage'
 
 vi.mock('@/telemetry/client', () => ({ track: vi.fn() }))
+vi.mock('@/desktop/appPreferences', () => ({
+  getCloudLoginPreferences: async () => ({}),
+  updateAppPreferences: async () => ({}),
+}))
 vi.mock('@/desktop/cloudCredentials', async importOriginal => ({
   ...(await importOriginal<typeof import('@/desktop/cloudCredentials')>()),
   prepareDesktopCloudAuthorization: async () => ({ authorizationId: 'candidate', publicKey: {} }),
@@ -17,7 +27,7 @@ vi.mock('@/desktop/cloudCredentials', async importOriginal => ({
 vi.mock('./cloudConnectionRequests', async importOriginal => ({
   ...(await importOriginal<typeof import('./cloudConnectionRequests')>()),
   checkCloudHealth: async () => {},
-  fetchCloudConfig: async () => ({}),
+  fetchCloudConfig: async () => ({ webUrl: 'https://web.example' }),
   createWeworkAuthSession: async () => ({
     poll_interval_seconds: 2,
     expires_at: Date.now() / 1000 + 3,
@@ -41,6 +51,71 @@ it('ends a pending cloud authorization at its deadline between two polls', async
       isConnected: false,
     })
   } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('keeps the operator on disk and isolates delayed rejections, expiry and revoked credentials', async () => {
+  vi.useFakeTimers({ now: 0 })
+  const config = normalizeCloudBackendUrl('https://cloud.example')
+  const owner = { id: 7, user_name: 'owner', email: '' }
+  const bot = { id: 8, user_name: 'bot', email: '' }
+  const token = (id: number) => `header.${btoa(JSON.stringify({ exp: 60, id }))}.signature`
+  const rejected = Promise.withResolvers<Response>()
+  const expired = () => new Response('', { status: 401 })
+  const fetch = vi.fn(async () => Response.json(owner))
+  vi.stubGlobal('fetch', fetch)
+  saveStoredCloudConnection({
+    ...config,
+    user: owner,
+    token: 'owner',
+    connectedAt: new Date().toISOString(),
+    credentialMode: 'legacy_access_token',
+    tokenExpiresAt: 120_000,
+  })
+  const t = vi.fn() as unknown as TFunction
+  const session = createCloudConnectionSession(t)
+  const unsubscribe = session.subscribe(() => {}, t)
+  async function enter(id: number) {
+    fetch
+      .mockResolvedValueOnce(Response.json({ access_token: token(id) }))
+      .mockResolvedValueOnce(Response.json(bot))
+    await session.getSnapshot().impersonate!(bot.id)
+    return session.getSnapshot()
+  }
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    const original = session.getSnapshot()
+    const first = await enter(1)
+    expect(original.accountSession!.signal.aborted).toBe(true)
+    expect(first.webUrl).toBe('https://web.example')
+    expect(first.impersonate).toBeUndefined()
+    expect(first.getTokenForAccount!(config.apiBaseUrl, owner.id)).toBeNull()
+    expect(first.getTokenForAccount!(config.apiBaseUrl, bot.id)).toBe(token(1))
+    expect(readStoredCloudConnection()).toMatchObject({ user: owner, token: 'owner' })
+    fetch.mockReturnValueOnce(rejected.promise)
+    const pending = first.refreshUser()
+    expect(first.refreshUser()).toBe(pending)
+    first.impersonation!.exit()
+    expect(first.accountSession!.signal.aborted).toBe(true)
+    // Two sessions for the same target in the same second can have identical claims.
+    const second = await enter(1)
+    expect(second.impersonation!.webSessionId).not.toEqual(first.impersonation!.webSessionId)
+    rejected.resolve(expired())
+    await pending
+    expect(session.getSnapshot().accountSession).toBe(second.accountSession)
+    expect(session.getSnapshot().user).toEqual(bot)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(session.getSnapshot()).toMatchObject({ user: owner, token: 'owner' })
+    vi.setSystemTime(0)
+    const third = await enter(2)
+    fetch.mockResolvedValueOnce(expired())
+    await third.refreshUser()
+    expect(session.getSnapshot()).toMatchObject({ user: owner, token: 'owner' })
+  } finally {
+    unsubscribe()
+    clearStoredCloudConnection()
+    vi.unstubAllGlobals()
     vi.useRealTimers()
   }
 })

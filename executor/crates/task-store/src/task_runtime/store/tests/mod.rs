@@ -31,6 +31,7 @@ fn pool_does_not_reuse_a_busy_or_replaced_database() {
     drop(LocalTaskStore::open(&path).unwrap());
     let pool = LocalTaskStorePool::default();
     let first = pool.open(&path).unwrap();
+    assert!(pool.try_idle_store(&path).unwrap().is_none());
     first
         .connection()
         .unwrap()
@@ -60,7 +61,12 @@ fn pool_does_not_reuse_a_busy_or_replaced_database() {
     drop(reused);
     drop(first);
     assert!(has_marker(&pool.open(&path).unwrap()));
+    assert!(has_marker(&pool.try_idle_store(&path).unwrap().unwrap()));
     std::fs::rename(&directory, root.path().join("previous")).unwrap();
+    assert!(!pool.pending_issue_human_requests_at(&path, &[0]).unwrap());
+    assert!(!path.exists());
+    drop(LocalTaskStore::open(&path).unwrap());
+    assert!(pool.try_idle_store(&path).unwrap().is_none());
     assert!(!has_marker(&pool.open(&path).unwrap()));
 }
 

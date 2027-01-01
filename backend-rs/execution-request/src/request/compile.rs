@@ -695,7 +695,7 @@ pub(super) async fn build(
 
     // Direct TaskRequestBuilder callers never enter unified chat's context
     // enrichment. The model still depends on the connector reads below.
-    let (knowledge, attachment_contexts) = if generation_tool {
+    let (knowledge, current_contexts) = if generation_tool {
         (ResolvedKnowledge::empty(), Vec::new())
     } else if caller_handles_contexts {
         // Resolve task defaults and their access mode without enabling native
@@ -706,10 +706,13 @@ pub(super) async fn build(
     } else {
         // Knowledge (default KBs + inherited selected-knowledge refs). The current
         // subtask's contexts are the explicit-ref input (`unified.py:306`).
-        let current_contexts =
-            contexts::current_contexts_by_subtask(&state.mysql, input.user_subtask_id)
-                .await
-                .map_err(dependency)?;
+        let current_contexts = contexts::current_contexts_by_subtask(
+            &state.mysql,
+            input.user_subtask_id,
+            contexts::inline_attachments(&shell_type, &model_config),
+        )
+        .await
+        .map_err(dependency)?;
         let knowledge = resolve_knowledge(
             state,
             input,
@@ -720,17 +723,10 @@ pub(super) async fn build(
             &current_contexts,
         )
         .await?;
-        // `_process_contexts` (`unified.py:464`): the executor attachment payload
-        // is built from the user subtask's attachment contexts at this position,
-        // one read per call like the source.
-        let attachment_contexts =
-            contexts::attachments_by_subtask(&state.mysql, input.user_subtask_id)
-                .await
-                .map_err(dependency)?;
-        (knowledge, attachment_contexts)
+        (knowledge, current_contexts)
     };
     let attachment_contexts =
-        contexts::order_attachment_contexts(attachment_contexts, input.attachment_ids);
+        contexts::order_attachment_contexts(current_contexts, input.attachment_ids);
     let attachments: Vec<Value> = attachment_contexts
         .iter()
         .map(contexts::executor_attachment_payload)

@@ -31,7 +31,7 @@ pub(super) async fn run_command_output(
     timeout_seconds: u64,
     environment: &dyn ChildEnvironment,
 ) -> CommandOutcome {
-    let mut command = command_from_spec(&spec, environment);
+    let (mut command, _) = command_from_spec(&spec, environment);
     hide_windows_console(&mut command);
     if let Some(cwd) = spec.current_dir() {
         if let Err(error) = fs::create_dir_all(cwd) {
@@ -96,7 +96,7 @@ where
     } else {
         None
     };
-    let mut command = command_from_spec(&spec, environment);
+    let (mut command, report_account_usage) = command_from_spec(&spec, environment);
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -144,6 +144,7 @@ where
             StreamingOutputOptions {
                 debug_stdout_path,
                 output_text,
+                report_account_usage,
             },
             (session, approval),
         ),
@@ -167,27 +168,47 @@ where
     outcome
 }
 
-pub(super) fn command_from_spec(spec: &CommandSpec, environment: &dyn ChildEnvironment) -> Command {
+pub(super) fn command_from_spec(
+    spec: &CommandSpec,
+    environment: &dyn ChildEnvironment,
+) -> (Command, bool) {
     let extra_env = spec
         .envs()
         .iter()
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect::<Vec<_>>();
+    let child_env = environment.environment(&extra_env);
+    let report_account_usage = uses_local_account(spec, &child_env);
     let (program, prefix_args) = spawn_program_parts(spec.program());
     let mut command = Command::new(program);
     command
         .args(prefix_args)
         .args(spec.args())
         .env_clear()
-        .envs(environment.environment(&extra_env))
+        .envs(child_env)
         .kill_on_drop(true);
-    command
+    (command, report_account_usage)
 }
 
 #[derive(Default)]
 pub(super) struct StreamingOutputOptions {
     pub(super) debug_stdout_path: Option<PathBuf>,
     pub(super) output_text: Option<SharedOutputText>,
+    pub(super) report_account_usage: bool,
+}
+
+fn uses_local_account(spec: &CommandSpec, child_env: &HashMap<String, String>) -> bool {
+    spec.envs().get("CLAUDE_CONFIG_DIR").is_some_and(|home| {
+        child_env.get("CLAUDE_CONFIG_DIR") == Some(home)
+            && Path::new(home) == crate::claude_code::default_claude_config_dir()
+    }) && ![
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+    ]
+    .iter()
+    .any(|key| child_env.contains_key(*key) || spec.envs().contains_key(*key))
 }
 
 struct OutputTextLease {
@@ -247,6 +268,7 @@ where
         }
     };
 
+    sink.claude_process_started();
     let (session_tx, mut session_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
     let mut permission =
         approval.map(|owner| crate::permission::PermissionSession::new(owner, session_tx));
@@ -410,6 +432,7 @@ where
 {
     let (task_id, subtask_id) = task;
     let mut output = String::new();
+    let mut frame_start = 0;
     let mut text_lease = OutputTextLease::take(&mut options);
     let output_text_state = &mut text_lease.state;
     let mut debug_stdout_file = options
@@ -442,6 +465,7 @@ where
         let line = match compact_claude_stdout_line(&line, line_number) {
             Ok(line) => line,
             Err(error) => {
+                output.truncate(frame_start);
                 dispatcher.flush().await;
                 return StreamingStdoutOutcome::InvalidJson {
                     stdout: output,
@@ -449,21 +473,37 @@ where
                 };
             }
         };
-        output.push_str(&line);
-        output.push('\n');
-        if let Some(file) = debug_stdout_file.as_mut() {
-            let _ = writeln!(file, "{}", debug_claude_stdout_line(&line));
-        }
-        let Some(value) = (match json_buffer.push_line(&line, line_number) {
+        let value = match json_buffer.push_line(&line, line_number) {
             Ok(value) => value,
             Err(error) => {
+                output.truncate(frame_start);
                 dispatcher.flush().await;
                 return StreamingStdoutOutcome::InvalidJson {
                     stdout: output,
                     error,
                 };
             }
-        }) else {
+        };
+        // Classify the entire frame before publishing any of its lines.
+        if let Some(frame) = value.as_ref().filter(|v| v["type"] == "rate_limit_event") {
+            output.truncate(frame_start);
+            if options.report_account_usage && !crate::stream::is_child_agent_event(frame) {
+                sink.claude_rate_limits_observed(&frame["rate_limit_info"]);
+            }
+            continue;
+        }
+        output.push_str(&line);
+        output.push('\n');
+        if json_buffer.is_pending() {
+            continue;
+        }
+        if let Some(file) = debug_stdout_file.as_mut() {
+            for fragment in output[frame_start..].lines() {
+                let _ = writeln!(file, "{}", debug_claude_stdout_line(fragment));
+            }
+        }
+        frame_start = output.len();
+        let Some(value) = value else {
             continue;
         };
         async_tasks.observe(&value);
@@ -565,6 +605,7 @@ where
             &subtask_id,
         );
     }
+    output.truncate(frame_start);
     diagnostics.finish(&task_id, &subtask_id);
     dispatcher
         .compact_pending_and_flush(&task_id, &subtask_id)

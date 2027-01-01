@@ -1,27 +1,22 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { createRoot } from 'react-dom/client'
+import { setupTestRoot } from '../test/setupTestRoot'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { CollaborationIssue } from '../types'
 import { defaultScheduleViewOptions } from './model'
 import { ProjectGanttView } from './ProjectGanttView'
 
-let container: HTMLDivElement
-let root: ReturnType<typeof createRoot>
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date(2026, 10, 4, 12))
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
 })
 afterEach(() => {
-  act(() => root.unmount())
-  container.remove()
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
+
+const view = setupTestRoot('sync')
 it('toggles nested tasks without opening the parent or changing dates, including in a collapsed task column', () => {
   const onOpen = vi.fn()
   const onSchedule = vi.fn()
@@ -43,20 +38,17 @@ it('toggles nested tasks without opening the parent or changing dates, including
         can_edit: true,
       }) as CollaborationIssue,
   )
-  act(() =>
-    root.render(
-      <ProjectGanttView
-        issues={issues}
-        statuses={[]}
-        locale="en"
-        viewOptions={defaultScheduleViewOptions}
-        onOpen={onOpen}
-        onSchedule={onSchedule}
-      />,
-    ),
+  view.renderSync(
+    <ProjectGanttView
+      issues={issues}
+      statuses={[]}
+      locale="en"
+      viewOptions={defaultScheduleViewOptions}
+      onOpen={onOpen}
+      onSchedule={onSchedule}
+    />
   )
-  const find = (id: string) =>
-    container.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+  const find = (id: string) => view.queryByTestId(id)
   const click = (id: string) => act(() => find(id)!.click())
   expect(find('collaboration-gantt-row-grandchild')).not.toBeNull()
   click('collaboration-gantt-toggle-child')

@@ -3,6 +3,7 @@
   "order": 83030,
   "scenario": "./scenarios/consecutive-task-archive.scenario.mjs",
   "paths": [
+    "executor/crates/automation/src/automations.rs",
     "executor/src/runtime_work/handler/archives.rs",
     "executor/src/runtime_work/handler/automation_rpc.rs",
     "executor/src/runtime_work/handler/collection.rs",
@@ -11,7 +12,11 @@
     "wework/e2e/desktop/modules/assistant-standalone-schedule.mjs",
     "wework/e2e/desktop/modules/codex-protocol-gate.mjs",
     "wework/e2e/desktop/modules/codex-stdio-gate-process.mjs",
-    "wework/e2e/desktop/modules/delegated-task-archive.mjs"
+    "wework/e2e/desktop/modules/delegated-task-archive.mjs",
+    "wework/e2e/desktop/modules/missed-schedule-notice.mjs",
+    "wework/src/components/layout/TaskHomeGuide.tsx",
+    "wework/src/features/discovery/useFirstUseGuide.ts",
+    "wework/src/features/notifications/missedSchedules.ts"
   ],
   "scenarioOnly": true,
   "ci": {

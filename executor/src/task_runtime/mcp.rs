@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+use crate::mcp_response::{error_response, result_response, McpResponse};
 use crate::protocol::ExecutionRequest;
 
 mod assignment_notifications;
@@ -825,14 +826,13 @@ pub(crate) async fn handle_request_with_context(
         "tools/list" => id.map(|id| tool_list::response(id, context)),
         "tools/call" => {
             let id = id?;
-            let name = request.pointer("/params/name").and_then(Value::as_str)?;
-            let arguments = request
-                .pointer("/params/arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
+            let (name, arguments) = match crate::tool_schema::call_params(request) {
+                Ok(params) => params,
+                Err(message) => return Some(error_response(id, -32602, message)),
+            };
             let argument_keys = arguments
                 .as_object()
-                .map(|object| object.keys().cloned().collect::<Vec<_>>().join(","))
+                .map(|object| object.keys().map(|key| crate::tool_schema::field_name(key)).collect::<Vec<_>>().join(","))
                 .unwrap_or_default();
             write_space_mcp_log(&format!(
                 "[wework-space-mcp] stage=tool_call tool={} argument_keys={}",
@@ -1207,14 +1207,23 @@ async fn call_tool_with_runtime_context(
     arguments: Value,
     context: &SpaceMcpRequestContext,
 ) -> Value {
+    tool_result(invoke_project_tool(runtime, name, arguments, context).await)
+}
+
+pub(crate) async fn invoke_project_tool(
+    runtime: &TaskRuntime,
+    name: &str,
+    arguments: Value,
+    context: &SpaceMcpRequestContext,
+) -> Result<Value, String> {
     if matches!(name, task_link::NAME | task_link::UNLINK) {
-        return task_link::result(task_link::change(runtime, context, name, arguments).await);
+        return task_link::change(runtime, context, name, arguments).await;
     }
     if project_config::handles(name) {
         return project_config::call(runtime, context, name, arguments).await;
     }
-    if batch::contains(name) {
-        return batch::call(runtime, name, arguments, context).await;
+    if let Some(tool) = batch::definition(name) {
+        return batch::invoke_batch(runtime, name, arguments, context, &tool["inputSchema"]).await;
     }
     call_individual_tool(runtime, name, arguments, context).await
 }
@@ -1224,68 +1233,44 @@ async fn call_individual_tool(
     name: &str,
     mut arguments: Value,
     context: &SpaceMcpRequestContext,
-) -> Value {
+) -> Result<Value, String> {
     let grant = context.grant.as_ref();
-    if is_role_bound(grant) && board_tool_category(name).is_none() {
-        return text_result(
-            format!("The current dispatch role cannot call wework_space tool: {name}"),
-            true,
-        );
-    }
-    if let Some(category) = board_tool_category(name) {
-        if !grant_allows(grant, category) {
-            return text_result(
-                format!("The current dispatch role cannot call wework_space tool: {name}"),
-                true,
-            );
-        }
-    } else if is_role_bound(grant) {
-        return text_result(
-            format!("The current dispatch role cannot call wework_space tool: {name}"),
-            true,
-        );
+    let allowed = board_tool_category(name).map_or_else(
+        || !is_role_bound(grant),
+        |category| grant_allows(grant, category),
+    );
+    if !allowed {
+        return Err(format!(
+            "The current dispatch role cannot call wework_space tool: {name}"
+        ));
     }
     if let Some(error) = grant
         .as_ref()
         .and_then(|grant| context_scope_error(grant, &arguments))
     {
-        match parent_issue::authorize_read(runtime, name, &arguments, context).await {
-            Ok(true) => {}
-            Ok(false) => return text_result(error, true),
-            Err(error) => return text_result(error, true),
+        if !parent_issue::authorize_read(runtime, name, &arguments, context).await? {
+            return Err(error);
         }
     }
     if name == feedback::CLASSIFY {
-        return match feedback::classify(context, arguments).await {
-            Ok(report) => text_result(report.to_string(), false),
-            Err(error) => text_result(error, true),
-        };
+        return feedback::classify(context, arguments).await;
     }
     // The managed platform owns admission and resumption. Its Task-scoped MCP
     // reads the execution binding and returns the committed Backend receipt.
     if context.managed_manager && matches!(name, "submit_workflow_plan" | "update_issue_status") {
         if name == "update_issue_status" {
-            arguments = match normalize_issue_status_decision(&arguments, grant) {
-                Ok(decision) => decision,
-                Err(error) => return text_result(error, true),
-            };
+            arguments = normalize_issue_status_decision(&arguments, grant)?;
         }
-        return match batch::cloud(context, name, arguments).await {
-            Ok(receipt) => text_result(receipt.to_string(), false),
-            Err(error) => text_result(error, true),
-        };
+        return batch::cloud(context, name, arguments).await;
     }
-    let linked = match task_link::updated_binding(context) {
-        Ok(linked) => linked,
-        Err(message) => return text_result(message, true),
-    };
+    let linked = task_link::updated_binding(context)?;
     let (linked, defaults) = match linked {
         task_link::Change::Original => (None, grant),
         task_link::Change::Linked(binding) => (Some(binding), None),
         task_link::Change::Cleared => (None, None),
     };
     if let (Some(binding), "get_current_context") = (&linked, name) {
-        return task_link::result(task_link::read_context(runtime, context, binding).await);
+        return task_link::read_context(runtime, context, binding).await;
     }
     let default_project_id = linked
         .as_ref()
@@ -1298,7 +1283,12 @@ async fn call_individual_tool(
         .as_ref()
         .and_then(|row| row.loop_item_id.clone())
         .or_else(|| defaults.and_then(|grant| grant.item_id.clone()))
-        .filter(|_| name != "send_notification" || default_project_id.is_some());
+        .filter(|_| name != "send_notification" || default_project_id.is_some())
+        .filter(|_| {
+            arguments
+                .get("space_id")
+                .is_none_or(|id| id.as_str() == default_project_id.as_deref())
+        });
     if let Some(object) = arguments.as_object_mut() {
         if !object.contains_key("space_id") {
             if let Some(project_id) = default_project_id.as_deref() {
@@ -1311,22 +1301,19 @@ async fn call_individual_tool(
             }
         }
     }
-    if name == "update_space" {
-        if let Err(error) = validate_space_update(&mut arguments) {
-            return text_result(error, true);
+    if matches!(name, "update_space" | "send_notification") {
+        if name == "update_space" {
+            normalize_space_update(&mut arguments);
         }
+        batch::validate(input_schema(name)?, &arguments)?;
     }
     if name == "get_current_context" && (default_project_id.is_none() || default_item_id.is_none())
     {
-        return text_result(
-            json!({
-                "bound": false,
-                "space_id": default_project_id,
-                "item_id": default_item_id,
-            })
-            .to_string(),
-            false,
-        );
+        return Ok(json!({
+            "bound": false,
+            "space_id": default_project_id,
+            "item_id": default_item_id,
+        }));
     }
     let requested_project_id = arguments
         .get("space_id")
@@ -1337,10 +1324,7 @@ async fn call_individual_tool(
         && (arguments.get("with_collaborators").is_some()
             || arguments.get("assignment_id").is_some())
     {
-        match project_team::Assignments::prepare_issue(runtime, context, &mut arguments).await {
-            Ok(route) => route,
-            Err(error) => return text_result(error, true),
-        }
+        project_team::Assignments::prepare_issue(runtime, context, &mut arguments).await?
     } else {
         None
     };
@@ -1369,52 +1353,44 @@ async fn call_individual_tool(
         {
             Some(Value::Bool(enabled)) => enabled,
             None => true,
-            Some(_) => return text_result("link_current_task must be a boolean".into(), true),
+            Some(_) => return Err("link_current_task must be a boolean".into()),
         }
     } else {
         false
     };
     if name == "create_board_item" {
-        if let Err(message) = normalize_creation_arguments(&mut arguments, !should_use_backend) {
-            return text_result(message.into(), true);
-        }
+        normalize_creation_arguments(&mut arguments, !should_use_backend)?;
     }
     if matches!(name, "create_board_item" | "update_board_item")
         && collaborators::writes_participants(&arguments)
     {
-        return text_result(collaborators::INVITATION_GUIDE.into(), true);
+        return Err(collaborators::INVITATION_GUIDE.into());
     }
     if !should_use_backend && matches!(name, "create_board_item" | "update_board_item") {
+        let item = arguments.get("item").unwrap_or(&arguments);
         if let Some(project) = requested_project_id.as_deref() {
-            let item = arguments.get("item").unwrap_or(&arguments);
-            if let Err(error) = parent_issue::authorize_local_write(runtime, context, project, item)
-            {
-                return text_result(error, true);
-            }
+            parent_issue::authorize_local_write(runtime, context, project, item)?;
         }
+        let path = if arguments.get("item").is_some() {
+            "arguments.item"
+        } else {
+            "arguments"
+        };
+        crate::tool_schema::validate_at(&input_schema(name)?["properties"]["item"], item, path)?;
     }
     if matches!(
         name,
         collaborators::SEARCH | collaborators::LIST | collaborators::ADD | collaborators::REMOVE
     ) && !should_use_backend
     {
-        return text_result(
-            "Issue participants require a connected cloud project".into(),
-            true,
-        );
+        return Err("Issue participants require a connected cloud project".into());
     }
     if name == "update_space" && arguments["project"].get("membership_mode").is_some() {
         if !grant_allows(grant, BoardToolCategory::ProjectMembership) {
-            return text_result(
-                "Issue dispatch does not grant project member management".into(),
-                true,
-            );
+            return Err("Issue dispatch does not grant project member management".into());
         }
         if !should_use_backend {
-            return text_result(
-                "Membership mode requires a connected Backend project".into(),
-                true,
-            );
+            return Err("Membership mode requires a connected Backend project".into());
         }
     }
     if should_use_backend {
@@ -1430,10 +1406,7 @@ async fn call_individual_tool(
                     && g.item_id.as_deref() == arguments["item_id"].as_str()
             })
         {
-            return match batch::cloud(context, name, arguments).await {
-                Ok(item) => text_result(item.to_string(), false),
-                Err(error) => text_result(error, true),
-            };
+            return batch::cloud(context, name, arguments).await;
         }
         let project_id = requested_project_id.as_deref().unwrap_or_default();
         let backend_context = BackendToolContext {
@@ -1445,32 +1418,21 @@ async fn call_individual_tool(
             comment_origin: context.local_comment_origin.as_ref(),
         };
         if delegation.is_some() {
-            if let Err(error) =
-                project_team::Assignments::backend_issue(&backend_context, &mut arguments).await
-            {
-                return text_result(error, true);
-            }
+            project_team::Assignments::backend_issue(&backend_context, &mut arguments).await?;
         }
-        return match call_backend_tool(&backend_context, name, &arguments).await {
-            Ok(value) if auto_link => {
-                task_link::creation_result(runtime, context, Some(project_id), false, value).await
-            }
-            Ok(value) => text_result(value.to_string(), false),
-            Err(error) => text_result(error, true),
-        };
+        let value = call_backend_tool(&backend_context, name, &arguments).await?;
+        return Ok(if auto_link {
+            task_link::creation_result(runtime, context, Some(project_id), false, value).await
+        } else {
+            value
+        });
     }
     if name == "send_notification" {
-        return text_result(
-            "Wework notifications require an authenticated Backend connection".to_owned(),
-            true,
-        );
+        return Err("Wework notifications require an authenticated Backend connection".to_owned());
     }
     if requested_project_id.is_some() && !is_locally_routed {
-        return text_result(
-            "The current project space requires the WeWork Backend connection. Retry through wework_space after the connection is restored; do not use git or provider APIs."
-                .to_owned(),
-            true,
-        );
+        return Err("The current project space requires the WeWork Backend connection. Retry through wework_space after the connection is restored; do not use git or provider APIs."
+                .to_owned());
     }
     let result = match name {
         "update_issue_status" => local_update_issue_status(runtime, &arguments, grant).await,
@@ -1496,7 +1458,7 @@ async fn call_individual_tool(
                 (Ok(project_id), Ok(task_id)) => runtime
                     .get_task(project_id, task_id)
                     .await
-                    .and_then(|value| serde_json::to_value(value).map_err(invalid_json))
+                    .and_then(issue_result)
                     .map(|item| {
                         let mut value = json!({
                             "space_id": project_id,
@@ -1530,10 +1492,13 @@ async fn call_individual_tool(
             }
         }
         "list_board_items" => match string_argument(&arguments, "space_id") {
-            Ok(project_id) => runtime
-                .list_tasks(project_id)
-                .await
-                .and_then(|value| serde_json::to_value(value).map_err(invalid_json)),
+            Ok(project_id) => runtime.list_tasks(project_id).await.and_then(|items| {
+                items
+                    .into_iter()
+                    .map(issue_result)
+                    .collect::<Result<_, _>>()
+                    .map(Value::Array)
+            }),
             Err(error) => Err(error),
         },
         "get_board_item" => {
@@ -1543,7 +1508,7 @@ async fn call_individual_tool(
                 (Ok(project_id), Ok(task_id)) => runtime
                     .get_task(project_id, task_id)
                     .await
-                    .and_then(|value| serde_json::to_value(value).map_err(invalid_json)),
+                    .and_then(issue_result),
                 (Err(error), _) | (_, Err(error)) => Err(error),
             }
         }
@@ -1672,11 +1637,13 @@ async fn call_individual_tool(
                         input,
                         super::TaskCreateOptions {
                             assignment_pending,
+                            start_at: schedule_field(item.get("start_at")).flatten(),
+                            due_at: schedule_field(item.get("due_at")).flatten(),
                             ..Default::default()
                         },
                     )
                     .await
-                    .and_then(|item| serde_json::to_value(item).map_err(invalid_json)),
+                    .and_then(issue_result),
                 (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => Err(error),
             }
         }
@@ -1687,12 +1654,14 @@ async fn call_individual_tool(
                 .get("item")
                 .cloned()
                 .unwrap_or_else(|| arguments.clone());
+            let start_at = schedule_field(raw.get("start_at"));
+            let due_at = schedule_field(raw.get("due_at"));
             let input = parse(raw);
             match (project_id, task_id, input) {
                 (Ok(project_id), Ok(task_id), Ok(input)) => runtime
-                    .update_task(project_id, task_id, input)
+                    .update_task_with_schedule(project_id, task_id, input, start_at, due_at)
                     .await
-                    .and_then(|value| serde_json::to_value(value).map_err(invalid_json)),
+                    .and_then(issue_result),
                 (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => Err(error),
             }
         }
@@ -1925,7 +1894,7 @@ async fn call_individual_tool(
                         });
                     let relative_path = match relative_path {
                         Ok(value) => value,
-                        Err(error) => return text_result(error.to_string(), true),
+                        Err(error) => return Err(error.to_string()),
                     };
                     runtime.delivery_detail(delivery_id).and_then(|delivery| {
                         let serialized = serde_json::to_value(&delivery).map_err(invalid_json)?;
@@ -2170,7 +2139,7 @@ async fn call_individual_tool(
                 (Err(error), _) | (_, Err(error)) => Err(error),
             }
         }
-        _ => return text_result(format!("Unknown wework_space tool: {name}"), true),
+        _ => return Err(format!("Unknown wework_space tool: {name}")),
     };
     // dws_read_fallback checks the provider by project ID, including external boards.
     let fallback = if is_dingtalk_read_tool(name)
@@ -2194,19 +2163,19 @@ async fn call_individual_tool(
             "provider_error": error.to_string(),
             "bundled_dws_fallback": fallback,
         }),
-        (Err(error), None) => return text_result(error.to_string(), true),
+        (Err(error), None) => return Err(error.to_string()),
     };
     if auto_link {
-        return task_link::creation_result(
+        return Ok(task_link::creation_result(
             runtime,
             context,
             requested_project_id.as_deref(),
             true,
             value,
         )
-        .await;
+        .await);
     }
-    text_result(value.to_string(), false)
+    Ok(value)
 }
 
 async fn local_update_issue_status(
@@ -2384,12 +2353,34 @@ struct BackendToolContext<'a> {
     comment_origin: Option<&'a Value>,
 }
 
+fn shared_mcp_backend_http_client() -> Result<reqwest::Client, String> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    static INIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let _guard = INIT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    // Preserve system/enterprise proxy configuration so presigned object-storage
+    // downloads and corporate-proxied endpoints continue working.
+    let client = reqwest::Client::builder()
+        .use_rustls_tls()
+        .build()
+        .map_err(|error| format!("failed to configure the MCP HTTP client: {error}"))?;
+    let _ = CLIENT.set(client.clone());
+    Ok(client)
+}
+
 async fn call_backend_tool(
     context: &BackendToolContext<'_>,
     name: &str,
     arguments: &Value,
 ) -> Result<Value, String> {
-    let client = reqwest::Client::new();
+    let client = shared_mcp_backend_http_client()?;
     let base = crate::agents::runtime_capabilities::api_url(context.backend_url, "/api/v1")?;
     let project_id = context.project_id;
     let grant = context.grant;
@@ -2612,25 +2603,26 @@ async fn call_backend_tool(
             "next_action": "End this manager turn. The Executor will restart the manager after every assignment in this round reaches a terminal state.",
         }));
     }
-    let task_id = || {
-        arguments
-            .get("item_id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "task_id is required".to_owned())
-    };
+    let task_id = || string_argument(arguments, "item_id").map_err(|error| error.to_string());
     let request = match name {
-        "send_notification" => client
-            .post(format!("{base}/wework-notifications"))
-            .json(&json!({
-                "project_id": if project_id.is_empty() { None } else {
-                    Some(project_id.parse::<i64>().map_err(|_| "A notification project source must be a Backend project".to_owned())?)
-                },
+        "send_notification" => {
+            let source = match project_id {
+                "" if arguments.get("item_id").is_some() => {
+                    return Err("item_id requires the Issue's cloud space_id. Supply both or omit item_id.".into());
+                }
+                "" => None,
+                id => Some(id.parse::<i64>().ok().filter(|id| *id > 0)
+                    .ok_or("space_id must be the decimal ID of a cloud project from list_spaces")?),
+            };
+            client.post(format!("{base}/wework-notifications")).json(&json!({
+                "project_id": source,
                 "item_id": arguments.get("item_id"),
                 "recipient_user_id": arguments.get("recipient_user_id"),
                 "title": arguments.get("title"),
                 "body": arguments.get("body"),
                 "url": arguments.get("url"),
-            })),
+            }))
+        }
         "list_spaces" => client.get(format!("{base}/cloud-projects")),
         "list_space_files" => {
             let mut request = client.get(format!("{base}/cloud-projects/{project_id}/files"));
@@ -3397,7 +3389,40 @@ fn tools() -> &'static [Value] {
     &TOOLS
 }
 
+fn issue_item_schemas() -> (Value, Value) {
+    let entry = |name: &str| {
+        &batch::definition(name).expect("shared Issue contract")["inputSchema"]["properties"]
+            ["items"]["items"]["properties"]
+    };
+    let create = &entry("batch_create_board_items")["item"];
+    let update = entry("batch_update_board_items");
+    // Single writes also accept provider fields and replace tags as a full list.
+    let mut creation = json!({
+        "type":"object", "properties":create["properties"], "required":create["required"]
+    });
+    creation["properties"]["assignee_team_id"] =
+        json!({"type":["integer","null"],"description":"Backend projects only."});
+    creation["properties"]["notify_assignee"]["default"] = json!(true);
+    let mut patch = json!({
+        "type":"object", "properties":update["patch"]["properties"], "required":["version"]
+    });
+    patch["properties"]["tags"] = create["properties"]["tags"].clone();
+    patch["properties"]["version"] = update["expected_version"].clone();
+    patch["properties"]["version"]["description"] =
+        json!("Copy version from get_board_item. On conflict, read the Issue again and reconcile changes.");
+    for schema in [&mut creation, &mut patch] {
+        schema["properties"]["status"]["description"] =
+            json!("Use a status from describe_space_board.");
+        for key in ["start_at", "due_at"] {
+            schema["properties"][key]["description"] =
+                json!("Use an RFC 3339 timestamp. Omit to preserve an existing date or pass null to clear it. External boards may not support scheduling.");
+        }
+    }
+    (creation, patch)
+}
+
 fn build_tools() -> Vec<Value> {
+    let (create_item, update_item) = issue_item_schemas();
     let mut tools = vec![
         human_requests::list_tool(),
         human_requests::assign_tool(),
@@ -3461,7 +3486,7 @@ fn build_tools() -> Vec<Value> {
         ),
         tool(
             "get_current_context",
-            "Resolve the conversation's optional default project and Issue (事项). Read get_board_item and list_board_item_comments before interpreting a bound Issue; comments include PR links, follow-up requirements and review feedback. Inspect attachments with list_item_attachments and read_item_attachment. Reuse the returned IDs instead of asking the user to repeat them. bound:false means no complete Issue binding; when space_id is present, keep that project as the default target. Pass space_id to list_board_items. For search_board_items, use scope:{kind:projects,spaces:[space]} with query and structured filters at the top level; never pass a top-level space_id. Reuse an explicit space reference with project_store and space_id, plus the actual device_id for local spaces only. When no project is bound or an explicit source reference is needed, read list_spaces items and reuse their space references. Both discovery and search return paginated objects; follow next_cursor until null and inspect coverage.complete before claiming complete or empty results. Project Issues are distinct from standalone personal tasks and conversations queried with wework_control. Personal bindings are defaults, while dispatched agents must stay within their assigned scope.",
+            "Resolve the conversation's optional default project and Issue (事项). Read get_board_item and list_board_item_comments before interpreting a bound Issue. Comments include PR links, follow-up requirements and review feedback. Inspect attachments with list_item_attachments and read_item_attachment. Reuse the returned IDs. With bound:false, when space_id is present, keep that project as the default target. If no project is bound, discover projects with list_spaces. Pass space_id to list_board_items. For search_board_items, use scope:{kind:projects,spaces:[space]} with query and filters at the top level and never pass a top-level space_id. Reuse space_ref or list_spaces items[].space with project_store and space_id, plus the actual device_id for local spaces only. While search is collecting, pass only the returned continuation_cursor. For all result pages, follow next_cursor until null and inspect coverage.complete before claiming complete or empty results. Use wework_control for standalone personal tasks and conversations. Personal bindings are defaults, while dispatched agents must stay within their assigned scope.",
             json!({"type": "object", "properties": {}}),
         ),
         tool(
@@ -3537,20 +3562,12 @@ fn build_tools() -> Vec<Value> {
         ),
         tool(
             "create_board_item",
-            "Create a project Issue (事项) on a project-space board, not a standalone personal task or conversation. Invite users separately after creation with add_board_item_collaborator. Set item.assignee_type (user, agent or group) and item.assignee_id (string) together, or use one typed assignee field. Backend projects request notifications for explicit human assignments by default unless item.notify_assignee=false. Native backend Issues support self-assignment notifications. Projects backed by external repositories exclude self from assignment notices. Separate creation alerts depend on IM preferences. Local projects record the assignment without sending a notification.",
+            "Create a project Issue (事项) with space_id and item.title. For standalone personal tasks use wework_control. Reuse the returned id as item_id. Invite users separately with add_board_item_collaborator. Set item.assignee_type and item.assignee_id together or use one typed assignee field. Backend projects request notifications for explicit human assignments by default unless item.notify_assignee=false. Native backend Issues support self-assignment notifications. Projects backed by external repositories exclude self from assignment notices. Separate creation alerts depend on IM preferences. Local projects record the assignment without sending a notification.",
             json!({
                 "type": "object",
                 "properties": {
                     "space_id": {"type": "string"},
-                    "item": {"type": "object", "properties": {
-                        "assignee_type": {"enum": ["user", "agent", "group"]},
-                        "assignee_id": {"type":"string","minLength":1,"maxLength":64},
-                        "assignee_user_id": {"type":["integer","null"]},
-                        "assignee_agent_id": {"type":["string","null"]},
-                        "assignee_group_id": {"type":["string","null"]},
-                        "assignee_team_id": {"type":["integer","null"],"description":"Backend projects only."},
-                        "notify_assignee": {"type":"boolean","default":true}
-                    }}
+                    "item": create_item
                 },
                 "required": ["space_id", "item"]
             }),
@@ -3569,13 +3586,13 @@ fn build_tools() -> Vec<Value> {
         ),
         tool(
             "send_notification",
-            "Send a persistent Wework notification; no project or Issue is required to notify yourself. Connected IM sessions also receive it. Omit recipient_user_id to notify the current user. space_id and item_id are optional source links; another recipient requires a shared Backend project. Optional url sets the click destination independently of source: wework://boards opens the board homepage; wework://boards/{id}, wework://boards/{id}/issues/{item}, and wework://tasks/{device}/{task} are also supported. Navigation happens only when clicked; do not use browser open to implement a notification click action. Use for user-requested notifications and automation conditions. Human assignments already notify by default; do not send duplicates.",
+            "Send a Wework notification for a user request or automation condition. Omit recipient_user_id to notify yourself without needing a project. Another recipient requires a shared cloud project. Source links default to the bound cloud project and its Issue. An explicit different project never inherits that Issue. A returned notification id confirms acceptance. IM delivery depends on preferences and is unconfirmed. Optional url sets the click destination independently of source. Supported links include wework://boards, wework://boards/{id}, wework://boards/{id}/issues/{item} and wework://tasks/{device}/{task}. Navigation happens only when clicked. Do not open a browser to implement it or duplicate automatic human assignment notices.",
             json!({
                 "type": "object",
                 "properties": {
-                    "space_id": {"type": "string"},
-                    "item_id": {"type": "string"},
-                    "recipient_user_id": {"type": "integer", "minimum": 1},
+                    "space_id": {"type": "string", "minLength": 1, "description": "Decimal cloud project ID from list_spaces."},
+                    "item_id": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Issue ID in the specified or bound cloud space_id."},
+                    "recipient_user_id": {"type": "integer", "minimum": 1, "maximum": i32::MAX, "description":"For another recipient, use members[].user_id from list_space_members."},
                     "title": {"type": "string", "minLength": 1, "maxLength": 256},
                     "body": {"type": "string", "minLength": 1, "maxLength": 10000},
                     "url": {"type": "string", "maxLength": 2048, "description": "Optional click destination, e.g. wework://boards for the board homepage"}
@@ -3612,13 +3629,13 @@ fn build_tools() -> Vec<Value> {
         ),
         tool(
             "update_board_item",
-            &format!("Update Issue fields, not participants (参与者). {}", collaborators::INVITATION_GUIDE),
+            &format!("Update an Issue with item.version from get_board_item and the changed fields inside item. For participants (参与者), {}", collaborators::INVITATION_GUIDE),
             json!({
                 "type": "object",
                 "properties": {
                     "space_id": {"type": "string"},
                     "item_id": {"type": "string"},
-                    "item": {"type": "object"}
+                    "item": update_item
                 },
                 "required": ["space_id", "item_id", "item"]
             }),
@@ -4079,7 +4096,16 @@ fn parse<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, super::TaskR
         .map_err(|error| super::TaskRuntimeError::Invalid(error.to_string()))
 }
 
-fn validate_space_update(arguments: &mut Value) -> Result<(), String> {
+fn input_schema(name: &str) -> Result<&'static Value, String> {
+    use crate::tool_schema::{index, Index};
+    static TOOLS: std::sync::LazyLock<Index> = std::sync::LazyLock::new(|| index(tools()));
+    TOOLS
+        .get(name)
+        .map(|tool| &tool["inputSchema"])
+        .ok_or_else(|| "Choose a project tool from tools/list".into())
+}
+
+fn normalize_space_update(arguments: &mut Value) {
     // Both input forms must use the public MCP fields before local or Backend routing.
     if let Some(fields) = arguments.as_object_mut() {
         if !fields.contains_key("project") {
@@ -4091,11 +4117,6 @@ fn validate_space_update(arguments: &mut Value) -> Result<(), String> {
             }
         }
     }
-    let definition = tools()
-        .iter()
-        .find(|tool| tool["name"] == "update_space")
-        .expect("update_space tool definition");
-    batch::validate(&definition["inputSchema"], arguments)
 }
 
 fn normalize_creation_arguments(arguments: &mut Value, local: bool) -> Result<(), &'static str> {
@@ -4110,6 +4131,31 @@ fn normalize_creation_arguments(arguments: &mut Value, local: bool) -> Result<()
     } else {
         wegent_protocol::issue_creation::normalize_creation_assignee(item)
     }
+}
+
+fn issue_result(issue: super::LoopItem) -> Result<Value, super::TaskRuntimeError> {
+    let mut value = serde_json::to_value(issue).map_err(invalid_json)?;
+    expose_schedule(&mut value);
+    Ok(value)
+}
+
+// Local Issues store dates in metadata. Expose the same fields that edits accept.
+fn expose_schedule(item: &mut Value) {
+    for key in ["start_at", "due_at"] {
+        if item.get(key).is_none() {
+            if let Some(date) = item["metadata"]
+                .get(key)
+                .filter(|date| date.is_null() || date.is_string())
+            {
+                item[key] = date.clone();
+            }
+        }
+    }
+}
+
+// Absence preserves the schedule. Explicit null clears the selected date.
+fn schedule_field(value: Option<&Value>) -> Option<Option<String>> {
+    value.map(|value| value.as_str().map(str::to_owned))
 }
 
 fn parse_local_issue_creation(value: &Value) -> Result<super::TaskCreate, super::TaskRuntimeError> {
@@ -4226,41 +4272,18 @@ fn invalid_json(error: serde_json::Error) -> super::TaskRuntimeError {
     super::TaskRuntimeError::Invalid(error.to_string())
 }
 
+fn tool_result(result: Result<Value, String>) -> Value {
+    match result {
+        Ok(value) => text_result(value.to_string(), false),
+        Err(message) => text_result(message, true),
+    }
+}
+
 fn text_result(text: String, is_error: bool) -> Value {
     json!({
         "content": [{"type": "text", "text": text}],
         "isError": is_error
     })
-}
-
-#[derive(Serialize)]
-#[serde(untagged)]
-pub(crate) enum McpResponse {
-    Json(Value),
-    ToolList {
-        jsonrpc: &'static str,
-        id: Value,
-        result: &'static serde_json::value::RawValue,
-    },
-}
-
-#[cfg(test)]
-impl McpResponse {
-    pub(crate) fn into_value(self) -> Value {
-        serde_json::to_value(self).unwrap()
-    }
-}
-
-fn result_response(id: Value, result: Value) -> McpResponse {
-    let mut response = json!({"jsonrpc": "2.0", "id": id});
-    response["result"] = result;
-    McpResponse::Json(response)
-}
-
-fn error_response(id: Value, code: i64, message: &str) -> McpResponse {
-    McpResponse::Json(
-        json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}),
-    )
 }
 
 #[cfg(test)]
@@ -5263,6 +5286,44 @@ mod tests {
                 }
             );
             assert_eq!(sent["body"], "你好");
+            if !expected_project.is_null() {
+                let result = call_tool_with_runtime_context(
+                    &runtime,
+                    "send_notification",
+                    json!({"space_id":"34","recipient_user_id":7,"title":"Review","body":"Ready"}),
+                    &context,
+                )
+                .await;
+                assert_eq!(result["isError"], false, "{result}");
+                let sent: Value =
+                    serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+                assert_eq!(sent["project_id"], 34);
+                assert_eq!(sent["recipient_user_id"], 7);
+                assert!(sent["item_id"].is_null());
+            }
+        }
+        let unbound =
+            SpaceMcpRequestContext::new(None, Some(url.clone()), Some("unit-token".into()));
+        for (args, expected_field) in [
+            (
+                json!({"recipient_id":7,"title":"Review","body":"Ready"}),
+                "recipient_user_id",
+            ),
+            (
+                json!({"item_id":"ISSUE-1","title":"Review","body":"Ready"}),
+                "space_id",
+            ),
+        ] {
+            let result =
+                call_tool_with_runtime_context(&runtime, "send_notification", args, &unbound).await;
+            assert_eq!(result["isError"], true, "{result}");
+            assert!(
+                result["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains(expected_field),
+                "{result}"
+            );
         }
         for (backend, token) in [(None, Some("unit-token")), (Some(url.as_str()), None)] {
             let context = SpaceMcpRequestContext::new(

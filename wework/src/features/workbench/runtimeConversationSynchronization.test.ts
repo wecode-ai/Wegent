@@ -2,6 +2,7 @@
 
 import { afterEach, expect, test, vi } from 'vitest'
 import type { RuntimeTaskAddress, RuntimeTranscriptResponse } from '@/types/api'
+import { assistantChunk } from '../../../../packages/chat-core/src/runtimeConversationFixtures'
 import {
   applyRuntimeConversationAction,
   adoptRuntimeConversationThread,
@@ -43,13 +44,7 @@ const response = (content: string): RuntimeTranscriptResponse => ({
     },
   ],
 })
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>(done => {
-    resolve = done
-  })
-  return { promise, resolve }
-}
+
 afterEach(clearRuntimeConversationCacheForTests)
 
 test('retains earlier cached turns before a partial frozen page when switching to Codex', async () => {
@@ -156,8 +151,8 @@ test('a handoff retry retires its failed turn across late pages and live events'
   })
   const initial = { ...response('Failed'), handoffSegments: [failed] }
   await synchronizeRuntimeConversation(async () => initial, address)
-  const pending = deferred<RuntimeTranscriptResponse>()
-  const started = deferred<void>()
+  const pending = Promise.withResolvers<RuntimeTranscriptResponse>()
+  const started = Promise.withResolvers<void>()
   const slow = synchronizeRuntimeConversation(async () => {
     started.resolve()
     return pending.promise
@@ -321,8 +316,8 @@ test('merges a switch during a slow snapshot and only reuses complete handoff hi
     handoffReason: 'provider_switch',
     startedAt: segmentSeq,
   })
-  const started = deferred<boolean>()
-  const pending = deferred<RuntimeTranscriptResponse>()
+  const started = Promise.withResolvers<boolean>()
+  const pending = Promise.withResolvers<RuntimeTranscriptResponse>()
   const slow = synchronizeRuntimeConversation(async () => {
     started.resolve(true)
     return pending.promise
@@ -402,7 +397,7 @@ test.each([
   { projectId: 'project', issueId: 'another-issue' },
   { projectId: 'another-project', issueId: 'issue' },
 ])('keeps a scoped Issue read independent from an in-flight read in %j', async firstScope => {
-  const pending = deferred<RuntimeTranscriptResponse>()
+  const pending = Promise.withResolvers<RuntimeTranscriptResponse>()
   const firstRead = vi.fn(() => pending.promise)
   const first = synchronizeRuntimeConversation(firstRead, {
     ...address,
@@ -433,7 +428,7 @@ test.each([
 test('keeps the started native turn when an earlier user-only snapshot resolves', async () => {
   const user = { id: 'user', role: 'user' as const, content: 'Start a child agent' }
   applyRuntimeConversationAction(address, { type: 'user_added', message: user })
-  const pending = deferred<RuntimeTranscriptResponse>()
+  const pending = Promise.withResolvers<RuntimeTranscriptResponse>()
   const read = vi.fn(() => pending.promise)
   const hydration = synchronizeRuntimeConversation(read, address)
   await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1))
@@ -653,7 +648,7 @@ test('a retired turn cannot consume the next input or force a history scan for e
 
 test('reads the committed edit after an older transcript refresh has started', async () => {
   const claude = { ...address, runtime: 'claude_code' }
-  const pending = deferred<RuntimeTranscriptResponse>()
+  const pending = Promise.withResolvers<RuntimeTranscriptResponse>()
   const read = vi
     .fn<
       (request: RuntimeTaskAddress & { refresh?: boolean }) => Promise<RuntimeTranscriptResponse>
@@ -682,8 +677,8 @@ test('reads the committed edit after an older transcript refresh has started', a
 })
 
 test('a superseded alias read cannot switch the canonical conversation back to an old thread', async () => {
-  const oldResponse = deferred<RuntimeTranscriptResponse>()
-  const currentResponse = deferred<RuntimeTranscriptResponse>()
+  const oldResponse = Promise.withResolvers<RuntimeTranscriptResponse>()
+  const currentResponse = Promise.withResolvers<RuntimeTranscriptResponse>()
   const oldAddress = { ...address, deviceId: 'device-alias', threadId: 'old' }
   const currentAddress = { ...address, threadId: 'new' }
   const oldRead = vi.fn(() => oldResponse.promise)
@@ -729,7 +724,7 @@ test('does not merge positions belonging to a replaced native thread', async () 
 
 test('an older assistant address cannot cancel or erase the latest page during rotation', async () => {
   const assistant = { ...address, runtimeHandle: { origin: { type: 'stand_in_identity' } } }
-  const pending = deferred<RuntimeTranscriptResponse>()
+  const pending = Promise.withResolvers<RuntimeTranscriptResponse>()
   const current = synchronizeRuntimeConversation(() => pending.promise, {
     ...assistant,
     threadId: 'current',
@@ -750,7 +745,7 @@ test('an older assistant address cannot cancel or erase the latest page during r
 test('a cancelled assistant page cannot block or overwrite a new session', async () => {
   const assistant = { ...address, runtimeHandle: { origin: { type: 'stand_in_identity' } } }
   const controller = new AbortController()
-  const page = deferred<RuntimeTranscriptResponse>()
+  const page = Promise.withResolvers<RuntimeTranscriptResponse>()
   const read = vi.fn(() => page.promise)
   const previous = synchronizeRuntimeConversation(
     read,
@@ -772,7 +767,7 @@ test('a cancelled assistant page cannot block or overwrite a new session', async
 })
 
 test('rejects an older in-flight read when a new thread identity takes its place', async () => {
-  const first = deferred<RuntimeTranscriptResponse>()
+  const first = Promise.withResolvers<RuntimeTranscriptResponse>()
   const read = vi
     .fn()
     .mockReturnValueOnce(first.promise)
@@ -788,20 +783,17 @@ test('rejects an older in-flight read when a new thread identity takes its place
 })
 
 test('coalesces equivalent reads and commits live updates after the snapshot', async () => {
-  const pending = deferred<RuntimeTranscriptResponse>()
+  const pending = Promise.withResolvers<RuntimeTranscriptResponse>()
   const read = vi.fn(() => pending.promise)
   const first = synchronizeRuntimeConversation(read, address, { limit: 5 })
   const second = synchronizeRuntimeConversation(read, address, { limit: 5 })
   expect(first).toBe(second)
   await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1))
   applyRuntimeConversationAction(address, { type: 'assistant_started', subtaskId: 'turn' })
-  applyRuntimeConversationAction(address, {
-    type: 'assistant_chunk',
-    subtaskId: 'turn',
-    itemId: 'text',
-    content: 'Newest live output',
-    contentMode: 'snapshot',
-  })
+  applyRuntimeConversationAction(
+    address,
+    assistantChunk('turn', 'Newest live output', { itemId: 'text', contentMode: 'snapshot' })
+  )
   pending.resolve(response('Old history'))
   await first
   expect(getRuntimeConversationTurns(address)[0].items[0]).toMatchObject({
@@ -816,8 +808,8 @@ test.each([false, true])(
     const current = { ...address, threadId: 'current' }
     const marker = { id: 'original', turnIndex: 0, messageIndex: 0, promptPreview: 'First' }
     const markers = replace ? [{ ...marker, id: 'replacement' }] : []
-    const started = deferred<boolean>()
-    const pending = deferred<RuntimeTranscriptResponse>()
+    const started = Promise.withResolvers<boolean>()
+    const pending = Promise.withResolvers<RuntimeTranscriptResponse>()
     const read = vi.fn(() => {
       started.resolve(true)
       return pending.promise
@@ -864,8 +856,8 @@ test.each([false, true])(
 )
 
 test('does not reuse or publish a pending navigation after a handoff', async () => {
-  const started = deferred<boolean>()
-  const pending = deferred<RuntimeTranscriptResponse>()
+  const started = Promise.withResolvers<boolean>()
+  const pending = Promise.withResolvers<RuntimeTranscriptResponse>()
   const marker = { id: 'current', turnIndex: 0, messageIndex: 0, promptPreview: 'Current' }
   const previous = synchronizeRuntimeConversation(
     () => {
@@ -903,7 +895,7 @@ test('does not reuse or publish a pending navigation after a handoff', async () 
 })
 
 test('serializes competing page and recovery reads without blocking another task', async () => {
-  const pending = deferred<RuntimeTranscriptResponse>()
+  const pending = Promise.withResolvers<RuntimeTranscriptResponse>()
   const read = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(response('Recovered'))
   const first = synchronizeRuntimeConversation(read, address, { limit: 5 })
   const second = synchronizeRuntimeConversation(read, address, { refresh: true })
@@ -920,7 +912,7 @@ test('serializes competing page and recovery reads without blocking another task
 })
 
 test('does not resurrect a task evicted while its history is loading', async () => {
-  const pending = deferred<RuntimeTranscriptResponse>()
+  const pending = Promise.withResolvers<RuntimeTranscriptResponse>()
   const read = vi.fn(() => pending.promise)
   const request = synchronizeRuntimeConversation(read, address)
   await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1))
@@ -988,12 +980,7 @@ test('reading a child thread cannot replace or invalidate its parent task conver
   expect(child.messages).toEqual([])
   expect(child.turns[0].items[0]).toMatchObject({ content: 'Child' })
   expect(getRuntimeConversationTurns(address)[0].items[0]).toMatchObject({ content: 'Parent' })
-  applyRuntimeConversationAction(address, {
-    type: 'assistant_chunk',
-    subtaskId: 'turn',
-    itemId: 'text',
-    content: ' continues',
-  })
+  applyRuntimeConversationAction(address, assistantChunk('turn', ' continues', { itemId: 'text' }))
   expect(getRuntimeConversationTurns(address)[0].items[0]).toMatchObject({
     content: 'Parent continues',
   })
@@ -1018,19 +1005,14 @@ test('isolated search pages use canonical projection without adopting or overwri
   })
   expect(historical.turns[0].items[0]).toMatchObject({ content: 'Historical match' })
   expect(getRuntimeConversationTurns(address)[0].items[0]).toMatchObject({ content: 'Live parent' })
-  applyRuntimeConversationAction(address, {
-    type: 'assistant_chunk',
-    subtaskId: 'turn',
-    itemId: 'text',
-    content: ' continues',
-  })
+  applyRuntimeConversationAction(address, assistantChunk('turn', ' continues', { itemId: 'text' }))
   expect(getRuntimeConversationTurns(address)[0].items[0]).toMatchObject({
     content: 'Live parent continues',
   })
 })
 
 test('isolated context paging neither queues behind nor supersedes a concurrent live snapshot', async () => {
-  const pending = deferred<RuntimeTranscriptResponse>()
+  const pending = Promise.withResolvers<RuntimeTranscriptResponse>()
   const liveRead = vi.fn(() => pending.promise)
   const live = synchronizeRuntimeConversation(liveRead, { ...address, threadId: 'parent' })
   await vi.waitFor(() => expect(liveRead).toHaveBeenCalledTimes(1))

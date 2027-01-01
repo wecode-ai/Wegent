@@ -67,6 +67,22 @@ test.each(['HOME', 'USERPROFILE'])('honors %s and explicit data paths', async ho
   expect(prepareWorkbenchEnvironment(options)).toEqual(options.environment)
 })
 
+test('isolates terminal and executor tools without changing the Windows logon profile', async () => {
+  const { homeDirectory, executorHome } = await fixture()
+  const logon = join(homeDirectory, 'logon')
+  const desktop = {
+    HOME: homeDirectory,
+    USERPROFILE: logon,
+    WEGENT_EXECUTOR_HOME: executorHome,
+    VITE_WEWORK_E2E: 'true',
+  }
+  const options = { homeDirectory, metadata, environment: desktop }
+  expect(prepareWorkbenchEnvironment(options).USERPROFILE).toBe(logon)
+  const environment = { ...desktop, WEWORK_E2E_RUNTIME_USERPROFILE: homeDirectory }
+  expect(prepareWorkbenchEnvironment({ ...options, environment }).USERPROFILE).toBe(homeDirectory)
+  expect(environment.USERPROFILE).toBe(logon)
+})
+
 test('requires an absolute override and a single safe application namespace', () => {
   expect(() =>
     resolveWorkbenchPaths({

@@ -108,6 +108,9 @@ assert_warmup_case "Desktop E2E selection does not rebuild packages" \
 assert_warmup_case "Wework runtime artifact downloader" \
   "${warmup_all_false/wework_target=false/wework_target=true}" \
   ".github/scripts/download-actions-artifact.sh"
+assert_warmup_case "Python package dependencies" "${warmup_all_false/python=false/python=true}" \
+  "packages/wegent-cli/requirements.txt"
+assert_warmup_case "Standalone npm project" "$warmup_all_false" "packages/activepieces/runtime/package.json"
 assert_warmup_case "Chat Core source" "$node_and_wework_target" \
   "packages/chat-core/src/index.ts"
 assert_warmup_case "Collaboration source" "$node_and_wework_target" \

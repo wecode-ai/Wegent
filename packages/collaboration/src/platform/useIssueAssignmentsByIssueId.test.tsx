@@ -5,8 +5,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { describe, expect, it, vi } from 'vitest'
 
 import type { SharedWorkspaceAssignmentsApi } from '../ports/SharedWorkspaceApi'
 import type { CollaborationAssignment, CollaborationIssue } from '../types'
@@ -22,31 +22,11 @@ const assignment = {
   issue_id: issue.id,
 } as CollaborationAssignment
 
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>(resolvePromise => {
-    resolve = resolvePromise
-  })
-  return { promise, resolve }
-}
-
 describe('useIssueAssignmentsByIssueId', () => {
-  let container: HTMLDivElement
-  let root: Root
-
-  beforeEach(() => {
-    container = document.createElement('div')
-    document.body.appendChild(container)
-    root = createRoot(container)
-  })
-
-  afterEach(() => {
-    act(() => root.unmount())
-    container.remove()
-  })
+  const view = setupTestRoot('sync')
 
   it('loads on demand and ignores a pending response after leaving the table', async () => {
-    const pending = deferred<CollaborationAssignment[]>()
+    const pending = Promise.withResolvers<CollaborationAssignment[]>()
     const assignmentsApi = {
       list: vi.fn().mockReturnValue(pending.promise),
     } as unknown as SharedWorkspaceAssignmentsApi
@@ -60,17 +40,17 @@ describe('useIssueAssignmentsByIssueId', () => {
       return null
     }
 
-    await act(async () => root.render(<Harness enabled={false} />))
+    await view.render(<Harness enabled={false} />)
     expect(assignmentsApi.list).not.toHaveBeenCalled()
-    await act(async () => root.render(<Harness enabled />))
+    await view.render(<Harness enabled />)
     expect(assignmentsApi.list).toHaveBeenCalledExactlyOnceWith(issue.id)
-    await act(async () => root.render(<Harness enabled={false} />))
+    await view.render(<Harness enabled={false} />)
     await act(async () => pending.resolve([assignment]))
     expect(current?.assignmentsByIssueId).toEqual({})
   })
 
   it('does not let an older load overwrite a committed assignment mutation', async () => {
-    const pending = deferred<CollaborationAssignment[]>()
+    const pending = Promise.withResolvers<CollaborationAssignment[]>()
     const assignmentsApi = {
       list: vi.fn().mockReturnValue(pending.promise),
     } as unknown as SharedWorkspaceAssignmentsApi
@@ -84,9 +64,7 @@ describe('useIssueAssignmentsByIssueId', () => {
       return null
     }
 
-    await act(async () => {
-      root.render(<Harness />)
-    })
+    await view.render(<Harness />)
     expect(assignmentsApi.list).toHaveBeenCalledWith(issue.id)
 
     act(() => {
@@ -100,8 +78,8 @@ describe('useIssueAssignmentsByIssueId', () => {
     expect(current?.assignmentsByIssueId[issue.id]).toEqual([assignment])
   })
   it("keeps another issue's pending read when one issue is updated", async () => {
-    const first = deferred<CollaborationAssignment[]>()
-    const second = deferred<CollaborationAssignment[]>()
+    const first = Promise.withResolvers<CollaborationAssignment[]>()
+    const second = Promise.withResolvers<CollaborationAssignment[]>()
     const otherIssue = { id: 'issue-2' } as CollaborationIssue
     const otherAssignment = {
       ...assignment,
@@ -117,7 +95,7 @@ describe('useIssueAssignmentsByIssueId', () => {
       current = useIssueAssignmentsByIssueId({ assignmentsApi, issues: pair })
       return null
     }
-    await act(async () => root.render(<Harness />))
+    await view.render(<Harness />)
     act(() => current?.replaceIssueAssignments(issue.id, [assignment]))
     await act(async () => {
       first.resolve([])
@@ -130,8 +108,8 @@ describe('useIssueAssignmentsByIssueId', () => {
   })
 
   it('isolates the same issue ID across API owners and ignores detached responses', async () => {
-    const oldRead = deferred<CollaborationAssignment[]>()
-    const nextRead = deferred<CollaborationAssignment[]>()
+    const oldRead = Promise.withResolvers<CollaborationAssignment[]>()
+    const nextRead = Promise.withResolvers<CollaborationAssignment[]>()
     const oldApi = {
       list: vi.fn(() => oldRead.promise),
     } as unknown as SharedWorkspaceAssignmentsApi
@@ -143,8 +121,8 @@ describe('useIssueAssignmentsByIssueId', () => {
       current = useIssueAssignmentsByIssueId({ assignmentsApi: api, issues })
       return null
     }
-    await act(async () => root.render(<Harness api={oldApi} />))
-    await act(async () => root.render(<Harness api={nextApi} />))
+    await view.render(<Harness api={oldApi} />)
+    await view.render(<Harness api={nextApi} />)
     await act(async () => oldRead.resolve([assignment]))
     expect(current?.assignmentsByIssueId[issue.id]).toEqual([])
     const nextAssignment = { ...assignment, id: 'new-owner-assignment' }
@@ -164,12 +142,12 @@ describe('useIssueAssignmentsByIssueId', () => {
       })
       return null
     }
-    await act(async () => root.render(<Harness entries={issues} />))
+    await view.render(<Harness entries={issues} />)
     expect(current?.assignmentsByIssueId[issue.id]).toEqual([assignment])
-    await act(async () => root.render(<Harness entries={[...issues]} />))
+    await view.render(<Harness entries={[...issues]} />)
     expect(assignmentsApi.list).toHaveBeenCalledTimes(2)
     expect(current?.assignmentsByIssueId[issue.id]).toEqual([assignment])
-    await act(async () => root.render(<Harness entries={[]} />))
+    await view.render(<Harness entries={[]} />)
     expect(current?.assignmentsByIssueId).toEqual({})
   })
 
@@ -182,7 +160,7 @@ describe('useIssueAssignmentsByIssueId', () => {
       })
       return null
     }
-    await act(async () => root.render(<Harness />))
+    await view.render(<Harness />)
     expect(current?.assignmentsByIssueId).toEqual({ [issue.id]: [] })
     act(() => current?.replaceIssueAssignments(issue.id, [assignment]))
     expect(current?.assignmentsByIssueId[issue.id]).toEqual([assignment])

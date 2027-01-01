@@ -45,7 +45,11 @@ import {
   drawerBottomOffset,
   drawerTopPadding,
 } from '@/domain/drawerLayout'
-import { mobileCreatableDevices, mobileProjectCreatableDevices } from '@/domain/deviceOrdering'
+import {
+  mobileCreatableDevices,
+  mobileProjectCreatableDevices,
+  runtimeDeviceIndex,
+} from '@/domain/deviceOrdering'
 import { mobileTokens } from '@/mobileTokens'
 import type {
   ConversationItem,
@@ -56,6 +60,7 @@ import type {
 } from '@/types/runtime'
 import { LiquidGlassSurface } from './LiquidGlass'
 import {
+  WorkbenchDockRow,
   WorkbenchGlassButton,
   WorkbenchGlassDock,
   WorkbenchMenuGlyph,
@@ -94,7 +99,10 @@ interface ConversationListScreenProps {
   onSearch: (value: string) => void
   onRefresh: () => Promise<void>
   onSelectConversation: (item: ConversationItem) => void
-  onNewConversation: (workspace?: RuntimeDeviceWorkspace) => void
+  onNewConversation: (
+    workspace?: RuntimeDeviceWorkspace,
+    project?: RuntimeProjectWork['project']
+  ) => void
   onNewProject: () => void
   onSettings: () => void
   onArchives?: () => void
@@ -238,14 +246,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
   const [collapsedSections, setCollapsedSections] = useState<Set<DrawerSection>>(
     () => new Set(['pinned'])
   )
-  const onlineDevices = useMemo(
-    () => props.devices.filter(device => device.status !== 'offline'),
-    [props.devices]
-  )
-  const onlineDeviceIds = useMemo(
-    () => new Set(onlineDevices.map(device => device.device_id)),
-    [onlineDevices]
-  )
+  const { onlineDevices, onlineById } = runtimeDeviceIndex(props.devices)
   const creatableDeviceIds = useMemo(
     () => new Set(mobileCreatableDevices(props.devices).map(device => device.device_id)),
     [props.devices]
@@ -260,25 +261,21 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
       ),
     [props.devices, props.allDevicesSelected, props.selectedDeviceId]
   )
+  const selectedDevice = props.selectedDeviceId ? onlineById.get(props.selectedDeviceId) : undefined
   const selectedDeviceId = props.allDevicesSelected
     ? null
-    : props.selectedDeviceId && onlineDeviceIds.has(props.selectedDeviceId)
-      ? props.selectedDeviceId
-      : (onlineDevices[0]?.device_id ?? null)
-  const activeDeviceLabel = useMemo(() => {
-    if (props.showDeviceFilters === false) return null
-    if (props.allDevicesSelected) return '全部设备'
-    return (
-      onlineDevices.find(device => device.device_id === selectedDeviceId)?.name ??
-      onlineDevices[0]?.name ??
-      null
-    )
-  }, [onlineDevices, props.allDevicesSelected, props.showDeviceFilters, selectedDeviceId])
+    : (selectedDevice?.device_id ?? onlineDevices[0]?.device_id ?? null)
+  const activeDeviceLabel =
+    props.showDeviceFilters === false
+      ? null
+      : props.allDevicesSelected
+        ? '全部设备'
+        : (selectedDevice?.name ?? onlineDevices[0]?.name ?? null)
   const query = props.search.trim().toLocaleLowerCase()
   const { groups, conversationCount } = useMemo(() => {
     const matches = new Set<string>()
     const conversations = props.conversations.filter(item => {
-      if (!onlineDeviceIds.has(item.address.deviceId)) return false
+      if (!onlineById.has(item.address.deviceId)) return false
       if (selectedDeviceId && item.address.deviceId !== selectedDeviceId) return false
       if (!query) return true
       if (
@@ -294,7 +291,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
     const workspaces = props.workspaces.filter(
       ({ projectName, workspace }) =>
         workspace.available &&
-        onlineDeviceIds.has(workspace.deviceId) &&
+        onlineById.has(workspace.deviceId) &&
         (!selectedDeviceId || workspace.deviceId === selectedDeviceId) &&
         (!query ||
           [projectName, workspace.label ?? '', workspace.deviceName]
@@ -307,7 +304,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
       groups: buildConversationList(conversations, workspaces, Boolean(query)),
       conversationCount: conversations.length,
     }
-  }, [props.conversations, props.workspaces, onlineDeviceIds, selectedDeviceId, query])
+  }, [props.conversations, props.workspaces, onlineById, selectedDeviceId, query])
   useEffect(() => {
     if (!recording || !focused) return
     const diagnostic = beginMobileDiagnostic(
@@ -780,12 +777,10 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
             return (
               <View style={styles.empty}>
                 <Text style={styles.rowTitle} variant="titleMedium">
-                  {onlineDeviceIds.size ? '暂无会话' : '暂无在线 Executor'}
+                  {onlineById.size ? '暂无会话' : '暂无在线 Executor'}
                 </Text>
                 <Text style={styles.muted} variant="bodyMedium">
-                  {onlineDeviceIds.size
-                    ? '当前范围内还没有会话'
-                    : '请先在电脑端启动 Wework executor'}
+                  {onlineById.size ? '当前范围内还没有会话' : '请先在电脑端启动 Wework executor'}
                 </Text>
               </View>
             )
@@ -811,7 +806,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
             pointerEvents="none"
             style={[styles.bottomFade, { height: bottomInset + 2 * DRAWER_DOCK_HEIGHT }]}
           />
-          <View style={[styles.bottomDock, { bottom: bottomInset }]}>
+          <WorkbenchDockRow bottom={bottomInset}>
             <WorkbenchGlassDock
               label="新聊天"
               disabled={!canCreate}
@@ -830,7 +825,7 @@ export function ConversationListScreen(props: ConversationListScreenProps) {
                 <Ionicons color={theme.colors.onSurfaceVariant} name="mic-outline" size={20} />
               }
             />
-          </View>
+          </WorkbenchDockRow>
         </>
       ) : null}
     </KeyboardAvoidingView>

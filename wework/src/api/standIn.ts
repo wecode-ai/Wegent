@@ -304,7 +304,13 @@ export interface StandInLearningDimension {
   notApplicableCount: number
 }
 
-type LearningBlocker = 'baseline_better' | 'insufficient' | 'duplicate'
+type LearningBlocker =
+  | 'baseline_better'
+  | 'insufficient'
+  | 'duplicate'
+  | 'too_few_cases'
+  | 'missing_historical'
+  | 'missing_new'
 
 export interface StandInLearningResult {
   blockedBy?: LearningBlocker | null
@@ -323,6 +329,7 @@ export interface StandInLearningReport {
     | (StandInLearningResult & {
         blockReason?: string | null
         checked?: number
+        excludedCount?: number
         currentScore: number | null
         sampleCount: number | null
         dimensions?: StandInLearningDimension[] | null
@@ -869,15 +876,22 @@ export interface StandInExecutorApi {
   ): Promise<{ items: RuntimeTaskSummary[] }>
   catalog(
     deviceId: string,
-    options?: { includeCodex?: boolean; inventoryOnly?: boolean; billingOnly?: boolean }
+    options?: {
+      includeCodex?: boolean
+      inventoryOnly?: boolean
+      billingOnly?: boolean
+      installationsOnly?: boolean
+    }
   ): Promise<{
     models: RunnerModel[]
+    installations?: Record<string, boolean>
     antigravity_app_key?: boolean
     provider_instances?: {
       id: string
       label: string
       runtime: RunnerModel['runtime']
       available: boolean
+      installed?: boolean
       managed_model_available?: boolean
       use_for_new_chats?: boolean
     }[]

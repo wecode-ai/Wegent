@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { setupTestRoot, queryByTestId } from '../test/setupTestRoot'
+import { afterEach, expect, it, vi } from 'vitest'
 import type {
   AgentAccessGroupPage,
   AgentGrant,
@@ -24,22 +24,14 @@ const initial: AgentGrant[] = [
   { ...group, role: 'Developer' },
 ]
 
-let root: Root
-let container: HTMLDivElement
-beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
 afterEach(() => {
-  act(() => root.unmount())
-  container.remove()
   vi.useRealTimers()
 })
 
+const view = setupTestRoot('sync')
+
 function element(id: string) {
-  return container.querySelector<HTMLButtonElement>('[data-testid="agent-access-' + id + '"]')
+  return view.container.querySelector<HTMLButtonElement>('[data-testid="agent-access-' + id + '"]')
 }
 
 async function click(id: string) {
@@ -47,7 +39,7 @@ async function click(id: string) {
 }
 
 async function input(value: string) {
-  const field = container.querySelector('input[type="search"]')!
+  const field = view.container.querySelector('input[type="search"]')!
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value)
     field.dispatchEvent(new Event('input', { bubbles: true }))
@@ -82,27 +74,25 @@ function editor() {
     saveProfile: vi.fn(),
   }
   const members = { searchUsers } as unknown as SharedWorkspaceApi['members']
-  container.addEventListener('submit', onSubmit)
+  view.container.addEventListener('submit', onSubmit)
   const render = (teamId?: number, savingAgent = false, scope = 'default', revision = 0) =>
-    act(async () =>
-      root.render(
-        <form>
-          <AgentAccessPanel
-            access={access}
-            teamId={teamId}
-            namespace={scope}
-            revision={revision}
-            ownerId={7}
-            ownerLabel="Owner"
-            members={members}
-            locale="zh-CN"
-            savingAgent={savingAgent}
-            onSavingChange={onSavingChange}
-            onDirtyChange={onDirtyChange}
-            onDraftChange={onDraftChange}
-          />
-        </form>
-      )
+    view.render(
+      <form>
+        <AgentAccessPanel
+          access={access}
+          teamId={teamId}
+          namespace={scope}
+          revision={revision}
+          ownerId={7}
+          ownerLabel="Owner"
+          members={members}
+          locale="zh-CN"
+          savingAgent={savingAgent}
+          onSavingChange={onSavingChange}
+          onDirtyChange={onDirtyChange}
+          onDraftChange={onDraftChange}
+        />
+      </form>
     )
   return {
     access,
@@ -126,7 +116,7 @@ it('keeps creation grants local and distinct across people and authorized groups
   expect(listGroups).not.toHaveBeenCalled()
   await click('add-maintainer')
   expect(element('save')).toBeNull()
-  expect(container.querySelectorAll('[data-testid^="agent-access-add-namespace-"]')).toHaveLength(1)
+  expect(view.container.querySelectorAll('[data-testid^="agent-access-add-namespace-"]')).toHaveLength(1)
   await click('kind-namespace')
   await input('design')
   await settleSearch()
@@ -149,7 +139,7 @@ it('keeps creation grants local and distinct across people and authorized groups
   })
   element('search')!.dispatchEvent(enter)
   expect(enter.defaultPrevented).toBe(true)
-  expect([...container.querySelectorAll('button')].every(button => button.type === 'button')).toBe(
+  expect([...view.container.querySelectorAll('button')].every(button => button.type === 'button')).toBe(
     true
   )
   await settleSearch()
@@ -282,7 +272,7 @@ it('keeps people pageable when group search fails and retries the current query 
   await click('selected')
   await input('D')
   await settleSearch()
-  expect(container.querySelector('[role="alert"]')).not.toBeNull()
+  expect(view.container.querySelector('[role="alert"]')).not.toBeNull()
   await click('more')
   expect(element('add-user-6')).not.toBeNull()
   await click('picker-previous')
@@ -291,7 +281,7 @@ it('keeps people pageable when group search fails and retries the current query 
     q: 'D',
     signal: expect.any(AbortSignal),
   })
-  expect(container.querySelector('[role="alert"]')).toBeNull()
+  expect(view.container.querySelector('[role="alert"]')).toBeNull()
   expect(searchUsers).toHaveBeenCalledOnce()
   await click('more')
   expect(element('add-namespace-12')).not.toBeNull()
@@ -361,7 +351,7 @@ it('preserves the saved baseline on cancel and the whole draft on a rejected pro
   ]
   expect(change).toHaveBeenCalledExactlyOnceWith(42, patch)
   expect(onSavingChange.mock.calls).toEqual([[true], [false]])
-  expect(container.querySelector('[role="alert"]')).not.toBeNull()
+  expect(view.container.querySelector('[role="alert"]')).not.toBeNull()
   expect(onDirtyChange).toHaveBeenLastCalledWith(true)
   expect(element('maintainers-list')?.textContent).toContain(group.display_name)
   await click('save')
@@ -376,10 +366,7 @@ it('preserves the saved baseline on cancel and the whole draft on a rejected pro
 
 it('isolates late grants from the previous agent when the new agent needs a retry', async () => {
   const { render, list, change } = editor()
-  let finish!: (grants: AgentGrantPage) => void
-  const old = new Promise<AgentGrantPage>(resolve => {
-    finish = resolve
-  })
+  const { promise: old, resolve: finish } = Promise.withResolvers<AgentGrantPage>()
   list
     .mockReturnValueOnce(old)
     .mockRejectedValueOnce(new Error('offline'))
@@ -388,7 +375,7 @@ it('isolates late grants from the previous agent when the new agent needs a retr
   await render(42)
   await act(async () => finish({ items: initial }))
   expect(element('panel')).toBeNull()
-  expect(container.querySelector('[role="alert"]')).not.toBeNull()
+  expect(view.container.querySelector('[role="alert"]')).not.toBeNull()
   await click('retry')
   expect(list).toHaveBeenLastCalledWith(42)
   expect(element('private')?.textContent).toContain('仅自己')
@@ -413,7 +400,7 @@ it('retains edits through a failed cursor read and only revokes the chosen subje
   expect(list).toHaveBeenCalledTimes(1)
   await click('remove-user-12')
   await click('members-next')
-  expect(container.querySelector('[role="alert"]')).not.toBeNull()
+  expect(view.container.querySelector('[role="alert"]')).not.toBeNull()
   await click('members-retry')
   expect(list).toHaveBeenLastCalledWith(42, {
     role: 'Developer',
@@ -475,7 +462,7 @@ it('checks unpaged picker targets and preserves a promotion when explicitly clea
   await click('add-maintainer')
   await click('add-namespace-12')
   await click('private')
-  expect(container.textContent).toContain('保存后将清空指定对象名单')
+  expect(view.container.textContent).toContain('保存后将清空指定对象名单')
   await click('save')
   expect(change).toHaveBeenCalledExactlyOnceWith(42, [{ ...namespace, role: 'Maintainer' }], {
     clearDevelopers: true,
@@ -541,9 +528,7 @@ it('offers bound projects only for use and keeps device and model controls separ
   await click('add-project-12')
   await click('device_id-project-12')
   await act(async () => {
-    document
-      .querySelector<HTMLElement>('[data-testid="agent-access-device_id-project-12-option-9"]')!
-      .click()
+    queryByTestId('agent-access-device_id-project-12-option-9')!.click()
   })
   expect(element('device_id-project-12')?.textContent).toContain('Laptop')
   expect(element('model_id-project-12')).not.toBeNull()
@@ -576,10 +561,7 @@ it('loads resources only for draft recipients and clears only group choices on n
   ]) {
     await click(field + '-namespace-12')
     await act(async () => {
-      document
-        .querySelector<HTMLElement>(
-          `[data-testid="agent-access-${field}-namespace-12-option-${id}"]`
-        )!
+      queryByTestId(`agent-access-${field}-namespace-12-option-${id}`)!
         .click()
     })
   }
@@ -632,9 +614,7 @@ it('offers everyone only as a use recipient and shares no resources by default',
   await click('close-picker')
   await click('model_id-everyone-all')
   await act(async () => {
-    document
-      .querySelector<HTMLElement>('[data-testid="agent-access-model_id-everyone-all-option-33"]')!
-      .click()
+    queryByTestId('agent-access-model_id-everyone-all-option-33')!.click()
   })
   await click('save')
   expect(change).toHaveBeenLastCalledWith(42, [{ ...everyone, role: 'Developer', model_id: '33' }])

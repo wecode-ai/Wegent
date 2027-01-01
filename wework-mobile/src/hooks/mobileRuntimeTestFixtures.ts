@@ -26,8 +26,10 @@ const mocks = vi.hoisted(() => ({
   subscribeReady: vi.fn(),
   randomUUID: vi.fn(() => 'user-message-id'),
   collaborationTask: vi.fn(),
+  cancelTask: vi.fn(),
   guideTask: vi.fn(),
   sendMessage: vi.fn(),
+  cachedWork: {} as Record<string, RuntimeWorkListResponse>,
   cachedDevices: [] as DeviceInfo[],
   streamInventory: vi.fn(),
   appListeners: new Set<(state: string) => void>(),
@@ -64,7 +66,7 @@ vi.mock('@/services/runtimeCache', () => ({
         models: [],
         selectedDeviceId: null,
         allDevicesSelected: false,
-        workByDevice: {},
+        workByDevice: mocks.cachedWork,
       }
     }
     revokeDevice = vi.fn()
@@ -86,6 +88,7 @@ vi.mock('@/services/runtimeApi', () => ({
     getHomeDirectory = mocks.homeDirectory
     createDirectory = mocks.createDirectory
     collaborationTask = mocks.collaborationTask
+    cancelTask = mocks.cancelTask
     guideTask = mocks.guideTask
     sendMessage = mocks.sendMessage
   },
@@ -194,6 +197,7 @@ export function resetMobileRuntimeMocks() {
   mocks.cloudConnection = { connected: true, error: null }
   mocks.cloudListeners.clear()
   mocks.reconnectCloud.mockReset().mockResolvedValue(undefined)
+  mocks.cachedWork = {}
   mocks.cachedDevices = []
   mocks.appListeners.clear()
   mocks.order.length = 0
@@ -214,6 +218,7 @@ export function resetMobileRuntimeMocks() {
   mocks.conversationSubscribe.mockClear()
   mocks.subscribeReady.mockReset().mockResolvedValue(undefined)
   mocks.collaborationTask.mockReset()
+  mocks.cancelTask.mockReset().mockResolvedValue({ accepted: true })
   mocks.guideTask.mockReset().mockResolvedValue({ accepted: true })
   mocks.sendMessage.mockReset().mockResolvedValue({ accepted: true })
   mocks.homeDirectory.mockReset().mockImplementation(async () => {

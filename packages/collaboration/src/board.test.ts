@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { issueFixture } from './test/issueFixture'
 import { describe, expect, it } from 'vitest'
 
 import { groupBoardIssues, projectStatuses } from './board'
@@ -13,26 +14,15 @@ function issue(
   status: string,
   overrides: Partial<CollaborationIssue> = {}
 ): CollaborationIssue {
-  return {
+  return issueFixture({
     id,
-    cloud_project_id: 'project-1',
     sequence_number: Number(id.replace(/\D/g, '')) || 1,
-    parent_id: null,
-    created_by_user_id: 1,
-    assignee_user_id: null,
     title: id,
-    description: '',
     status,
-    priority: 'none',
-    due_at: null,
-    tags: [],
-    sort_order: 0,
-    version: 1,
     created_at: '',
     updated_at: '',
-    completed_at: null,
     ...overrides,
-  }
+  })
 }
 
 const project = {

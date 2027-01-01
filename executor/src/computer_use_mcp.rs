@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use crate::mcp_response::{error_response, result_response, McpResponse};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::{
@@ -128,7 +129,7 @@ async fn run_with_io(
             Err(error) => {
                 write_response(
                     &mut output,
-                    error_response(Value::Null, -32700, error.to_string()),
+                    error_response(Value::Null, -32700, &error.to_string()),
                 )
                 .await?;
                 continue;
@@ -188,7 +189,7 @@ async fn run_with_io(
 /// Serialize and flush one complete JSON-RPC frame without interleaved output.
 async fn write_response(
     output: &mut (impl AsyncWrite + Unpin),
-    response: Value,
+    response: McpResponse,
 ) -> Result<(), String> {
     let mut encoded = serde_json::to_vec(&response).map_err(|error| error.to_string())?;
     encoded.push(b'\n');
@@ -210,7 +211,7 @@ async fn handle_request(
     client: &BridgeClient,
     script_state: &ScriptState,
     request: &Value,
-) -> Option<Value> {
+) -> Option<McpResponse> {
     let id = request.get("id").cloned();
     let method = request
         .get("method")
@@ -236,23 +237,16 @@ async fn handle_request(
             Some(
                 match bridge_request(client, json!({ "action": "listTools" })).await {
                     Ok(tools) => result_response(id, json!({ "tools": describe_tools(tools) })),
-                    Err(error) => error_response(id, -32000, error),
+                    Err(error) => error_response(id, -32000, &error),
                 },
             )
         }
         "tools/call" => {
             let id = id?;
-            let Some(name) = request.pointer("/params/name").and_then(Value::as_str) else {
-                return Some(error_response(
-                    id,
-                    -32602,
-                    "tools/call requires params.name",
-                ));
+            let (name, arguments) = match crate::tool_schema::call_params(request) {
+                Ok(params) => params,
+                Err(message) => return Some(error_response(id, -32602, message)),
             };
-            let arguments = request
-                .pointer("/params/arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
             let result = if name == "run_script" {
                 script_state.run(client, arguments).await
             } else {
@@ -267,11 +261,11 @@ async fn handle_request(
             };
             Some(match result {
                 Ok(result) => result_response(id, mcp_tool_result(result)),
-                Err(error) => error_response(id, -32000, error),
+                Err(error) => error_response(id, -32000, &error),
             })
         }
         "ping" => id.map(|id| result_response(id, json!({}))),
-        _ => id.map(|id| error_response(id, -32601, format!("Unknown method: {method}"))),
+        _ => id.map(|id| error_response(id, -32601, &format!("Unknown method: {method}"))),
     }
 }
 
@@ -376,14 +370,6 @@ fn mcp_tool_result(result: Value) -> Value {
         response["structuredContent"] = structured_content;
     }
     response
-}
-
-fn result_response(id: Value, result: Value) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "result": result })
-}
-
-fn error_response(id: Value, code: i64, message: impl Into<String>) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message.into() } })
 }
 
 #[cfg(test)]

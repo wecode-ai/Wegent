@@ -19,7 +19,12 @@ import {
   findAssistantDevice,
   canReadAssistantDevice,
 } from '@/domain/mobileAssistant'
-import { reportIssue, readReportPreview, type ReportIssueTarget } from '@/services/assistantReport'
+import {
+  reportConversation,
+  reportIssue,
+  readReportPreview,
+  type ReportIssueTarget,
+} from '@/services/assistantReport'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { ConversationItem, DeviceInfo, RuntimeTaskAddress } from '@/types/runtime'
 import { ErrorNotice } from '../errors/ErrorNotice'
@@ -194,14 +199,12 @@ export function ReportDetail({
   const open = (address: RuntimeTaskAddress) => {
     const target = findAssistantDevice(devices, address.deviceId)
     const original = address === item.address
-    const conversation = assistantConversationItem(
-      address,
-      original ? item.task.title : latest.target || copy.openDelegation,
-      target?.name ?? address.deviceId
-    )
+    const deviceName = target?.name ?? address.deviceId
+    const conversation = original
+      ? reportConversation(item, deviceName)
+      : assistantConversationItem(address, latest.target || copy.openDelegation, deviceName)
     onOpenTask({
       ...conversation,
-      projectName: original ? item.projectName : null,
       updatedAt: row.updated,
       running: original && !!item.task.running,
     })

@@ -2,7 +2,11 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { until } from './plugin-regression-fixture.mjs'
 import { readProfile } from './stand-in-cloud-storage.mjs'
-import { openStandInDetails, openStandInSettings } from './stand-in-profile-navigation.mjs'
+import {
+  configureAssistantModel,
+  openStandInDetails,
+  openStandInSettings,
+} from './stand-in-profile-navigation.mjs'
 import { reloadMainWindow } from './workspace-flows.mjs'
 
 const testId = id => `[data-testid=${JSON.stringify(id)}]`
@@ -325,6 +329,14 @@ export async function verifyProposalDeviceSwitchRecovery({
     visible: false,
     timeoutMs: uiTimeoutMs,
   })
+  // The staged transfer omits the source device's model. Select one on the new owner.
+  if (!activeRemoteRole.model) {
+    await configureAssistantModel(control, {
+      role: true,
+      deviceRpc: remoteRpc,
+      timeoutMs: uiTimeoutMs,
+    })
+  }
   await sendChat(control, testId('stand-in-conversation'), chatMoveFollowup)
   await control.command('waitFor', testId('stand-in-conversation'), {
     text: chatMoveFollowupComplete,

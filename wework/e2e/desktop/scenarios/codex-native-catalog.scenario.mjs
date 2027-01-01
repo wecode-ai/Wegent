@@ -6,7 +6,11 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { waitForSnapshot } from '../modules/conversation-layout.mjs'
 import { waitForValue } from '../modules/workspace-agent-setup.mjs'
-import { ACTIVE_COMPOSER_SELECTOR, DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
+import {
+  ACTIVE_COMPOSER_SELECTOR,
+  DEFAULT_STEP_TIMEOUT_MS,
+  openTaskReasoning,
+} from '../modules/shared.mjs'
 import { createCodexProtocolGate } from '../modules/codex-protocol-gate.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import {
@@ -166,7 +170,7 @@ async function verifyProjectAstraFixedModel(control) {
     )
   }
   await openAstraConversation()
-  await control.command('clickWhenEnabled', picker, { timeoutMs })
+  await openTaskReasoning(control, picker)
   await control.command('waitFor', '[data-testid="model-reset-default-button"]', { timeoutMs })
   await control.command('waitFor', '[data-testid="model-selection-mode"]', {
     text: '固定模型',
@@ -204,7 +208,7 @@ async function verifyProjectAstraFixedModel(control) {
   await selectGoal()
   await control.command('waitFor', picker, { text: '持续', timeoutMs })
   await control.command('waitFor', draft, { visible: false, timeoutMs })
-  await control.command('clickWhenEnabled', picker, { timeoutMs })
+  await openTaskReasoning(control, picker)
   await control.command(
     'clickWhenEnabled',
     '[data-testid="model-persistent-mode-toggle"][aria-pressed="true"]',

@@ -125,6 +125,16 @@ Use `ParticipantField` and `ParticipantToken` to show selected people and the ad
 
 Use the `Button` variants `primary`, `ghost`, `outline` and `destructive` for dialog footer actions. Inline deletion uses `DeleteIconButton` or `destructive-ghost`. Controls in the same group share a `size`, and Button supplies the disabled treatment.
 
+## Desktop workbench status bar
+
+The full desktop workspace uses a single row at the bottom of the window. Keep the rounded content corners and match the status bar to the window frame.
+
+- A single click on the gear on the left opens Settings directly. When a cloud address is configured and the user is signed out, Sign in to Wegent opens the authorization dialog and the adjacent arrow opens Account and settings. After sign-in, the username or email opens the menu. Use a profile icon for local-only accounts.
+- Follow Plugins with a cloud icon and the number of other devices online. Count busy devices and exclude this computer and offline devices. Show 0 if all other devices are offline. If this computer is the only device, place My devices in Account and settings instead. Show the update button on the left only when an update is available.
+- Reserve no space for healthy cloud or local services. Display separate alerts when attention is needed. Being signed out does not trigger an alert.
+- Leave the middle clear. On the right, show Model quota, Away mode, the bell and feedback in that order.
+- Fetch quota automatically once the workspace is ready. Show remaining quota by source. Each group uses its lowest remaining percentage across periods. A range appears when groups from the same source differ. Only the gauge appears when space is tight. Include the cloud balance for signed-in cloud users. Keep the icon and tooltip when data is unavailable. Clicking the summary or icon opens [quota details](./settings.md#account-menu-quota-details), reset times and a refresh action.
+
 ## Desktop workbench sidebar
 
 Use a 4px grid in the main sidebar. Reuse `DesktopSidebarNavItem` for destinations and `DesktopSidebarSectionHeader` for collapsible sections.
@@ -132,7 +142,7 @@ Use a 4px grid in the main sidebar. Reuse `DesktopSidebarNavItem` for destinatio
 - Apply `sidebar-row` to each single-line item. Adjacent rows touch and their centers are 32px apart. Sortable containers add no row gap.
 - Allow 4px on each side of the rail and 8px inside each row. A 16px icon box starts at 12px, followed by an 8px gap. Icon labels and tasks within a project start at 36px. Plain pinned titles start at 12px.
 - Place a 32px list row directly below the action row. If a 24px heading comes first, leave 4px above it. Leave 24px between sections. The `sidebar-section-heading` box is 24px high with 8px below it. Device names occupy a full row. Separate device groups by 8px.
-- Two-line priority tasks need at least 48px. Keep the two-line account layout. Check sibling label origins and row centers on hover, focus and expansion.
+- Two-line priority tasks need at least 48px. Check sibling label origins and row centers on hover, focus and expansion.
 
 ### Header and trailing actions
 
@@ -144,9 +154,9 @@ Reserve space for native controls in the 48px window bar. Place + (Open new tab)
 - Use `SidebarCountBadge` for sidebar tabs and the assistant list. Use dark gray tabular digits on light gray in light mode and light digits on translucent light gray in dark mode. Keep column widths and font weight stable as counts change.
 - In wider windows, leave 8px between the tabs and the 32px action row. Keep the first two row centers 32px apart. Align New task and New issue with the list below. Center the icon 20px from the left edge of the sidebar, leave an 8px gap and start the label at 36px with weight 600. In Assistants, place Delegate work in the shared More tools menu. Switch tabs to leave Pending.
 - Use `sidebar-actions` for trailing groups, `sidebar-icon-action` for ordinary icon buttons and `dense` menu triggers. In wider windows, center a 16px icon in a 28px square target. A 4px gap places the centers 32px apart. At window widths of 767px or less, give Search and More tools each a target of at least 44px × 44px.
-- In wider windows, align More tools, section add buttons, last project action and last account action on an axis 20px from the right edge. Standard icon boxes end 12px from that edge.
+- In wider windows, align More tools, section add buttons and the last project action on an axis 20px from the right edge. Standard icon boxes end 12px from that edge.
 - Place the Task views split button to the right of New task. Use the shared sidebar icon, hover and selected styles. Show the three-line filter icon for priority filtering. The left button runs the current action and the right arrow opens the menu. Give each side its own click target and keyboard focus.
-- Switching between the four main views restores each view’s last selected page without adding a top tab. Task, Assistants and Collaboration offer More tools → Open in new tab. Select the new tab in the top bar to return to that page.
+- Switching between the four main views restores each view’s last selected page without adding a top tab. Each sidebar tab’s context menu contains only Mark all read, disabled when the tab has no unread items.
 - Place Scheduled as a small text button on the right of the Personal assistants heading, just before the + button. Show independent tasks and events for visible personal assistants in one list. Preserve existing task settings and keep chat drafts when users return.
 - In personal assistant chats, keep Schedule in the right pane header to manage that assistant’s events. The Schedule button beside the composer starts a new event with the draft text. Keep attachments in the chat. Wait for confirmation before saving or running. Hide both actions in team chats.
 - In the main window, show Dismiss all in More tools only when the Pending list has entries. Other windows retain the button above the list. In narrow windows, choose Back to list in pending item details to reach the menu.

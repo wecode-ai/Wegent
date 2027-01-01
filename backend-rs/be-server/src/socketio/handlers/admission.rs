@@ -10,6 +10,7 @@ use brz_mysql::MysqlService;
 use brz_redis::RedisService;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use brz_socket_io::{Accept, ClientError, ConnectionContext};
 use http::HeaderMap;
@@ -26,7 +27,9 @@ use wegent_runtime_work::Ownership;
 #[derive(Debug)]
 pub(super) struct AuthenticatedUser {
     identity: Identity,
+    delegated_by: Option<i32>,
     credential_expires_at: Option<i64>,
+    cleanup_started: AtomicBool,
 }
 
 impl AuthenticatedUser {
@@ -37,6 +40,17 @@ impl AuthenticatedUser {
 
     pub(super) fn credential_expires_at(&self) -> Option<i64> {
         self.credential_expires_at
+    }
+
+    fn accept<S>(&self, session: S) -> Accept<S> {
+        let connection = Accept::new(session);
+        match self.delegated_by {
+            Some(actor) => connection.join(wegent_socket_adapter::impersonation_room(
+                actor,
+                self.identity.user_id,
+            )),
+            None => connection,
+        }
     }
 }
 
@@ -49,12 +63,14 @@ async fn authorize_jwt(
 ) -> Result<AuthenticatedUser, ClientError> {
     ensure_running(shutdown)?;
     let token = token(&credential)?;
-    let identity = auth::verify_jwt(mysql, auth_config, token)
+    let (identity, delegated_by) = auth::verify_jwt(mysql, auth_config, token)
         .await
         .map_err(|error| ClientError::new("UNAUTHENTICATED", error.message()))?;
     let _ = &credential;
     Ok(AuthenticatedUser {
+        cleanup_started: AtomicBool::new(false),
         identity,
+        delegated_by,
         credential_expires_at: auth::token_expiry(token),
     })
 }
@@ -95,11 +111,13 @@ async fn authorize_device(
             "Too many device connection attempts",
         ));
     }
-    let identity = auth::verify(mysql, auth_config, token(&credential)?)
+    let (identity, delegated_by) = auth::verify(mysql, auth_config, token(&credential)?)
         .await
         .map_err(|error| ClientError::new("UNAUTHENTICATED", error.message()))?;
     Ok(AuthenticatedUser {
+        cleanup_started: AtomicBool::new(false),
         identity,
+        delegated_by,
         credential_expires_at: None,
     })
 }
@@ -131,7 +149,9 @@ async fn authorize_runtime_read(
         .await
         .map_err(|error| ClientError::new("UNAUTHENTICATED", error.message()))?;
     Ok(AuthenticatedUser {
+        cleanup_started: AtomicBool::new(false),
         identity,
+        delegated_by: None,
         credential_expires_at: None,
     })
 }
@@ -171,7 +191,7 @@ async fn chat(
     } else {
         format!("user:{}", session.user_id())
     };
-    Ok(Accept::new(session).join(room))
+    Ok(user.accept(session).join(room))
 }
 
 #[brz_socket_io::namespace("/local-executor", middleware = authorize_device)]
@@ -181,7 +201,8 @@ async fn device(
 ) -> Result<Accept<DeviceSession>, ClientError> {
     let client_ip =
         client_ip(context.peer_addr(), context.headers()).map(|address| address.to_string());
-    Ok(Accept::new(DeviceSession::new(user.identity(), client_ip))
+    Ok(user
+        .accept(DeviceSession::new(user.identity(), client_ip))
         .join(format!("user:{}", user.identity().user_id)))
 }
 
@@ -195,12 +216,15 @@ async fn terminal(
         user.identity().user_id,
         token.and_then(auth::token_expiry),
     );
-    Ok(Accept::new(session).join(format!("user:{}", user.identity.user_id)))
+    Ok(user
+        .accept(session)
+        .join(format!("user:{}", user.identity.user_id)))
 }
 
 #[brz_socket_io::namespace("/wework-runtime", middleware = authorize_jwt)]
 async fn runtime(#[auth] user: &AuthenticatedUser) -> Result<Accept<Ownership>, ClientError> {
-    Ok(Accept::new(Ownership::default())
+    Ok(user
+        .accept(Ownership::default())
         .join(format!("wework-runtime:user:{}", user.identity.user_id)))
 }
 
@@ -214,6 +238,9 @@ async fn runtime_disconnected(
     #[inject(socketio_rpc)] socketio_rpc: &Option<Arc<SocketIoRpc>>,
     #[inject(socketio_redis)] socketio_redis: &Option<RedisService>,
 ) -> Result<(), ClientError> {
+    if user.cleanup_started.swap(true, Ordering::AcqRel) {
+        return Ok(());
+    }
     session
         .disconnect(
             &crate::runtime_work::request_services(
@@ -238,13 +265,69 @@ async fn chat_disconnected(#[auth] _user: &AuthenticatedUser) -> Result<(), Clie
 
 #[brz_socket_io::disconnect(namespace = "/local-executor")]
 async fn device_disconnected(
+    #[auth] user: &AuthenticatedUser,
     #[session] session: &DeviceSession,
     #[context] context: &ConnectionContext,
     #[inject(task_mutations)] mutations: &wegent_task_mutations::TaskMutationsState,
     #[inject(runtime)] runtime: &Arc<SocketRuntime>,
 ) -> Result<(), ClientError> {
-    device_lifecycle::disconnect(mutations, runtime, session, context.id()).await;
+    if !user.cleanup_started.swap(true, Ordering::AcqRel) {
+        device_lifecycle::disconnect(mutations, runtime, session, context.id()).await;
+    }
     Ok(())
+}
+
+// A saturated transport cannot deliver the normal disconnect packet. Capture
+// the framework's typed session before it is revoked, then run the very same
+// disconnect hooks. A concurrent transport close can claim cleanup only once.
+pub(in crate::socketio) fn stalled_cleanup(
+    state: &crate::AppState,
+    runtime: &Arc<SocketRuntime>,
+) -> impl Fn(&brz_socket_io::extract::SocketRef) + Send + Sync + 'static + use<> {
+    use brz_socket_io::__private::{auth, context, session};
+    let mutations = Arc::downgrade(&state.completion_hooks().mutations);
+    let runtime = Arc::downgrade(runtime);
+    let redis = state.socketio_redis.clone();
+    move |socket| {
+        let (Ok(user), Some(mutations)) =
+            (auth::<AuthenticatedUser, _>(socket), mutations.upgrade())
+        else {
+            return;
+        };
+        match socket.ns() {
+            wegent_socket_adapter::EXECUTOR_NAMESPACE => {
+                if let (Ok(device), Ok(ctx), Some(runtime)) = (
+                    session::<DeviceSession, _>(socket),
+                    context(socket),
+                    runtime.upgrade(),
+                ) {
+                    tokio::spawn(async move {
+                        let _ =
+                            device_disconnected(&user, &device, &ctx, &mutations, &runtime).await;
+                    });
+                }
+            }
+            wegent_socket_adapter::RUNTIME_NAMESPACE => {
+                if let Ok(owner) = session::<Ownership, _>(socket) {
+                    let redis = redis.clone();
+                    tokio::spawn(async move {
+                        let views = &mutations.views;
+                        let _ = runtime_disconnected(
+                            &owner,
+                            &user,
+                            &views.mysql,
+                            &views.redis,
+                            &views.auth,
+                            &mutations.socketio_rpc,
+                            &redis,
+                        )
+                        .await;
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]

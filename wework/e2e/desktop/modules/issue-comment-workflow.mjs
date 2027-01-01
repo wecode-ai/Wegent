@@ -125,6 +125,54 @@ export async function verifyIssueSendModes(control, { scope, load, capture, name
   )
 }
 
+/** An unsent comment belongs to its Issue until it is sent, wherever the user goes in between. */
+export async function verifyUnsentCommentRetention(
+  control,
+  { scope, comments, openOther, openIssue, reopenIssue, capture }
+) {
+  const form = `${scope} [data-testid="task-comment-form"]`
+  const editor = `${form} [contenteditable="true"]`
+  const badge = `${form} [data-testid="attachment-badge"]`
+  const text = 'Unsent comment kept while reading another Issue'
+  const filename = 'unsent-comment.txt'
+  const readDraft = async () => ({
+    text: (await control.command('getText', editor)).trim(),
+    files: Number(await control.command('getElementCount', badge)),
+  })
+  const expectDraft = async (expected, message) => {
+    await control.command('waitFor', editor, { visible: true })
+    await waitForBoardValue(readDraft, expected, message, 8000)
+  }
+  const matching = async () => (await comments()).filter(item => item.body.includes(text))
+  await control.command('fill', editor, { value: text })
+  await control.command('selectFile', `${form} [data-testid="task-comment-file-input"]`, {
+    filename,
+    mimeType: 'text/plain',
+    value: Buffer.from('Attached before leaving the Issue.').toString('base64'),
+  })
+  await control.command('waitFor', badge, { text: filename, visible: true })
+  const unsent = { text, files: 1 }
+  await openOther()
+  await expectDraft({ text: '', files: 0 }, 'An unsent comment must not appear in another Issue')
+  await openIssue()
+  await expectDraft(unsent, 'Returning to the Issue must restore its unsent comment and file')
+  await capture(control, 'independent-issue-unsent-comment-restored.png')
+  await reopenIssue()
+  await expectDraft(unsent, 'Reopening the Issue must restore its unsent comment and file')
+  assert.equal((await matching()).length, 0, 'Keeping a draft must not publish it')
+  await control.command('clickWhenEnabled', `${form} [data-composer-primary-action]`)
+  await waitForBoardValue(
+    async () => (await matching()).map(item => item.body.includes(filename)),
+    [true],
+    'The restored comment must be sent once with its file',
+    8000
+  )
+  await expectDraft({ text: '', files: 0 }, 'A sent comment must leave the composer')
+  await openOther()
+  await openIssue()
+  await expectDraft({ text: '', files: 0 }, 'A sent comment must not return as a draft')
+}
+
 /** The same mode control stages and creates a child of the Issue open in the drawer. */
 export async function verifyIssueChildMode(control, { scope, issueId, children, capture, name }) {
   const form = `${scope} [data-testid="task-comment-form"]`

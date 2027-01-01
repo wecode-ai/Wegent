@@ -45,9 +45,14 @@ Process attribution and collection have the following limits:
 
 Expand the desktop sidebar. Pending work appears beside the sidebar toggle in the window bar. The row below shows **WeWork** and **Workbenches** on the left, with a magnifying glass and **…** (More tools) on the right. These buttons stay in place across all four views. Click the magnifying glass to search conversations in **Task**, **Assistants** or **Pending**, or to find issues in **Collaboration**.
 
-The tabs below the title are **Task**, **Assistants**, **Collaboration** and **Pending**. An underline marks the current view. Narrow sidebars replace labels with icons. Gray badges count unread tasks, unread assistant messages, issues assigned to you and pending items. Only positive counts appear, capped at **99+**. Switching views restores the last page you selected in each view without adding a top tab.
+The tabs below the title are **Task**, **Assistants**, **Collaboration** and **Pending**. An underline marks the current view. Narrow sidebars replace labels with icons. Gray badges count unread tasks, unread assistant messages, issues assigned to you and pending items. Only positive counts appear, capped at **99+**. Task, Assistants and Collaboration restore your last page. Pending starts with the highest-priority item.
 
 **Task** counts each unread task once. A collapsed project shows its own unread count. Click the arrow next to **New task** and choose **Filter by priority** to find unread tasks, including those in collapsed projects or behind **Show more**. Opening an unread task reduces the count. Hidden projects and filtered-out offline tasks are excluded.
+
+Right-click any of the four sidebar tabs. The only command is **Mark all read**, disabled when the tab has no unread items. Choosing it keeps your current page and the other tabs’ counts unchanged.
+
+- **Task** and **Assistants** mark the tasks or direct assistant messages counted by that tab as read.
+- **Collaboration** and **Pending** clear the badge on the tab you chose. It then counts only newly assigned issues or new pending items. WeWork saves this read state per account on this device. Issue assignments, pending items and approval status stay unchanged.
 
 In **Task** or **Collaboration**, click **New task** or **New issue** below the tabs. In **Assistants**, select **More tools → Delegate work**. Enter the details on the right. Select a list item to return to existing work.
 
@@ -59,9 +64,7 @@ Select a personal assistant and click **Schedule** in the right pane header to m
 
 If the **WeWork** title is hidden in a narrow window, expand the sidebar. In **Collaboration**, open **Collaboration navigation** to reach the menu. In pending item details, click **Back to list** to see the title and menu.
 
-The cloud at the bottom left shows how many devices are online. Click it to check device status or add a device. The puzzle icon opens **Plugins** directly.
-
-In **Collaboration**, **My work**, **Projects**, **Agents** and the groups scroll together. The views and actions at the top and the account at the bottom remain visible. Expand the right pane to switch between the assistant and open issues in its header.
+In **Collaboration**, **My work**, **Projects**, **Agents** and the groups scroll together. The views and actions at the top and the [status bar](#workspace-status-bar) at the bottom of the window remain visible. Expand the right pane to switch between the assistant and open issues in its header.
 
 <a id="panel-tabs"></a>
 
@@ -79,9 +82,13 @@ The Tasks sidebar no longer includes Cross-device history. Updating Wework also 
 
 In narrow windows, the strip reveals the current tab and fits each tab within the available width. Mobile tabs, new-tab, notification and feedback controls provide targets of at least 44px; empty workspace action slots leave their width available to tabs. Arrow keys, Home and End move focus; Enter or Space activates the focused tab. Moving focus does not automatically open a sign-in flow.
 
-On Windows and Linux, the mobile layout places workspace tabs below the window action bar, keeping the application menu, notifications, feedback and window controls available.
+On Windows and Linux, the mobile layout places workspace tabs below the window action bar. The application menu and window controls stay at the top. Notifications and feedback are in the status bar at the bottom.
 
-To keep the current page open separately in **Task**, **Assistants** or **Collaboration**, choose **More tools → Open in new tab**. Select the new tab above the right pane to return to that page. Select **Main window** to return to the main views.
+Hold `⌘` on macOS or `Ctrl` on Windows or Linux and click a view, task or assistant in the left sidebar to open it in a separate top tab. The original page stays open. You can also use this shortcut on an issue in **My work**, a project list or a board. In **Pending**, it opens the source task or issue. If the destination is already open in another separate tab, WeWork switches to it. You can also right-click an individual task, assistant or issue and choose **Open in new tab** or **Open in new window**.
+
+To open a project in a new tab or window, switch to **Collaboration** and use the same shortcut or right-click menu on a project in the sidebar. In the **Task** sidebar, holding the modifier key while clicking a project name only expands or collapses its task group.
+
+After opening a page in a new tab, select its tab above the right pane to return to that page. Select **Main window** to return to the main views.
 
 Select **Workbenches** at the upper left to [open or manage custom workbenches on this computer](./plugins-and-skills.md#smart-apps). Choosing an open workbench returns you to its existing tab. When the sidebar is collapsed, the button moves beside the sidebar toggle.
 
@@ -95,7 +102,9 @@ Drag top tabs to reorder them. Right-click for **Pin/Unpin tab**, **Close other 
 
 Task and Workspace tabs retain their mounted interface while they are in the background instead of recreating it whenever the user returns. Unsent drafts, the selected project, board routes, and panel state therefore restore immediately, and background tabs do not restart the workbench runtime. The first Task workbench centrally prewarms the Codex app catalog needed by composers; mounting a composer or switching tabs does not request the catalog again. A Workspace board loads task-composer model and skill catalogs on demand only when the user creates a runtime task from an issue, avoiding the complete Task-workbench startup cost during ordinary board browsing.
 
-When many tabs are open, the tab list scrolls horizontally while **+** and the feedback button remain visible. A tab can also be moved to a separate window from its context menu. After the move succeeds, the source window removes the tab and the destination window contains only the moved tab and its state; it does not create the three default tabs again. If destination-window creation fails, the source tab remains unchanged.
+When many tabs are open, the tab list scrolls horizontally while **+** remains visible.
+
+To move an existing independent tab, right-click that tab in the top tab bar and choose **Open in new window**. The tab leaves the original window and keeps its state as the only tab in the new window. If the new window fails to open, the original tab stays in place.
 
 On macOS, after switching to another app, clicking the Wework icon in the Dock returns to the most recently used workbench window, including a separate tab window. If that window has closed, Wework returns to the main window.
 
@@ -107,9 +116,36 @@ With multiple tabs open and the sidebar collapsed, the [pending preview](#ai-que
 
 The Task page and auxiliary product pages such as Plugins and Cloud Work share the same full-bleed desktop content container below the title bar. Switching pages within a tab therefore keeps the left sidebar's position and chrome stable instead of shifting with the page type. Pages may still render their own internal chrome inside this container.
 
-If a cloud address is configured, select **Sign in to Wegent** at the bottom of the left sidebar to open the authorization dialog. The adjacent gear opens the account menu for settings, updates, and usage. After signing in, select your account name to open the menu.
-
 The Task, Assistants, Collaboration and Pending views share the left-sidebar width preference. Drag the right edge of the sidebar or tab to the divider and use the Left and Right Arrow keys to resize; Home and End reach the current minimum and maximum. Narrow windows reserve space for content and restore the preferred width when wider. Use the upper-left toggle or the configured shortcut (Command+B by default on macOS) to collapse or expand the sidebar. In narrow windows, manually opening the task sidebar floats it over the content. At desktop widths (1024px and above), the cloud Wegent tab uses the same split-pane appearance and width range. Resize its sidebar by dragging or using the keyboard. The embedded webpage stores its own width preference.
+
+<a id="workspace-status-bar"></a>
+
+## Status bar
+
+The full desktop workspace shows global status and actions on one row at the bottom of the window. The bar stays visible in the main window and detached workspaces when you switch pages or collapse the sidebar.
+
+- Click the **gear on the left** to open [Settings](./settings.md) directly. An update button appears on the left when an update is available.
+- To open **Account and settings**, click your username at the left end of the bar, or your email if no username is available. If a cloud address is configured and you’re signed out, click **Sign in to Wegent** to sign in or the adjacent arrow to open the menu. With a local-only account, click the profile icon. The menu offers **About**, **Check for updates** and quota details, plus **Log out** when signed in.
+- Click **Plugins** on the left or choose **More tools → Plugins** to [install and manage plugins](./plugins-and-skills.md). Use **Plugins** in the task composer to choose plugins for the current task.
+- The cloud beside **Plugins** counts other online devices, including busy ones. It excludes this computer and offline devices. If all other devices are offline, it shows **0**. Click the cloud for [My devices](./devices.md). If this computer is your only device, choose **Account and settings → My devices**.
+- The middle stays clear. On the **right**, [Model quota](./settings.md#account-menu-quota-details) sits to the left of the coffee cup. Once the workspace is ready, it shows remaining quota by source. Each group uses its lowest remaining percentage across periods. A range appears when groups from the same source differ. Only the gauge appears when space is tight. Your cloud balance appears when you sign in to the cloud. If no data is available, hover over the icon for a hint. Click the summary or icon to see details, check reset times or refresh manually.
+- Click the coffee cup between Model quota and the bell to open the [Away mode](#away-mode) menu.
+- Click the bell for [Notifications](#notification-controls) or **Report a problem** at the far right to [troubleshoot or export logs](./troubleshooting.md#getting-help).
+
+Cloud and local service alerts appear only when something needs attention. Staying signed out does not trigger an alert or block local tasks.
+
+Focused conversation windows hide the status bar. Click **Full workspace** in the title bar to show it.
+
+<a id="away-mode"></a>
+
+### Away mode
+
+Click the **Away mode** coffee cup in the bottom status bar of any full workspace window. Select either or both options. A checkmark on the cup means at least one option is active across all windows on this computer. Other devices are unaffected.
+
+- **Prevent idle sleep** keeps the computer awake when idle, even if no tasks are running or Wework is minimized to the tray. The display can still turn off. Manually putting the computer to sleep or closing the lid follows your system settings.
+- **Pause local AI questions** takes effect on the next model request. New and running tasks on this computer continue authorized work that doesn’t need your input. When a step needs your decision, AI reports what’s blocked without asking a question or assuming your answer. Existing questions remain pending. Approval and sign-in requirements still apply.
+
+Clear either option in the menu to turn it off. Quitting Wework clears both. When **Prevent idle sleep** is off, your existing **Settings → General → Runtime → Prevent sleep while tasks are running** preference still applies.
 
 <a id="board-automations"></a>
 
@@ -215,37 +251,35 @@ New tasks appear immediately at the top of their project's task list. Tasks with
 
 <!-- ui-source: src/features/notifications/RuntimeInteractionsPage.tsx -->
 
-Open **Left sidebar → Pending**, or choose **Needs your input** from the title-bar notification bell. This view collects structured questions from task conversations, projects and your stand-in, plus ordinary Issues currently awaiting you in native local and cloud projects. Its left list groups entries under **Tasks, Projects, and Stand-in**, newest recorded time first within each group. Empty groups are hidden. Each question appears once; project questions initiated by your stand-in belong to Stand-in, and an Issue with a question entry is not repeated as ordinary work.
+Open **Pending** in the sidebar or choose **Status bar → Bell → Needs your input**. The list combines work from tasks, projects and assistants. Urgent and high-priority issues come first, followed by approvals and blocking requests, items awaiting a reply or confirmation, then other updates. Newer items come first within each priority. Questions sent separately during task execution replace the issue row and are ranked by request type. If only a project discussion needs your reply, the issue stays in a single row. Urgent and high-priority issues keep their rank. Other issues awaiting a reply appear with the other requests for a decision.
 
-The count next to **Pending** shows how many items still need your attention. When work is waiting and you're outside **Pending**, the strip in the upper left shows a source icon and one item's summary. If the text is too long to fit, it pauses briefly at the start, scrolls horizontally to the end, pauses again and returns to the start. The icon stays in place and short summaries stay still.
+After you choose **Mark all read** on the **Pending** sidebar tab, its badge counts only new items. Open **Pending** to see the full count above the list. When work is waiting and you're outside **Pending**, the strip in the upper left shows a source icon and one item's summary. If the text is too long to fit, it pauses briefly at the start, scrolls horizontally to the end, pauses again and returns to the start. The icon stays in place and short summaries stay still.
 
 Automatic scrolling pauses when you hover over the strip, focus it or scroll manually. Swipe left or right with a trackpad, hold **Shift** while scrolling the mouse wheel, drag the text sideways, or focus the strip and press **←** or **→**. If your system uses reduced motion, only manual scrolling is available. Scrolling keeps the same item in view and leaves its unread status unchanged.
 
-Click the strip to open that item's conversation or issue in **Pending**. Hover to see the source and reply to supported questions. When you collapse the sidebar with multiple tabs open, the preview stays visible to the right of **Workbenches**. With only one tab open, collapsing the sidebar hides the preview.
+Hover over or focus the strip to preview the first item. The same card opens when you select a pending row. Answer a question, work on an issue or choose **Next** to skip the item for now. Click the strip to open the full context. When you collapse the sidebar with multiple tabs open, the preview stays visible to the right of **Workbenches**. With only one tab open, collapsing the sidebar hides the preview.
 
-Select **Pending** from your workspace in the main desktop window to open the first item. In wide windows, task questions, project issues, stand-in questions and approvals open in a popover beside the list. Your workspace and its title stay visible on the right, and the same tab stays selected in the top bar. The same applies to **Handled** records. Select **Context** or **View issue** to expand the content in the popover.
+From the main desktop window, open **Pending** to select the first item. Click another row to work on it in a popover beside the list. **Next** leaves the current item pending. Choose **View full context** to fill the right pane with details in a temporary tab. Selecting another row now switches the details in that tab.
 
-In **Pending → Projects**, each ordinary issue tells you whether to review a result, reply to a discussion or follow up. For **Review the result**, check the work and select **Confirm complete** at the bottom of the issue if satisfied. Request changes in the discussion if needed. **Completed** on an execution only means that run finished.
+For project issues, review recent discussion or progress. Reply to the discussion directly or enter instructions and select **Post comment**. When prompted to **Review the result**, check the work before selecting **Confirm complete**. **Completed** on an execution only means that run finished.
 
 When you open a question that requires an answer in the issue, the view scrolls to the original message. If there is enough room, the answer card appears alongside the message in the same view. In a short window, scroll up to review all the options before submitting.
 
 An issue you created may need your attention even if it is not assigned to you. If you see **AI has been idle for** followed by a duration, check the latest result and decide whether to add instructions in the discussion. The duration starts when the last AI run ended.
 
-To go to the source, select **View conversation** on a question card to return to a task or private chat with your assistant, or **View discussion** to open the issue thread. On other cards, select **Open in original view** (↗). If you only see **Context**, expand it first, then select ↗ beside the heading.
+On a pending question card, choose an answer, review it and select **Send reply**. If the card allows text, you can write your own reply or add a note. If the issue is unavailable, the card may offer only **Copy reply**. Copying does not send a message.
 
-Press **Esc** to close the popover and leave the item pending. Select the same row to reopen it. After a successful response, the next item opens automatically. After the last item is handled, you automatically return to the previous tab. Click the exposed workspace outside the popover to return earlier. If you expand the sidebar in a full-screen app and select **Pending**, the app stays in place. You can interact with it again when you return.
+Press **Esc** to close the popover. Click the same row to reopen it. After a successful response, the next item opens automatically. Select **Back** in place of the WeWork title at the upper left to return to your previous page and close the temporary detail tab. Finishing the last item returns you automatically. An initially empty list or the **Handled** view stays open.
 
-In **Pending → Stand-in**, each entry shows the question before the task name. For issue questions that support private replies, your reply continues the original conversation with your assistant without automatically posting to the issue. Choosing an option sends your answer immediately. To write your own reply, select **Add a note** above the options when available, then type and send your reply below. Choose **View issue** to expand the issue description and discussion in the popover or **View conversation** to go to the conversation with your assistant.
+Check the recipient before sending. Private replies stay in your original conversation with your assistant. Use **View conversation** to open the private chat or **View discussion** to check the issue thread.
 
 Only one input field appears at a time. Expand the issue and select **Join discussion** to leave a public comment. Public and private drafts are kept separate. Select **Back to question** to resume editing your unsent private draft. If the question calls for a reply in the issue discussion, use the original thread’s reply field. Select **View discussion** to check the thread before posting. Approvals still require the native approval card.
 
 Select **Move to Handled** to dismiss the reminder on this device without replying or approving anything. When sync confirms that an issue was completed, cancelled or archived, earlier asynchronous business questions from the assistant move to **Handled** with the reason. Later questions, questions with uncertain timing and approvals stay pending. Merging a linked PR alone does not archive a question.
 
-For task questions that support quick replies, choosing an option sends it immediately. When available, select **Add a note** to write and send your own answer. Select **Context** if shown to read the original conversation. Select **Back to question** to continue editing an unsent reply.
-
 In a wide window, drag the right edge of the pending list or use the arrow keys after focusing the divider to resize it. Drag the divider to the left to hide the list and select **Expand sidebar** in the upper left to restore it. Narrow windows show the list and details separately. Select an item to see its details, then choose **Back to list** to select another item.
 
-List entries and detail headers show a timestamp: the request time for pending questions and the recorded handling time for handled entries. Today's entries show hours and minutes; other dates show month and day, including the year for a different year. Hover over the timestamp for the complete date and time in your local timezone. Missing or invalid timestamps are omitted.
+Project rows can show the requested action and waiting time. Handled records show when the item was handled. Hover over a timestamp for the full date and time in your local time zone.
 
 To respond to a local task’s command approval, open it in **Needs your input**, review the command, choose a decision and select **Submit**. The card shows progress while sending. If submission fails, the card displays the reason and keeps your selection. You can retry while the request is still valid.
 
@@ -253,9 +287,9 @@ When in-app notifications are enabled for the relevant source, new questions sho
 
 To access another computer's personal tasks, enable **Allow remote access to tasks on this computer** under **Settings → Personal → Cloud connection** on that computer and keep it online. Each computer manages this setting independently. See [Access this computer's tasks from a phone or another computer](devices.md#access-this-computers-tasks-from-a-phone-or-another-computer).
 
-To dismiss an item, click the cross, **Dismiss item**, beside its left-list entry. Task questions, project handoff questions, ordinary project work and stand-in questions all offer this visible, keyboard-accessible action. To dismiss all currently loaded pending items in the main window, open the **Pending** list and select **More tools → Dismiss all** beside the sidebar magnifying glass. In other windows, select **Dismiss all** above the list. Controls are disabled while archiving; items that cannot be saved remain pending with an error so you can try again. Dismissed items move to **Handled** in the current account’s local storage. Dismissal does not send answers, approve operations, complete or transfer Issues. New questions and later project handoffs still appear normally.
+Hover over a row or focus it with the keyboard, then select the check mark **Move to Handled**. Select **Dismiss all** above the list to dismiss loaded reminders. While you submit an answer to a question, **Dismiss all** is disabled. When you post a project comment or thread reply, **Dismiss all** skips that issue and handles the other reminders. Controls are disabled while archiving. Items that cannot be saved remain pending with an error so you can try again. Dismissed items move to **Handled** in the current account’s local storage. Dismissal does not send answers, approve operations, complete or transfer Issues. New questions and later project handoffs still appear normally.
 
-Select **Collapse** or press Esc on a business question card to keep your answers and return to the ordinary message composer. Select **Expand reply** to resume answering. Collapsing never cancels the task or submits an answer. The old card closes after a new message is successfully delivered in the original conversation; failed or queued messages leave the question available to reopen.
+In the original conversation, select **Collapse** or press Esc on a business question card to keep your answers and return to the ordinary message composer. Select **Expand reply** to resume answering. Collapsing never cancels the task or submits an answer. The old card closes after a new message is successfully delivered in the original conversation; failed or queued messages leave the question available to reopen.
 
 If a turn stops after asking an asynchronous question, you can still select an option or type an answer on the pending card. Submitting the answer starts the next turn in the same conversation.
 
@@ -267,7 +301,7 @@ After discussing, select the text you want to use and choose **Fill answer** fro
 
 Async business-question replies use the destination task's model configuration and are not blocked by a model catalog still loading in the current view. Model resolution, device connectivity, and native runtime validation still apply. A question becomes handled only after its answer is accepted.
 
-Answering or cancelling a question in its original task or project view automatically synchronizes and archives it. The **Handled** tab groups records by source. Each row shows the question or item first, then **Handled** or **Dismissed** and the source name. Select a record to see the full question, handling time, and original conversation or project. Both handled and dismissed records are stored locally for the current account and survive restarts. Already loaded task conversation questions remain available offline and synchronize when the device reconnects. Project handoff questions come from the project inbox. Discovery of questions on a healthy local executor does not depend on its cloud device status.
+Answering or cancelling a question in its original task or project view automatically synchronizes and archives it. In **Handled**, icons distinguish handled and dismissed records. Select a record to see the full question, handling time, and original conversation or project. Both handled and dismissed records are stored locally for the current account and survive restarts. Already loaded task conversation questions remain available offline and synchronize when the device reconnects. Project handoff questions come from the project inbox. Discovery of questions on a healthy local executor does not depend on its cloud device status.
 
 Wework keeps your unsent reply when a stand-in question is automatically archived because its Issue ended or when you answer the question elsewhere. Open **Needs your input → Handled** and select the original question marked **Draft**. The list shows only the marker. The text appears under **Unsent reply** in the question details. Select **Copy** to paste the text into the original conversation, or **Discard this draft** to delete it. Wework never automatically resends the reply or reopens the question.
 
@@ -279,7 +313,7 @@ A queued Issue answer does not clear the wait. After confirmed acceptance, local
 
 ### Project work and waiting time
 
-Open **Pending → Projects** and select an ordinary item to view and work on the original Issue. When the main desktop window is wide enough, the details open in a popover beside the list and your workspace stays in place on the right. No running task is required and no placeholder task is created. Unassigned work belongs to its creator. Questions match their effective recipient or responsible participant first. Confirmed running agents and stand-ins do not count as ordinary human work, but questions assigned to you remain visible while independent AI steps continue. Opening this page does not expand project permissions.
+Open **Pending** and select an ordinary item to view and work on the original Issue. When the main desktop window is wide enough, the details open in a popover beside the list and your workspace stays in place on the right. No running task is required and no placeholder task is created. Unassigned work belongs to its creator. Questions match their effective recipient or responsible participant first. Confirmed running agents and stand-ins do not count as ordinary human work, but questions assigned to you remain visible while independent AI steps continue. Opening this page does not expand project permissions.
 
 Once a question's answer is accepted or the question is cancelled, both the question and its Issue entry leave the **Needs your input** list and details. An unfinished Issue, content edits, or later execution completion do not recreate the entry. It returns for another unresolved or new question, or for work explicitly assigned to you after the questions were handled. Queued answers and requests whose settlement cannot yet be verified remain pending verification; reads reconcile automatically after recovery without granting cached questions reply authority.
 
@@ -293,18 +327,16 @@ For one project, open **Collaboration → select project → board**, then selec
 
 <a id="notification-controls"></a>
 
-Open **Title bar bell → Stand-in alerts** to see assistant messages and Issue results. An unread assignment counts only under Collaboration. Once the assignment is read, new assistant results count under Stand-in alerts. Turning off Task updates leaves Stand-in alerts unchanged.
+Click the bell on the right of the status bar. The **Notifications** panel opens above it. Select **Stand-in alerts** to see assistant messages and Issue results. An unread assignment counts only under Collaboration. Once the assignment is read, new assistant results count under Stand-in alerts. Turning off Task updates leaves Stand-in alerts unchanged.
 
 Under **Notification settings → Stand-in alerts**, you can control in-app and system notifications separately. Turning off in-app notifications marks existing assistant results as read. Turning them back on keeps results received while muted out of the unread count.
-
-Open **titlebar bell → Notification center**, not the obsolete account-area away-reminder bubble.
 
 | Action         | Steps and limits                                                                                                                                                                        |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Browse         | Select task, stand-in, collaboration or general sources and open the original task/project; reading is not handling or approval                                                         |
 | Mark all read  | Mark the aggregated notification set read; does not complete tasks or submit outstanding answers                                                                                        |
 | Refresh/more   | Refresh and load further records when available; inspect errors and retry without repeating business actions                                                                            |
-| Channels       | Center → Settings → configure in-app, system and IM per source. Task/stand-in IM requires the runtime API, not all their channels. Collaboration/general preferences require cloud APIs |
+| Channels       | Bell → Notification settings → configure in-app, system and IM per source. Task/stand-in IM requires the runtime API, not all their channels. Collaboration/general preferences require cloud APIs |
 | IM connections | Stand-ins and tasks share existing account IM conversations by default without a target picker; platform authorization is still required                                                |
 
 System notification permission also applies. The center differs from **Needs your input**, which retains business questions and their handling state.
@@ -321,9 +353,9 @@ Synchronous answers release the original waiting request. Asynchronous answers s
 
 <a id="task-split-panes"></a>
 
-## Split tasks by dragging
+## Split tasks
 
-In the task title bar, select **Split pane actions** and choose left, right, up, or down. When multiple panes are open, you can close the current pane at the bottom of the same menu.
+In the task title bar, select **More (…) → Split pane** and choose **Split left**, **Split right**, **Split up**, or **Split down**. When multiple panes are open, select **More (…) → Split pane → Close split pane** in the pane you want to close. The other panes stay open.
 
 Drag a task from the sidebar to the top, bottom, left, or right target in the workbench to create a split in that direction. Dropping on the center target replaces the task in the current area. Once the pointer enters the workbench, sidebar sorting and automatic scrolling stop so they cannot take over the split operation. Move the pointer back into the sidebar to resume task reordering.
 
@@ -379,21 +411,19 @@ Excel workbooks (`.xlsx`, `.xlsm`) store the last calculated result of each form
 | Copy contents                  | Copies supported text; unavailable for binary or unreadable remote content                            |
 | Reveal location                | Locate the local file or directory in the system file manager                                         |
 
-In a local workspace, select the app icon in the task title bar to open the current directory with the preferred app. Select **Open** or the arrow to switch apps. A checkmark identifies the current choice. Wework remembers your choice for this directory after the app opens successfully. Narrow panes show only the app icon and arrow. **Manage open-with apps** stays at the bottom as you scroll through the apps.
+In a local workspace, select **More (…) → Open** in the task title bar and choose an app such as VS Code to open the current folder. After the app opens successfully, Wework remembers it as the preferred app for this folder. At the bottom of the menu, **Open folder** opens Finder or File Explorer and leaves your preferred app unchanged.
 
-In a remote workspace that supports file browsing, select **Open** to open the directory in the Files panel. The menu indicates when the project IDE is unavailable on the device.
+In a remote workspace, select **More (…) → Open** in the task title bar. Choose **Open project IDE** if the device has it enabled.
 
 ### Choose apps and order
 
-On macOS, **Open** uses the system default app for the local file in the preview. The adjacent dropdown and **Open with** in the file path’s context menu list the apps macOS provides for that file and mark the default. The title bar’s workspace menu offers shortcuts for opening the directory and selecting an IDE.
+On macOS, **Open** in the preview toolbar uses the system default app for the local file. The adjacent dropdown and **Open with** in the file path’s context menu list the apps macOS provides for that file and mark the default.
 
 <!-- ui-source: src/components/settings/WorkspaceOpenersSettingsPage.tsx -->
 
-In a local task, click **Open** in the title bar to open the folder with the displayed app. The arrow lists available apps and marks the current one with a check. Wework remembers your choice for this folder after the app opens successfully.
+Choose **Manage open-with apps** just above **Open folder** or go to **Settings → Coding → Open with**. Both actions stay visible as you scroll through the app list. The list includes only applications found locally. Use the arrows to order apps shown in the menu. Hidden apps appear in a separate **Hidden from menu** section and do not take part in reordering. Hiding does not uninstall the application, and showing it again reuses its previous relative position. **Reset** clears visibility and order preferences.
 
-Use **the arrow beside Open → Manage open-with apps** or **Settings → Coding → Open with** to manage apps Wework detects for its workspace shortcuts on the current computer. The list includes only applications found locally. Use the arrows to order apps shown in the menu. Hidden apps appear in a separate **Hidden from menu** section and do not take part in reordering. Hiding does not uninstall the application, and showing it again reuses its previous relative position. **Reset** clears visibility and order preferences.
-
-Wework refreshes local tool detection when the opening menu is shown or the settings page opens. When the application regains focus, it checks again only after the 30-second cooldown. Applications installed or removed during the cooldown may not appear immediately, so use **Refresh** in the settings page for an immediate update. If a listed application was moved or uninstalled, a failed launch refreshes the list and shows a recovery message. The host log records the opener ID, operation, target path and underlying error for investigation in Wework logs and developer tools.
+Wework checks for local apps when you expand **More (…) → Open** or visit the **Open with** settings page. When Wework regains focus, it checks again only after the 30-second cooldown. Applications installed or removed during the cooldown may not appear immediately, so use **Refresh** in the settings page for an immediate update. If a listed application was moved or uninstalled, a failed launch refreshes the list and shows a recovery message. The host log records the opener ID, operation, target path and underlying error for investigation in Wework logs and developer tools.
 
 When you switch tasks, the title bar reuses the app list if the last successful check was less than 30 seconds ago. If detection times out or fails, click **Refresh** beside the message. You can still use the apps from the last successful check. Once the check succeeds, the list updates and the message disappears.
 
@@ -417,7 +447,9 @@ Citation paths preserve literal filenames, including Unicode, spaces, percent si
 
 Press `⌘J` on macOS or `Ctrl+J` on Windows to show or hide the bottom panel. Hiding the panel keeps terminal sessions and their commands running. To end a session, click **×** on its terminal tab.
 
-Select **+** in the bottom tab bar to choose **Terminal**, **IDE**, or **Desktop**, depending on the active device's capabilities. Terminal starts in the active project or the task's Git worktree. IDE opens in the system default browser. When available, Desktop opens in Wework's built-in browser.
+Select **+** in the bottom tab bar to choose **Terminal**, **IDE**, or **Desktop**, depending on the active device's capabilities. IDE opens in the system default browser. When available, Desktop opens in Wework's built-in browser.
+
+Open terminals keep their working directory, running commands, and output when you switch tasks or a task enters or leaves the queue. New terminals start in the current project directory or the task's Git worktree once it is ready. If you opened a terminal in the project directory while the task was queued, select **+** → **Terminal** after the worktree is ready to open another terminal there.
 
 When diagnosing a terminal that does not repaint after a task switch, frontend logs record the terminal type, task and session identifiers, activation phase, xterm row and column count, container dimensions, and hidden state. They never record terminal output, commands, or workspace paths.
 

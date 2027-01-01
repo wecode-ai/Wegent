@@ -135,7 +135,7 @@ async fn save_on(
     user: TransactionSessionUser,
     body: Value,
 ) -> Result<Completion<Saved>, FastApiError> {
-    let caller = session_user_in_transaction(tx, &user.user_name)
+    let caller = session_user_in_transaction(tx, &user)
         .await
         .map_err(session_auth_error)?;
     let project = parse_path_id(path, "project_id")?;

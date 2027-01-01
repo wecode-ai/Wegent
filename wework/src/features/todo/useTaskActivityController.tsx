@@ -30,6 +30,7 @@ import {
   groupIssueActivityThreads,
   groupIssueTimelineThreads,
   issueDiscussionCards,
+  useIssueDiscussionNavigation,
   issueActivityTimeline,
   indexDiscussionExecutions,
   type IssueHumanRequest,
@@ -70,6 +71,7 @@ import {
 } from '@/features/workbench/runtimeTaskLifecycle'
 
 import {
+  commentDeliveryFor,
   selectActivityRerunModel,
   isCommentOnly,
   refreshTaskAfterComment,
@@ -95,7 +97,6 @@ import {
 import {
   indexIssueDiscussion,
   projectDiscussionRows,
-  type DiscussionMode,
 } from '@wegent/collaboration/issue-detail/issueDiscussionIndex'
 
 const EMPTY_ACTIVITY_ENTRIES: ReturnType<typeof issueActivityTimeline> = []
@@ -191,7 +192,7 @@ export function useTaskActivityController({
   )
   const taskAiServices = useMemo(
     () => ({
-      deliveryApi: projectDeliveryApi,
+      deliveryApi: projectDeliveryApi && commentDeliveryFor(projectDeliveryApi),
       chatStream: services.chatStream,
     }),
     [projectDeliveryApi, services.chatStream]
@@ -440,11 +441,17 @@ export function useTaskActivityController({
     ),
     selector: '[contenteditable="true"], textarea',
   })
-  const humanUserIds =
-    projectLocation === 'local'
-      ? [currentUserId, chatCurrentUserId].filter((id): id is string | number => id != null)
-      : (chatCurrentUserId ?? currentUserId)
-  const currentHumanDispatch = humanDispatchAssignment(threadMessages, humanUserIds)
+  const humanUserIds = useMemo(
+    () =>
+      projectLocation === 'local'
+        ? [currentUserId, chatCurrentUserId].filter((id): id is string | number => id != null)
+        : (chatCurrentUserId ?? currentUserId),
+    [projectLocation, currentUserId, chatCurrentUserId]
+  )
+  const currentHumanDispatch = useMemo(
+    () => humanDispatchAssignment(threadMessages, humanUserIds),
+    [threadMessages, humanUserIds]
+  )
   function humanDispatchForCard(card: TaskReplyCard) {
     if (!currentHumanDispatch) return null
     const assignment = humanDispatchAssignment([card.root, ...card.replies], humanUserIds)
@@ -553,17 +560,43 @@ export function useTaskActivityController({
   const openDiscussion =
     ownsNotification && replyDestination?.showPrivateReply ? replyDestination.toggle : null
   const filterScope = ownsNotification ? (notificationEntity?.id ?? null) : focusedCommentRequestKey
-  const [filters, setFilters] = useState<{
-    scope: typeof filterScope
-    mode: DiscussionMode
-    author: string
-  }>({ scope: filterScope, mode: 'all', author: '' })
-  const discussionFilter = filters.scope === filterScope ? filters.mode : 'all'
-  const discussionAuthor = filters.scope === filterScope ? filters.author : ''
-  const setDiscussionFilter = (mode: typeof filters.mode) =>
-    setFilters({ scope: filterScope, mode, author: discussionAuthor })
-  const setDiscussionAuthor = (author: string) =>
-    setFilters({ scope: filterScope, mode: discussionFilter, author })
+  const discussionTimeline = useMemo(
+    () => (separateHistory ? discussionTimelineForCards(commentCards) : EMPTY_ACTIVITY_ENTRIES),
+    [commentCards, separateHistory]
+  )
+  const executionTimeline = useMemo(
+    () => discussionTimelineForCards(executionCards),
+    [executionCards]
+  )
+  const discussionMemberNames = useMemo(
+    () => new Map(projectMembers.map(member => [String(member.user_id), member.user_name])),
+    [projectMembers]
+  )
+  const discussionIndex = useMemo(
+    () =>
+      separateHistory
+        ? indexIssueDiscussion(
+            discussionTimeline,
+            new Set([chatCurrentUserId, currentUserId].filter(id => id != null).map(String)),
+            discussionMemberNames,
+            activityTranslate('activity.delegated_by_assistant')
+          )
+        : null,
+    [
+      discussionTimeline,
+      chatCurrentUserId,
+      currentUserId,
+      discussionMemberNames,
+      separateHistory,
+      activityTranslate,
+    ]
+  )
+  const navigation = useIssueDiscussionNavigation(
+    JSON.stringify([activityScope, filterScope]),
+    discussionIndex
+  )
+  const { mode: discussionFilter, author: discussionAuthor, jump, thread } = navigation
+  const expanded = thread ? navigation.threadExpanded : expandedActivityScope === activityScope
   const [openedReadState, setOpenedReadState] = useState(() => ({
     scope: activityScope,
     sequence: task.activity_read_sequence ?? (task.is_unread ? 0 : Infinity),
@@ -625,13 +658,9 @@ export function useTaskActivityController({
       // A visible visit must still acknowledge them through the shared read API.
       unreadRevision: visibleContentRevision,
       readRequestKey: focusedCommentRequestKey,
-      visibilityRevision: `${expandedActivityScope ?? ''}:${unreadReveal?.revision ?? ''}:${unreadJumpPending ? 'jumping' : 'idle'}`,
+      visibilityRevision: `${expanded}:${unreadReveal?.revision ?? ''}:${unreadJumpPending ? 'jumping' : 'idle'}`,
       onReadSequence:
-        issueTimeline &&
-        projectDeliveryApi &&
-        discussionFilter === 'all' &&
-        !discussionAuthor &&
-        !unreadJumpPending
+        issueTimeline && projectDeliveryApi && navigation.canAutoRead && !unreadJumpPending
           ? markActivityRead
           : undefined,
       cardTestIdPrefix: 'cloud-task-activity-card-',
@@ -642,36 +671,20 @@ export function useTaskActivityController({
       ? notificationFocus.commentId
       : null
     : undefined
-  const [questionJump, setQuestionJump] = useState<{
-    scope: string
-    filterScope: typeof filterScope
-    id: string
-    revision: number
-  } | null>(null)
-  const jump =
-    questionJump?.scope === activityScope && questionJump.filterScope === filterScope
-      ? questionJump
-      : null
   const locateQuestion = (
     request: Pick<IssueHumanRequest, 'source_message_id' | 'root_comment_id'>
   ) => {
     const source = request.source_message_id
     const id = source && threadMessageById.has(source) ? source : request.root_comment_id
-    setFilters({ scope: filterScope, mode: 'all', author: '' })
-    setQuestionJump(previous => ({
-      scope: activityScope,
-      filterScope,
-      id,
-      revision: (previous?.revision ?? 0) + 1,
-    }))
+    navigation.locate(id)
   }
   const questionRef = useRef<HTMLDivElement>(null)
   const flashedCommentId = useFocusedComment(
     listRef,
     threadMessages,
     jump?.id ?? (notificationCommentId !== undefined ? notificationCommentId : focusedCommentId),
-    jump ? 'question-' + jump.revision : filterScope,
-    !loading && Boolean(activityLoaded) && !activityHistory.loading,
+    jump ? 'discussion-' + jump.revision : filterScope,
+    !loading && Boolean(activityLoaded) && (separateHistory || !activityHistory.loading),
     ownsNotification && !jump ? questionRef : undefined
   )
   const effectiveCommentProject =
@@ -706,9 +719,13 @@ export function useTaskActivityController({
   )
   const activeUserId = currentUserId ?? chatCurrentUserId
   const approvalUserId = projectLocation === 'local' ? LOCAL_USER.id : activeUserId
+  const approvalCreator = useMemo(
+    () => issueExecutionApprovalCreator(task, threadMessages, projectChatAgents),
+    [task, threadMessages, projectChatAgents]
+  )
   const canApproveCurrentRun = canApproveIssueExecution(
     task.can_approve,
-    issueExecutionApprovalCreator(task, threadMessages, projectChatAgents),
+    approvalCreator,
     approvalUserId
   )
   const notificationReply = useNotificationCommentReply({
@@ -741,57 +758,30 @@ export function useTaskActivityController({
       }),
     [activityHistory, assignmentAgents, timelineCards, issueTimeline, task.created_at]
   )
-  const discussionTimeline = useMemo(
-    () => (separateHistory ? discussionTimelineForCards(commentCards) : EMPTY_ACTIVITY_ENTRIES),
-    [commentCards, separateHistory]
-  )
-  const executionTimeline = useMemo(
-    () => discussionTimelineForCards(executionCards),
-    [executionCards]
-  )
-  const discussionMemberNames = useMemo(
-    () => new Map(projectMembers.map(member => [String(member.user_id), member.user_name])),
-    [projectMembers]
-  )
-  const discussionIndex = useMemo(
-    () =>
-      separateHistory
-        ? indexIssueDiscussion(
-            discussionTimeline,
-            new Set([chatCurrentUserId, currentUserId].filter(id => id != null).map(String)),
-            discussionMemberNames,
-            activityTranslate('activity.delegated_by_assistant')
-          )
-        : null,
-    [
-      discussionTimeline,
-      chatCurrentUserId,
-      currentUserId,
-      discussionMemberNames,
-      separateHistory,
-      activityTranslate,
-    ]
-  )
   const discussionGroups = discussionIndex?.groups
   const selectedDiscussion = discussionAuthor
     ? discussionIndex?.byAuthor.get(discussionAuthor)
     : discussionGroups
   const filteredComments = separateHistory
-    ? ((discussionFilter === 'unread'
+    ? (thread ??
+      (discussionFilter === 'unread'
         ? selectedDiscussion?.unreadAt(effectiveReadSequence)
-        : selectedDiscussion?.[discussionFilter]) ?? EMPTY_ACTIVITY_ENTRIES)
+        : selectedDiscussion?.[discussionFilter]) ??
+      EMPTY_ACTIVITY_ENTRIES)
     : activityEntries
   const withExecutions = useMemo(
     () => indexDiscussionExecutions(discussionTimeline, executionTimeline),
     [discussionTimeline, executionTimeline]
   )
-  const isFiltered = discussionFilter !== 'all' || Boolean(discussionAuthor)
+  const isFiltered = discussionFilter !== 'all' || Boolean(discussionAuthor || thread)
+  const newestFirst = separateHistory && !thread
   const discussionEntries = useMemo(
-    () => withExecutions(filteredComments, isFiltered),
-    [filteredComments, withExecutions, isFiltered]
+    () => withExecutions(filteredComments, isFiltered, newestFirst),
+    [filteredComments, withExecutions, isFiltered, newestFirst]
   )
   const firstUnread = discussionGroups?.firstUnread(effectiveReadSequence)
   const discussion = {
+    navigation,
     entries: discussionEntries,
     total: discussionGroups?.all.length ?? 0,
     unread: discussionIndex?.unreadMessageCount(effectiveReadSequence) ?? 0,
@@ -842,13 +832,8 @@ export function useTaskActivityController({
     replyTargetMessageId,
   ])
   const collapsedActivity = useMemo(
-    () =>
-      collapsedIssueActivity(
-        discussionEntries,
-        expandedActivityScope === activityScope,
-        anchorActivityMessageIds
-      ),
-    [discussionEntries, activityScope, expandedActivityScope, anchorActivityMessageIds]
+    () => collapsedIssueActivity(discussionEntries, expanded, anchorActivityMessageIds),
+    [discussionEntries, expanded, anchorActivityMessageIds]
   )
   const revealFirstUnread = () => {
     if (!firstUnread) return
@@ -1217,11 +1202,13 @@ export function useTaskActivityController({
       persisted = true
       onCommentPersisted?.()
       if (!isCurrent()) return true
-      followCard(message.messageId)
+      // An explicit discussion jump replaces any previous reply follow.
+      followCard(separateHistory ? null : message.messageId)
+      if (separateHistory) navigation.revealNewComment(message)
       activity.receiveMessages([message])
       setNewCommentDraft('')
       attachmentSelection.resetAttachments()
-      scrollToLatestActivity()
+      if (!separateHistory) scrollToLatestActivity()
       void persistConversationAttachments(attachments)
       if (submission?.commentOnly || isCommentOnly(message)) return true
       if (client.executeTaskComment) {
@@ -1261,10 +1248,10 @@ export function useTaskActivityController({
       reportError(cause instanceof Error ? cause.message : t('workbench.project_chat_send_failed'))
     } finally {
       if (persisted && isCurrent())
-        await refreshTaskAfterComment({
+        void refreshTaskAfterComment({
           projectId: project.id,
           taskId: task.id,
-          getTask: projectDeliveryApi?.getLoopItem,
+          getTask: taskAiServices.deliveryApi?.getLoopItem,
           onTaskUpdated: updated => {
             if (isCurrent()) updateActivityTask(updated)
           },
@@ -1319,8 +1306,8 @@ export function useTaskActivityController({
     markingDiscussionRead,
     discussionAuthor,
     discussionFilter,
-    setDiscussionAuthor,
-    setDiscussionFilter,
+    setDiscussionAuthor: navigation.selectAuthor,
+    setDiscussionFilter: navigation.selectMode,
     issueHistory,
     separateHistory,
     activityScope,
@@ -1388,7 +1375,9 @@ export function useTaskActivityController({
     sending,
     services,
     setExecutionDetail,
-    setExpandedActivityScope,
+    expandActivity: thread
+      ? navigation.expandThread
+      : () => setExpandedActivityScope(activityScope),
     locateQuestion,
     replyById,
     threadMessageById,

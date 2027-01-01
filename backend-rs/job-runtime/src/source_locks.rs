@@ -166,35 +166,29 @@ mod tests {
         assert_eq!(super::marker("other"), None);
     }
 
-    async fn lock_server() -> (
-        String,
+    async fn lock_fixture() -> (
+        SourceLocks,
         tokio::sync::mpsc::Receiver<Vec<String>>,
-        std::sync::Arc<tokio::sync::Notify>,
         tokio::task::JoinHandle<()>,
     ) {
         use brz_redis::{
             resp::{ParseResult, parse_reply},
             types::Value,
         };
-        use std::sync::Arc;
-        use tokio::sync::{Notify, mpsc};
+        use tokio::sync::mpsc;
 
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .unwrap();
         let address = listener.local_addr().unwrap().to_string();
         let (send, commands) = mpsc::channel(8);
-        let finish = Arc::new(Notify::new());
-        let ready = finish.clone();
         let server = tokio::spawn(async move {
             let mut peers = tokio::task::JoinSet::new();
             loop {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let send = send.clone();
-                let ready = ready.clone();
                 peers.spawn(async move {
                     let mut buffer = Vec::new();
-                    let mut renewals = 0;
                     while stream.read_buf(&mut buffer).await.unwrap() != 0 {
                         while let ParseResult::Complete { value, consumed } =
                             parse_reply(&buffer.clone().into()).unwrap()
@@ -219,13 +213,7 @@ mod tests {
                                 }
                                 "SET" => b"+OK\r\n",
                                 "DEL" => b":0\r\n",
-                                "EVALSHA" if args.len() == 7 => {
-                                    renewals += 1;
-                                    if renewals == 2 {
-                                        ready.notify_one();
-                                    }
-                                    b"-ERR script failed\r\n"
-                                }
+                                "EVALSHA" if args.len() == 7 => b"-ERR script failed\r\n",
                                 "EVALSHA" | "EVAL" => b":1\r\n",
                                 _ => panic!("unexpected Redis command"),
                             };
@@ -236,13 +224,14 @@ mod tests {
                 });
             }
         });
-        (address, commands, finish, server)
+        // Establish the Redis sessions before timing the lease protocol.
+        let locks = SourceLocks(RedisService::single(address).await.unwrap());
+        (locks, commands, server)
     }
 
     #[tokio::test]
     async fn expired_scan_marker_does_not_fail_completed_work() {
-        let (address, mut commands, _, server) = lock_server().await;
-        let locks = SourceLocks(RedisService::single(address).await.unwrap());
+        let (locks, mut commands, server) = lock_fixture().await;
         let key = "wegent:lock:scan_robot_queue";
         let lease = locks
             .try_acquire(key, "scan-owner", 120_000)
@@ -257,9 +246,8 @@ mod tests {
 
     #[tokio::test]
     async fn poll_reservation_preserves_the_job_token_and_releases_with_eval() {
-        let (address, mut commands, _, server) = lock_server().await;
+        let (locks, mut commands, server) = lock_fixture().await;
         tokio::time::timeout(Duration::from_secs(2), async {
-            let locks = SourceLocks(RedisService::single(address).await.unwrap());
             let key = "video_poll_scheduled:7";
             let lease = locks
                 .try_acquire(key, "poll-owner", 13_000)
@@ -279,7 +267,7 @@ mod tests {
             assert!(commands.is_empty());
         })
         .await
-        .unwrap();
+        .expect("timed out acquiring or releasing the video poll reservation");
         server.abort();
     }
 }

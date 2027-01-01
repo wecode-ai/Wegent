@@ -1,6 +1,7 @@
 import { Fragment, useState, type ReactNode } from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { expect, it, vi } from 'vitest'
+import { indexConversations, resolveWorkspaceSelection } from '@/domain/work'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import { AssistantSessionProvider } from '../AssistantSession'
 import AssistantReportScreen from './AssistantReportScreen'
@@ -156,6 +157,44 @@ it('ignores detached assistant reads and keeps only the selected report on recon
   await act(async () => renderer.update(report(api, 'b')))
   expect(api.assistantRuntimeWork).toHaveBeenCalledTimes(2)
   expect(api.assistantInbox).toHaveBeenCalledTimes(2)
+  await act(async () => renderer.unmount())
+})
+
+it('opens the same source project from report detail and activity for a task in a worktree', async () => {
+  const source = work('a')
+  const workspace = { ...source.chats[0], deviceStatus: 'online', workspacePath: '/source' }
+  const project = { key: 'project', name: 'Project', stateDeviceId: 'owner' }
+  const inventory = {
+    projects: [{ project, deviceWorkspaces: [workspace] }],
+    chats: [],
+    totalTasks: 2,
+  }
+  const api = {
+    assistantRuntimeWork: vi.fn().mockResolvedValue(inventory),
+    assistantInbox: vi.fn().mockResolvedValue({ items: [], sourceErrors: [] }),
+    getTranscript: vi.fn().mockResolvedValue({ taskId: 'a', messages: [] }),
+  }
+  let renderer!: ReactTestRenderer
+  await act(async () => {
+    renderer = create(report(api, 'a'))
+  })
+  const open = renderer.root.findByType(AssistantReportScreen).props.onOpenTask
+  const press = (testID: string) =>
+    act(async () => {
+      renderer.root.findByProps({ testID }).props.onPress()
+    })
+  await press('assistant-report-task-pc-a')
+  await press('report-original')
+  await press('assistant-report-activity')
+  await press('report-activity-pc-a')
+  expect(open).toHaveBeenCalledTimes(2)
+  for (const [conversation] of open.mock.calls) {
+    expect(
+      resolveWorkspaceSelection({ conversation }, indexConversations(inventory).tasks)?.project
+    ).toBe(project)
+    expect(conversation.address.workspacePath).toBe('/')
+    expect(conversation.inventorySnapshot).toBeGreaterThan(0)
+  }
   await act(async () => renderer.unmount())
 })
 

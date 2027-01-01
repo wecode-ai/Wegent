@@ -3,6 +3,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { queryByTestId } from '../test/setupTestRoot'
+import { stubResizeObserver } from '../test/setupEditorTestRoot'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -31,7 +33,7 @@ function render(read: (id: string) => Promise<Blob>, onClose = vi.fn(), filename
 }
 
 function element<T extends HTMLElement>(testId: string): T {
-  const target = document.querySelector<T>(`[data-testid="${testId}"]`)
+  const target = queryByTestId<T>(testId)
   expect(target).not.toBeNull()
   return target!
 }
@@ -44,14 +46,7 @@ async function unmount() {
 describe('BrowserAttachmentPreview', () => {
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      }
-    )
+    stubResizeObserver()
     Object.defineProperty(URL, 'createObjectURL', {
       configurable: true,
       value: vi.fn().mockReturnValue('blob:attachment-preview'),
@@ -143,7 +138,7 @@ describe('BrowserAttachmentPreview', () => {
     let resolveRead!: (blob: Blob) => void
     await render(vi.fn(() => new Promise<Blob>(resolve => (resolveRead = resolve))))
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:attachment-preview')
-    expect(document.querySelector('[data-testid="browser-attachment-preview-image"]')).toBeNull()
+    expect(queryByTestId('browser-attachment-preview-image')).toBeNull()
     expect(document.querySelector('[role="status"]')).not.toBeNull()
     await act(async () => resolveRead(new Blob(['next'], { type: 'image/png' })))
     expect(element('browser-attachment-preview-image')).toBeDefined()
@@ -156,7 +151,7 @@ describe('BrowserAttachmentPreview', () => {
     )
 
     expect(document.querySelector('[role="alert"]')?.textContent).toBe('预览失败')
-    expect(document.querySelector('[data-testid="browser-attachment-preview-image"]')).toBeNull()
+    expect(queryByTestId('browser-attachment-preview-image')).toBeNull()
     await unmount()
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:attachment-preview')
   })
@@ -232,7 +227,7 @@ describe('BrowserAttachmentPreview', () => {
     await act(async () => resolveRead(new Blob(['late'], { type: 'image/png' })))
 
     expect(URL.createObjectURL).not.toHaveBeenCalled()
-    expect(document.querySelector('[data-testid="browser-attachment-preview-dialog"]')).toBeNull()
+    expect(queryByTestId('browser-attachment-preview-dialog')).toBeNull()
   })
 
   it('handles SDK Escape without letting Escape dismiss the underlying Issue', async () => {

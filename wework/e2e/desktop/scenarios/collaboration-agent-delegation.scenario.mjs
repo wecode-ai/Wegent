@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { createDesktopScenario as createExisting } from './collaboration-local-status-automation.scenario.mjs'
-import { createIssueDelegationModel } from '../modules/issue-delegation-model.mjs'
+import {
+  assertPrivateCommentary,
+  createIssueDelegationModel,
+} from '../modules/issue-delegation-model.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
 import { selectCollaborationProjectView } from '../modules/collaboration-project-navigation.mjs'
@@ -72,27 +75,33 @@ export async function createDesktopScenario(options) {
       await control.command('clickWhenEnabled', scoped('cloud-todo-create-confirm'))
       await control.command('waitFor', scoped('collaboration-issue-detail'), { text: MARKER })
       await storyUntil(
-        () => model.state.childRan,
+        () => model.waitingForChild,
         Boolean,
         options.modelResponseTimeoutMs,
         'The assigned Agent must start a real native worker'
       )
-      await control.command('waitFor', scoped('cloud-task-activity-list'), { text: ACK })
+      const readIssue = async () =>
+        (await rpc('todos.list', { project_id: projectId })).find(row => row.title === MARKER)
+      issueId = (await readIssue())?.id
+      assert.ok(issueId, 'The assigned local Issue must already be persisted')
+      const comments = () => rpc('todos.comment.list', { project_id: projectId, task_id: issueId })
+      const list = scoped('cloud-task-activity-list')
+      await control.command('waitFor', list)
+      const running = await comments()
+      assert.ok(
+        !running.some(row => row.content?.includes(ACK)),
+        'No public progress while running'
+      )
+      assert.ok(!(await control.command('getText', list)).includes(ACK))
       model.releaseChild()
       await storyUntil(
-        async () => {
-          const issue = (await rpc('todos.list', { project_id: projectId })).find(
-            row => row.title === MARKER
-          )
-          issueId = issue?.id
-          return issue
-        },
+        readIssue,
         issue => issue?.status === 'in_review',
         options.modelResponseTimeoutMs,
         'Assigned Agent must finish through a real native subagent'
       )
-      await control.command('waitFor', scoped('cloud-task-activity-list'), { text: RESULT })
-      const activity = await control.command('getText', scoped('cloud-task-activity-list'))
+      await control.command('waitFor', list, { text: RESULT })
+      const activity = await control.command('getText', list)
       assert.ok(!activity.includes(PRIVATE), 'Raw child evidence must not become an Issue comment')
       assert.deepEqual(model.state, { spawned: true, childRan: true, completed: true })
       const executions = (
@@ -101,6 +110,13 @@ export async function createDesktopScenario(options) {
       assert.equal(executions.length, 1, 'Subagents must not create extra Issue executions')
       assert.equal(executions[0].status, 'completed')
       assert.equal(executions[0].observed_state, 'succeeded')
+      const taskId = executions[0].runtime_task_id
+      assert.ok(taskId, 'The execution must retain its original conversation')
+      const transcript = await rpc('runtime.tasks.transcript', { taskId, limit: 20 })
+      const completed = await comments()
+      assertPrivateCommentary(transcript, ACK, [activity, completed])
+      assert.equal(completed.filter(row => row.content?.includes(RESULT)).length, 1)
+      assert.ok(!completed.some(row => row.content?.includes(PRIVATE)))
     },
     diagnostics() {
       return { existing: existing.diagnostics(), projectId, issueId, ...model.state }

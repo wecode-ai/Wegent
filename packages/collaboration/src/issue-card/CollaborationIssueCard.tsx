@@ -462,19 +462,22 @@ export function CollaborationIssueCard({
 
   return (
     <IssueOpenControl
+      issue={contentProps.item}
+      projectStore={contentProps.item.project_store}
       buttonProps={detailButtonProps}
       onOpen={onOpen}
       onRowClick={articleProps?.onClick}
+      onRowContextMenu={articleProps?.onContextMenu}
       rowClickDisabled={dragging}
       testId={detailButtonTestId}
       className={classNames(
         variant === 'list' ? 'px-4 pt-3' : 'px-3.5 pt-3.5',
         detailButtonClassName
       )}
-      renderRow={(button, onRowClick) => (
+      renderRow={(button, events) => (
         <article
           {...articleProps}
-          onClick={onRowClick}
+          {...events}
           ref={cardRef}
           data-testid={articleTestId}
           style={cardStyle}

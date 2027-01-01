@@ -6,7 +6,13 @@ const TAB =
 export async function verifyPendingInteractionsTab(
   control,
   expectedQuestionCount,
-  { openFromMenu = false, requireProjectCountKnown = false, expectedProjectCount, timeoutMs } = {}
+  {
+    openFromMenu = false,
+    requireProjectCountKnown = false,
+    expectedProjectCount,
+    expectedUnreadCount,
+    timeoutMs,
+  } = {}
 ) {
   assert.ok(Number.isInteger(expectedQuestionCount) && expectedQuestionCount >= 0)
   const questions = `${TAB}[data-pending-question-count="${expectedQuestionCount}"]`
@@ -50,18 +56,19 @@ export async function verifyPendingInteractionsTab(
     if (state === 'unsupported') assert.equal(Number(projectCount), 0)
     total = expectedQuestionCount + Number(projectCount)
   }
-  const title = total ? `待你处理（${total}）` : '待你处理'
+  const unread = expectedUnreadCount ?? total
+  const title = unread ? `待你处理（${unread}）` : '待你处理'
   const counters = metrics.filter(
     item => item.testId === 'workspace-tab-pending-count-pending-interactions'
   )
-  if (total === null || total === 0) {
+  if (unread === null || unread === 0) {
     assert.equal(counters.length, 0)
     assert.equal(tab.text, '待办')
   } else {
     assert.equal(counters.length, 1)
     const counterMetrics = counters[0]
     assert.equal(counterMetrics.visible, true)
-    assert.equal(counterMetrics.text, String(total))
+    assert.equal(counterMetrics.text, String(unread))
     assert.ok(
       counterMetrics.width > 0 && counterMetrics.scrollWidth <= counterMetrics.clientWidth + 1,
       'The pending count must be visible without truncation'

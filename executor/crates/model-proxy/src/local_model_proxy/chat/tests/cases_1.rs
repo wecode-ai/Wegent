@@ -45,6 +45,33 @@ fn converts_responses_request_with_history_and_custom_tool() {
 }
 
 #[test]
+fn failed_mcp_results_keep_guidance_and_partial_data_without_duplicates() {
+    let data = json!({"rows":[]});
+    let image = "data:image/png;base64,aGVsbG8=";
+    let input = json!({"input":[
+        {"type":"function_call","call_id":"c","name":"read_rows","arguments":"{}"},
+        {"type":"function_call_output","call_id":"c","output":{
+            "isError":true,"structuredContent":data,"_meta":{"internal":"private"},
+            "content":[
+                {"type":"text","text":data.to_string()},
+                {"type":"text","text":"Provide project_id from list_projects."},
+                {"type":"input_image","image_url":image}
+            ]
+        }}
+    ]});
+    let (request, _) = responses_to_chat(&input).unwrap();
+    let text = request["messages"][1]["content"].as_str().unwrap();
+    assert!(text.contains("isError=true"));
+    assert!(text.contains("Provide project_id from list_projects."));
+    assert_eq!(text.matches(data.to_string().as_str()).count(), 1);
+    assert!(!text.contains("private") && !text.contains(image));
+    assert_eq!(
+        request["messages"][2]["content"][1]["image_url"]["url"],
+        image
+    );
+}
+
+#[test]
 fn explains_apply_patch_hunk_failures_and_requests_a_retry() {
     let input = json!({
         "model": "kimi-for-coding",

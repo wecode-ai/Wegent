@@ -18,8 +18,13 @@ import {
   requestContainsToolOutput,
   responseCompleted,
   responseCreated,
+  selectProgrammaticExec,
   selectTool,
+  toolOutputText,
 } from '../modules/response-protocol.mjs'
+import { nativeQuestionName, wireDeclarations } from '../modules/model-wire-contract.mjs'
+import { modelRequestTexts } from '../modules/model-tool-output.mjs'
+import { lastUserMessageBody } from '../modules/runtime-input-answer-model.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import {
   ANSWER_EDITOR_PROMPT,
@@ -28,7 +33,7 @@ import {
 import { waitForElementWidth } from '../modules/layout-metrics.mjs'
 import { openInteractionInbox } from '../modules/pending-interactions-tab.mjs'
 import { ACTIVE_WORKSPACE as ACTIVE, selectDesktopView } from '../modules/workbench-navigation.mjs'
-import { waitForValue } from '../modules/wait.mjs'
+import { waitForValue, withTimeout } from '../modules/wait.mjs'
 import {
   OTHER_TASK_PROMPT,
   OTHER_TASK_REPLY,
@@ -42,6 +47,9 @@ import {
 } from '../modules/question-discussion-source-lookup.mjs'
 
 const PROMPT = '请帮我整理本周项目进展，先确定周报的接收范围。'
+const AWAY_PROMPT = '本周完成了 2 项功能和 3 项修复，先汇总交付数量。'
+const AWAY_SUMMARY = '本周共交付 5 项，周报草稿已整理。'
+const AWAY_TOGGLE = '[data-testid="workbench-status-bar"] [data-testid="workbench-away-mode"]'
 const MULTI_PROMPT = `${PROMPT} 还要确定发送时间。`
 const LONG_QUESTION =
   '当项目周报包含尚未公开的产品计划、跨团队协作进展和需要负责人确认的风险事项时，应该在什么时间向不同接收范围发送以及如何确认发送前已经完成敏感信息检查？'
@@ -59,6 +67,120 @@ const SIDE = `${DIALOG} [data-testid="question-discussion-conversation"]`
 const PAGE = `${ACTIVE} [data-testid="runtime-interactions-page"]`
 const CARD = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="request-user-input-card"]`
 const callId = 'question-discussion-audience'
+
+async function waitForIdleSleepPolicy(control, blocked) {
+  await waitForValue(
+    async () =>
+      JSON.parse(await control.command('getDesktopRuntimeDiagnostics', 'body')).systemSleepBlocked,
+    active => active === blocked,
+    blocked
+      ? 'Away mode must prevent idle sleep after the task finishes'
+      : 'The idle workbench must release its sleep blocker',
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+}
+
+function assertModelAwayMode(body, away) {
+  const questions = wireDeclarations(body, 'responses').map(nativeQuestionName).filter(Boolean)
+  if (away) {
+    assert.match(body.instructions, /Wework away mode/)
+    assert.deepEqual(questions, [], 'The next model request must omit both question tools')
+    assert.doesNotMatch(modelRequestTexts(body, 'user'), /^Question answers:/m)
+  } else {
+    assert.doesNotMatch(body.instructions ?? '', /Wework away mode/)
+    assert.ok(
+      questions.includes('request_user_input_async'),
+      'The native question tool must be available'
+    )
+  }
+}
+
+function createAwayModeStory() {
+  const started = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  return {
+    async respond(body) {
+      const output = toolOutputText(body, 'weekly-total')
+      if (output === null) {
+        assertModelAwayMode(body, false)
+        started.resolve()
+        await resume.promise
+        return selectedToolCall('weekly-total', {
+          codeMode: selectProgrammaticExec(body, 'text(2 + 3)'),
+        })
+      }
+      assert.equal(output.trim(), '5', 'The original task must keep running its tools')
+      assertModelAwayMode(body, true)
+      return [assistantMessage(AWAY_SUMMARY)]
+    },
+    async verify(control, captureScreenshot) {
+      async function setAwayOptions(preventSleep, pauseQuestions, screenshot) {
+        await control.command('clickWhenEnabled', AWAY_TOGGLE)
+        try {
+          for (const [option, checked] of Object.entries({ preventSleep, pauseQuestions })) {
+            const selector = '[data-testid="workbench-away-mode-' + option + '"]'
+            await control.command('waitFor', selector, { visible: true })
+            const current = await control.command('getAttribute', selector, {
+              value: 'aria-checked',
+            })
+            if (current !== String(checked)) {
+              await control.command('clickWhenEnabled', selector)
+            }
+            await control.command('waitFor', selector + '[aria-checked="' + checked + '"]', {
+              visible: true,
+            })
+          }
+          if (screenshot) {
+            await waitForIdleSleepPolicy(control, preventSleep)
+            await captureScreenshot(control, screenshot, 'body')
+          }
+        } finally {
+          const expanded = await control.command('getAttribute', AWAY_TOGGLE, {
+            value: 'aria-expanded',
+          })
+          if (expanded === 'true') await control.command('clickWhenEnabled', AWAY_TOGGLE)
+        }
+      }
+      await waitForIdleSleepPolicy(control, false)
+      await setAwayOptions(true, false, 'away-01-sleep.png')
+      try {
+        await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: AWAY_PROMPT })
+        await control.command(
+          'clickWhenEnabled',
+          `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
+        )
+        await withTimeout(started.promise, DEFAULT_STEP_TIMEOUT_MS, 'Weekly summary did not start')
+        await setAwayOptions(false, true)
+      } finally {
+        resume.resolve()
+      }
+      let taskId
+      try {
+        await control.command(
+          'waitFor',
+          `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+          {
+            text: AWAY_SUMMARY,
+            visible: true,
+          }
+        )
+        const settled = await waitForWorkbenchDebugState(
+          control,
+          snapshot => snapshot.pane?.currentRuntimeTask?.taskId && !snapshot.pane.status.isBusy,
+          'The summary must finish without waiting for user input'
+        )
+        await control.command('waitFor', CARD, { visible: false })
+        await setAwayOptions(false, true, 'away-02-questions.png')
+        await setAwayOptions(true, true, 'question-discussion-06a-away-mode.png')
+        taskId = settled.pane.currentRuntimeTask.taskId
+      } finally {
+        await setAwayOptions(false, false, 'away-04-off.png')
+      }
+      await waitForIdleSleepPolicy(control, false)
+      return taskId
+    },
+  }
+}
 
 async function verifyPendingQuestionLayout(control) {
   await control.command('waitFor', `${PAGE} [data-testid="interaction-answer-1"]`, {
@@ -108,6 +230,7 @@ export function createDesktopScenario({
   let ordinaryAnswers = 0
   let firstToolName
   let nativeSourceOptions
+  const awayMode = createAwayModeStory()
   const answerEditor = createQuestionAnswerEditorRegression({ workspacePath })
   return {
     async prepareApp({ appEnvironment, codexHome }) {
@@ -124,6 +247,7 @@ export function createDesktopScenario({
       if (handleEmptyReplyPrediction(body, response)) return true
       const text = JSON.stringify(body.input ?? body.messages ?? [])
       if (
+        !text.includes(AWAY_PROMPT) &&
         !text.includes(PROMPT) &&
         !text.includes(QUESTION) &&
         !text.includes(OTHER_TASK_PROMPT) &&
@@ -134,7 +258,9 @@ export function createDesktopScenario({
         return false
       const id = `discussion-${Date.now()}`
       let events
-      if (text.includes(ANSWER_EDITOR_PROMPT)) {
+      if (lastUserMessageBody(body).includes(AWAY_PROMPT)) {
+        events = await awayMode.respond(body)
+      } else if (text.includes(ANSWER_EDITOR_PROMPT)) {
         events = answerEditor.respond(body)
       } else if (text.includes(SOURCE_LOOKUP_PROMPT)) {
         events = [assistantMessage(SOURCE_LOOKUP_REPLY)]
@@ -152,6 +278,7 @@ export function createDesktopScenario({
         ordinaryAnswers += 1
         events = [assistantMessage(COMPLETE)]
       } else if (!requestContainsToolOutput(body, callId)) {
+        if (text.includes(MULTI_PROMPT)) assertModelAwayMode(body, false)
         const tool = selectTool(body, 'request_user_input_async', {
           questions: [
             { title: QUESTION, options: ['项目成员', '全公司'] },
@@ -467,6 +594,7 @@ export function createDesktopScenario({
       await mkdir(ordinaryWorkspace, { recursive: true })
       await createSingleRootLocalProject(control, ordinaryWorkspace, '收起问题后继续沟通')
       await selectE2EModel(control)
+      const summaryTaskId = await awayMode.verify(control, captureScreenshot)
       await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: MULTI_PROMPT })
       await control.command(
         'clickWhenEnabled',
@@ -477,6 +605,12 @@ export function createDesktopScenario({
         visible: true,
         timeoutMs: modelResponseTimeoutMs,
       })
+      await waitForWorkbenchDebugState(
+        control,
+        snapshot => snapshot.pane?.currentRuntimeTask?.taskId === summaryTaskId,
+        'The same task must be able to ask questions after leaving away mode'
+      )
+      await captureScreenshot(control, 'away-05-restored.png', 'body')
       await control.command(
         'clickWhenEnabled',
         `${CARD} [data-testid="request-user-input-discuss"]`

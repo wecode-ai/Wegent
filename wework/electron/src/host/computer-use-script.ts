@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { setImmediate, setTimeout as delay } from 'node:timers/promises'
 import { exactWindow, objectArgs } from './computer-use-delivery.js'
+import { toolArgumentError } from './tool-arguments.js'
 
 export class DesktopApprovalError extends Error {}
 
@@ -36,12 +37,17 @@ export const scriptTool = {
     required: ['script'],
     additionalProperties: false,
     properties: {
-      script: { type: 'string', minLength: 1, maxLength: SCRIPT_BYTES },
+      script: {
+        type: 'string',
+        minLength: 1,
+        maxLength: SCRIPT_BYTES,
+        description: `Supply an async JavaScript body up to ${SCRIPT_BYTES} UTF-8 bytes.`,
+      },
       max_calls: { type: 'integer', minimum: 1, maximum: MAX_CALLS, default: 100 },
       timeout_ms: { type: 'integer', minimum: 100, maximum: MAX_MS, default: 30_000 },
     },
   },
-}
+} as const
 
 type Fields = Record<string, unknown>
 type Dispatch = (name: string, args: Fields, signal: AbortSignal) => Promise<ToolResult>
@@ -84,10 +90,40 @@ allowed.set(
   new Set([...windowKeys, 'from_x', 'from_y', 'to_x', 'to_y', 'duration_ms', 'path', 'modifier'])
 )
 
+const scriptIssues = new Map([
+  ['app', 'Use cua.getApp with an exact app name, bundle ID or {pid, windowId}.'],
+  [
+    'window',
+    'Use cua.listWindows() to choose one window w. Pass cua.getApp({pid: w.pid, windowId: w.window_id}).',
+  ],
+  [
+    'incomplete',
+    'The control list is incomplete. Inspect app.getState() and use a verified current element_token.',
+  ],
+  ['target', 'Provide a current element token, [x,y] or a selector such as {role, name}.'],
+  [
+    'ambiguous',
+    'Several controls matched. Inspect app.query({role, name}) and narrow the selector or specify a zero-based nth.',
+  ],
+  [
+    'missing',
+    'No control matched. Inspect app.query() for current controls and check the selector and zero-based nth.',
+  ],
+])
+
 // Only the isolate sees this API. The host steps its event loop explicitly;
 // no native function, live object, module loader or timer is installed in it.
+// Capture intrinsics before evaluating guest code. Only the original errors have
+// a code. Guest messages, prototypes and serialization hooks cannot supply one.
 const bootstrap = `
-program => {
+((create) => {
+  const issues = Object.create(null), codes = new Map()
+  for (const [code, text] of ${JSON.stringify([...scriptIssues])}) {
+    issues[code] = new Error(text)
+    codes.set(issues[code], code)
+  }
+  return create(JSON.stringify, issues, codes.get.bind(codes))
+})((encode, issues, codeFor) => program => {
   let pending, result, concurrent = false
   const call = (name, args = {}) => new Promise(resolve => {
     if (pending) { concurrent = true; return }
@@ -105,13 +141,13 @@ program => {
   const role = text => lower(text).replace(/^ax/, '')
   const getApp = async which => {
     const ref = typeof which === 'string' ? { app: which } : which
-    if (ref.app !== undefined && (typeof ref.app !== 'string' || !ref.app))
-      throw Error('Specify an app name or bundle ID')
+    if (!ref || (ref.app !== undefined && (typeof ref.app !== 'string' || !ref.app)))
+      throw issues.app
     const id = ref.windowId ?? ref.window_id
     let appName, title
     let pid = ref.pid, windowId = id
     if (pid == null || id == null || ref.app || ref.title) {
-      if (!ref.app && !pid) throw Error('Specify an app or pid')
+      if (!ref.app && !pid) throw issues.app
       const windows = await listWindows({ app: ref.app, pid })
       let matches = windows.filter(w => !w.kind && (pid == null || w.pid === pid) &&
         (id == null || w.window_id === id) && (!ref.title || w.title === ref.title))
@@ -122,7 +158,7 @@ program => {
           .map(a => a.pid))
         matches = matches.filter(w => w.app_name === ref.app || bundlePids.has(w.pid))
       }
-      if (matches.length !== 1) throw Error('Specify a unique pid and windowId')
+      if (matches.length !== 1) throw issues.window
       const w = matches[0]
       pid = w.pid
       windowId = w.window_id
@@ -142,7 +178,7 @@ program => {
           view.elements_complete === false || view.degraded ||
           (view.returned_element_count != null && view.total_element_count != null &&
             view.returned_element_count < view.total_element_count)))
-        throw Error('Incomplete control list')
+        throw issues.incomplete
       const label = selector.name ?? selector.label
       return [...(view.elements ?? []), ...(view.observations ?? [])].filter(row =>
         (!selector.role || role(row.role) === role(selector.role)) &&
@@ -155,11 +191,12 @@ program => {
       if (typeof t === 'number' && snapshot) return { element_token: snapshot + ':' + t }
       if (Array.isArray(t)) return { x: t[0], y: t[1] }
       if (t.element_token || t.x != null) return t
-      if (!t.role && !t.name && !t.label && !t.text) throw Error('Invalid control target')
+      if (!t.role && !t.name && !t.label && !t.text) throw issues.target
       const matches = (await query(t, true)).filter(row => row.element_token)
-      if (t.nth == null && matches.length !== 1) throw Error('Specify a unique control')
+      if (!matches.length) throw issues.missing
+      if (t.nth == null && matches.length > 1) throw issues.ambiguous
       const row = matches[t.nth ?? 0]
-      if (!row) throw Error('Control not found')
+      if (!row) throw issues.missing
       return { element_token: row.element_token }
     }
     const act = async (name, t, opts) => send(name, { ...opts, ...await target(t) })
@@ -267,8 +304,8 @@ program => {
     call, getApp, listWindows, listApps, sleep: ms => call('sleep', { ms }),
   }
   Promise.resolve().then(() => program(cua)).then(
-    value => { result = { ok: true, value: value ?? null } },
-    () => { result = { ok: false } }
+    value => { result = { __proto__: null, ok: true, value: value ?? null } },
+    error => { result = { __proto__: null, ok: false, issue: codeFor(error) } }
   )
   return (reply, degraded) => {
     if (reply !== undefined) {
@@ -280,11 +317,11 @@ program => {
       return
     }
     if (concurrent || (pending && result)) throw Error('Await calls one at a time')
-    if (result) return JSON.stringify(result)
-    if (pending) return JSON.stringify({ name: pending.name, args: pending.args })
+    if (result) return encode(result)
+    if (pending) return encode({ __proto__: null, name: pending.name, args: pending.args })
     throw Error('Unresolved script')
   }
-}
+})
 `
 
 class ScriptError extends Error {}
@@ -341,24 +378,24 @@ function read(vm: QuickJSContext, bridge: QuickJSHandle): Fields {
   return JSON.parse(json)
 }
 
-function integer(value: unknown, min: number, max: number): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || value > max)
-    throw new ScriptError('Invalid desktop script limit')
+function milliseconds(field: string, value: unknown, available: number): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0 || value > available)
+    throw new ScriptError(
+      `${field} must be a non-negative integer within the remaining script timeout.`
+    )
   return value
 }
 
 function request(message: Fields): { name: string; args: Fields } {
   const { name, args } = message
   const keys = typeof name === 'string' && allowed.get(name)
-  if (
-    typeof name !== 'string' ||
-    !keys ||
-    !objectArgs(args) ||
-    Object.keys(args).some(key => !keys.has(key))
-  )
-    throw new ScriptError('Unsupported tool or argument in desktop script')
-  if (keys.has('window_id') && !exactWindow(args))
-    throw new ScriptError('Desktop script requires an exact window')
+  if (!keys || typeof name !== 'string')
+    throw new ScriptError(
+      'Unsupported desktop call. Use the cua and app methods listed by run_script.'
+    )
+  if (!objectArgs(args) || Object.keys(args).some(key => !keys.has(key)))
+    throw new ScriptError(`${name} accepts only ${[...keys].join(', ') || 'an empty object'}.`)
+  if (keys.has('window_id') && !exactWindow(args)) throw new ScriptError(scriptIssues.get('window'))
   return { name, args }
 }
 
@@ -404,7 +441,10 @@ async function run(
     const message = read(vm, bridge)
     if (expired()) throw new ScriptError(TIME_LIMIT)
     if (message.ok === true) return report({ ok: true, value: message.value }, images)
-    if (message.ok === false) throw new ScriptError('Desktop script rejected')
+    if (message.ok === false) {
+      const hint = typeof message.issue === 'string' && scriptIssues.get(message.issue)
+      throw new ScriptError(hint || 'Desktop script rejected')
+    }
     if (step >= limit) throw new ScriptError('Desktop script call limit exceeded')
     const { name, args } = request(message)
     budget -= performance.now() - start
@@ -415,9 +455,12 @@ async function run(
     let reply = 'null'
     let degraded = false
     if (name === 'sleep') {
-      await delay(integer(args.ms, 0, deadline - performance.now()), undefined, { signal })
+      await delay(milliseconds('sleep.ms', args.ms, deadline - performance.now()), undefined, {
+        signal,
+      })
     } else {
-      if ('timeout_ms' in args) integer(args.timeout_ms, 0, deadline - performance.now())
+      if ('timeout_ms' in args)
+        milliseconds('timeout_ms', args.timeout_ms, deadline - performance.now())
       const result = await call(name, args, signal)
       signal.throwIfAborted()
       if (result.isError) return result
@@ -446,20 +489,18 @@ export async function runDesktopScript(
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     signal.throwIfAborted()
-    const { script, max_calls = 100, timeout_ms = 30_000 } = args
-    if (
-      typeof script !== 'string' ||
-      !script ||
-      Buffer.byteLength(script) > SCRIPT_BYTES ||
-      Object.keys(args).some(key => !Object.hasOwn(scriptTool.inputSchema.properties, key))
-    )
-      throw new ScriptError('Invalid desktop script arguments')
-    const duration = integer(timeout_ms, 100, MAX_MS)
+    const error = toolArgumentError(scriptTool.inputSchema, args)
+    if (error) throw new ScriptError(error)
+    const { script, max_calls, timeout_ms } = scriptTool.inputSchema.properties
+    const source = args.script
+    if (typeof source !== 'string' || Buffer.byteLength(source) > SCRIPT_BYTES)
+      throw new ScriptError(script.description)
+    const duration = Number(args.timeout_ms ?? timeout_ms.default)
     const deadline = performance.now() + duration
     timer = setTimeout(() => timeout.abort(), duration)
     const active = AbortSignal.any([signal, timeout.signal])
     await checkScriptPermission(active)
-    return await run(script, call, active, deadline, integer(max_calls, 1, MAX_CALLS))
+    return await run(source, call, active, deadline, Number(args.max_calls ?? max_calls.default))
   } catch (error) {
     signal.throwIfAborted()
     if (error instanceof DesktopApprovalError)

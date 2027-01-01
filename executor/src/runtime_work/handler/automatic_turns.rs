@@ -206,7 +206,11 @@ impl RuntimeWorkRpcHandler {
     ) -> bool {
         let user = turn.request.extra.get("user_id").and_then(Value::as_i64);
         let gate = self.task_send_gate(&format!("stand-in-processing:{}", user.unwrap_or(-1)));
-        let (guard, connection) = match self.automatic_source_admission(&turn, &gate).await {
+        let (guard, connection) = match super::dispatch::boxed_rpc(|| {
+            self.automatic_source_admission(&turn, &gate)
+        })
+        .await
+        {
             Ok(admission) => admission,
             Err(error) => {
                 let _ = self.with_reservation_owner(
@@ -249,13 +253,15 @@ impl RuntimeWorkRpcHandler {
                 revalidate_role,
             } => {
                 drop(guard);
-                self.finish_authorized_turn_async(
-                    *turn,
-                    restore_permit,
-                    refresh_credentials,
-                    account_role,
-                    revalidate_role,
-                )
+                super::dispatch::boxed_rpc(|| {
+                    self.finish_authorized_turn_async(
+                        *turn,
+                        restore_permit,
+                        refresh_credentials,
+                        account_role,
+                        revalidate_role,
+                    )
+                })
                 .await
             }
         }

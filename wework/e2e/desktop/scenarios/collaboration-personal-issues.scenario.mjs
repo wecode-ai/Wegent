@@ -28,6 +28,7 @@ import { StringDecoder } from 'node:string_decoder'
 import { join } from 'node:path'
 import { verifyProjectFieldFocus } from '../modules/project-create-focus-indicator.mjs'
 import { waitForBoardValue } from '../modules/collaboration-board-flows.mjs'
+import { verifySidebarPageTab } from '../modules/sidebar-page-tabs.mjs'
 import { verifyIssueCreator } from '../modules/collaboration-issue-detail-ui.mjs'
 import {
   selectHomeStatus,
@@ -35,7 +36,11 @@ import {
   verifyPersonalHomeStickyToolbar,
 } from '../modules/collaboration-personal-home.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
-import { verifyIssueChildMode, verifyIssueSendModes } from '../modules/issue-comment-workflow.mjs'
+import {
+  verifyIssueChildMode,
+  verifyIssueSendModes,
+  verifyUnsentCommentRetention,
+} from '../modules/issue-comment-workflow.mjs'
 import {
   inCollaborationSidebar,
   revealCollaborationSidebarElement,
@@ -258,6 +263,20 @@ export function createDesktopScenario({
         )
       }
       await captureScreenshot(control, 'shared-issue-list.png')
+      // Inspect project and personal Issues in separate tabs, preserving the original list.
+      for (const [id, item, menuItem] of [
+        [`personal-home-issue-${homeProjectIssue.id}`, homeProjectIssue],
+        [`independent-issue-${homeIssue.id}`, homeIssue, 'workspace-page-open-new-tab'],
+      ]) {
+        const detail = '[data-testid="cloud-todo-detail-content"]'
+        await verifySidebarPageTab(control, {
+          selector: `${homeList} [data-testid="${id}"]`,
+          menuItem,
+          kind: 'board',
+          verifyPage: () => wait(control, detail, { visible: true, text: item.title }),
+        })
+        await wait(control, detail, { visible: false })
+      }
       const verifySendModes = (item, commentsPath, name) =>
         verifyIssueSendModes(control, {
           scope: activeHome,
@@ -367,6 +386,31 @@ export function createDesktopScenario({
         visible: true,
       })
       await captureScreenshot(control, 'independent-issue-child-returned.png')
+      const expectHomeDetail = text =>
+        wait(control, `${activeHome} [data-testid="cloud-todo-detail-content"]`, {
+          text,
+          visible: true,
+        })
+      await verifyUnsentCommentRetention(control, {
+        scope: activeHome,
+        capture: captureScreenshot,
+        comments: () => request(`/api/v1/personal-issues/${homeIssue.id}/comments`),
+        openOther: async () => {
+          await openIssueSection(control, childrenToggle)
+          await click(control, `cloud-todo-open-child-task-${child.id}`)
+          await expectHomeDetail(child.title)
+        },
+        openIssue: async () => {
+          await click(control, 'issue-parent-link')
+          await expectHomeDetail(homeIssue.title)
+        },
+        reopenIssue: async () => {
+          await click(control, 'independent-issue-close')
+          await wait(control, '[data-testid="independent-issue-dialog"]', { visible: false })
+          await click(control, `independent-issue-${homeIssue.id}`)
+          await expectHomeDetail(homeIssue.title)
+        },
+      })
       await verifySendModes(
         homeIssue,
         `/api/v1/personal-issues/${homeIssue.id}/comments`,

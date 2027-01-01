@@ -21,12 +21,12 @@
 //! active owner) before the endpoint runs.
 use std::sync::Arc;
 
-use crate::auth::SessionClaims;
-use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
+use crate::auth::{SessionClaims, TransactionSessionUser};
+use brz_mysql::{Mysql, MysqlResult};
 use jsonwebtoken::Algorithm;
 use sha2::{Digest, Sha256};
 
-use crate::user_reader::{USER_BY_NAME_QUERY, UserRecord};
+use crate::user_reader::UserRecord;
 use brz_mysql::MysqlExecutor;
 
 /// Source `OAuth2PasswordBearer.make_not_authenticated_error`.
@@ -52,41 +52,16 @@ const API_KEY_COLUMNS: &str = "api_keys.id AS api_keys_id, \
      api_keys.is_active AS api_keys_is_active, api_keys.created_at AS api_keys_created_at, \
      api_keys.updated_at AS api_keys_updated_at";
 
-/// One `users` row needed for authentication (`shared/models/db/user.py`).
-///
-/// `user_name` and `role` are decoded because the source row model selects
-/// them; only `id` and `is_active` drive this endpoint's behavior, but the
-/// columns stay in the projection so the row remains source-compatible for
-/// sibling endpoints that will reuse this lookup.
-#[derive(Debug, FromMysqlRow)]
-pub struct UserRow {
-    #[mysql(rename = "users_id")]
+pub struct InstalledPluginsUser {
     pub id: i64,
-    #[allow(dead_code)]
-    #[mysql(rename = "users_user_name")]
-    pub user_name: String,
-    #[mysql(rename = "users_is_active")]
-    pub is_active: bool,
-    #[allow(dead_code)]
-    #[mysql(rename = "users_role")]
-    pub role: String,
+    user_name: String,
 }
-
-pub struct InstalledPluginsUser(pub UserRow);
 
 /// `AuthFailure` carries only a challenge string, so the two distinct
 /// `InvalidCredentials` outcomes and the `MissingCredentials` outcome are
 /// tagged here and recovered by the authenticator's `reject` implementation.
 const NOT_AUTHENTICATED: &str = "Wegent-Plugins-Installed-Not-Authenticated";
 const USER_NOT_ACTIVATED: &str = "Wegent-Plugins-Installed-User-Not-Activated";
-
-impl std::ops::Deref for InstalledPluginsUser {
-    type Target = UserRow;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
 
 impl brz_http_server::Authenticator<InstalledPluginsUser> for crate::auth::AppAuthenticator {
     async fn authenticate<'a>(
@@ -104,7 +79,6 @@ impl brz_http_server::Authenticator<InstalledPluginsUser> for crate::auth::AppAu
             &self.state().jwt_algorithm,
         )
         .await
-        .map(InstalledPluginsUser)
         .map_err(|error| match error {
             AuthError::NotAuthenticated => {
                 brz_http_server::AuthFailure::missing_credentials(NOT_AUTHENTICATED)
@@ -123,7 +97,7 @@ impl brz_http_server::Authenticator<InstalledPluginsUser> for crate::auth::AppAu
         &'a self,
         principal: &'a InstalledPluginsUser,
     ) -> Option<&'a dyn std::fmt::Display> {
-        Some(&principal.0.user_name)
+        Some(&principal.user_name)
     }
 
     fn reject(
@@ -162,12 +136,25 @@ impl brz_http_server::Authenticator<InstalledPluginsUser> for crate::auth::AppAu
 /// request session: the `api_keys`/`users` reads and the handler's device reads
 /// share one READ COMMITTED transaction on one connection. Carrying the device
 /// key here lets the handler open that single transaction.
-pub struct SyncDeviceUser {
-    pub user_name: String,
-    /// The still-unverified personal device key when `reconcile=true`; the
-    /// handler resolves it inside the request-session transaction.
-    pub api_key: Option<String>,
-    pub legacy_candidate: bool,
+pub enum SyncDeviceUser {
+    Session(TransactionSessionUser),
+    /// A personal device key must be resolved inside the request transaction.
+    DeviceKey {
+        key: String,
+        legacy_candidate: bool,
+    },
+}
+
+impl SyncDeviceUser {
+    pub(super) fn legacy_candidate(&self) -> bool {
+        matches!(
+            self,
+            Self::DeviceKey {
+                legacy_candidate: true,
+                ..
+            }
+        )
+    }
 }
 
 // Pre-trigger Executor used a bare reqwest POST with these two fields in
@@ -219,25 +206,20 @@ impl brz_http_server::Authenticator<SyncDeviceUser> for crate::auth::AppAuthenti
             // `verify_api_key(db, token, ...)` runs on the request session the
             // endpoint also receives; the handler resolves this key inside that
             // single READ COMMITTED transaction.
-            return Ok(SyncDeviceUser {
-                user_name: String::new(),
-                api_key: Some(token.to_string()),
+            return Ok(SyncDeviceUser::DeviceKey {
+                key: token.to_string(),
                 legacy_candidate: legacy_timer_request(
                     request.query().unwrap_or_default(),
                     |name| request.header(name),
                 ),
             });
         }
-        verified_user_name(
+        verified_session(
             &headers.view(),
             &self.state().jwt_secret_keys,
             &self.state().jwt_algorithm,
         )
-        .map(|user_name| SyncDeviceUser {
-            user_name,
-            api_key: None,
-            legacy_candidate: false,
-        })
+        .map(SyncDeviceUser::Session)
         .map_err(|error| match error {
             AuthError::NotAuthenticated => {
                 brz_http_server::AuthFailure::missing_credentials(NOT_AUTHENTICATED)
@@ -255,7 +237,10 @@ impl brz_http_server::Authenticator<SyncDeviceUser> for crate::auth::AppAuthenti
     ) -> Option<&'a dyn std::fmt::Display> {
         // A device key has no user name until the handler resolves its owner
         // inside the request-session transaction.
-        (!principal.user_name.is_empty()).then_some(&principal.user_name as &dyn std::fmt::Display)
+        match principal {
+            SyncDeviceUser::Session(session) => Some(session),
+            SyncDeviceUser::DeviceKey { .. } => None,
+        }
     }
 
     fn reject(
@@ -363,56 +348,23 @@ fn user_by_id_text_query(user_id: i64) -> String {
     )
 }
 
-/// `db.query(User).filter(User.user_name == user_name).first()` on the caller's
-/// session handle (`get_current_user`'s user read).
-pub async fn find_user_row_by_name_on<Q>(
-    query: &mut Q,
-    user_name: &str,
-) -> MysqlResult<Option<UserRecord>>
-where
-    Q: MysqlExecutor,
-{
-    let row: Option<brz_mysql::MysqlRow> = query
-        .fetch_optional(USER_BY_NAME_QUERY, (user_name,))
-        .await?;
-    row.map(|row| UserRecord::from_mysql_row(&row)).transpose()
-}
-
-pub async fn find_user_by_name<M>(mysql: &M, user_name: &str) -> MysqlResult<Option<UserRow>>
-where
-    M: Mysql,
-{
-    let mut query = mysql;
-    find_user_by_name_on(&mut query, user_name).await
-}
-
-/// `find_user_by_name` on a borrowed session handle.
-pub async fn find_user_by_name_on<Q>(query: &mut Q, user_name: &str) -> MysqlResult<Option<UserRow>>
-where
-    Q: MysqlExecutor,
-{
-    query
-        .fetch_optional(crate::auth::user_by_name_text_query(user_name), ())
-        .await
-}
-
 /// Verify a bearer token against the active key, then legacy decode keys.
 ///
 /// Mirrors `decode_jose_jwt`, which tries each configured key in order and
 /// maps any failure to one 401 response.
-pub fn verify_token(token: &str, keys: &[Arc<str>], algorithm: &str) -> Option<String> {
+fn verify_token(token: &str, keys: &[Arc<str>], algorithm: &str) -> Option<TransactionSessionUser> {
     let algorithm = match algorithm {
         "HS256" => Algorithm::HS256,
         "HS384" => Algorithm::HS384,
         "HS512" => Algorithm::HS512,
         _ => return None,
     };
-    crate::jwt_compat::decode_jose::<SessionClaims>(
+    let claims = crate::jwt_compat::decode_jose::<SessionClaims>(
         token,
         keys.iter().map(|key| key.as_bytes()),
         algorithm,
-    )?
-    .username()
+    )?;
+    TransactionSessionUser::from_claims(&claims).ok()
 }
 
 /// Extract the bearer credential like the source `OAuth2PasswordBearer`
@@ -452,11 +404,11 @@ pub enum AuthError {
 /// `get_current_user`'s verification chain up to the `users` read:
 /// `OAuth2PasswordBearer` credential extraction, `verify_token`, and the
 /// interactive-session payload check.
-pub fn verified_user_name(
+fn verified_session(
     headers: &impl crate::headers::Headers,
     keys: &[Arc<str>],
     algorithm: &str,
-) -> Result<String, AuthError> {
+) -> Result<TransactionSessionUser, AuthError> {
     let Some(token) = bearer_token(headers) else {
         return Err(AuthError::NotAuthenticated);
     };
@@ -470,17 +422,20 @@ pub async fn authenticate<M>(
     headers: &impl crate::headers::Headers,
     keys: &[Arc<str>],
     algorithm: &str,
-) -> Result<UserRow, AuthError>
+) -> Result<InstalledPluginsUser, AuthError>
 where
     M: Mysql,
 {
-    let username = verified_user_name(headers, keys, algorithm)?;
-    match find_user_by_name(mysql, &username).await {
-        Ok(Some(user)) if user.is_active => Ok(user),
+    let session = verified_session(headers, keys, algorithm)?;
+    match session.identity(mysql).await {
+        Ok(Some(user)) if user.is_active != 0 => Ok(InstalledPluginsUser {
+            id: user.id.into(),
+            user_name: user.user_name,
+        }),
         Ok(Some(_)) => Err(AuthError::UserNotActivated),
         Ok(None) => Err(AuthError::InvalidCredentials),
         Err(error) => {
-            tracing::error!(%error, %username, "authentication user lookup failed");
+            tracing::error!(%error, %session, "authentication user lookup failed");
             Err(AuthError::Dependency)
         }
     }
@@ -630,22 +585,23 @@ mod tests {
     fn verifies_session_token_and_rejects_other_uses() {
         let keys = test_keys();
         let ok = make_token("secret", r#"{"sub":"matao"}"#);
-        assert_eq!(verify_token(&ok, &keys, "HS256").as_deref(), Some("matao"));
+        assert_eq!(verify_token(&ok, &keys, "HS256"), Some("matao".into()));
 
         let legacy = make_token("legacy", r#"{"sub":"matao"}"#);
-        assert_eq!(
-            verify_token(&legacy, &keys, "HS256").as_deref(),
-            Some("matao")
+        assert_eq!(verify_token(&legacy, &keys, "HS256"), Some("matao".into()));
+
+        // A delegated session must bind the target ID even when the subject is valid.
+        let unbound = make_token(
+            "secret",
+            r#"{"sub":"matao","act":{"sub":"owner","user_id":8}}"#,
         );
+        assert_eq!(verify_token(&unbound, &keys, "HS256"), None);
 
         let bad_signature = make_token("other", r#"{"sub":"matao"}"#);
         assert_eq!(verify_token(&bad_signature, &keys, "HS256"), None);
 
         let wework = make_token("secret", r#"{"sub":"matao","token_use":"wework_access"}"#);
-        assert_eq!(
-            verify_token(&wework, &keys, "HS256").as_deref(),
-            Some("matao")
-        );
+        assert_eq!(verify_token(&wework, &keys, "HS256"), Some("matao".into()));
 
         let refresh = make_token("secret", r#"{"sub":"matao","token_use":"wework_refresh"}"#);
         assert_eq!(verify_token(&refresh, &keys, "HS256"), None);

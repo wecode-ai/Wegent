@@ -5,31 +5,19 @@
 import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
-import { adminApis } from '@/apis/admin'
+import { adminApis, type AdminConnectorApp } from '@/apis/admin'
 import { ApiError } from '@/apis/client'
 import { removeToken } from '@/apis/user'
 import ConnectorAppList from '@/features/admin/components/ConnectorAppList'
 
 const mockToast = jest.fn()
-const mockT = (key: string) => key
-
 jest.mock('@/hooks/use-toast', () => ({
   useToast: () => ({ toast: mockToast }),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: mockT }),
-}))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').stableKeys)
 
-jest.mock('@/components/ui/dialog', () => ({
-  Dialog: ({ open, children }: { open: boolean; children: React.ReactNode }) =>
-    open ? <div>{children}</div> : null,
-  DialogContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  DialogDescription: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  DialogFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  DialogHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  DialogTitle: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-}))
+jest.mock('@/components/ui/dialog')
 
 jest.mock('@/components/ui/select', () => ({
   Select: ({
@@ -72,12 +60,7 @@ jest.mock('@/components/ui/switch', () => ({
   ),
 }))
 
-jest.mock('@/components/ui/tooltip', () => ({
-  TooltipProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  TooltipTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  TooltipContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}))
+jest.mock('@/components/ui/tooltip')
 
 jest.mock('@/components/ui/alert-dialog', () => {
   // Radix closes an AlertDialog when its action is activated. Reproduce that
@@ -153,27 +136,43 @@ jest.mock('@/apis/admin', () => ({
 
 const mockedAdminApis = adminApis as jest.Mocked<typeof adminApis>
 
-const baseApp = {
-  description: '',
-  icon_url: null,
-  enabled: true,
-  visibility: 'all' as const,
-  allowed_roles: [],
-  auth_type: 'oauth2' as const,
-  tool_loading_mode: 'lazy' as const,
-  keywords: [],
-  oauth_scope: null,
-  oauth_client_registered: false,
-  transport: 'streamable-http' as const,
-  mcp_url: 'https://mcp.example.test/app',
-  provider_header_names: [],
-  provider_headers_configured: false,
-  forward_user_context_headers: false,
-  tool_allowlist: [],
-  http_tools: [],
-  connection_count: 0,
-  created_at: '2026-01-01T00:00:00',
-  updated_at: '2026-01-01T00:00:00',
+function baseApp() {
+  return {
+    description: '',
+    icon_url: null,
+    enabled: true,
+    visibility: 'all' as const,
+    allowed_roles: [],
+    auth_type: 'oauth2' as const,
+    tool_loading_mode: 'lazy' as const,
+    keywords: [],
+    oauth_scope: null,
+    oauth_client_registered: false,
+    transport: 'streamable-http' as const,
+    mcp_url: 'https://mcp.example.test/app',
+    provider_header_names: [],
+    provider_headers_configured: false,
+    forward_user_context_headers: false,
+    tool_allowlist: [],
+    http_tools: [],
+    connection_count: 0,
+    created_at: '2026-01-01T00:00:00',
+    updated_at: '2026-01-01T00:00:00',
+  }
+}
+
+function connectorApp(id: number, overrides: Partial<AdminConnectorApp> = {}): AdminConnectorApp {
+  return {
+    ...baseApp(),
+    id,
+    slug: 'design-collab',
+    name: 'Design Collab',
+    tool_loading_mode: 'static',
+    oauth_scope: 'mcp',
+    oauth_client_registered: true,
+    mcp_url: 'https://mcp.example.test/design',
+    ...overrides,
+  }
 }
 
 const profile = {
@@ -395,8 +394,8 @@ describe('ConnectorAppList', () => {
       )
       .mockResolvedValueOnce([profile])
     mockedAdminApis.getConnectorApps.mockResolvedValue([
-      { ...baseApp, id: 1, slug: 'docs', name: 'Docs' },
-      { ...baseApp, ...profile, id: 2, managed: true },
+      { ...baseApp(), id: 1, slug: 'docs', name: 'Docs' },
+      { ...baseApp(), ...profile, id: 2, managed: true },
     ])
     mockedAdminApis.setConnectorProfileEnabled.mockResolvedValueOnce({
       ...profile,
@@ -618,14 +617,14 @@ describe('ConnectorAppList', () => {
   test('filters connector apps by name, id, description, or keyword', async () => {
     mockedAdminApis.getConnectorApps.mockResolvedValue([
       {
-        ...baseApp,
+        ...baseApp(),
         id: 11,
         slug: 'dingtalk_docs',
         name: '钉钉文档',
         keywords: ['文档'],
       },
       {
-        ...baseApp,
+        ...baseApp(),
         id: 12,
         slug: 'design-collab',
         name: 'Design Collab',
@@ -647,31 +646,12 @@ describe('ConnectorAppList', () => {
 
   test('requires two confirmations before hard deleting a connector app', async () => {
     mockedAdminApis.getConnectorApps.mockResolvedValueOnce([
-      {
-        id: 7,
+      connectorApp(7, {
         slug: 'dingtalk-mcp-generic',
-        name: 'Design Collab',
-        description: '',
-        icon_url: null,
-        enabled: true,
-        visibility: 'all',
-        allowed_roles: [],
-        auth_type: 'oauth2',
-        tool_loading_mode: 'static',
-        keywords: [],
-        oauth_scope: 'mcp',
         oauth_client_registered: false,
-        transport: 'streamable-http',
         mcp_url: 'https://mcp.example.test/dingtalk',
-        provider_header_names: [],
-        provider_headers_configured: false,
-        forward_user_context_headers: false,
-        tool_allowlist: [],
-        http_tools: [],
         connection_count: 2,
-        created_at: '2026-01-01T00:00:00',
-        updated_at: '2026-01-01T00:00:00',
-      },
+      }),
     ])
     mockedAdminApis.getConnectorApps.mockResolvedValueOnce([])
     mockedAdminApis.deleteConnectorApp.mockResolvedValue(undefined as never)
@@ -695,33 +675,7 @@ describe('ConnectorAppList', () => {
   })
 
   test('discovers an MCP tool before testing when no allowlist is configured', async () => {
-    mockedAdminApis.getConnectorApps.mockResolvedValue([
-      {
-        id: 8,
-        slug: 'design-collab',
-        name: 'Design Collab',
-        description: '',
-        icon_url: null,
-        enabled: true,
-        visibility: 'all',
-        allowed_roles: [],
-        auth_type: 'oauth2',
-        tool_loading_mode: 'static',
-        keywords: [],
-        oauth_scope: 'mcp',
-        oauth_client_registered: true,
-        transport: 'streamable-http',
-        mcp_url: 'https://mcp.example.test/design',
-        provider_header_names: [],
-        provider_headers_configured: false,
-        forward_user_context_headers: false,
-        tool_allowlist: [],
-        http_tools: [],
-        connection_count: 0,
-        created_at: '2026-01-01T00:00:00',
-        updated_at: '2026-01-01T00:00:00',
-      },
-    ])
+    mockedAdminApis.getConnectorApps.mockResolvedValue([connectorApp(8)])
     mockedAdminApis.discoverConnectorAppTools.mockResolvedValue({
       tools: [
         {
@@ -750,31 +704,7 @@ describe('ConnectorAppList', () => {
 
   test('shows the tool error returned by the MCP server', async () => {
     mockedAdminApis.getConnectorApps.mockResolvedValue([
-      {
-        id: 10,
-        slug: 'design-collab',
-        name: 'Design Collab',
-        description: '',
-        icon_url: null,
-        enabled: true,
-        visibility: 'all',
-        allowed_roles: [],
-        auth_type: 'oauth2',
-        tool_loading_mode: 'static',
-        keywords: [],
-        oauth_scope: 'mcp',
-        oauth_client_registered: true,
-        transport: 'streamable-http',
-        mcp_url: 'https://mcp.example.test/design',
-        provider_header_names: [],
-        provider_headers_configured: false,
-        forward_user_context_headers: false,
-        tool_allowlist: ['search'],
-        http_tools: [],
-        connection_count: 0,
-        created_at: '2026-01-01T00:00:00',
-        updated_at: '2026-01-01T00:00:00',
-      },
+      connectorApp(10, { tool_allowlist: ['search'] }),
     ])
     mockedAdminApis.testConnectorAppTool.mockResolvedValue({
       is_error: true,
@@ -797,33 +727,7 @@ describe('ConnectorAppList', () => {
   })
 
   test('opens OAuth authorization for a disconnected OAuth connector', async () => {
-    mockedAdminApis.getConnectorApps.mockResolvedValue([
-      {
-        id: 9,
-        slug: 'design-collab',
-        name: 'Design Collab',
-        description: '',
-        icon_url: null,
-        enabled: true,
-        visibility: 'all',
-        allowed_roles: [],
-        auth_type: 'oauth2',
-        tool_loading_mode: 'static',
-        keywords: [],
-        oauth_scope: 'mcp',
-        oauth_client_registered: true,
-        transport: 'streamable-http',
-        mcp_url: 'https://mcp.example.test/design',
-        provider_header_names: [],
-        provider_headers_configured: false,
-        forward_user_context_headers: false,
-        tool_allowlist: [],
-        http_tools: [],
-        connection_count: 0,
-        created_at: '2026-01-01T00:00:00',
-        updated_at: '2026-01-01T00:00:00',
-      },
-    ])
+    mockedAdminApis.getConnectorApps.mockResolvedValue([connectorApp(9)])
     mockedAdminApis.getUserConnectorApps.mockResolvedValue([
       {
         id: 1,
@@ -869,33 +773,7 @@ describe('ConnectorAppList', () => {
   })
 
   test('hides the authorize action while connection status is unknown', async () => {
-    mockedAdminApis.getConnectorApps.mockResolvedValue([
-      {
-        id: 9,
-        slug: 'design-collab',
-        name: 'Design Collab',
-        description: '',
-        icon_url: null,
-        enabled: true,
-        visibility: 'all',
-        allowed_roles: [],
-        auth_type: 'oauth2',
-        tool_loading_mode: 'static',
-        keywords: [],
-        oauth_scope: 'mcp',
-        oauth_client_registered: true,
-        transport: 'streamable-http',
-        mcp_url: 'https://mcp.example.test/design',
-        provider_header_names: [],
-        provider_headers_configured: false,
-        forward_user_context_headers: false,
-        tool_allowlist: [],
-        http_tools: [],
-        connection_count: 0,
-        created_at: '2026-01-01T00:00:00',
-        updated_at: '2026-01-01T00:00:00',
-      },
-    ])
+    mockedAdminApis.getConnectorApps.mockResolvedValue([connectorApp(9)])
     mockedAdminApis.getUserConnectorApps.mockRejectedValue(new Error('projection unavailable'))
 
     render(<ConnectorAppList />)

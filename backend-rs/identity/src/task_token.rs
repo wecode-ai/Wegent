@@ -29,12 +29,12 @@ use crate::jwt_compat::{TaskTokenValidationError, decode_task_with_key_index};
 /// `verify_task_token`'s required `type` claim value.
 const TASK_TOKEN_TYPE: &str = "task_token";
 
-// Align renewal to the verified login, so a wall-clock hour boundary cannot
+// Align renewal to the verified login or admitted dispatch, so a wall-clock hour boundary cannot
 // invalidate the shell and MCP context mid-session. Longer logins still use
 // hourly windows and the runtime credential keeps its 23–24 hour lifetime.
-fn personal_runtime_expiry(now: i64, login_expires_at: i64) -> i64 {
+fn personal_runtime_expiry(now: i64, renewal_anchor: i64) -> i64 {
     const HOUR: i64 = 3600;
-    let elapsed = (now - login_expires_at.rem_euclid(HOUR)).rem_euclid(HOUR);
+    let elapsed = (now - renewal_anchor.rem_euclid(HOUR)).rem_euclid(HOUR);
     now - elapsed + 24 * HOUR
 }
 
@@ -42,22 +42,156 @@ pub fn create_personal_runtime_token(
     config: &AuthConfig,
     user_id: i64,
     user_name: &str,
-    login_expires_at: i64,
+    renewal_anchor: i64,
+) -> Result<String, crate::http_compat::FastApiError> {
+    issue_runtime_token(config, user_id, user_name, renewal_anchor, None)
+}
+
+#[derive(serde::Serialize, Deserialize, Clone, Debug)]
+pub struct RuntimeBinding {
+    pub device: String,
+    pub execution: Option<i64>,
+    pub task: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private_conversation: bool,
+}
+
+/// Only the Linux E2E image can opt into the accelerated renewal clock.
+pub fn runtime_lifetime(seconds: i64) -> i64 {
+    if option_env!("WEGENT_DESKTOP_E2E_BUILD") != Some("1") {
+        return seconds;
+    }
+    match std::env::var("WEGENT_E2E_RUNTIME_RENEWAL").as_deref() {
+        Ok("local-pause") => 6,
+        Ok("1") => 8,
+        _ => seconds,
+    }
+}
+
+/// The actor and scope travel together from admission through every renewal.
+pub struct RuntimeIdentity {
+    pub actor: i64,
+    pub binding: RuntimeBinding,
+}
+
+impl RuntimeIdentity {
+    pub fn personal(actor: i64, device: &str, task: String, private_conversation: bool) -> Self {
+        Self {
+            actor,
+            binding: RuntimeBinding {
+                device: device.into(),
+                execution: None,
+                task,
+                private_conversation,
+            },
+        }
+    }
+
+    pub fn dispatch(assigner: i64, device: &str, task: &str, execution: i64) -> Self {
+        Self {
+            actor: assigner,
+            binding: RuntimeBinding {
+                device: device.into(),
+                execution: Some(execution),
+                task: task.into(),
+                private_conversation: false,
+            },
+        }
+    }
+
+    pub fn issue(
+        &self,
+        config: &AuthConfig,
+        name: &str,
+        anchor: i64,
+    ) -> Result<String, crate::http_compat::FastApiError> {
+        issue_runtime_token(config, self.actor, name, anchor, Some(&self.binding))
+    }
+}
+
+fn issue_runtime_token(
+    config: &AuthConfig,
+    user_id: i64,
+    user_name: &str,
+    renewal_anchor: i64,
+    binding: Option<&RuntimeBinding>,
 ) -> Result<String, crate::http_compat::FastApiError> {
     let now = chrono::Utc::now().timestamp();
-    let expires_at = personal_runtime_expiry(now, login_expires_at);
-    crate::wework_auth_tokens::create_token(
-        &config.jwt_key,
-        &config.algorithm,
-        serde_json::json!({
-            "type": TASK_TOKEN_TYPE,
-            "task_id": 0,
-            "subtask_id": 0,
-            "user_id": user_id,
-            "user_name": user_name,
-            "exp": expires_at,
-        }),
-    )
+    let expires_at = now + runtime_lifetime(personal_runtime_expiry(now, renewal_anchor) - now);
+    let mut claims = serde_json::json!({
+        "type": TASK_TOKEN_TYPE,
+        "task_id": 0,
+        "subtask_id": 0,
+        "user_id": user_id,
+        "user_name": user_name,
+        "exp": expires_at,
+    });
+    if let Some(binding) = binding {
+        claims["runtime_binding"] = serde_json::json!(binding);
+        // A recovery proof is never an API access token. It requires fresh device and turn checks.
+        claims["renewal_proof"] = Value::String(crate::wework_auth_tokens::create_token(
+            &config.jwt_key,
+            &config.algorithm,
+            serde_json::json!({
+                "type":"runtime_renewal", "actor":user_id, "binding":binding,
+                "access_exp":expires_at,"exp":expires_at+86400,
+            }),
+        )?);
+    }
+    crate::wework_auth_tokens::create_token(&config.jwt_key, &config.algorithm, claims)
+}
+
+#[derive(Deserialize)]
+struct RecoveryProof {
+    #[serde(rename = "type")]
+    kind: String,
+    actor: i64,
+    binding: RuntimeBinding,
+    access_exp: i64,
+}
+
+pub fn recovery_identity(
+    config: &AuthConfig,
+    proof: &str,
+    device: &str,
+) -> Option<RuntimeIdentity> {
+    let mut validation = Validation::new(algorithm(config));
+    validation.leeway = 0;
+    let claims = decoding_keys(config)
+        .find_map(|key| {
+            decode::<RecoveryProof>(proof, &DecodingKey::from_secret(key), &validation).ok()
+        })?
+        .claims;
+    let now = chrono::Utc::now().timestamp();
+    (claims.kind == "runtime_renewal"
+        && claims.actor > 0
+        && !device.is_empty()
+        && claims.binding.device == device
+        && !claims.binding.task.is_empty()
+        && claims.access_exp <= now
+        && claims.access_exp > now - 86400)
+        .then_some(RuntimeIdentity {
+            actor: claims.actor,
+            binding: claims.binding,
+        })
+}
+
+pub fn renewal_identity(config: &AuthConfig, token: &str, device: &str) -> Option<RuntimeIdentity> {
+    let claims = decode_task_token(config, token)?;
+    let binding = claims.runtime_binding?;
+    let remaining = claims.exp? - chrono::Utc::now().timestamp();
+    (claims.token_type.as_deref() == Some(TASK_TOKEN_TYPE)
+        && claims.task_id == 0
+        && claims.subtask_id == 0
+        && claims.user_id > 0
+        && !device.is_empty()
+        && binding.device == device
+        && !binding.task.is_empty()
+        && (1..=3600).contains(&remaining))
+    .then_some(RuntimeIdentity {
+        actor: claims.user_id,
+        binding,
+    })
 }
 
 /// The authenticated task identity carried by a verified task token.
@@ -83,6 +217,7 @@ pub struct TaskTokenIdentity {
 struct TaskTokenClaims {
     #[serde(rename = "type")]
     token_type: Option<String>,
+    runtime_binding: Option<RuntimeBinding>,
     task_id: i64,
     subtask_id: i64,
     user_id: i64,
@@ -326,6 +461,68 @@ mod tests {
         let key = EncodingKey::from_secret(b"other-key");
         let forged = jsonwebtoken::encode(&header, &task_claims(), &key).unwrap();
         assert!(verify(&config(), Some(&format!("Bearer {forged}"))).is_none());
+    }
+
+    #[test]
+    fn recovery_proof_is_not_an_access_token_and_requires_the_bound_device() {
+        let config = config();
+        let now = chrono::Utc::now().timestamp();
+        let proof = |access_exp: i64, exp: i64| {
+            token_for(serde_json::json!({
+                "type":"runtime_renewal","actor":42,"access_exp":access_exp,"exp":exp,
+                "binding":{"device":"worker","task":"running","execution":null}
+            }))
+        };
+        let current = proof(now - 5, now + 300);
+        assert!(verify_credential(&config, &current).is_none());
+        assert!(recovery_identity(&config, &current, "other").is_none());
+        assert_eq!(
+            recovery_identity(&config, &current, "worker")
+                .unwrap()
+                .actor,
+            42
+        );
+        assert!(recovery_identity(&config, &proof(now + 60, now + 600), "worker").is_none());
+        assert!(recovery_identity(&config, &proof(now - 60, now - 30), "worker").is_none());
+    }
+
+    #[test]
+    fn renewal_requires_current_device_binding_and_unexpired_window() {
+        let config = config();
+        let now = chrono::Utc::now().timestamp();
+        let mut claims = serde_json::json!({
+            "type": TASK_TOKEN_TYPE, "task_id": 0, "subtask_id": 0,
+            "user_id": 42, "user_name": "initiator", "exp": now+120,
+            "runtime_binding":{"device":"worker","task":"manager","execution":17}
+        });
+        let identity = |v: &Value| renewal_identity(&config, &token_for(v.clone()), "worker");
+        let RuntimeIdentity { actor, binding } = identity(&claims).unwrap();
+        assert_eq!((actor, binding.execution), (42, Some(17)));
+        assert!(renewal_identity(&config, &token_for(claims.clone()), "other").is_none());
+        for exp in [now - 1, now + 7200] {
+            claims["exp"] = exp.into();
+            assert!(identity(&claims).is_none());
+        }
+        claims["exp"] = (now + 120).into();
+        claims["runtime_binding"] = Value::Null;
+        assert!(identity(&claims).is_none());
+    }
+
+    #[test]
+    fn expired_dispatch_reissues_for_the_same_initiator() {
+        let config = config();
+        let anchor = chrono::Utc::now().timestamp() - 25 * 3600;
+        let expired = token_for(serde_json::json!({
+            "type": TASK_TOKEN_TYPE, "task_id": 0, "subtask_id": 0,
+            "user_id": 42, "user_name": "initiator",
+            "exp": personal_runtime_expiry(anchor, anchor)
+        }));
+        assert!(verify_credential(&config, &expired).is_none());
+        let fresh = create_personal_runtime_token(&config, 42, "initiator", anchor).unwrap();
+        let identity = verify_credential(&config, &fresh).unwrap();
+        assert_eq!(identity.user_id, 42);
+        assert_eq!(identity.user_name, "initiator");
+        assert!(identity.expire_at > chrono::Utc::now().timestamp());
     }
 
     #[test]
