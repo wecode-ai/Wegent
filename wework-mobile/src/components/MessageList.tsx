@@ -136,7 +136,7 @@ export function MessageList({
     )
   const { freeze, scrollMessageToEnd } = useKeyboardScrollToEnd({ listRef })
   const reading = useConversationFollowing(listRef, dataKey)
-  const gallery = useGalleryViewport(listRef, topInset)
+  const gallery = useGalleryViewport(listRef, topInset, dataKey)
   const diagnostics = useMessageListDiagnostics({
     listRef,
     contentInsetEndAdjustment,

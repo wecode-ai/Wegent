@@ -83,11 +83,16 @@ export function messageImageStackCases(fixture: HistoryFixture) {
     await act(() => button('message-attachment-user-1').props.onPress())
     const gallery = openAttachment.mock.lastCall![1]
     expect(gallery.images).toEqual([image, other])
+    // Simulate LegendList recycling the row while the modal stays open.
+    await render([])
+    await render([{ ...user, attachments: [image, file, other] }])
     await act(() => gallery.onSelect(1))
     await act(() => button('message-attachment-user-2').props.onPress())
     expect(openAttachment.mock.lastCall![1].index).toBe(1)
     await act(() => button('message-attachment-user-3').props.onPress())
     expect(openAttachment).toHaveBeenLastCalledWith(file)
+    await render([{ ...user, attachments: [image, other] }], { dataKey: 'different-conversation' })
+    expect(button('message-attachment-user-1')).toBeDefined()
   })
 
   it('stacks ten images in send order and opens each original even if a picker thumbnail expires', async () => {

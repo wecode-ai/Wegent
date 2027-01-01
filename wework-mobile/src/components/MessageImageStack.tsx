@@ -22,7 +22,7 @@ import { scheduleOnRN } from 'react-native-worklets'
 import type { Attachment } from '@/types/runtime'
 import { useMobileFilePreview, type MobileFilePreviewActions } from './files/FilePreviewContext'
 import { attachmentKey, useAttachmentThumbnail } from './files/useAttachmentThumbnail'
-import { useGalleryWindow } from './useGalleryViewport'
+import { useGallerySelection, useGalleryWindow } from './useGalleryViewport'
 
 interface StackProps {
   messageId: string
@@ -49,6 +49,7 @@ export const MessageImageStack = memo(function MessageImageStack(props: StackPro
     >
       <Stack
         key={scope}
+        scope={scope}
         {...props}
         width={width}
         height={height}
@@ -60,6 +61,7 @@ export const MessageImageStack = memo(function MessageImageStack(props: StackPro
 })
 
 function Stack({
+  scope,
   images,
   messageId,
   fromUser,
@@ -69,13 +71,14 @@ function Stack({
   visible,
   preview,
 }: StackProps & {
+  scope: string
   width: number
   height: number
   visible: boolean
   preview: MobileFilePreviewActions | null
 }) {
   const count = images.length
-  const [selected, select] = useState(0)
+  const [selected, select] = useGallerySelection(messageId, scope)
   const index = selected < count ? selected : 0
   const [direction, setDirection] = useState(0)
   const progress = useSharedValue(0)

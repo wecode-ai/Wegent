@@ -113,6 +113,20 @@ vi.mock('react-native-paper', () => ({
     },
   }),
 }))
+vi.mock('expo-file-system', () => ({
+  Paths: { cache: 'file:///cache' },
+  Directory: class {
+    create() {}
+    delete() {}
+  },
+  File: class {
+    readonly size = 5
+    readonly uri: string
+    constructor(_directory: unknown, name: string) {
+      this.uri = 'file:///cache/' + name
+    }
+  },
+}))
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn().mockResolvedValue(undefined) }))
 vi.mock('expo-sharing', () => ({
   isAvailableAsync: vi.fn().mockResolvedValue(true),
@@ -651,6 +665,54 @@ describe('FileBrowserModal', () => {
     expect(props.onClose).toHaveBeenCalledTimes(2)
   })
 
+  it('joins a pending thumbnail download without cancelling or restarting it on tap', async () => {
+    const images = [1, 2, 3].map(id => ({
+      id,
+      filename: id + '.png',
+      file_size: 5,
+      status: 'ready' as const,
+      mime_type: 'image/png',
+      file_extension: '.png',
+      created_at: '',
+    }))
+    const pending = Promise.withResolvers<void>()
+    const downloadAttachment = vi.fn(
+      async (id: number, _uri: string, options: { signal: AbortSignal }) => {
+        if (id === 3) await pending.promise
+        return { mimeType: 'image/png' }
+      }
+    )
+    const api = { downloadAttachment } as unknown as RuntimeApi
+    let open!: () => void
+    function Chat() {
+      const actions = useMobileFilePreview()!
+      open = () => actions.openAttachment(images[0], { images, index: 0, onSelect: vi.fn() })
+      return null
+    }
+    await act(() => {
+      renderer = create(
+        <FilePreviewProvider api={api} apiBaseUrl={props.apiBaseUrl} target={target}>
+          <Chat />
+        </FilePreviewProvider>
+      )
+    })
+    await act(() => open())
+    await act(() =>
+      element('file-preview-images').props.onViewableItemsChanged({
+        viewableItems: [{ index: 0 }, { index: 2 }],
+      })
+    )
+    const reads = () => downloadAttachment.mock.calls.filter(([id]) => id === 3)
+    expect(reads()).toHaveLength(1)
+    await menuAction('file-preview-image-2')
+    const interrupted = reads()[0]![2].signal.aborted
+    await act(() => pending.resolve())
+    expect(interrupted).toBe(false)
+    expect(reads()).toHaveLength(1)
+    expect(preview().props.document.name).toBe('3.png')
+    await menuAction('file-preview-close')
+  })
+
   it('steps between leased gallery images, keeps the selected file actions and ignores late events', async () => {
     const images = [1, 2, 3].map(id => ({
       id,
@@ -716,8 +778,9 @@ describe('FileBrowserModal', () => {
           'file:///cache/photo-1.png',
           expect.anything()
         )
-        expect(onSelect).toHaveBeenLastCalledWith(0)
+        expect(onSelect).toHaveBeenCalledTimes(cycle - 1)
         await menuAction('file-preview-close')
+        expect(onSelect).toHaveBeenLastCalledWith(0)
         await act(() => initial(-1))
         expect(element('file-preview-images')).toBeUndefined()
         expect(releasePreview).toHaveBeenCalledTimes(7 * cycle)

@@ -2,7 +2,7 @@ import { InlineBack } from '../InlineBack'
 import { resolveMarkdownResource } from '@/services/markdownImages'
 import { showErrorAlert } from '@/services/errorAlerts'
 import * as Clipboard from 'expo-clipboard'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Modal, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native'
 import {
   ActivityIndicator,
@@ -176,7 +176,8 @@ function FilePreviewContent({
   const resourcesAbort = useRef(new AbortController())
   useEffect(() => () => sharingAbort.current?.abort(), [])
   useEffect(() => () => resourcesAbort.current.abort(), [])
-  useEffect(() => {
+  // Join the current thumbnail's in-flight read before passive cleanup releases its lease.
+  useLayoutEffect(() => {
     const controller = new AbortController()
     let lease: Awaited<ReturnType<MobileFileStore['acquire']>> | undefined
     setLoading(true)

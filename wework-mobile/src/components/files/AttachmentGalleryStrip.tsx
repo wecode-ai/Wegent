@@ -20,16 +20,18 @@ export function AttachmentGalleryStrip({
 }: GalleryControls) {
   const list = useRef<FlatList<Attachment>>(null)
   const previous = useRef(index)
+  const [width, setWidth] = useState(0)
   const [visible, setVisible] = useState<ReadonlySet<number>>(() => new Set())
   const { colors } = useTheme()
   useEffect(() => {
+    if (!width || width >= images.length * step) return
     list.current?.scrollToIndex({
       index,
       viewPosition: 0.5,
       animated: Math.abs(previous.current - index) === 1,
     })
     previous.current = index
-  }, [index])
+  }, [index, width, images.length])
   const arrow = (prev: boolean) => (
     <Pressable
       accessibilityRole="button"
@@ -58,7 +60,7 @@ export function AttachmentGalleryStrip({
         data={images}
         keyExtractor={(item, i) => `${i}:${attachmentKey(item)}`}
         initialNumToRender={6}
-        initialScrollIndex={index}
+        onLayout={event => setWidth(event.nativeEvent.layout.width)}
         windowSize={3}
         getItemLayout={(_, i) => ({ index: i, length: step, offset: step * i })}
         onViewableItemsChanged={({ viewableItems }) => {

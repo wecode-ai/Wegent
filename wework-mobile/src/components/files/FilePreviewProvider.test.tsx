@@ -191,6 +191,10 @@ describe('FilePreviewProvider', () => {
     const onSelect = vi.fn()
     await act(() => actions.openAttachment(images[0], { images, index: 0, onSelect }))
     const first = modal().props.gallery
+    api.resolveFileDeviceId.mockImplementation((id: string) =>
+      id === 'device-b' ? 'replacement' : id
+    )
+    expect(modal().props.gallery.canLoadThumbnail(images[1])).toBe(false)
     await act(() => revoke(new Set(['device-b'])))
     expect(modal().props.gallery.canLoadThumbnail(images[1])).toBe(false)
     expect(modal().props.gallery.canLoadThumbnail(images[2])).toBe(true)
@@ -199,6 +203,12 @@ describe('FilePreviewProvider', () => {
     expect(modal().props.location.request.path).toBe('/repo/a.png')
     await act(() => modal().props.gallery.onSelect(2))
     expect(modal().props.location.request.target.deviceId).toBe('device-c')
+    api.resolveFileDeviceId.mockImplementation((id: string) => id)
+    expect(actions.isAttachmentPreviewable!(images[1])).toBe(false)
+    await expect(
+      actions.acquireAttachmentImage!(images[1], new AbortController().signal)
+    ).rejects.toThrow()
+    expect(store.acquire).not.toHaveBeenCalled()
     const last = modal().props.gallery
     await act(() => renderer.update(tree({ ...target, taskId: 'next-task' })))
     expect(modal().props.gallery).toBeUndefined()
@@ -207,7 +217,26 @@ describe('FilePreviewProvider', () => {
     await act(() => renderer.update(tree(target, 'account-b')))
     await act(() => last.onSelect(0))
     expect(renderer.root.findAllByType('FileBrowserModal' as never)).toHaveLength(0)
-    expect(onSelect.mock.calls).toEqual([[0], [2]])
+    expect(onSelect.mock.calls).toEqual([[2]])
+  })
+
+  it('preserves phone-owned gallery navigation across backend changes', async () => {
+    const local = { ...target, deviceId: 'mobile-local:phone:stable' }
+    const images = [1, 2].map(id => ({
+      id,
+      filename: id + '.png',
+      file_size: 3,
+      mime_type: 'image/png',
+      file_extension: '.png',
+      status: 'ready' as const,
+      created_at: '',
+      workspace_file: { device_id: local.deviceId, workspace_path: local.path, path: id + '.png' },
+    }))
+    await act(() => renderer.update(tree(local)))
+    await act(() => actions.openAttachment(images[0], { images, index: 0, onSelect: vi.fn() }))
+    await act(() => renderer.update(tree(local, 'account-b')))
+    await act(() => modal().props.gallery.onSelect(1))
+    expect(modal().props.location.request).toMatchObject({ target: local, path: '/repo/2.png' })
   })
 
   it('pins visualization reads to the selected task without listing directories or reopening across accounts', async () => {

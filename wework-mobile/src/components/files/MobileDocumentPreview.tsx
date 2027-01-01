@@ -13,6 +13,7 @@ import {
 import { openMobilePreview, type MobilePreviewSession } from '@/services/mobilePreviewRuntime'
 import type { LoadedMobileFile } from '@/types/files'
 import { isMarkdownFile } from '../../../../packages/chat-core/src/workspace-file-types'
+import { GalleryPhoto } from './GalleryPhoto'
 
 interface MobileDocumentPreviewProps {
   document: LoadedMobileFile
@@ -29,6 +30,26 @@ interface MobileDocumentPreviewProps {
 }
 
 export function MobileDocumentPreview(props: MobileDocumentPreviewProps) {
+  const { document, mode, onImageStep } = props
+  if (
+    onImageStep &&
+    mode === 'preview' &&
+    document.kind === 'binary' &&
+    (document.mimeType === 'image/jpeg' || document.mimeType === 'image/png')
+  ) {
+    return (
+      <GalleryPhoto
+        key={document.uri}
+        document={document}
+        onStep={onImageStep}
+        onError={props.onError}
+      />
+    )
+  }
+  return <WebDocumentPreview {...props} />
+}
+
+function WebDocumentPreview(props: MobileDocumentPreviewProps) {
   const theme = useTheme()
   const webview = useRef<WebView>(null)
   const latest = useRef(props)

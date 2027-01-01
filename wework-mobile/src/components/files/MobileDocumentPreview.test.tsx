@@ -11,7 +11,17 @@ const mocks = vi.hoisted(() => ({
   resource: vi.fn(),
 }))
 vi.mock('@/services/mobilePreviewRuntime', () => ({ openMobilePreview: mocks.open }))
-vi.mock('react-native', () => ({ View: 'View', StyleSheet: { create: (value: unknown) => value } }))
+vi.mock('react-native', () => ({
+  Image: 'Image',
+  View: 'View',
+  StyleSheet: { create: (value: unknown) => value },
+}))
+vi.mock('react-native-reanimated', () => ({
+  default: { View: 'AnimatedView' },
+  useSharedValue: (value: unknown) => React.useRef({ value }).current,
+  useAnimatedStyle: (style: () => unknown) => style,
+  withTiming: (value: unknown) => value,
+}))
 vi.mock('react-native-paper', () => ({
   ActivityIndicator: 'ActivityIndicator',
   useTheme: () => ({ dark: false, colors: { background: '#fff' } }),
@@ -116,11 +126,63 @@ describe('native document WebView boundary', () => {
     await message({ type: 'mode', token: 'bridge-secret', mode: 'source' })
     expect(props.onModeChange).toHaveBeenCalledOnce()
   })
+  it('turns cached photos without starting file servers and keeps pan and pinch gestures on one photo', async () => {
+    const onImageStep = vi.fn()
+    const photo = {
+      ...document,
+      uri: 'file:///cache/a.png',
+      name: 'a.png',
+      kind: 'binary' as const,
+      mimeType: 'image/png',
+    }
+    const other = { ...photo, uri: 'file:///cache/b.jpg', name: 'b.jpg', mimeType: 'image/jpeg' }
+    props = { ...props, document: photo, onImageStep }
+    await render()
+    const stage = () => renderer.root.findByProps({ testID: 'file-preview-gallery-photo' }).props
+    const image = () => renderer.root.findByType('Image' as never).props
+    const at = (x: number, y: number, second?: number) => {
+      const point = (value: number) => ({ locationX: value, locationY: y, pageX: value, pageY: y })
+      return {
+        nativeEvent: { ...point(x), touches: second ? [point(x), point(second)] : [point(x)] },
+      }
+    }
+    const transform = () =>
+      renderer.root.findByType('AnimatedView' as never).props.style[1]().transform
+    stage().onLayout({ nativeEvent: { layout: { width: 300, height: 450 } } })
+    image().onLoad({ nativeEvent: { source: { width: 600, height: 900 } } })
+    stage().onResponderStart(at(100, 225, 200))
+    stage().onResponderMove(at(50, 225, 250))
+    stage().onResponderRelease(at(50, 225))
+    expect(transform()[2]).toEqual({ scale: 2 })
+    stage().onResponderStart(at(70, 100))
+    stage().onResponderMove(at(280, 100))
+    stage().onResponderRelease(at(280, 100))
+    expect(transform()[0]).toEqual({ translateX: 150 })
+    stage().onResponderStart(at(100, 150))
+    stage().onResponderRelease(at(100, 150))
+    expect(transform()[2]).toEqual({ scale: 1 })
+    stage().onResponderStart(at(180, 150))
+    stage().onResponderMove(at(80, 150))
+    stage().onResponderTerminate()
+    expect(transform()[0]).toEqual({ translateX: 0 })
+    expect(onImageStep).not.toHaveBeenCalled()
+    for (const file of [photo, other, photo, other]) {
+      await act(() => renderer.update(<MobileDocumentPreview {...props} document={file} />))
+      expect(image().source.uri).toBe(file.uri)
+      stage().onResponderStart(at(160, 125))
+      const end = at(file === photo ? 70 : 245, 125)
+      stage().onResponderMove(end)
+      stage().onResponderRelease(end)
+    }
+    expect(onImageStep.mock.calls).toEqual([[1], [-1], [1], [-1]])
+    expect(mocks.open).not.toHaveBeenCalled()
+    expect(renderer.root.findAllByType('WebView' as never)).toHaveLength(0)
+  })
   it('accepts authenticated adjacent steps only for a gallery in preview mode', async () => {
     const onImageStep = vi.fn()
     props = {
       ...props,
-      document: { ...document, name: 'photo.png', kind: 'binary', mimeType: 'image/png' },
+      document: { ...document, name: 'drawing.svg', kind: 'binary', mimeType: 'image/svg+xml' },
     }
     const step = (step: unknown, token = 'bridge-secret') =>
       message({ type: 'image-step', step, token })

@@ -45,7 +45,11 @@ import { FilePreviewPresentation } from './FilePreviewPresentation'
 import { FileBrowserModal, type FileLocation } from './FileBrowserModal'
 
 type OpenLocation = FileLocation & {
-  gallery?: AttachmentGallery & { owner: MobileFilePreviewActions; revision: number }
+  gallery?: AttachmentGallery & {
+    owner: (image: Attachment) => MobileFileRequest
+    backendSession: string | null
+    localOnly: boolean
+  }
 }
 
 export function FilePreviewProvider({
@@ -229,7 +233,7 @@ export function FilePreviewProvider({
     [api, apiBaseUrl, backendSession, showError]
   )
   const canReadRemoteTaskAttachment = typeof api.readTaskAttachmentFileChunk === 'function'
-  const buildAttachmentRequest = useCallback(
+  const routeAttachment = useCallback(
     (attachment: Attachment): MobileFileRequest => {
       const ref = attachment.workspace_file
       if (ref) {
@@ -270,6 +274,31 @@ export function FilePreviewProvider({
     },
     [api, attachmentDeviceId, attachmentTaskId, canReadRemoteTaskAttachment, target]
   )
+  // A workspace alias can point at a new registration after an inventory refresh.
+  // Pin the resolved file for both the preview and its original transcript cards.
+  const routes = useMemo(
+    () => ({
+      images: new WeakMap<Attachment, { key: string | null; revision: number }>(),
+      localGroups: new WeakMap<readonly Attachment[], boolean>(),
+    }),
+    [routeAttachment, backendSession]
+  )
+  const buildAttachmentRequest = useCallback(
+    (image: Attachment) => {
+      const request = routeAttachment(image)
+      const original = routes.images.get(image)
+      if (original) {
+        const id = mobileFileDevice(request)
+        if (
+          original.key !== mobileFileKey(request) ||
+          (id && (revokedAt.current.get(id) ?? 0) > original.revision)
+        )
+          throw new Error('此设备的文件访问权限已失效')
+      }
+      return request
+    },
+    [routeAttachment, routes]
+  )
   // Render-time cache checks must fail closed. Explicit opens report the original routing error.
   const previewRequest = useCallback(
     (attachment: Attachment) => {
@@ -292,6 +321,25 @@ export function FilePreviewProvider({
   const isAttachmentPreviewable = useCallback(
     (attachment: Attachment) => previewRequest(attachment) !== null,
     [previewRequest]
+  )
+  const pinGallery = useCallback(
+    (images: readonly Attachment[]) => {
+      const known = routes.localGroups.get(images)
+      if (known !== undefined) return known
+      let localOnly = true
+      for (const image of images) {
+        const request = previewRequest(image)
+        if (!request || !isPhoneLocalFile(request)) localOnly = false
+        if (!routes.images.has(image))
+          routes.images.set(image, {
+            key: request && mobileFileKey(request),
+            revision: revision.current,
+          })
+      }
+      routes.localGroups.set(images, localOnly)
+      return localOnly
+    },
+    [routes, previewRequest]
   )
   const cachedAttachmentUri = useCallback(
     (attachment: Attachment) => {
@@ -395,7 +443,12 @@ export function FilePreviewProvider({
           openFile(
             buildAttachmentRequest(attachment),
             gallery && gallery.images[gallery.index] === attachment && gallery.images.length > 1
-              ? { ...gallery, owner: actions, revision: revision.current }
+              ? {
+                  ...gallery,
+                  owner: routeAttachment,
+                  backendSession,
+                  localOnly: pinGallery(gallery.images),
+                }
               : undefined
           )
         } catch (cause) {
@@ -418,6 +471,9 @@ export function FilePreviewProvider({
       api,
       apiBaseUrl,
       attachmentScopeKey,
+      backendSession,
+      pinGallery,
+      routeAttachment,
       buildAttachmentRequest,
       cachedAttachmentUri,
       invalidateAttachmentCache,
@@ -435,19 +491,25 @@ export function FilePreviewProvider({
   // Only revoking this file's owner should invalidate the modal's load callback.
   const location = locations.at(-1)
   // Never resolve a sibling against a different task, workspace or backend.
-  const gallery = location?.gallery?.owner === actions ? location.gallery : undefined
+  const gallery =
+    location?.gallery?.owner === routeAttachment &&
+    (location.gallery.localOnly || location.gallery.backendSession === backendSession)
+      ? location.gallery
+      : undefined
   const activeGallery = useRef(gallery)
+  // Keep the covered chat stack still. Moving it on every page would start
+  // another automatic read, even when the foreground read has failed.
+  useLayoutEffect(
+    () => () => {
+      const last = activeGallery.current
+      activeGallery.current = undefined
+      last?.onSelect(last.index)
+    },
+    [gallery?.onSelect]
+  )
   useLayoutEffect(() => {
     activeGallery.current = gallery
-    gallery?.onSelect(gallery.index)
-    return () => {
-      activeGallery.current = undefined
-    }
   }, [gallery])
-  const revoked = (request: MobileFileRequest) => {
-    const device = mobileFileDevice(request)
-    return !!device && !!gallery && (revokedAt.current.get(device) ?? 0) > gallery.revision
-  }
   const selectImage = (index: number) => {
     if (
       !gallery ||
@@ -460,7 +522,6 @@ export function FilePreviewProvider({
     if (!image) return
     try {
       const request = buildAttachmentRequest(image)
-      if (revoked(request)) throw new Error('此设备的文件访问权限已失效')
       opening.current += 1
       setLocations(current =>
         current.at(-1) === location
@@ -521,11 +582,7 @@ export function FilePreviewProvider({
                   images: gallery.images,
                   index: gallery.index,
                   onSelect: selectImage,
-                  canLoadThumbnail: image => {
-                    if (gallery.revision === revision.current) return true
-                    const request = previewRequest(image)
-                    return !!request && !revoked(request)
-                  },
+                  canLoadThumbnail: isAttachmentPreviewable,
                 }
               }
               recent={recent}

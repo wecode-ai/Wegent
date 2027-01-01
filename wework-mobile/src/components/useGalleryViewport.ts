@@ -1,5 +1,13 @@
 import type { LegendListRef } from '@legendapp/list/react-native'
-import { createContext, useContext, useEffect, useMemo, useState, type RefObject } from 'react'
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type RefObject,
+} from 'react'
 
 export const imageHeight = 280
 export const imageGap = 10
@@ -7,18 +15,60 @@ export const imageStep = imageHeight + imageGap
 
 // A single LegendList row may contain an entire gallery. Observe the list's own
 // coordinates and only mount the visible slots plus one neighboring image.
-export function useGalleryViewport(list: RefObject<LegendListRef | null>, topInset: number) {
+export function useGalleryViewport(
+  list: RefObject<LegendListRef | null>,
+  topInset: number,
+  dataKey: string
+) {
+  const selections = useMemo(() => new Map<string, ReturnType<typeof createSelection>>(), [dataKey])
   return useMemo(() => {
     const listeners = new Set<() => void>()
     return {
       list,
+      selections,
       topInset,
       listeners,
       notify() {
         for (const update of listeners) update()
       },
     }
-  }, [list, topInset])
+  }, [list, topInset, selections])
+}
+
+function createSelection() {
+  let index = 0
+  const listeners = new Set<() => void>()
+  return {
+    get: () => index,
+    subscribe(listener: () => void) {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    select(next: number) {
+      if (index === next) return
+      index = next
+      for (const listener of listeners) listener()
+    },
+  }
+}
+
+// A preview can outlive its virtualized row. Only notify that message when it returns.
+export function useGallerySelection(messageId: string, scope: string) {
+  const selections = useContext(GalleryViewportContext)?.selections
+  const selection = useMemo(() => {
+    const key = JSON.stringify([scope, messageId])
+    const current = selections?.get(key)
+    if (current) return current
+    const created = createSelection()
+    selections?.set(key, created)
+    return created
+  }, [selections, messageId, scope])
+  return [
+    useSyncExternalStore(selection.subscribe, selection.get, selection.get),
+    selection.select,
+  ] as const
 }
 
 export const GalleryViewportContext = createContext<ReturnType<typeof useGalleryViewport> | null>(
