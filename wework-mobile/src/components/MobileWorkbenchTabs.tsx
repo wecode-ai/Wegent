@@ -73,7 +73,7 @@ export function MobileWorkbenchTabs({
             return (
               <Pressable
                 key={item.id}
-                {...tabActions?.(item)}
+                {...tabActions(item)}
                 accessibilityLabel={item.label}
                 accessibilityRole="tab"
                 accessibilityState={{ selected }}

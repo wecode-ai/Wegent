@@ -205,9 +205,17 @@ describe('sidebar connection retry', () => {
       absent('device-picker-sheet')
       expect(onRefreshDevices).not.toHaveBeenCalled()
 
+      await tap('workbench-tab-apps')
       await hold()
       await act(() => renderer.update(page(false)))
-      expect(home().onLongPress).toBeUndefined()
+      absent('device-picker-sheet')
+      expect(home().accessibilityActions).toBeUndefined()
+      // React Native needs the handler through release to suppress the ordinary tap.
+      await hold()
+      absent('device-picker-sheet')
+      expect(find('workbench-tab-apps').accessibilityState.selected).toBe(true)
+      await tap('workbench-tab-home')
+      expect(home().accessibilityState.selected).toBe(true)
       await act(() => renderer.update(page()))
       absent('device-picker-sheet')
       await hold()
