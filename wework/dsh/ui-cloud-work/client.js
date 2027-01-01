@@ -50,6 +50,7 @@ window.__ModuleLoader__.load({
             ...cloudWork,
             activeItem: 'cloud-work',
             placement: 'account',
+            accountMenu: true,
             accountOrder: 10,
             labelKey: 'workbench.cloud_work_entry',
             label: '云端工作',

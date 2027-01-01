@@ -28,13 +28,13 @@ const WORK_BAR_TRACK_SELECTOR = `${WORK_BAR_SELECTOR} [data-testid="project-work
 const WORK_BAR_CONTROL_IDS = [
   'project-work-button',
   'project-space-context-pill',
-  'workbench-harness-selector',
   'execution-mode-button',
   'project-branch-button',
 ]
 const WORK_BAR_METRICS_SELECTOR = [
   WORK_BAR_SELECTOR,
   WORK_BAR_TRACK_SELECTOR,
+  `${WORK_BAR_SELECTOR} [data-testid="workbench-harness-selector"]`,
   ...WORK_BAR_CONTROL_IDS.map(id => `${WORK_BAR_SELECTOR} [data-testid="${id}"]`),
 ].join(', ')
 
@@ -50,6 +50,10 @@ async function readWorkBarState(control) {
     const id = item.attributes['data-testid']
     if (!byId.has(id)) byId.set(id, item)
   }
+  assert.ok(
+    !byId.has('workbench-harness-selector'),
+    'Executor selection belongs in the composer footer'
+  )
   const bar = byId.get('project-work-bar')
   const track = byId.get('project-work-bar-track')
   assert.ok(bar, 'The composer work bar was not rendered')

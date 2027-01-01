@@ -4,29 +4,24 @@ import { SubagentEnvironmentSummary } from '@/components/chat/SubagentConversati
 import {
   TITLEBAR_ACTIONS_PORTAL_ID,
   TITLEBAR_RIGHT_PANEL_PORTAL_ID,
-  WORKBENCH_SPLIT_ACTIONS_PORTAL_ID,
 } from '@/components/topnav/TitlebarActionsPortal'
 import { rightPanelTitlebarWidth } from '@/components/topnav/useRightPanelTitlebarRef'
 import { Tooltip } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { Archive, ArrowLeftRight, X } from 'lucide-react'
+import { Archive, X } from 'lucide-react'
 import { BackgroundTerminalsSummary } from './BackgroundTerminalsSummary'
 import { ConversationHeaderTitle } from './ConversationHeaderTitle'
 import { PANE_HEADER_BUTTON_CLASS } from './paneHeaderStyles'
 import { DesktopWindowControls } from './DesktopWindowControls'
 import { RIGHT_PANEL_VAR_TRANSITION_CLASS } from './desktopWorkbenchMainHelpers'
 import { MacOSTitleBarDragRegion } from './MacOSTitleBarDragRegion'
+import { WorkbenchPaneMenu } from './WorkbenchPaneMenu'
 import type { useDesktopWorkbenchPaneModel } from './useDesktopWorkbenchPaneModel'
 import { EnvironmentInfoPopover } from './EnvironmentInfoPopover'
-import {
-  WorkspacePanelToggles,
-  WorkspaceTargetActions,
-} from './workspace-panels/WorkspacePanelActions'
+import { WorkspacePanelToggles, WorkspacePaneMenu } from './workspace-panels/WorkspacePanelActions'
 import { WorkspaceToolbarExtensions } from './workspace-panels/WorkspaceToolbarExtensions'
 export interface DesktopWorkbenchPaneChromePortalTargets {
-  splitActionsPortalId: string
-  splitActionsPortalRef?: RefCallback<HTMLDivElement>
   rightPanelPortalId: string
   rightPanelPortalRef?: RefCallback<HTMLDivElement>
   titlebarActionsPortalId: string
@@ -36,7 +31,6 @@ export interface DesktopWorkbenchPaneChromePortalTargets {
 export function createDesktopWorkbenchPaneChrome(
   model: ReturnType<typeof useDesktopWorkbenchPaneModel>,
   portalTargets: DesktopWorkbenchPaneChromePortalTargets = {
-    splitActionsPortalId: WORKBENCH_SPLIT_ACTIONS_PORTAL_ID,
     rightPanelPortalId: TITLEBAR_RIGHT_PANEL_PORTAL_ID,
     titlebarActionsPortalId: TITLEBAR_ACTIONS_PORTAL_ID,
   }
@@ -63,6 +57,7 @@ export function createDesktopWorkbenchPaneChrome(
       currentRuntimeTask,
       currentProject,
       currentRuntimeProjectWork,
+      paneId,
       paneKey,
       runtimeTaskSummary,
       currentRuntimeConversationSource,
@@ -89,7 +84,6 @@ export function createDesktopWorkbenchPaneChrome(
     },
     conversationActions: { runTaskSupervisorNow },
     paneLayout: {
-      canBrowseFiles,
       isDesktop,
       environmentInfoPanelElement,
       environmentInfoDocked,
@@ -106,11 +100,7 @@ export function createDesktopWorkbenchPaneChrome(
       rightPanelTargetPx,
       rightPanelLayoutExpanded,
     },
-    fileActions: {
-      selectFilesView,
-      openDefaultEnvironmentChangesReview,
-      openWorkspaceFileFromMessage,
-    },
+    fileActions: { openDefaultEnvironmentChangesReview, openWorkspaceFileFromMessage },
     panelSnapshot: { rightPanelOpen, rightPanelExpanded },
     workspaceTargets: { bottomPanelOpen },
     panelActions: {
@@ -227,27 +217,6 @@ export function createDesktopWorkbenchPaneChrome(
       }
     />
   ) : null
-  const mainHeaderProjectAction = (
-    <WorkspaceTargetActions
-      currentProject={currentProject}
-      devices={devices}
-      workspaceTarget={workspaceTarget}
-      workspaceSessionApi={workspaceSessionApi}
-      onBrowseFiles={canBrowseFiles ? selectFilesView : undefined}
-    />
-  )
-  const workspacePanelActions = !isDesktop ? (
-    <>
-      <WorkspaceToolbarExtensions
-        currentProject={currentProject}
-        environmentInfo={environmentInfo}
-        workspaceTarget={workspaceTarget}
-      />
-      {mainHeaderEnvironmentAction}
-      {mainHeaderProjectAction}
-      {panelChromeActions}
-    </>
-  ) : null
   const workspaceToolbarExtensions = (
     <WorkspaceToolbarExtensions
       currentProject={currentProject}
@@ -300,26 +269,25 @@ export function createDesktopWorkbenchPaneChrome(
   ) : undefined
   const topBarLeftContent = topBarLeftActions ? <>{topBarLeftActions}</> : undefined
   const canForkCurrentRuntimeTask = Boolean(
+    !activeLocalHarnessSession &&
     !issueExecutionReadOnly &&
     experimentalFeaturesEnabled &&
     currentRuntimeTask &&
     currentRuntimeProvider.capabilities.supportsTaskFork &&
     forkCurrentRuntimeTask
   )
-  const forkTaskButton = canForkCurrentRuntimeTask ? (
-    <Tooltip label={t('workbench.task_fork_button')} side="bottom" align="end">
-      <ControlButton
-        variant="unstyled"
-        type="button"
-        data-testid="fork-runtime-task-button"
-        className={PANE_HEADER_BUTTON_CLASS}
-        aria-label={t('workbench.task_fork_button')}
-        onClick={() => setForkDialogOpen(true)}
-      >
-        <ArrowLeftRight />
-      </ControlButton>
-    </Tooltip>
-  ) : undefined
+  const paneMenu = activeLocalHarnessSession ? (
+    <WorkbenchPaneMenu paneId={paneId} />
+  ) : (
+    <WorkspacePaneMenu
+      paneId={paneId}
+      onForkDialogOpenChange={canForkCurrentRuntimeTask ? setForkDialogOpen : undefined}
+      currentProject={currentProject}
+      devices={devices}
+      workspaceTarget={workspaceTarget}
+      workspaceSessionApi={workspaceSessionApi}
+    />
+  )
   const closeHarnessButton =
     activeLocalHarnessSession &&
     findHarnessLaunchPolicy(activeLocalHarnessSession.harnessId)?.supportsArchiveSessionButton ? (
@@ -357,32 +325,26 @@ export function createDesktopWorkbenchPaneChrome(
         </ControlButton>
       </Tooltip>
     ) : undefined
-  const mainHeaderActions = activeLocalHarnessSession ? (
+  const mainHeaderActions = (
     <>
+      {paneMenu}
       {workspaceToolbarExtensions}
-      {closeHarnessButton}
-    </>
-  ) : (
-    <>
-      {forkTaskButton}
-
-      {workspaceToolbarExtensions}
-      {mainHeaderProjectAction}
-      {mainHeaderEnvironmentAction}
+      {activeLocalHarnessSession ? closeHarnessButton : mainHeaderEnvironmentAction}
     </>
   )
   const topRightActions = isDesktop ? (
-    <>{panelChromeActions}</>
-  ) : activeLocalHarnessSession ? (
-    <>
-      {closeHarnessButton}
-      {workspacePanelActions}
-    </>
+    panelChromeActions
   ) : (
     <>
-      {forkTaskButton}
-
-      {workspacePanelActions}
+      {!model.paneContext.splitMode && paneMenu}
+      {closeHarnessButton}
+      <WorkspaceToolbarExtensions
+        currentProject={currentProject}
+        environmentInfo={environmentInfo}
+        workspaceTarget={workspaceTarget}
+      />
+      {mainHeaderEnvironmentAction}
+      {panelChromeActions}
     </>
   )
   const panelHeaderWidth = rightPanelTargetPx
@@ -428,12 +390,6 @@ export function createDesktopWorkbenchPaneChrome(
           rightPanelExpanded && 'invisible'
         )}
       >
-        <div
-          ref={portalTargets.splitActionsPortalRef}
-          id={portalTargets.splitActionsPortalId}
-          data-testid="workbench-split-actions"
-          className="flex h-full shrink-0 items-center"
-        />
         {mainHeaderActions}
       </div>
       <div
@@ -509,19 +465,10 @@ export function createDesktopWorkbenchPaneChrome(
       </div>
     </div>
   ) : undefined
-  const paneHeaderActions = activeLocalHarnessSession ? (
+  const paneHeaderActions = (
     <>
-      {workspaceToolbarExtensions}
-      {closeHarnessButton}
-    </>
-  ) : (
-    <>
-      {forkTaskButton}
-
-      {workspaceToolbarExtensions}
-      {mainHeaderProjectAction}
-      {mainHeaderEnvironmentAction}
-      {panelChromeActions}
+      {mainHeaderActions}
+      {!activeLocalHarnessSession && panelChromeActions}
     </>
   )
   const showPageTopBar =

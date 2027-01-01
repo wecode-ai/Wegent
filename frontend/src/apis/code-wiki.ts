@@ -7,7 +7,6 @@ import type {
   CodeWikiScheduledUpdateRequest,
   CodeWikiCreateRequest,
   CodeWikiGenerationStrategyCapabilities,
-  CodeWikiListResponse,
   CodeWikiPageTree,
   CodeWikiResolution,
   CodeWikiRunHistory,
@@ -19,22 +18,6 @@ import type {
 import client from './client'
 
 export const codeWikiApi = {
-  /**
-   * Code wikis whose repositories the caller can read.
-   *
-   * Separate from the knowledge base list on purpose: a code wiki belongs to the wiki
-   * account, so it appears in none of that list's scopes.
-   */
-  list: async (params?: { page?: number; limit?: number }): Promise<CodeWikiListResponse> => {
-    const query = new URLSearchParams()
-    if (params?.page) query.append('page', String(params.page))
-    if (params?.limit) query.append('limit', String(params.limit))
-    const suffix = query.toString()
-    return client.get<CodeWikiListResponse>(
-      `/knowledge-bases/code-wikis${suffix ? `?${suffix}` : ''}`
-    )
-  },
-
   /**
    * What is known about a repository, before deciding to bind a wiki to it.
    *

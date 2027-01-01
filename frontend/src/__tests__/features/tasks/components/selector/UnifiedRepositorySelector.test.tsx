@@ -12,8 +12,8 @@ const mockResetSearch = jest.fn()
 
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: jest.fn() }) }))
 jest.mock('@/hooks/useTranslation')
-jest.mock('@/hooks/use-toast', () => ({ useToast: () => ({ toast: jest.fn() }) }))
-jest.mock('@/features/layout/hooks/useMediaQuery', () => ({ useIsMobile: () => false }))
+jest.mock('@/hooks/use-toast')
+jest.mock('@/features/layout/hooks/useMediaQuery')
 jest.mock('@/features/tasks/session/TaskSession', () => ({
   TaskSessionContext: jest.requireActual('react').createContext(null),
 }))

@@ -7,6 +7,7 @@ use super::{
 };
 pub(crate) mod chat;
 mod reconciliation;
+pub(crate) mod runtime;
 mod source;
 use axum::{
     extract::{DefaultBodyLimit, State},
@@ -66,6 +67,9 @@ type ScopeLoader = Arc<dyn Fn() -> ScopeFuture + Send + Sync>;
 #[derive(Clone)]
 struct Endpoint {
     sources: source::Registry,
+    cooldown: tokio::sync::watch::Sender<Option<tokio::time::Instant>>,
+    pool: runtime::Pool,
+    renew: runtime::Renew,
     chats: chat::Registry,
     rejections: chat::Rejections,
     chat_key: Arc<ring::hmac::Key>,
@@ -477,6 +481,9 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
         });
     let endpoint_value = Endpoint {
         sources: Default::default(),
+        cooldown: tokio::sync::watch::channel(None).0,
+        pool: Default::default(),
+        renew: runtime::transport(transport.clone()),
         chats: Default::default(),
         rejections: Default::default(),
         chat_key: Arc::new(chat_key),
@@ -533,6 +540,7 @@ async fn start_with_logins<T: super::PluginAuthTransport>(
     };
     let app = Router::new()
         .route("/v1/run", post(run::<T>))
+        .route("/v1/runtime", post(runtime::resolve::<T>))
         .layer(DefaultBodyLimit::max(65_536))
         .with_state(state);
     let task = tokio::spawn(async move {

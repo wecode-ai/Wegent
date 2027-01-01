@@ -11,7 +11,7 @@ use std::{
 };
 
 use chrono::Local;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 mod bridge_identity;
@@ -20,13 +20,13 @@ mod payload;
 mod result_text;
 mod tools;
 
+use crate::mcp_response::{error_response, result_response, McpResponse};
 use bridge_identity::{current_bridge_identity, BridgeIdentity};
 use payload::{
-    action_target_payload, batch_payload, clear_data_payload, collect_warnings,
-    combined_action_payload, combined_inspect_payload, evaluate_action_violation,
-    evaluate_expression, inspect_payload, normalize_wait_result, number_arg, optional_bool_arg,
-    optional_number_arg, optional_string_arg, optional_u64_arg, string_arg, upload_file_payload,
-    wait_options, wait_payload, WaitConditionOptions,
+    batch_payload, clear_data_payload, collect_warnings, combined_action_payload,
+    combined_inspect_payload, evaluate_action_violation, normalize_wait_result, optional_bool_arg,
+    optional_number_arg, optional_string_arg, optional_u64_arg, step_payload, string_arg,
+    upload_file_payload, wait_payload,
 };
 use result_text::{text_result, text_result_with_options};
 
@@ -132,7 +132,7 @@ async fn run_inner() -> Result<(), String> {
                     started,
                     Some(&error.to_string()),
                 );
-                Some(error_response(Value::Null, -32700, error.to_string()))
+                Some(error_response(Value::Null, -32700, &error.to_string()))
             }
         };
         if let Some(response) = response {
@@ -183,7 +183,7 @@ pub(crate) async fn handle_request_with_context(
     context: &BrowserMcpRequestContext,
     sequence: u64,
     started: Instant,
-) -> Option<Value> {
+) -> Option<McpResponse> {
     let id = request.get("id").cloned();
     let method = request
         .get("method")
@@ -202,20 +202,21 @@ pub(crate) async fn handle_request_with_context(
                 }),
             )
         }),
-        "tools/list" => id.map(|id| result_response(id, json!({ "tools": tools::tools() }))),
+        "tools/list" => id.map(tools::list_response),
         "ping" => id.map(|id| result_response(id, json!({}))),
         "tools/call" => {
             let id = id?;
-            let Some(name) = request.pointer("/params/name").and_then(Value::as_str) else {
-                return Some(error_response(id, -32602, "tools/call requires params.name"));
+            let (name, mut arguments) = match crate::tool_schema::call_params(request) {
+                Ok(params) => params,
+                Err(message) => return Some(error_response(id, -32602, message)),
             };
-            let arguments = request.pointer("/params/arguments").cloned().unwrap_or_else(|| json!({}));
+            tools::normalize_aliases(name, &mut arguments);
             Some(result_response(
                 id,
                 execute_tool(client, name, &arguments, context, sequence, started).await,
             ))
         }
-        _ => id.map(|id| error_response(id, -32601, format!("Unknown method: {method}"))),
+        _ => id.map(|id| error_response(id, -32601, &format!("Unknown method: {method}"))),
     }
 }
 
@@ -227,6 +228,11 @@ async fn execute_tool(
     sequence: u64,
     started: Instant,
 ) -> Value {
+    if name != "browser_batch" {
+        if let Err(message) = tools::validate(name, arguments) {
+            return text_result(message, true);
+        }
+    }
     if name == "browser_click"
         && arguments["expect"] == "dialog"
         && arguments["accept"] == true
@@ -274,20 +280,12 @@ async fn execute_tool(
         }
         "browser_finish_tabs" => json!({"action":"finishTabs","options":arguments}),
         "browser_console" => json!({"action":"console","options":arguments}),
-        "browser_open" | "browser_navigate" => {
-            json!({ "action": "open", "url": string_arg(arguments, "url") })
-        }
-        "browser_reload" => json!({
-            "action": "reload",
-            "timeoutMs": optional_u64_arg(arguments, "timeoutMs")
-        }),
-        "browser_inspect" => inspect_payload(arguments),
         "browser_snapshot" => json!({
             "action": "evaluate",
             "expression": "({ title: document.title, url: location.href, text: document.body?.innerText?.slice(0, 12000) || '' })"
         }),
         "browser_evaluate" => {
-            let expression = evaluate_expression(arguments);
+            let expression = string_arg(arguments, "expression");
             if let Some(reason) = evaluate_action_violation(&expression) {
                 return text_result(
                     format!(
@@ -298,7 +296,8 @@ async fn execute_tool(
             }
             json!({
                 "action": "evaluate",
-                "expression": expression
+                "expression": expression,
+                "timeoutMs": optional_u64_arg(arguments, "timeoutMs")
             })
         }
         "browser_take_screenshot" => json!({ "action": "screenshot", "options":arguments }),
@@ -322,17 +321,6 @@ async fn execute_tool(
             }
         }),
         "browser_present_probe" => json!({ "action": "present" }),
-        "browser_click" => action_target_payload("click", arguments),
-        "browser_pointer" => {
-            json!({"action":"pointer","options":arguments,"timeoutMs":optional_u64_arg(arguments,"timeoutMs")})
-        }
-        "browser_click_coordinates" => json!({
-            "action": "click",
-            "x": number_arg(arguments, "x"),
-            "y": number_arg(arguments, "y")
-        }),
-        "browser_type" => action_target_payload("typeText", arguments),
-        "browser_fill" => action_target_payload("fill", arguments),
         "browser_open_and_inspect"
         | "browser_reload_and_inspect"
         | "browser_click_and_inspect"
@@ -345,42 +333,13 @@ async fn execute_tool(
             Ok(payload) => payload,
             Err(message) => return text_result(message, true),
         },
-        "browser_press_key" => action_target_payload("press", arguments),
-        "browser_wait_for" => json!({
-            "action": "waitFor",
-            "text": optional_string_arg(arguments, "text"),
-            "selector": optional_string_arg(arguments, "selector"),
-            "url": optional_string_arg(arguments, "url"),
-            "expression": optional_string_arg(arguments, "fn")
-                .or_else(|| optional_string_arg(arguments, "expression"))
-                .or_else(|| optional_string_arg(arguments, "function")),
-            "timeoutMs": optional_u64_arg(arguments, "timeoutMs"),
-            "options": wait_options(arguments, WaitConditionOptions {
-                allow_flat_text: true,
-                allow_flat_selector: true,
-                allow_flat_url: true,
-            })
-        }),
         "browser_resize" => json!({ "action": "resize", "options": arguments }),
-        "browser_hover" => action_target_payload("hover", arguments),
-        "browser_focus" => action_target_payload("focus", arguments),
-        "browser_scroll_into_view" => action_target_payload("scrollIntoView", arguments),
-        "browser_scroll" => json!({
-            "action": "scroll",
-            "x": optional_number_arg(arguments, "x"),
-            "y": optional_number_arg(arguments, "y"),
-            "options": {
-                "direction": optional_string_arg(arguments, "direction").unwrap_or_else(|| "down".to_owned()),
-                "amount": optional_number_arg(arguments, "amount").unwrap_or(600.0),
-                "mode": optional_string_arg(arguments, "mode").unwrap_or_else(|| "smart".to_owned())
-            },
-            "timeoutMs": optional_u64_arg(arguments, "timeoutMs")
-        }),
-        "browser_select_option" => action_target_payload("select", arguments),
-        "browser_set_checked" => action_target_payload("setChecked", arguments),
         "browser_upload_file" => upload_file_payload(arguments),
         "browser_clear_data" => clear_data_payload(arguments),
-        _ => return text_result(format!("Unknown tool: {name}"), true),
+        _ => match step_payload(name, arguments) {
+            Ok(payload) => payload,
+            Err(message) => return text_result(message, true),
+        },
     };
 
     log_request(
@@ -445,165 +404,63 @@ async fn execute_combined_tool(
     started: Instant,
 ) -> Value {
     let combined_started = Instant::now();
-    let tool = name.strip_prefix("browser_").unwrap_or(name);
-    let mut action = None;
+    let wait_only = tools::wait_only(name);
+    let mut result = json!({
+        "kind": "browser.combined",
+        "tool": name.strip_prefix("browser_").unwrap_or(name),
+    });
     let mut warnings = Vec::new();
-    let mut error = None;
-
-    if let Some(payload) = combined_action_payload(name, arguments) {
-        let result = call_bridge(
+    for stage in ["action", "wait", "inspect"] {
+        let payload = match stage {
+            "action" => {
+                let Some(payload) = combined_action_payload(name, arguments) else {
+                    continue;
+                };
+                payload
+            }
+            "wait" => wait_payload(name, arguments),
+            _ => combined_inspect_payload(arguments),
+        };
+        let response = call_bridge(
             client,
-            scoped_payload(payload, arguments, true),
+            scoped_payload(payload, arguments, stage == "action" || wait_only),
             context,
             sequence,
             name,
             started,
         )
         .await;
-        match result {
-            Ok(value) => {
-                collect_warnings(&mut warnings, value.get("warnings"));
-                if value.get("ok").and_then(Value::as_bool) == Some(false) {
-                    error = value.get("error").cloned();
-                }
-                action = Some(value);
-            }
+        let value = match response {
+            Ok(value) if stage == "wait" => normalize_wait_result(name, arguments, &value),
+            Ok(value) => value,
             Err(message) => {
                 log_request(
                     sequence,
-                    "bridge_action_error",
+                    &format!("bridge_{stage}_error"),
                     "tools/call",
                     Some(name),
                     started,
                     Some(&message),
                 );
-                error = Some(json!({ "code": "bridge_action_failed", "message": message }));
-            }
-        }
-    }
-
-    let is_terminal_stop = |err: Option<&Value>| {
-        err.and_then(|value| value.get("code"))
-            .and_then(Value::as_str)
-            .is_some_and(|code| {
-                result_text::approval_error_guidance(Some(code)).is_some()
-                    || matches!(code, "stale_tab" | "site_denied" | "user_control")
-            })
-    };
-    let stopped = is_terminal_stop(error.as_ref());
-    let (wait, inspect) = if stopped {
-        (None, None)
-    } else {
-        let wait = match call_bridge(
-            client,
-            scoped_payload(
-                wait_payload(name, arguments),
-                arguments,
-                name == "browser_wait_and_inspect",
-            ),
-            context,
-            sequence,
-            name,
-            started,
-        )
-        .await
-        {
-            Ok(value) => normalize_wait_result(
-                arguments,
-                &value,
-                WaitConditionOptions {
-                    allow_flat_text: name == "browser_wait_and_inspect",
-                    allow_flat_selector: name == "browser_wait_and_inspect",
-                    allow_flat_url: name == "browser_wait_and_inspect",
-                },
-            ),
-            Err(message) => json!({
-                "ok": false,
-                "reason": "operation_failed",
-                "elapsedMs": 0,
-                "observed": {},
-                "warnings": [],
-                "error": { "code": "bridge_wait_failed", "message": message }
-            }),
-        };
-        collect_warnings(&mut warnings, wait.get("warnings"));
-        if wait.get("ok").and_then(Value::as_bool) == Some(false) && error.is_none() {
-            error = wait.get("error").cloned();
-        }
-
-        let inspect = if is_terminal_stop(wait.get("error")) {
-            None
-        } else {
-            match call_bridge(
-                client,
-                scoped_payload(
-                    combined_inspect_payload(arguments),
-                    arguments,
-                    name == "browser_wait_and_inspect",
-                ),
-                context,
-                sequence,
-                name,
-                started,
-            )
-            .await
-            {
-                Ok(value) => {
-                    collect_warnings(&mut warnings, value.get("warnings"));
-                    Some(value)
-                }
-                Err(message) => {
-                    if error.is_none() {
-                        error =
-                            Some(json!({ "code": "bridge_inspect_failed", "message": message }));
-                    }
-                    None
-                }
+                json!({
+                    "ok":false, "reason":"operation_failed",
+                    "error":{"code":format!("bridge_{stage}_failed"), "message":message}
+                })
             }
         };
-
-        (Some(wait), inspect)
-    };
-
-    let action_ok = action
-        .as_ref()
-        .and_then(|value| value.get("ok"))
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    let wait_ok = wait
-        .as_ref()
-        .and_then(|value| value.get("ok"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let ok = action_ok && wait_ok && inspect.is_some() && error.is_none();
-
-    let mut result = Map::new();
-    result.insert(
-        "kind".to_owned(),
-        Value::String("browser.combined".to_owned()),
-    );
-    result.insert("ok".to_owned(), Value::Bool(ok));
-    result.insert("tool".to_owned(), Value::String(tool.to_owned()));
-    if let Some(action) = action {
-        result.insert("action".to_owned(), action);
+        collect_warnings(&mut warnings, value.get("warnings"));
+        let stop =
+            result_text::control_guidance(value.pointer("/error/code").and_then(Value::as_str))
+                .is_some();
+        result[stage] = value;
+        if stop {
+            break;
+        }
     }
-    if let Some(wait) = wait {
-        result.insert("wait".to_owned(), wait);
-    }
-    if let Some(inspect) = inspect {
-        result.insert("inspect".to_owned(), inspect);
-    }
-    result.insert(
-        "elapsedMs".to_owned(),
-        json!(combined_started.elapsed().as_millis()),
-    );
-    result.insert("warnings".to_owned(), Value::Array(warnings));
-    if let Some(error) = error {
-        result.insert("error".to_owned(), error);
-    }
-    text_result_with_options(
-        Value::Object(result),
-        !ok,
+    result["warnings"] = Value::Array(warnings);
+    result["elapsedMs"] = json!(combined_started.elapsed().as_millis());
+    result_text::combined_result(
+        result,
         optional_bool_arg(arguments, "includeJson").unwrap_or(false),
     )
 }
@@ -898,14 +755,6 @@ fn non_empty_env(name: &str) -> Option<String> {
         .ok()
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
-}
-
-fn result_response(id: Value, result: Value) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "result": result })
-}
-
-fn error_response(id: Value, code: i64, message: impl Into<String>) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message.into() } })
 }
 
 fn bridge_value_is_error(tool: &str, value: &Value) -> bool {

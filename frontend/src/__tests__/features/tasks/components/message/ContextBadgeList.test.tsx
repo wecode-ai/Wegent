@@ -8,12 +8,9 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { ContextBadgeList } from '@/features/tasks/components/message/ContextBadgeList'
 import type { SubtaskContextBrief } from '@/types/api'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-    i18n: { language: 'en' },
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () =>
+  jest.requireActual('@/test/translations').languageKeys('en')
+)
 
 jest.mock('@/features/tasks/components/input/AttachmentPreview', () => ({
   __esModule: true,

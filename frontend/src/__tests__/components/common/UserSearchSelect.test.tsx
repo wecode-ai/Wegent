@@ -15,8 +15,7 @@ jest.mock('@/apis/client', () => ({
   default: { getCacheScope: () => 'session' },
 }))
 
-const mockT = (key: string) => key
-jest.mock('@/hooks/useTranslation', () => ({ useTranslation: () => ({ t: mockT }) }))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').stableKeys)
 jest.mock('@/apis/user', () => ({
   userApis: {
     searchUsers: jest.fn(async () => ({

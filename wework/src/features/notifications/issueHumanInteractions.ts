@@ -122,7 +122,8 @@ export function issueHumanInteraction(
         : [{ id: request.id, question: request.question, is_other: true, options: [] }],
     },
     question: request.question,
-    createdAt: Date.parse(request.created_at),
+    // A handoff enters this recipient's queue at the start of their own wait.
+    createdAt: Date.parse(request.waiting_since ?? request.created_at),
     answered: false,
     sourceMessageIds: request.source_message_id ? [request.source_message_id] : undefined,
     project: {

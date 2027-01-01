@@ -69,7 +69,7 @@ async fn mark_read_body(
     let (actor, external, count) = run(
         mysql,
         async |tx| {
-            let actor = session_user_in_transaction(tx, &principal.user_name)
+            let actor = session_user_in_transaction(tx, &principal)
                 .await
                 .map_err(session_auth_error)?;
             if let Some(project) = find_external_project_on(&mut &mut *tx, item_id)

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { coordinationQuestion } from './issue-detail/coordinationQuestion'
 import {
   issueAwaitsUser,
   issueCreatorFollowUp,
@@ -341,4 +342,41 @@ describe('Issue participation', () => {
       expect(issueNeedsUser({ status, human_requests: [request] }, 7)).toBe(false)
     }
   })
+})
+
+describe('coordinationQuestion', () => {
+  const pending = { threadId: 'root', questionId: 'q', recipients: [], waitingSince: '' }
+
+  it.each([
+    ['单选', false],
+    ['Multiple choice', true],
+  ] as const)('keeps context and free input for %s', (marker, multiple) => {
+    expect(coordinationQuestion(pending, `Context\n[${marker}] Select\n- A\n- B`)).toEqual({
+      id: 'q',
+      question: 'Select',
+      question_context: 'Context',
+      is_other: true,
+      multi_select: multiple,
+      options: [{ label: 'A' }, { label: 'B' }],
+    })
+  })
+
+  it('shows the authorization section of a long legacy comment without inventing choices', () => {
+    const plan = '技术方案'.repeat(550)
+    const result = coordinationQuestion(pending, plan + '\n### 待确认授权\n- 是否允许开发？')
+    expect(result.question).toBe('待确认授权\n- 是否允许开发？')
+    expect(result.question_context).toBe(plan)
+    expect(result.options).toBeUndefined()
+  })
+
+  it.each(['Plan\n- A\n- B', '[单选] 选择\n- A\n- B\nAdditional restriction'])(
+    'retains the complete comment for historical or ambiguous choices',
+    content => {
+      expect(coordinationQuestion(pending, content)).toEqual({
+        id: 'q',
+        question: content,
+        is_other: true,
+      })
+    }
+  )
 })

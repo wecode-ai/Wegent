@@ -706,12 +706,6 @@ impl RuntimeWorkRpcHandler {
         if private_discussion {
             return;
         }
-        if self.store.read_task(local_task_id, |link| {
-            link.runtime_handle["origin"]["projectStore"] == "local"
-        }) != Some(true)
-        {
-            return;
-        }
         if let Err(error) = self
             .issue_store_pool
             .open(&self.task_store_path)

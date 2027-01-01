@@ -7,24 +7,18 @@ import { fireEvent, render, screen } from '@testing-library/react'
 
 import { ChunksSection } from '@/features/knowledge/document/components/ChunksSection'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => {
-      const translations: Record<string, string> = {
-        'document.document.detail.chunksTitle': 'Chunks',
-        'document.document.detail.splitterType': 'Splitter Type',
-        'document.document.detail.chunkTokens': '1 tokens',
-        'document.document.detail.chunksEmpty': 'No chunks',
-        'document.document.detail.chunksLoading': 'Loading chunks',
-        'document.document.detail.chunksError': 'Failed to load chunks',
-        'document.document.detail.copySuccess': 'Copied',
-        'document.document.detail.copyError': 'Copy failed',
-      }
-
-      return translations[key] ?? key
-    },
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () =>
+  jest.requireActual('@/test/translations').translatedLabels({
+    'document.document.detail.chunksTitle': 'Chunks',
+    'document.document.detail.splitterType': 'Splitter Type',
+    'document.document.detail.chunkTokens': '1 tokens',
+    'document.document.detail.chunksEmpty': 'No chunks',
+    'document.document.detail.chunksLoading': 'Loading chunks',
+    'document.document.detail.chunksError': 'Failed to load chunks',
+    'document.document.detail.copySuccess': 'Copied',
+    'document.document.detail.copyError': 'Copy failed',
+  })
+)
 
 jest.mock('@/features/knowledge/document/hooks/useDocumentChunks', () => ({
   useDocumentChunks: jest.fn(() => ({

@@ -1,4 +1,8 @@
 import {
+  assistantTemplates,
+  type AssistantTemplateServices,
+} from '@/features/collaboration/assistantTemplates'
+import {
   getDefaultRuntimeProvider,
   getRuntimeProviderByShell,
   listRuntimeProviders,
@@ -28,7 +32,7 @@ import {
   agentEditorMessages,
   agentPluginBinding,
   createAgentResourceName,
-  resolveAgentPromptCapabilityReferences,
+  createAgentPromptResolver,
   resolveAgentSkillBindings,
   type ProjectAgentOwnerOption,
   type UnifiedAgentCapabilityMode,
@@ -55,6 +59,7 @@ const EMPTY_PLUGIN_REFS: AgentResourceDetail['plugins'] = []
 const skillId = (skill: { id: number }) => String(skill.id)
 
 interface WeworkAgentResourceFormProps {
+  personal?: AssistantTemplateServices
   projectId?: string
   api: AgentResourceApi
   /** Team id of the Agent resource to edit. Omit to create a new resource. */
@@ -73,6 +78,11 @@ export function WeworkAgentResourceForm(props: WeworkAgentResourceFormProps) {
   if (props.editingTeamId == null)
     return (
       <AgentResourceCreator
+        loadAssistants={
+          props.personal
+            ? () => assistantTemplates(props.personal!, t('standIn.memory.review_primary'))
+            : undefined
+        }
         api={props.api}
         projectId={props.projectId}
         namespace={props.namespace}
@@ -246,15 +256,13 @@ function AgentResourceFormContent({
     detail?.plugins.forEach(plugin => merged.set(plugin.id, merged.get(plugin.id) ?? plugin))
     return [...merged.values()]
   }, [detail, plugins])
+  const resolvePrompt = useMemo(
+    () => createAgentPromptResolver(availablePlugins, availableSkills),
+    [availablePlugins, availableSkills]
+  )
   const promptCapabilities = useMemo(
-    () =>
-      resolveAgentPromptCapabilityReferences(
-        systemPrompt,
-        availablePlugins,
-        availableSkills,
-        retainedByName
-      ),
-    [availablePlugins, availableSkills, retainedByName, systemPrompt]
+    () => resolvePrompt(systemPrompt, retainedByName),
+    [resolvePrompt, retainedByName, systemPrompt]
   )
   const hasReferences = Boolean(
     promptCapabilities.pluginIds.size ||

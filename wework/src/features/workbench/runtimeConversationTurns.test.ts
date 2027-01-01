@@ -1,7 +1,20 @@
 // @vitest-environment node
 
-import type { ProcessingBlock, RuntimeConversationTurn, WorkbenchMessage } from '@/types/workbench'
+import type { ProcessingBlock, RuntimeConversationTurn } from '@/types/workbench'
 import { describe, expect, test, vi } from 'vitest'
+import {
+  assistantChunk,
+  assistantText,
+  blockCreated,
+  blockItem,
+  blockUpdated,
+  conversationTurn,
+  textBlock,
+  toolBlock,
+  userAdded,
+  userItem,
+  userMessage,
+} from '../../../../packages/chat-core/src/runtimeConversationFixtures'
 import {
   hasRuntimeRateLimitWait,
   MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS,
@@ -11,29 +24,15 @@ import {
   reduceRuntimeConversationTurns,
 } from './runtimeConversationTurns'
 
-function userMessage(id: string, content: string): WorkbenchMessage {
-  return {
-    id,
-    role: 'user',
-    content,
-    status: 'done',
-    createdAt: '2026-07-30T00:00:00.000Z',
-  }
-}
-
 function requestBlock(id: string, turnId: string): ProcessingBlock {
-  return {
-    id,
-    subtaskId: turnId,
-    type: 'tool',
-    toolName: 'request_user_input',
+  return toolBlock(turnId, id, 'request_user_input', {
     status: 'streaming',
     createdAt: 1,
     renderPayload: {
       kind: 'request_user_input',
       questions: [{ id: 'direction', question: 'Which direction?' }],
     },
-  }
+  })
 }
 
 describe('runtimeConversationTurns', () => {
@@ -42,7 +41,7 @@ describe('runtimeConversationTurns', () => {
     const durationMs = 7900
     const startedAt = completedAt - durationMs
     const streaming: RuntimeConversationTurn[] = [
-      { id: 'resumed', status: 'streaming', startedAt: completedAt, items: [] },
+      conversationTurn('resumed', 'streaming', [], { startedAt: completedAt }),
     ]
     const completion = {
       type: 'assistant_done' as const,
@@ -105,19 +104,15 @@ describe('runtimeConversationTurns', () => {
       )!
       expect(running.completedAt).toBeUndefined()
 
-      turns = reduceRuntimeConversationTurns(turns, {
-        type: 'assistant_chunk',
-        subtaskId: 'turn-timer',
-        itemId: 'final-timer',
-        content: 'Done',
-      })
+      turns = reduceRuntimeConversationTurns(
+        turns,
+        assistantChunk('turn-timer', 'Done', { itemId: 'final-timer' })
+      )
       vi.setSystemTime(startedAt + 10000)
-      turns = reduceRuntimeConversationTurns(turns, {
-        type: 'assistant_chunk',
-        subtaskId: 'turn-timer',
-        itemId: 'final-timer',
-        content: '.',
-      })
+      turns = reduceRuntimeConversationTurns(
+        turns,
+        assistantChunk('turn-timer', '.', { itemId: 'final-timer' })
+      )
       turns = reduceRuntimeConversationTurns(turns, {
         type: 'assistant_done',
         subtaskId: 'turn-timer',
@@ -156,32 +151,23 @@ describe('runtimeConversationTurns', () => {
       },
     ]
 
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'block_created',
-      subtaskId: 'turn-streaming',
-      block: {
-        id: 'early-reply',
-        subtaskId: 'turn-streaming',
-        type: 'text',
-        content: 'Working',
-        status: 'done',
-        createdAt: 0,
-      },
-    })
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      blockCreated(
+        textBlock('turn-streaming', 'early-reply', 'Working', { status: 'done', createdAt: 0 })
+      )
+    )
     for (let index = 0; index < MAX_VISIBLE_RUNTIME_PROCESSING_BLOCKS + 20; index += 1) {
-      turns = reduceRuntimeConversationTurns(turns, {
-        type: 'block_created',
-        subtaskId: 'turn-streaming',
-        block: {
-          id: `tool-${index}`,
-          subtaskId: 'turn-streaming',
-          type: 'tool',
-          toolName: 'exec_command',
-          toolInput: {},
-          status: 'done',
-          createdAt: index,
-        },
-      })
+      turns = reduceRuntimeConversationTurns(
+        turns,
+        blockCreated(
+          toolBlock('turn-streaming', `tool-${index}`, 'exec_command', {
+            toolInput: {},
+            status: 'done',
+            createdAt: index,
+          })
+        )
+      )
     }
 
     const retainedBlockIds = turns[0].items.flatMap(item =>
@@ -196,31 +182,22 @@ describe('runtimeConversationTurns', () => {
   })
 
   test('settles a stale reconnecting block when the turn resumes with new work', () => {
-    let turns = reduceRuntimeConversationTurns([{ id: 'turn-1', items: [], status: 'streaming' }], {
-      type: 'block_created',
-      subtaskId: 'turn-1',
-      block: {
-        id: 'reconnecting-turn-1',
-        subtaskId: 'turn-1',
-        type: 'tool',
-        toolName: 'runtime_reconnecting',
-        status: 'streaming',
-        createdAt: 100,
-      },
-    })
+    let turns = reduceRuntimeConversationTurns(
+      [conversationTurn('turn-1', 'streaming')],
+      blockCreated(
+        toolBlock('turn-1', 'reconnecting-turn-1', 'runtime_reconnecting', {
+          status: 'streaming',
+          createdAt: 100,
+        })
+      )
+    )
 
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'block_created',
-      subtaskId: 'turn-1',
-      block: {
-        id: 'command-1',
-        subtaskId: 'turn-1',
-        type: 'tool',
-        toolName: 'exec_command',
-        status: 'streaming',
-        createdAt: 200,
-      },
-    })
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      blockCreated(
+        toolBlock('turn-1', 'command-1', 'exec_command', { status: 'streaming', createdAt: 200 })
+      )
+    )
 
     expect(turns[0].items).toEqual([
       expect.objectContaining({
@@ -238,56 +215,43 @@ describe('runtimeConversationTurns', () => {
   })
 
   test('keeps the reconnecting block active until actual turn progress arrives', () => {
-    let turns = reduceRuntimeConversationTurns([{ id: 'turn-1', items: [], status: 'streaming' }], {
-      type: 'block_created',
-      subtaskId: 'turn-1',
-      block: {
-        id: 'reconnecting-turn-1',
-        subtaskId: 'turn-1',
-        type: 'tool',
-        toolName: 'runtime_reconnecting',
-        toolInput: { retry_reason: 'rate_limit' },
-        status: 'streaming',
-        createdAt: 100,
-      },
-    })
+    let turns = reduceRuntimeConversationTurns(
+      [conversationTurn('turn-1', 'streaming')],
+      blockCreated(
+        toolBlock('turn-1', 'reconnecting-turn-1', 'runtime_reconnecting', {
+          toolInput: { retry_reason: 'rate_limit' },
+          status: 'streaming',
+          createdAt: 100,
+        })
+      )
+    )
 
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      content: '',
-      blocks: [],
-    })
+    turns = reduceRuntimeConversationTurns(turns, assistantChunk('turn-1', '', { blocks: [] }))
 
     expect(turns[0].items[0]).toMatchObject({
       id: 'reconnecting-turn-1',
       block: { status: 'streaming' },
     })
     expect(hasRuntimeRateLimitWait(turns)).toBe(true)
-    const resumed = reduceRuntimeConversationTurns(turns, {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      content: 'Ready',
-      blocks: [],
-    })
+    const resumed = reduceRuntimeConversationTurns(
+      turns,
+      assistantChunk('turn-1', 'Ready', { blocks: [] })
+    )
     expect(hasRuntimeRateLimitWait(resumed)).toBe(false)
     expect(hasRuntimeRateLimitWait([...turns, { ...resumed[0], id: 'turn-2' }])).toBe(true)
     expect(hasRuntimeRateLimitWait(turns)).toBe(true)
   })
 
   test('settles a reconnecting block when the turn reaches an error terminal state', () => {
-    let turns = reduceRuntimeConversationTurns([{ id: 'turn-1', items: [], status: 'streaming' }], {
-      type: 'block_created',
-      subtaskId: 'turn-1',
-      block: {
-        id: 'reconnecting-turn-1',
-        subtaskId: 'turn-1',
-        type: 'tool',
-        toolName: 'runtime_reconnecting',
-        status: 'streaming',
-        createdAt: 100,
-      },
-    })
+    let turns = reduceRuntimeConversationTurns(
+      [conversationTurn('turn-1', 'streaming')],
+      blockCreated(
+        toolBlock('turn-1', 'reconnecting-turn-1', 'runtime_reconnecting', {
+          status: 'streaming',
+          createdAt: 100,
+        })
+      )
+    )
 
     turns = reduceRuntimeConversationTurns(turns, {
       type: 'assistant_error',
@@ -310,14 +274,8 @@ describe('runtimeConversationTurns', () => {
   })
 
   test('binds only the exact optimistic user to the real Codex turn id', () => {
-    let turns = reduceRuntimeConversationTurns([], {
-      type: 'user_added',
-      message: userMessage('client-user-1', 'First'),
-    })
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'user_added',
-      message: userMessage('client-user-2', 'Second'),
-    })
+    let turns = reduceRuntimeConversationTurns([], userAdded('client-user-1', 'First'))
+    turns = reduceRuntimeConversationTurns(turns, userAdded('client-user-2', 'Second'))
 
     turns = reduceRuntimeConversationTurns(turns, {
       type: 'assistant_started',
@@ -359,12 +317,10 @@ describe('runtimeConversationTurns', () => {
       type: 'assistant_started',
       subtaskId: 'turn-2',
     })
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-2',
-      itemId: 'assistant-2',
-      content: 'Second answer',
-    })
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      assistantChunk('turn-2', 'Second answer', { itemId: 'assistant-2' })
+    )
 
     turns = appendAcceptedRuntimeConversationUser(
       turns,
@@ -391,19 +347,10 @@ describe('runtimeConversationTurns', () => {
   })
 
   test('binds an accepted queued user after its new turn already completed', () => {
-    let turns = reduceRuntimeConversationTurns(
-      [
-        {
-          id: 'turn-1',
-          items: [],
-          status: 'done',
-        },
-      ],
-      {
-        type: 'assistant_started',
-        subtaskId: 'turn-2',
-      }
-    )
+    let turns = reduceRuntimeConversationTurns([conversationTurn('turn-1', 'done')], {
+      type: 'assistant_started',
+      subtaskId: 'turn-2',
+    })
     turns = reduceRuntimeConversationTurns(turns, {
       type: 'assistant_done',
       subtaskId: 'turn-2',
@@ -432,10 +379,7 @@ describe('runtimeConversationTurns', () => {
 
   test('does not bind an accepted queued user to a turn that predates the send', () => {
     const turns = appendAcceptedRuntimeConversationUser(
-      [
-        { id: 'turn-1', items: [], status: 'streaming' },
-        { id: 'turn-2', items: [], status: 'streaming' },
-      ],
+      [conversationTurn('turn-1', 'streaming'), conversationTurn('turn-2', 'streaming')],
       userMessage('client-user-2', 'Second question'),
       'turn-1',
       new Set(['turn-1'])
@@ -460,7 +404,7 @@ describe('runtimeConversationTurns', () => {
 
   test('keeps an accepted queued user optimistic when no new turn exists yet', () => {
     const turns = appendAcceptedRuntimeConversationUser(
-      [{ id: 'turn-1', items: [], status: 'done' }],
+      [conversationTurn('turn-1', 'done')],
       userMessage('client-user-2', 'Second question'),
       'turn-1',
       new Set(['turn-1'])
@@ -482,48 +426,34 @@ describe('runtimeConversationTurns', () => {
 
   test('reconciles a provisional live turn with the canonical transcript turn', () => {
     const local: RuntimeConversationTurn[] = [
-      {
-        id: 'turn-from-start-response',
-        clientUserMessageId: 'client-user-1',
-        items: [
-          {
-            id: 'client-user-1',
-            type: 'user_message',
-            message: userMessage('client-user-1', 'Prompt'),
-          },
-          {
-            id: 'live-process',
-            type: 'block',
-            block: {
-              id: 'live-process',
-              subtaskId: 'turn-from-start-response',
-              type: 'text',
-              content: 'Working',
+      conversationTurn(
+        'turn-from-start-response',
+        'streaming',
+        [
+          userItem(userMessage('client-user-1', 'Prompt')),
+          blockItem(
+            textBlock('turn-from-start-response', 'live-process', 'Working', {
               status: 'streaming',
               createdAt: 1,
-            },
-          },
+            })
+          ),
         ],
-        status: 'streaming',
-      },
+        { clientUserMessageId: 'client-user-1' }
+      ),
     ]
     const snapshot: RuntimeConversationTurn[] = [
-      {
-        id: 'turn-from-transcript',
-        clientUserMessageId: 'client-user-1',
-        items: [
-          {
-            id: 'client-user-1',
-            type: 'user_message',
-            message: {
-              ...userMessage('client-user-1', 'Prompt'),
-              subtaskId: 'turn-from-transcript',
-              turnId: 'turn-from-transcript',
-            },
-          },
+      conversationTurn(
+        'turn-from-transcript',
+        'streaming',
+        [
+          userItem({
+            ...userMessage('client-user-1', 'Prompt'),
+            subtaskId: 'turn-from-transcript',
+            turnId: 'turn-from-transcript',
+          }),
         ],
-        status: 'streaming',
-      },
+        { clientUserMessageId: 'client-user-1' }
+      ),
     ]
 
     const merged = mergeRuntimeConversationTurns(local, snapshot)
@@ -540,44 +470,17 @@ describe('runtimeConversationTurns', () => {
   test('reconciles a provider alias that repeats the canonical assistant item', () => {
     const content = 'WEWORK_DESKTOP_E2E_GOAL_IDLE_INITIAL_COMPLETE'
     const local: RuntimeConversationTurn[] = [
-      {
-        id: 'runtime-provisional-turn',
-        items: [
-          {
-            id: 'assistant-item-1',
-            type: 'assistant_text',
-            content,
-            createdAt: '2026-08-25T04:57:46.000Z',
-          },
-        ],
-        status: 'done',
-      },
-      {
-        id: 'provider-turn-1',
-        items: [
-          {
-            id: 'assistant-item-1',
-            type: 'assistant_text',
-            content,
-            createdAt: '2026-08-25T04:57:46.000Z',
-          },
-        ],
-        status: 'done',
-      },
+      conversationTurn('runtime-provisional-turn', 'done', [
+        assistantText('assistant-item-1', content, '2026-08-25T04:57:46.000Z'),
+      ]),
+      conversationTurn('provider-turn-1', 'done', [
+        assistantText('assistant-item-1', content, '2026-08-25T04:57:46.000Z'),
+      ]),
     ]
     const snapshot: RuntimeConversationTurn[] = [
-      {
-        id: 'provider-turn-1',
-        items: [
-          {
-            id: 'assistant-item-1',
-            type: 'assistant_text',
-            content,
-            createdAt: '2026-08-25T04:57:46.000Z',
-          },
-        ],
-        status: 'done',
-      },
+      conversationTurn('provider-turn-1', 'done', [
+        assistantText('assistant-item-1', content, '2026-08-25T04:57:46.000Z'),
+      ]),
     ]
 
     const merged = mergeRuntimeConversationTurns(local, snapshot)
@@ -591,32 +494,14 @@ describe('runtimeConversationTurns', () => {
   test('reconciles streamed and transcript assistant text aliases with different item ids', () => {
     const content = 'WEWORK_DESKTOP_E2E_GOAL_IDLE_INITIAL_COMPLETE'
     const local: RuntimeConversationTurn[] = [
-      {
-        id: 'provider-turn-1',
-        items: [
-          {
-            id: 'streamed-assistant-item',
-            type: 'assistant_text',
-            content,
-            createdAt: '2026-08-25T07:20:37.000Z',
-          },
-        ],
-        status: 'done',
-      },
+      conversationTurn('provider-turn-1', 'done', [
+        assistantText('streamed-assistant-item', content, '2026-08-25T07:20:37.000Z'),
+      ]),
     ]
     const snapshot: RuntimeConversationTurn[] = [
-      {
-        id: 'provider-turn-1',
-        items: [
-          {
-            id: 'canonical-assistant-item',
-            type: 'assistant_text',
-            content,
-            createdAt: '2026-08-25T07:20:37.000Z',
-          },
-        ],
-        status: 'done',
-      },
+      conversationTurn('provider-turn-1', 'done', [
+        assistantText('canonical-assistant-item', content, '2026-08-25T07:20:37.000Z'),
+      ]),
     ]
 
     const merged = mergeRuntimeConversationTurns(local, snapshot)
@@ -629,21 +514,12 @@ describe('runtimeConversationTurns', () => {
   })
 
   test('reuses the Codex response item identity when terminal content arrives without a chunk', () => {
-    const turns = reduceRuntimeConversationTurns(
-      [
-        {
-          id: 'turn-1',
-          items: [],
-          status: 'streaming',
-        },
-      ],
-      {
-        type: 'assistant_done',
-        subtaskId: 'turn-1',
-        itemId: 'assistant-item-1',
-        content: 'The final answer.',
-      }
-    )
+    const turns = reduceRuntimeConversationTurns([conversationTurn('turn-1', 'streaming')], {
+      type: 'assistant_done',
+      subtaskId: 'turn-1',
+      itemId: 'assistant-item-1',
+      content: 'The final answer.',
+    })
 
     expect(turns[0].items).toEqual([
       expect.objectContaining({
@@ -654,18 +530,9 @@ describe('runtimeConversationTurns', () => {
     ])
 
     const merged = mergeRuntimeConversationTurns(turns, [
-      {
-        id: 'turn-1',
-        items: [
-          {
-            id: 'assistant-item-1',
-            type: 'assistant_text',
-            content: 'The final answer.',
-            createdAt: '2026-08-09T00:00:00.000Z',
-          },
-        ],
-        status: 'done',
-      },
+      conversationTurn('turn-1', 'done', [
+        assistantText('assistant-item-1', 'The final answer.', '2026-08-09T00:00:00.000Z'),
+      ]),
     ])
     expect(merged[0].items).toHaveLength(1)
     expect(projectRuntimeConversationTurns(merged)).toHaveLength(1)
@@ -677,24 +544,14 @@ describe('runtimeConversationTurns', () => {
 
     const turns = reduceRuntimeConversationTurns(
       [
-        {
-          id: 'turn-1',
-          items: [
-            {
-              id: 'process-1',
-              type: 'block',
-              block: {
-                id: 'process-1',
-                subtaskId: 'turn-1',
-                type: 'text',
-                content: '正在整理结果。',
-                status: 'streaming',
-                createdAt: Date.parse('2026-08-05T23:59:00.000Z'),
-              },
-            },
-          ],
-          status: 'streaming',
-        },
+        conversationTurn('turn-1', 'streaming', [
+          blockItem(
+            textBlock('turn-1', 'process-1', '正在整理结果。', {
+              status: 'streaming',
+              createdAt: Date.parse('2026-08-05T23:59:00.000Z'),
+            })
+          ),
+        ]),
       ],
       {
         type: 'assistant_done',
@@ -724,36 +581,20 @@ describe('runtimeConversationTurns', () => {
   test('promotes the matching final process block instead of duplicating it', () => {
     const turns = reduceRuntimeConversationTurns(
       [
-        {
-          id: 'turn-1',
-          items: [
-            {
-              id: 'cpu-progress',
-              type: 'block',
-              block: {
-                id: 'cpu-progress',
-                subtaskId: 'turn-1',
-                type: 'text',
-                content: 'CPU 检查完成。',
-                status: 'done',
-                createdAt: Date.parse('2026-08-03T00:00:00.000Z'),
-              },
-            },
-            {
-              id: 'memory-final',
-              type: 'block',
-              block: {
-                id: 'memory-final',
-                subtaskId: 'turn-1',
-                type: 'text',
-                content: '内存检查完成。',
-                status: 'done',
-                createdAt: Date.parse('2026-08-03T00:00:01.000Z'),
-              },
-            },
-          ],
-          status: 'streaming',
-        },
+        conversationTurn('turn-1', 'streaming', [
+          blockItem(
+            textBlock('turn-1', 'cpu-progress', 'CPU 检查完成。', {
+              status: 'done',
+              createdAt: Date.parse('2026-08-03T00:00:00.000Z'),
+            })
+          ),
+          blockItem(
+            textBlock('turn-1', 'memory-final', '内存检查完成。', {
+              status: 'done',
+              createdAt: Date.parse('2026-08-03T00:00:01.000Z'),
+            })
+          ),
+        ]),
       ],
       {
         type: 'assistant_done',
@@ -779,31 +620,16 @@ describe('runtimeConversationTurns', () => {
   test('ignores a matching process block that arrives after terminal assistant content', () => {
     const turns = reduceRuntimeConversationTurns(
       [
-        {
-          id: 'turn-1',
-          items: [
-            {
-              id: 'assistant-item-1',
-              type: 'assistant_text',
-              content: '处理完成。',
-              createdAt: '2026-08-21T00:00:00.000Z',
-            },
-          ],
-          status: 'done',
-        },
+        conversationTurn('turn-1', 'done', [
+          assistantText('assistant-item-1', '处理完成。', '2026-08-21T00:00:00.000Z'),
+        ]),
       ],
-      {
-        type: 'block_created',
-        subtaskId: 'turn-1',
-        block: {
-          id: 'assistant-item-1',
-          subtaskId: 'turn-1',
-          type: 'text',
-          content: '处理完成。',
+      blockCreated(
+        textBlock('turn-1', 'assistant-item-1', '处理完成。', {
           status: 'done',
           createdAt: Date.parse('2026-08-21T00:00:00.000Z'),
-        },
-      }
+        })
+      )
     )
 
     expect(turns[0].items).toEqual([
@@ -818,43 +644,30 @@ describe('runtimeConversationTurns', () => {
   test('places a late processing block before terminal assistant content', () => {
     const turns = reduceRuntimeConversationTurns(
       [
-        {
-          id: 'turn-1',
-          items: [
-            {
-              id: 'assistant-item-1',
-              type: 'assistant_text',
-              content: '处理完成。',
-              createdAt: '2026-08-21T00:00:01.000Z',
-            },
-          ],
-          status: 'done',
-        },
+        conversationTurn('turn-1', 'done', [
+          assistantText('assistant-item-1', '处理完成。', '2026-08-21T00:00:01.000Z'),
+        ]),
       ],
-      {
-        type: 'block_created',
+      blockCreated({
+        id: 'file-changes-1',
         subtaskId: 'turn-1',
-        block: {
-          id: 'file-changes-1',
-          subtaskId: 'turn-1',
-          type: 'file_changes',
-          status: 'done',
-          createdAt: Date.parse('2026-08-21T00:00:00.000Z'),
-          fileChanges: {
-            version: 1,
-            status: 'active',
-            artifact_id: 'artifact-1',
-            device_id: 'device-1',
-            workspace_path: '/workspace/project',
-            file_count: 1,
-            additions: 1,
-            deletions: 0,
-            files: [],
-            reverted_at: null,
-            revertible: false,
-          },
+        type: 'file_changes',
+        status: 'done',
+        createdAt: Date.parse('2026-08-21T00:00:00.000Z'),
+        fileChanges: {
+          version: 1,
+          status: 'active',
+          artifact_id: 'artifact-1',
+          device_id: 'device-1',
+          workspace_path: '/workspace/project',
+          file_count: 1,
+          additions: 1,
+          deletions: 0,
+          files: [],
+          reverted_at: null,
+          revertible: false,
         },
-      }
+      })
     )
 
     expect(turns[0].items.map(item => item.id)).toEqual(['file-changes-1', 'assistant-item-1'])
@@ -863,62 +676,36 @@ describe('runtimeConversationTurns', () => {
   test('places a delayed subagent block before later streaming parent activity', () => {
     const turns = reduceRuntimeConversationTurns(
       [
-        {
-          id: 'turn-1',
-          items: [
-            {
-              id: 'tool-before-spawn',
-              type: 'block',
-              block: {
-                id: 'tool-before-spawn',
-                subtaskId: 'turn-1',
-                type: 'tool',
-                toolName: 'exec_command',
-                status: 'done',
-                createdAt: 1000,
-              },
-            },
-            {
-              id: 'parent-progress',
-              type: 'block',
-              block: {
-                id: 'parent-progress',
-                subtaskId: 'turn-1',
-                type: 'text',
-                content: '父代理继续处理。',
-                status: 'streaming',
-                createdAt: 3000,
-              },
-            },
-            {
-              id: 'tool-after-spawn',
-              type: 'block',
-              block: {
-                id: 'tool-after-spawn',
-                subtaskId: 'turn-1',
-                type: 'tool',
-                toolName: 'exec_command',
-                status: 'streaming',
-                createdAt: 4000,
-              },
-            },
-          ],
-          status: 'streaming',
-        },
+        conversationTurn('turn-1', 'streaming', [
+          blockItem(
+            toolBlock('turn-1', 'tool-before-spawn', 'exec_command', {
+              status: 'done',
+              createdAt: 1000,
+            })
+          ),
+          blockItem(
+            textBlock('turn-1', 'parent-progress', '父代理继续处理。', {
+              status: 'streaming',
+              createdAt: 3000,
+            })
+          ),
+          blockItem(
+            toolBlock('turn-1', 'tool-after-spawn', 'exec_command', {
+              status: 'streaming',
+              createdAt: 4000,
+            })
+          ),
+        ]),
       ],
-      {
-        type: 'block_created',
+      blockCreated({
+        id: 'subagent-agent-1',
         subtaskId: 'turn-1',
-        block: {
-          id: 'subagent-agent-1',
-          subtaskId: 'turn-1',
-          type: 'subagent',
-          agentThreadId: 'agent-1',
-          title: 'Explorer',
-          status: 'streaming',
-          createdAt: 2000,
-        },
-      }
+        type: 'subagent',
+        agentThreadId: 'agent-1',
+        title: 'Explorer',
+        status: 'streaming',
+        createdAt: 2000,
+      })
     )
 
     expect(turns[0].items.map(item => item.id)).toEqual([
@@ -934,26 +721,13 @@ describe('runtimeConversationTurns', () => {
 
   test('reopens a stale transcript turn when a live tool starts', () => {
     const turns = reduceRuntimeConversationTurns(
-      [
-        {
-          id: 'turn-1',
-          items: [],
-          status: 'done',
-          completedAt: '2026-09-02T15:11:46.000Z',
-        },
-      ],
-      {
-        type: 'block_created',
-        subtaskId: 'turn-1',
-        block: {
-          id: 'tool-1',
-          subtaskId: 'turn-1',
-          type: 'tool',
-          toolName: 'node_repl.js',
+      [conversationTurn('turn-1', 'done', [], { completedAt: '2026-09-02T15:11:46.000Z' })],
+      blockCreated(
+        toolBlock('turn-1', 'tool-1', 'node_repl.js', {
           status: 'streaming',
           createdAt: Date.parse('2026-09-02T15:11:47.000Z'),
-        },
-      }
+        })
+      )
     )
 
     expect(turns[0]).toMatchObject({
@@ -971,35 +745,24 @@ describe('runtimeConversationTurns', () => {
   test('reopens a stale transcript turn when a live block update resumes', () => {
     const turns = reduceRuntimeConversationTurns(
       [
-        {
-          id: 'turn-1',
-          items: [
-            {
-              id: 'tool-1',
-              type: 'block',
-              block: {
-                id: 'tool-1',
-                subtaskId: 'turn-1',
-                type: 'tool',
-                toolName: 'node_repl.js',
+        conversationTurn(
+          'turn-1',
+          'done',
+          [
+            blockItem(
+              toolBlock('turn-1', 'tool-1', 'node_repl.js', {
                 status: 'done',
                 createdAt: Date.parse('2026-09-02T15:11:46.000Z'),
-              },
-            },
+              })
+            ),
           ],
-          status: 'done',
-          completedAt: '2026-09-02T15:11:46.000Z',
-        },
+          { completedAt: '2026-09-02T15:11:46.000Z' }
+        ),
       ],
-      {
-        type: 'block_updated',
-        subtaskId: 'turn-1',
-        blockId: 'tool-1',
-        updates: {
-          status: 'streaming',
-          toolOutputDelta: 'partial',
-        },
-      }
+      blockUpdated('turn-1', 'tool-1', {
+        status: 'streaming',
+        toolOutputDelta: 'partial',
+      })
     )
 
     expect(turns[0]).toMatchObject({
@@ -1020,18 +783,9 @@ describe('runtimeConversationTurns', () => {
   test('keeps streamed final text when terminal content is already present', () => {
     const turns = reduceRuntimeConversationTurns(
       [
-        {
-          id: 'turn-1',
-          items: [
-            {
-              id: 'streamed-final',
-              type: 'assistant_text',
-              content: 'Partial final',
-              createdAt: '2026-08-03T00:00:00.000Z',
-            },
-          ],
-          status: 'streaming',
-        },
+        conversationTurn('turn-1', 'streaming', [
+          assistantText('streamed-final', 'Partial final', '2026-08-03T00:00:00.000Z'),
+        ]),
       ],
       {
         type: 'assistant_done',
@@ -1052,38 +806,14 @@ describe('runtimeConversationTurns', () => {
   test('reconciles legacy assistant text with the resumed live text block', () => {
     const content = 'Continue with the existing beta conversation.'
     const local: RuntimeConversationTurn[] = [
-      {
-        id: 'turn-1',
-        items: [
-          {
-            id: 'live-message-1',
-            type: 'block',
-            block: {
-              id: 'live-message-1',
-              subtaskId: 'turn-1',
-              type: 'text',
-              content,
-              status: 'done',
-              createdAt: 2,
-            },
-          },
-        ],
-        status: 'streaming',
-      },
+      conversationTurn('turn-1', 'streaming', [
+        blockItem(textBlock('turn-1', 'live-message-1', content, { status: 'done', createdAt: 2 })),
+      ]),
     ]
     const snapshot: RuntimeConversationTurn[] = [
-      {
-        id: 'turn-1',
-        items: [
-          {
-            id: 'legacy-assistant-1',
-            type: 'assistant_text',
-            content,
-            createdAt: '2026-08-01T00:00:00.000Z',
-          },
-        ],
-        status: 'streaming',
-      },
+      conversationTurn('turn-1', 'streaming', [
+        assistantText('legacy-assistant-1', content, '2026-08-01T00:00:00.000Z'),
+      ]),
     ]
 
     const merged = mergeRuntimeConversationTurns(local, snapshot)
@@ -1098,27 +828,20 @@ describe('runtimeConversationTurns', () => {
   })
 
   test('binds a missed optimistic start from the snapshot by exact client user message id', () => {
-    const local = reduceRuntimeConversationTurns([], {
-      type: 'user_added',
-      message: userMessage('client-user-1', 'Local prompt'),
-    })
+    const local = reduceRuntimeConversationTurns([], userAdded('client-user-1', 'Local prompt'))
     const snapshot: RuntimeConversationTurn[] = [
-      {
-        id: 'turn-1',
-        clientUserMessageId: 'client-user-1',
-        items: [
-          {
-            id: 'client-user-1',
-            type: 'user_message',
-            message: {
-              ...userMessage('client-user-1', 'Snapshot prompt'),
-              subtaskId: 'turn-1',
-              turnId: 'turn-1',
-            },
-          },
+      conversationTurn(
+        'turn-1',
+        'streaming',
+        [
+          userItem({
+            ...userMessage('client-user-1', 'Snapshot prompt'),
+            subtaskId: 'turn-1',
+            turnId: 'turn-1',
+          }),
         ],
-        status: 'streaming',
-      },
+        { clientUserMessageId: 'client-user-1' }
+      ),
     ]
 
     const merged = mergeRuntimeConversationTurns(local, snapshot)
@@ -1138,47 +861,21 @@ describe('runtimeConversationTurns', () => {
 
   test('drops an optimistic guidance turn once the snapshot contains the same client message id', () => {
     const local: RuntimeConversationTurn[] = [
-      {
-        id: 'turn-1',
-        items: [
-          {
-            id: 'client-user-1',
-            type: 'user_message',
-            message: userMessage('client-user-1', 'Initial prompt'),
-          },
-        ],
-        status: 'streaming',
-      },
-      {
-        id: null,
-        clientUserMessageId: 'client-guidance-1',
-        items: [
-          {
-            id: 'client-guidance-1',
-            type: 'user_message',
-            message: userMessage('client-guidance-1', 'Updated direction'),
-          },
-        ],
-        status: 'pending',
-      },
+      conversationTurn('turn-1', 'streaming', [
+        userItem(userMessage('client-user-1', 'Initial prompt')),
+      ]),
+      conversationTurn(
+        null,
+        'pending',
+        [userItem(userMessage('client-guidance-1', 'Updated direction'))],
+        { clientUserMessageId: 'client-guidance-1' }
+      ),
     ]
     const snapshot: RuntimeConversationTurn[] = [
-      {
-        id: 'turn-1',
-        items: [
-          {
-            id: 'client-user-1',
-            type: 'user_message',
-            message: userMessage('client-user-1', 'Initial prompt'),
-          },
-          {
-            id: 'client-guidance-1',
-            type: 'user_message',
-            message: userMessage('client-guidance-1', 'Updated direction'),
-          },
-        ],
-        status: 'streaming',
-      },
+      conversationTurn('turn-1', 'streaming', [
+        userItem(userMessage('client-user-1', 'Initial prompt')),
+        userItem(userMessage('client-guidance-1', 'Updated direction')),
+      ]),
     ]
 
     const merged = mergeRuntimeConversationTurns(local, snapshot)
@@ -1192,36 +889,23 @@ describe('runtimeConversationTurns', () => {
 
   test('keeps an unmatched optimistic user turn after the recovered snapshot', () => {
     const local: RuntimeConversationTurn[] = [
-      {
-        id: null,
-        clientUserMessageId: 'client-user-continue',
-        items: [
-          {
-            id: 'client-user-continue',
-            type: 'user_message',
-            message: {
-              ...userMessage('client-user-continue', '继续'),
-              createdAt: '2026-07-30T00:00:01.000Z',
-              status: 'sending',
-            },
-          },
+      conversationTurn(
+        null,
+        'pending',
+        [
+          userItem({
+            ...userMessage('client-user-continue', '继续'),
+            createdAt: '2026-07-30T00:00:01.000Z',
+            status: 'sending',
+          }),
         ],
-        status: 'pending',
-      },
+        { clientUserMessageId: 'client-user-continue' }
+      ),
     ]
     const snapshot: RuntimeConversationTurn[] = [
-      {
-        id: 'turn-history',
-        items: [
-          {
-            id: 'assistant-history',
-            type: 'assistant_text',
-            content: '已恢复的 AI 输出',
-            createdAt: '2026-07-30T00:00:02.000Z',
-          },
-        ],
-        status: 'done',
-      },
+      conversationTurn('turn-history', 'done', [
+        assistantText('assistant-history', '已恢复的 AI 输出', '2026-07-30T00:00:02.000Z'),
+      ]),
     ]
 
     expect(
@@ -1233,44 +917,26 @@ describe('runtimeConversationTurns', () => {
 
   test('drops an unbound optimistic prompt after cancellation', () => {
     const local: RuntimeConversationTurn[] = [
-      {
-        id: null,
-        clientUserMessageId: 'cancelled-before-start',
-        items: [
-          {
-            id: 'cancelled-before-start',
-            type: 'user_message',
-            message: {
-              ...userMessage('cancelled-before-start', 'Old prompt'),
-              createdAt: '2026-07-30T00:00:01.000Z',
-            },
-          },
+      conversationTurn(
+        null,
+        'cancelled',
+        [
+          userItem({
+            ...userMessage('cancelled-before-start', 'Old prompt'),
+            createdAt: '2026-07-30T00:00:01.000Z',
+          }),
         ],
-        status: 'cancelled',
-        stoppedNotice: true,
-      },
+        { clientUserMessageId: 'cancelled-before-start', stoppedNotice: true }
+      ),
     ]
     const snapshot: RuntimeConversationTurn[] = [
-      {
-        id: 'new-turn',
-        status: 'done',
-        items: [
-          {
-            id: 'new-user',
-            type: 'user_message',
-            message: {
-              ...userMessage('new-user', 'New prompt'),
-              createdAt: '2026-07-30T00:00:02.000Z',
-            },
-          },
-          {
-            id: 'new-answer',
-            type: 'assistant_text',
-            content: 'New answer',
-            createdAt: '2026-07-30T00:00:03.000Z',
-          },
-        ],
-      },
+      conversationTurn('new-turn', 'done', [
+        userItem({
+          ...userMessage('new-user', 'New prompt'),
+          createdAt: '2026-07-30T00:00:02.000Z',
+        }),
+        assistantText('new-answer', 'New answer', '2026-07-30T00:00:03.000Z'),
+      ]),
     ]
 
     expect(
@@ -1307,24 +973,14 @@ describe('runtimeConversationTurns', () => {
 
   test('keeps a transcript assistant item when a completed text block races the snapshot', () => {
     const content = 'Initial goal turn complete'
-    const assistantItem = {
-      id: 'message-1',
-      type: 'assistant_text' as const,
-      content,
-      createdAt: '2026-08-25T07:49:01.000Z',
-    }
+    const assistantItem = assistantText('message-1', content, '2026-08-25T07:49:01.000Z')
     let turns: RuntimeConversationTurn[] = [
-      {
-        id: 'turn-1',
-        items: [assistantItem],
-        status: 'streaming',
-      },
+      conversationTurn('turn-1', 'streaming', [assistantItem]),
     ]
 
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'block_created',
-      subtaskId: 'turn-1',
-      block: {
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      blockCreated({
         id: assistantItem.id,
         subtaskId: 'turn-1',
         type: 'text',
@@ -1332,14 +988,10 @@ describe('runtimeConversationTurns', () => {
         content,
         status: 'done',
         createdAt: Date.parse(assistantItem.createdAt),
-      },
-    })
+      })
+    )
     turns = mergeRuntimeConversationTurns(turns, [
-      {
-        id: 'turn-1',
-        items: [assistantItem],
-        status: 'streaming',
-      },
+      conversationTurn('turn-1', 'streaming', [assistantItem]),
     ])
 
     expect(turns[0].items).toEqual([assistantItem])
@@ -1349,14 +1001,10 @@ describe('runtimeConversationTurns', () => {
   })
 
   test('applies snapshot duration to the preserved live tool start', () => {
-    const localBlock: ProcessingBlock = {
-      id: 'tool-1',
-      subtaskId: 'turn-1',
-      type: 'tool',
-      toolName: 'bash',
+    const localBlock: ProcessingBlock = toolBlock('turn-1', 'tool-1', 'bash', {
       status: 'streaming',
       createdAt: 1_786_458_436_531,
-    }
+    })
     const snapshotBlock: ProcessingBlock = {
       ...localBlock,
       status: 'done',
@@ -1365,18 +1013,10 @@ describe('runtimeConversationTurns', () => {
       durationMs: 14_866,
     }
     const local: RuntimeConversationTurn[] = [
-      {
-        id: 'turn-1',
-        items: [{ id: localBlock.id, type: 'block', block: localBlock }],
-        status: 'streaming',
-      },
+      conversationTurn('turn-1', 'streaming', [blockItem(localBlock)]),
     ]
     const snapshot: RuntimeConversationTurn[] = [
-      {
-        id: 'turn-1',
-        items: [{ id: snapshotBlock.id, type: 'block', block: snapshotBlock }],
-        status: 'done',
-      },
+      conversationTurn('turn-1', 'done', [blockItem(snapshotBlock)]),
     ]
 
     const mergedBlock = mergeRuntimeConversationTurns(local, snapshot)[0].items[0]
@@ -1393,28 +1033,23 @@ describe('runtimeConversationTurns', () => {
   })
 
   test('appends processing block content deltas in runtime conversation state', () => {
-    let turns = reduceRuntimeConversationTurns([{ id: 'turn-1', items: [], status: 'streaming' }], {
-      type: 'block_created',
-      subtaskId: 'turn-1',
-      block: {
-        id: 'text-1',
-        subtaskId: 'turn-1',
-        type: 'text',
-        content: 'partial',
-        status: 'streaming',
-        createdAt: 1_780_000_000_000,
-      },
-    })
+    let turns = reduceRuntimeConversationTurns(
+      [conversationTurn('turn-1', 'streaming')],
+      blockCreated(
+        textBlock('turn-1', 'text-1', 'partial', {
+          status: 'streaming',
+          createdAt: 1_780_000_000_000,
+        })
+      )
+    )
 
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'block_updated',
-      subtaskId: 'turn-1',
-      blockId: 'text-1',
-      updates: {
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      blockUpdated('turn-1', 'text-1', {
         contentDelta: ' response',
         status: 'streaming',
-      },
-    })
+      })
+    )
 
     expect(turns[0].items[0]).toMatchObject({
       type: 'block',
@@ -1429,34 +1064,25 @@ describe('runtimeConversationTurns', () => {
   test('replaces the optimistic context compaction block with the runtime block', () => {
     const createdAt = 1_780_000_001_250
     let turns = reduceRuntimeConversationTurns(
-      [{ id: 'task-1-context-compact', items: [], status: 'streaming' }],
-      {
-        type: 'block_created',
-        subtaskId: 'task-1-context-compact',
-        block: {
-          id: 'context-compaction-optimistic',
-          subtaskId: 'task-1-context-compact',
-          type: 'tool',
-          toolName: 'context_compaction',
+      [conversationTurn('task-1-context-compact', 'streaming')],
+      blockCreated(
+        toolBlock('task-1-context-compact', 'context-compaction-optimistic', 'context_compaction', {
           status: 'pending',
           createdAt,
-        },
-      }
+        })
+      )
     )
 
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'block_created',
-      subtaskId: 'task-1-context-compact',
-      block: {
-        id: 'context-compaction-runtime',
-        subtaskId: 'task-1-context-compact',
-        type: 'tool',
-        toolName: 'context_compaction',
-        status: 'done',
-        createdAt: createdAt + 500,
-        completedAt: createdAt + 500,
-      },
-    })
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      blockCreated(
+        toolBlock('task-1-context-compact', 'context-compaction-runtime', 'context_compaction', {
+          status: 'done',
+          createdAt: createdAt + 500,
+          completedAt: createdAt + 500,
+        })
+      )
+    )
 
     expect(turns[0].items).toHaveLength(1)
     expect(turns[0].items[0]).toMatchObject({
@@ -1473,29 +1099,19 @@ describe('runtimeConversationTurns', () => {
 
   test('uses the runtime tool duration when completing a streamed block', () => {
     const createdAt = 1_780_000_001_250
-    let turns = reduceRuntimeConversationTurns([{ id: 'turn-1', items: [], status: 'streaming' }], {
-      type: 'block_created',
-      subtaskId: 'turn-1',
-      block: {
-        id: 'tool-1',
-        subtaskId: 'turn-1',
-        type: 'tool',
-        toolName: 'bash',
-        status: 'streaming',
-        createdAt,
-      },
-    })
+    let turns = reduceRuntimeConversationTurns(
+      [conversationTurn('turn-1', 'streaming')],
+      blockCreated(toolBlock('turn-1', 'tool-1', 'bash', { status: 'streaming', createdAt }))
+    )
 
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'block_updated',
-      subtaskId: 'turn-1',
-      blockId: 'tool-1',
-      updates: {
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      blockUpdated('turn-1', 'tool-1', {
         status: 'done',
         completedAt: createdAt + 3_700,
         durationMs: 3_500,
-      },
-    })
+      })
+    )
 
     expect(turns[0].items[0]).toEqual(
       expect.objectContaining({
@@ -1509,28 +1125,13 @@ describe('runtimeConversationTurns', () => {
   })
 
   test('keeps a live Codex turn failure when the provider snapshot omits the failure', () => {
-    const local = reduceRuntimeConversationTurns(
-      [
-        {
-          id: 'turn-1',
-          items: [],
-          status: 'streaming',
-        },
-      ],
-      {
-        type: 'assistant_error',
-        subtaskId: 'turn-1',
-        error: 'Context window exceeded',
-        errorType: 'response.failed',
-      }
-    )
-    const snapshot: RuntimeConversationTurn[] = [
-      {
-        id: 'turn-1',
-        items: [],
-        status: 'done',
-      },
-    ]
+    const local = reduceRuntimeConversationTurns([conversationTurn('turn-1', 'streaming')], {
+      type: 'assistant_error',
+      subtaskId: 'turn-1',
+      error: 'Context window exceeded',
+      errorType: 'response.failed',
+    })
+    const snapshot: RuntimeConversationTurn[] = [conversationTurn('turn-1', 'done')]
 
     const merged = mergeRuntimeConversationTurns(local, snapshot)
     const [message] = projectRuntimeConversationTurns(merged)
@@ -1546,10 +1147,10 @@ describe('runtimeConversationTurns', () => {
   })
 
   test('binds a pre-turn runtime failure to the pending optimistic user turn', () => {
-    let turns = reduceRuntimeConversationTurns([], {
-      type: 'user_added',
-      message: userMessage('client-message-1', 'Read the current Issue'),
-    })
+    let turns = reduceRuntimeConversationTurns(
+      [],
+      userAdded('client-message-1', 'Read the current Issue')
+    )
 
     turns = reduceRuntimeConversationTurns(turns, {
       type: 'assistant_error',
@@ -1586,12 +1187,8 @@ describe('runtimeConversationTurns', () => {
   test('rejects assistant text that has no Codex item identity', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
     const turns = reduceRuntimeConversationTurns(
-      [{ id: 'turn-1', items: [], status: 'streaming' }],
-      {
-        type: 'assistant_chunk',
-        subtaskId: 'turn-1',
-        content: 'unidentified',
-      }
+      [conversationTurn('turn-1', 'streaming')],
+      assistantChunk('turn-1', 'unidentified')
     )
 
     expect(turns[0].items).toEqual([])
@@ -1603,19 +1200,15 @@ describe('runtimeConversationTurns', () => {
   })
 
   test('preserves reasoning chunks as one streaming thinking block', () => {
-    let turns = reduceRuntimeConversationTurns([{ id: 'turn-1', items: [], status: 'streaming' }], {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      content: '',
-      reasoningChunk: 'Reading files',
-    })
+    let turns = reduceRuntimeConversationTurns(
+      [conversationTurn('turn-1', 'streaming')],
+      assistantChunk('turn-1', '', { reasoningChunk: 'Reading files' })
+    )
 
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      content: '',
-      reasoningChunk: ' and checking tests',
-    })
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      assistantChunk('turn-1', '', { reasoningChunk: ' and checking tests' })
+    )
 
     expect(turns[0].items).toEqual([
       expect.objectContaining({
@@ -1636,18 +1229,15 @@ describe('runtimeConversationTurns', () => {
 
   test('bounds a streaming text block', () => {
     const streamedContent = `${'a'.repeat(120_010)}stream-tail`
-    let turns = reduceRuntimeConversationTurns([{ id: 'turn-1', items: [], status: 'streaming' }], {
-      type: 'block_created',
-      subtaskId: 'turn-1',
-      block: {
-        id: 'text-1',
-        subtaskId: 'turn-1',
-        type: 'text',
-        content: streamedContent,
-        status: 'streaming',
-        createdAt: 1770000000000,
-      },
-    })
+    let turns = reduceRuntimeConversationTurns(
+      [conversationTurn('turn-1', 'streaming')],
+      blockCreated(
+        textBlock('turn-1', 'text-1', streamedContent, {
+          status: 'streaming',
+          createdAt: 1770000000000,
+        })
+      )
+    )
 
     expect(turns[0].items).toEqual([
       {
@@ -1665,12 +1255,10 @@ describe('runtimeConversationTurns', () => {
     if (streamedBlock.type !== 'block' || streamedBlock.block.type !== 'text') return
     expect(streamedBlock.block.content).toHaveLength(120_000)
 
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'block_updated',
-      subtaskId: 'turn-1',
-      blockId: 'text-1',
-      updates: { contentDelta: 'delta-tail' },
-    })
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      blockUpdated('turn-1', 'text-1', { contentDelta: 'delta-tail' })
+    )
     const updatedBlock = turns[0].items[0]
     if (updatedBlock.type !== 'block' || updatedBlock.block.type !== 'text') return
     expect(updatedBlock.block.content).toHaveLength(120_000)
@@ -1679,54 +1267,42 @@ describe('runtimeConversationTurns', () => {
   })
 
   test('clears the active reasoning summary when final text starts streaming', () => {
-    let turns = reduceRuntimeConversationTurns([{ id: 'turn-1', items: [], status: 'streaming' }], {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      content: '',
-      reasoningChunk: 'Checking the implementation',
-    })
+    let turns = reduceRuntimeConversationTurns(
+      [conversationTurn('turn-1', 'streaming')],
+      assistantChunk('turn-1', '', { reasoningChunk: 'Checking the implementation' })
+    )
 
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      itemId: 'message-1',
-      content: 'The fix is ready.',
-    })
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      assistantChunk('turn-1', 'The fix is ready.', { itemId: 'message-1' })
+    )
 
     expect(turns[0].streamingThinkingContent).toBeUndefined()
     expect(projectRuntimeConversationTurns(turns)[0].streamingThinkingContent).toBeUndefined()
   })
 
   test('keeps the active reasoning summary across a tool continuation', () => {
-    let turns = reduceRuntimeConversationTurns([{ id: 'turn-1', items: [], status: 'streaming' }], {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      content: '',
-      reasoningChunk: 'Checking the implementation',
-    })
+    let turns = reduceRuntimeConversationTurns(
+      [conversationTurn('turn-1', 'streaming')],
+      assistantChunk('turn-1', '', { reasoningChunk: 'Checking the implementation' })
+    )
 
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      itemId: 'message-1',
-      content: 'I will inspect the files.',
-    })
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      content: '',
-      blocks: [
-        {
-          id: 'tool-1',
-          subtaskId: 'turn-1',
-          type: 'tool',
-          toolName: 'bash',
-          toolInput: { command: 'pwd' },
-          status: 'pending',
-          createdAt: 1770000000000,
-        },
-      ],
-    })
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      assistantChunk('turn-1', 'I will inspect the files.', { itemId: 'message-1' })
+    )
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      assistantChunk('turn-1', '', {
+        blocks: [
+          toolBlock('turn-1', 'tool-1', 'bash', {
+            toolInput: { command: 'pwd' },
+            status: 'pending',
+            createdAt: 1770000000000,
+          }),
+        ],
+      })
+    )
     turns = reduceRuntimeConversationTurns(turns, {
       type: 'assistant_started',
       subtaskId: 'turn-1',
@@ -1737,58 +1313,40 @@ describe('runtimeConversationTurns', () => {
 
   test('recomputes the reasoning summary from merged streaming items', () => {
     const local: RuntimeConversationTurn[] = [
-      {
-        id: 'turn-1',
-        items: [
-          {
+      conversationTurn(
+        'turn-1',
+        'streaming',
+        [
+          blockItem({
             id: 'thinking-1',
-            type: 'block',
-            block: {
-              id: 'thinking-1',
-              subtaskId: 'turn-1',
-              type: 'thinking',
-              content: 'Old reasoning',
-              status: 'streaming',
-              createdAt: 1,
-            },
-          },
-          {
-            id: 'tool-1',
-            type: 'block',
-            block: {
-              id: 'tool-1',
-              subtaskId: 'turn-1',
-              type: 'tool',
-              toolName: 'bash',
+            subtaskId: 'turn-1',
+            type: 'thinking',
+            content: 'Old reasoning',
+            status: 'streaming',
+            createdAt: 1,
+          }),
+          blockItem(
+            toolBlock('turn-1', 'tool-1', 'bash', {
               toolInput: { command: 'pwd' },
               status: 'streaming',
               createdAt: 2,
-            },
-          },
+            })
+          ),
         ],
-        status: 'streaming',
-        streamingThinkingContent: 'Old reasoning',
-      },
+        { streamingThinkingContent: 'Old reasoning' }
+      ),
     ]
     const snapshot: RuntimeConversationTurn[] = [
-      {
-        id: 'turn-1',
-        items: [
-          {
-            id: 'thinking-1',
-            type: 'block',
-            block: {
-              id: 'thinking-1',
-              subtaskId: 'turn-1',
-              type: 'thinking',
-              content: 'Updated reasoning',
-              status: 'streaming',
-              createdAt: 1,
-            },
-          },
-        ],
-        status: 'streaming',
-      },
+      conversationTurn('turn-1', 'streaming', [
+        blockItem({
+          id: 'thinking-1',
+          subtaskId: 'turn-1',
+          type: 'thinking',
+          content: 'Updated reasoning',
+          status: 'streaming',
+          createdAt: 1,
+        }),
+      ]),
     ]
 
     expect(mergeRuntimeConversationTurns(local, snapshot)[0].streamingThinkingContent).toBe(
@@ -1798,59 +1356,34 @@ describe('runtimeConversationTurns', () => {
 
   test('does not regress a completed live turn to a stale streaming snapshot', () => {
     const local: RuntimeConversationTurn[] = [
-      {
-        id: 'turn-1',
-        items: [
-          {
-            id: 'tool-1',
-            type: 'block',
-            block: {
-              id: 'tool-1',
-              subtaskId: 'turn-1',
-              type: 'tool',
-              toolName: 'exec_command',
+      conversationTurn(
+        'turn-1',
+        'done',
+        [
+          blockItem(
+            toolBlock('turn-1', 'tool-1', 'exec_command', {
               status: 'done',
               createdAt: 1,
               completedAt: 2,
-            },
-          },
-          {
-            id: 'message-1',
-            type: 'assistant_text',
-            content: 'Complete answer',
-            createdAt: '2026-08-21T07:10:38.000Z',
-          },
+            })
+          ),
+          assistantText('message-1', 'Complete answer', '2026-08-21T07:10:38.000Z'),
         ],
-        status: 'done',
-        completedAt: '2026-08-21T07:10:38.000Z',
-      },
+        { completedAt: '2026-08-21T07:10:38.000Z' }
+      ),
     ]
     const snapshot: RuntimeConversationTurn[] = [
-      {
-        id: 'turn-1',
-        items: [
-          {
-            id: 'tool-1',
-            type: 'block',
-            block: {
-              id: 'tool-1',
-              subtaskId: 'turn-1',
-              type: 'tool',
-              toolName: 'exec_command',
-              status: 'streaming',
-              createdAt: 1,
-            },
-          },
-          {
-            id: 'message-1',
-            type: 'assistant_text',
-            content: 'Complete answer',
-            createdAt: '2026-08-21T07:10:38.000Z',
-          },
+      conversationTurn(
+        'turn-1',
+        'streaming',
+        [
+          blockItem(
+            toolBlock('turn-1', 'tool-1', 'exec_command', { status: 'streaming', createdAt: 1 })
+          ),
+          assistantText('message-1', 'Complete answer', '2026-08-21T07:10:38.000Z'),
         ],
-        status: 'streaming',
-        streamingThinkingContent: 'Still working',
-      },
+        { streamingThinkingContent: 'Still working' }
+      ),
     ]
 
     const [merged] = mergeRuntimeConversationTurns(local, snapshot)
@@ -1871,21 +1404,15 @@ describe('runtimeConversationTurns', () => {
   })
 
   test('uses UTF-16 code-unit offsets when replacing streamed text', () => {
-    let turns = reduceRuntimeConversationTurns([{ id: 'turn-1', items: [], status: 'streaming' }], {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      itemId: 'message-1',
-      content: 'A😀B',
-      offset: 0,
-    })
+    let turns = reduceRuntimeConversationTurns(
+      [conversationTurn('turn-1', 'streaming')],
+      assistantChunk('turn-1', 'A😀B', { itemId: 'message-1', offset: 0 })
+    )
 
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      itemId: 'message-1',
-      content: '😎',
-      offset: 1,
-    })
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      assistantChunk('turn-1', '😎', { itemId: 'message-1', offset: 1 })
+    )
 
     expect(turns[0].items).toEqual([
       expect.objectContaining({
@@ -1897,21 +1424,15 @@ describe('runtimeConversationTurns', () => {
   })
 
   test('replaces a streamed item with the completed snapshot by exact item id', () => {
-    let turns = reduceRuntimeConversationTurns([{ id: 'turn-1', items: [], status: 'streaming' }], {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      itemId: 'message-1',
-      content: 'Partial',
-      offset: 0,
-    })
+    let turns = reduceRuntimeConversationTurns(
+      [conversationTurn('turn-1', 'streaming')],
+      assistantChunk('turn-1', 'Partial', { itemId: 'message-1', offset: 0 })
+    )
 
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      itemId: 'message-1',
-      content: 'Complete answer',
-      contentMode: 'snapshot',
-    })
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      assistantChunk('turn-1', 'Complete answer', { itemId: 'message-1', contentMode: 'snapshot' })
+    )
 
     expect(turns[0].items).toEqual([
       expect.objectContaining({
@@ -1925,32 +1446,14 @@ describe('runtimeConversationTurns', () => {
 
   test('reconciles a synthetic terminal message with its canonical transcript item', () => {
     const local: RuntimeConversationTurn[] = [
-      {
-        id: 'turn-1',
-        items: [
-          {
-            id: 'runtime-final:turn-1',
-            type: 'assistant_text',
-            content: 'Complete answer',
-            createdAt: '2026-08-25T06:39:25.000Z',
-          },
-        ],
-        status: 'done',
-      },
+      conversationTurn('turn-1', 'done', [
+        assistantText('runtime-final:turn-1', 'Complete answer', '2026-08-25T06:39:25.000Z'),
+      ]),
     ]
     const snapshot: RuntimeConversationTurn[] = [
-      {
-        id: 'turn-1',
-        items: [
-          {
-            id: 'message-1',
-            type: 'assistant_text',
-            content: 'Complete answer',
-            createdAt: '2026-08-25T06:39:25.000Z',
-          },
-        ],
-        status: 'done',
-      },
+      conversationTurn('turn-1', 'done', [
+        assistantText('message-1', 'Complete answer', '2026-08-25T06:39:25.000Z'),
+      ]),
     ]
 
     expect(mergeRuntimeConversationTurns(local, snapshot)[0].items).toEqual(snapshot[0].items)
@@ -1960,13 +1463,10 @@ describe('runtimeConversationTurns', () => {
 test('overload recovery completion clears the terminal failure surface', () => {
   const turns = reduceRuntimeConversationTurns(
     [
-      {
-        id: 'overloaded-turn',
-        status: 'failed',
+      conversationTurn('overloaded-turn', 'failed', [], {
         error: 'Selected model is at capacity.',
         errorType: 'response.failed',
-        items: [],
-      },
+      }),
     ],
     { type: 'assistant_done', subtaskId: 'overloaded-turn' }
   )

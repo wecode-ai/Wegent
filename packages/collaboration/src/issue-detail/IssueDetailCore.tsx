@@ -9,7 +9,6 @@ import {
   useSyncExternalStore,
   type ChangeEvent,
   type DragEvent,
-  type KeyboardEvent,
   type ReactNode,
 } from 'react'
 
@@ -17,83 +16,6 @@ import { createAsyncResource } from '@wegent/chat-core/async-resource'
 
 function classes(...values: Array<string | false | null | undefined>): string {
   return values.filter(Boolean).join(' ')
-}
-
-export interface IssueDetailSurfaceProps {
-  testId: string
-  accessibleTitle: string
-  className?: string
-  header: ReactNode
-  children: ReactNode
-  aside?: ReactNode
-  footer?: ReactNode
-  onClose?: () => void
-  onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void
-  onDrop?: (event: DragEvent<HTMLElement>) => void
-}
-
-export function IssueDetailSurface({
-  testId,
-  accessibleTitle,
-  className,
-  header,
-  children,
-  aside,
-  footer,
-  onClose,
-  onKeyDown,
-  onDrop,
-}: IssueDetailSurfaceProps) {
-  return (
-    <div
-      className={classes('shared-issue-detail-backdrop', className)}
-      onMouseDown={event => {
-        if (event.currentTarget === event.target) onClose?.()
-      }}
-    >
-      <section
-        className="shared-issue-detail-surface"
-        data-testid={testId}
-        onKeyDown={onKeyDown}
-        onDragOver={event => event.preventDefault()}
-        onDrop={onDrop}
-      >
-        <span className="shared-issue-detail-sr-only">{accessibleTitle}</span>
-        <header className="shared-issue-detail-header">{header}</header>
-        <div className="shared-issue-detail-layout">
-          <main className="shared-issue-detail-main">{children}</main>
-          {aside ? <aside className="shared-issue-detail-aside">{aside}</aside> : null}
-        </div>
-        {footer ? <footer className="shared-issue-detail-footer">{footer}</footer> : null}
-      </section>
-    </div>
-  )
-}
-
-export function IssueDetailFields({ children }: { children: ReactNode }) {
-  return <div className="shared-issue-detail-fields">{children}</div>
-}
-
-export function IssueDetailActivity({
-  title,
-  count,
-  children,
-  className,
-}: {
-  title: ReactNode
-  count?: number
-  children: ReactNode
-  className?: string
-}) {
-  return (
-    <section className={classes('shared-issue-detail-activity', className)}>
-      <header className="shared-issue-detail-section-header">
-        <h3>{title}</h3>
-        {typeof count === 'number' ? <span>{count}</span> : null}
-      </header>
-      {children}
-    </section>
-  )
 }
 
 export interface IssueDetailAttachment {

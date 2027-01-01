@@ -1,22 +1,24 @@
-import type { Milestone, MilestoneInput } from '@wegent/collaboration'
-import type { IssueAttachmentContext } from '@wegent/collaboration'
-import type { CollaborationAssignmentReceipt as IssueAssignmentReceipt } from '@wegent/collaboration'
-import type { RunnerSelection } from '@wegent/collaboration'
-import { deliveryUpdateForm } from '@wegent/collaboration'
+import {
+  deliveryUpdateForm,
+  type CollaborationAssignmentReceipt as IssueAssignmentReceipt,
+  type CollaborationIssue,
+  type IssueAttachmentContext,
+  type Milestone,
+  type MilestoneInput,
+  type ProjectWorkflowDefinition as SharedWorkflowDefinition,
+  type RunnerSelection,
+  type WorkflowExecutionConfig,
+} from '@wegent/collaboration'
 import { getClientRequestCache, withRequestDeadline } from '@wegent/chat-core/request-cache'
 import { createIssueTaskBindingApi } from '@wegent/chat-core/issue-task-binding-api'
 import { ApiError, type HttpClient } from './http'
 import { unlinkCloudTask, verifyCloudSelection } from './cloudTaskUnlink'
 import type { ProjectChatAgent } from './projectChatAgents'
-import type { ProjectChatWorkspaceBindingInput } from './projectChatAgents'
-import type { CollaborationIssue } from '@wegent/collaboration'
 import type {
   Attachment,
   ModelSelectionConfig,
-  ModelType,
   RuntimeAdditionalContext,
   RuntimeGoalCreateInput,
-  RuntimeProjectPluginRef,
   RuntimeSupervisorCreateInput,
   RuntimeTaskAddress,
   RuntimeTaskCreateRequest,
@@ -68,26 +70,6 @@ export interface DeliveryCreateInput {
   source_task?: RuntimeTaskAddress
 }
 
-export type DeliverableValueType =
-  | 'text'
-  | 'file'
-  | 'code_snapshot'
-  | 'git_branch'
-  | 'pull_request'
-  | 'url'
-
-export interface DeliverableRequirement {
-  id: string
-  name: string
-  description: string
-  value_type: DeliverableValueType
-  file_constraints?: {
-    accepted_types: string[]
-    min_files: number
-    max_files: number
-  } | null
-}
-
 export type DeliveryFulfillment =
   | { requirement_id: string; kind: 'text'; text: string }
   | { requirement_id: string; kind: 'file'; asset_ids: string[] }
@@ -125,6 +107,7 @@ export interface DeliveryFinalizeInput {
 }
 
 export interface CloudLoopItem {
+  coordination?: CollaborationIssue['coordination']
   related_issues?: CollaborationIssue['related_issues']
   resource_participants?: CollaborationIssue['resource_participants']
   human_requests?: CollaborationIssue['human_requests']
@@ -441,97 +424,17 @@ export interface CloudTaskContext {
   linked_at: string
 }
 
-export type WorkflowWorkspacePolicy = 'none' | 'composer' | 'inherit'
-export type WorkflowContextSource = 'final_result' | 'deliveries' | 'activity'
-export type WorkflowNodeStatus =
-  | 'blocked'
-  | 'ready'
-  | 'waiting'
-  | 'reacting'
-  | 'queued'
-  | 'running'
-  | 'awaiting_approval'
-  | 'awaiting_deliverables'
-  | 'changes_requested'
-  | 'completed'
-  | 'forced_completed'
-  | 'failed'
-export type IssueAdvancementPolicy = 'manual' | 'ai'
-export type IssueStageMode = 'none' | 'dag'
-
-export interface WorkflowExecutionConfig {
-  agent_id: string | null
-  runtime_profile_id: string | null
-  execution_device_id: string | null
-  model: string | null
-  model_type: ModelType | null
-  model_options: Record<string, string>
-  workspace_binding: ProjectChatWorkspaceBindingInput | null
+interface DesktopWorkflowExecution extends WorkflowExecutionConfig {
   runtime_permission_mode?: RuntimeTaskCreateRequest['runtimePermissionMode'] | null
   execution?: RuntimeTaskCreateRequest['execution'] | null
   initial_goal?: RuntimeGoalCreateInput | null
   initial_supervisor?: RuntimeSupervisorCreateInput | null
   additional_skills?: SkillRef[] | null
-  attachment_ids?: number[] | null
   attachments?: Attachment[] | null
-  project_plugins?: RuntimeProjectPluginRef[] | null
   additional_context?: RuntimeAdditionalContext | null
-  ephemeral?: boolean | null
 }
 
-export interface WorkflowNodeDefinition {
-  id: string
-  name: string
-  prompt?: string
-  kind?: 'my_task' | 'automation' | 'ai' | null
-  node_type?: 'task' | 'event' | 'loop' | 'loop_start' | 'branch' | 'loop_end'
-  role?: 'start' | null
-  start_config?: {
-    trigger_type?: 'schedule' | 'event' | 'workflow'
-    event_type?: string | null
-    cron_expression?: string | null
-    source_type?: string | null
-  } | null
-  loop_id?: string | null
-  body_node_ids?: string[]
-  loop_config?: {
-    max_attempts?: number
-    timeout_seconds?: number | null
-  } | null
-  branch_conditions?: Array<{
-    source_type: 'github' | 'gitlab'
-    event_type: string
-    handler_node_ids: string[]
-    subscription_id?: string | null
-    collection_mode?: string | null
-  }>
-  event_wait?: {
-    subject_source: 'upstream_pull_request'
-    collection_mode: 'webhook' | 'poll'
-    subscription_id?: string | null
-    poll_interval_seconds?: number | null
-  } | null
-  execution_mode?: 'human' | 'robot'
-  depends_on: string[]
-  dependency_context?: Record<string, WorkflowContextSource[]>
-  required: boolean
-  required_deliverables?: DeliverableRequirement[]
-  workspace_policy: WorkflowWorkspacePolicy
-  automation_rule_id?: string | null
-  execution_config?: WorkflowExecutionConfig | null
-  execution_config_override?: boolean
-}
-
-export interface ProjectWorkflowDefinition {
-  version: number
-  stage_mode?: IssueStageMode
-  advancement_policy?: IssueAdvancementPolicy
-  coordinator_prompt?: string
-  approval_policy?: 'required' | 'automatic'
-  ai_automation_rule_id?: string | null
-  execution_config?: WorkflowExecutionConfig | null
-  nodes: WorkflowNodeDefinition[]
-}
+export type ProjectWorkflowDefinition = SharedWorkflowDefinition<DesktopWorkflowExecution>
 
 export interface CloudProjectFile {
   id: string
@@ -663,10 +566,6 @@ function projectTaskTrackingKey(projectId: CloudProjectIdInput, task: RuntimeTas
   return `${projectId}:${task.deviceId}:${task.taskId}`
 }
 
-function runtimeTaskTrackingKey(task: RuntimeTaskAddress): string {
-  return `${task.deviceId}:${task.taskId}`
-}
-
 export function createProjectTaskTrackingSingleFlight() {
   const requests = new Map<string, Promise<{ item: CloudLoopItem }>>()
 
@@ -688,27 +587,6 @@ export function createProjectTaskTrackingSingleFlight() {
     return request
   }
 }
-
-export function createTaskTrackingMutationQueue() {
-  const tails = new Map<string, Promise<void>>()
-
-  return <T>(task: RuntimeTaskAddress, update: () => Promise<T>): Promise<T> => {
-    const key = runtimeTaskTrackingKey(task)
-    const previous = tails.get(key) ?? Promise.resolve()
-    const request = previous.then(update, update)
-    const tail = request.then(
-      () => undefined,
-      () => undefined
-    )
-    tails.set(key, tail)
-    void tail.then(() => {
-      if (tails.get(key) === tail) tails.delete(key)
-    })
-    return request
-  }
-}
-
-export const enqueueTaskTrackingMutation = createTaskTrackingMutationQueue()
 
 function cloudProjectReadKey(projectId: CloudProjectIdInput) {
   return `cloud-project:${projectId}`

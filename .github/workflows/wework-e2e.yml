@@ -63,6 +63,7 @@ jobs:
       platform_e2e: ${{ steps.classify.outputs.platform_e2e }}
       wework_e2e: ${{ steps.classify.outputs.wework_e2e }}
       wework_desktop_e2e: ${{ steps.classify.outputs.wework_desktop_e2e }}
+      runtime_renewal: ${{ steps.classify.outputs.runtime_renewal }}
       wework_desktop_core_e2e: ${{ steps.classify.outputs.wework_desktop_core_e2e }}
       windows_desktop_core_e2e: ${{ !inputs.opencode_without_codex_only && steps.classify.outputs.wework_desktop_core_e2e == 'true' && steps.windows-matrix.outputs.matrix != '{"include":[]}' && github.event_name != 'merge_group' && (github.event_name != 'pull_request' || (github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'ci:all') && (github.event.action != 'labeled' || github.event.label.name == 'ci:all'))) }}
       wework_desktop_core_e2e_matrix: ${{ steps.linux-matrix.outputs.core }}
@@ -105,6 +106,7 @@ jobs:
             echo "wework_desktop_e2e=true" >> "$GITHUB_OUTPUT"
             echo "wework_desktop_core_e2e=true" >> "$GITHUB_OUTPUT"
           elif [[ "$FORCE_ALL" == "true" ]]; then
+            echo 'runtime_renewal=true' >> "$GITHUB_OUTPUT"
             echo 'renderer_profile=true' >> "$GITHUB_OUTPUT"
             .github/scripts/classify-ci-changes.sh --all
             .github/scripts/classify-wework-desktop-e2e.sh --all
@@ -669,6 +671,7 @@ jobs:
           WEWORK_E2E_ISOLATED_XVFB: "true"
           WEWORK_E2E_PARALLEL_CHECKPOINTS: "4"
           WEWORK_E2E_PARALLEL_SCOPE: core
+          RUNTIME_RENEWAL: ${{ needs.changes.outputs.runtime_renewal }}
           WEWORK_E2E_RELEASE_ASSET_TOKEN: ${{ contains(matrix.segments, 'harness-app-') && github.token || '' }}
           WEWORK_E2E_BACKEND_RS_BIN: ${{ github.workspace }}/.ci-artifacts/wework-core-e2e-build/backend-rs/wegent-backend-rs
           WEWORK_E2E_SCREENSHOTS: ${{ contains(matrix.segments, 'harness-apps') && 'harness-milestones' || 'all' }}
@@ -705,6 +708,21 @@ jobs:
           node .github/scripts/run-with-resource-logging.mjs \
             node wework/e2e/desktop/run-checkpoints.mjs \
             --parallel-segments "$WEWORK_E2E_SEGMENTS"
+
+          # Each variant owns a fresh desktop, database and accelerated backend.
+          if [[ "$RUNTIME_RENEWAL" == true ]]; then
+            WEWORK_E2E_PLUGIN_PYTHON="$(python3 -I -S -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+            export WEWORK_E2E_PLUGIN_PYTHON
+            for variant in local outage-remote outage-cloud group-remote group-cloud; do
+              checkpoint=collaboration-remote-agent-dispatch
+              if [[ "$variant" == group-* ]]; then checkpoint=collaboration-remote-group-coordinate; fi
+              if [[ ",$WEWORK_E2E_SEGMENTS," == *",$checkpoint,"* ]]; then
+                echo "Running runtime renewal: $variant"
+                WEWORK_E2E_RENEWAL_CASE="$variant" node wework/e2e/desktop/run-checkpoints.mjs \
+                  --parallel-segments "$checkpoint"
+              fi
+            done
+          fi
 
       - name: Compare idle workbench CPU
         if: ${{ !cancelled() && contains(format(',{0},', steps.core-e2e.outputs.checkpoints), ',idle-executor-requests,') }}

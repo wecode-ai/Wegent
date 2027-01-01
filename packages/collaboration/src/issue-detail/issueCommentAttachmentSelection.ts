@@ -16,8 +16,15 @@ const emptySelection = (): SelectionSnapshot => ({
 })
 const errorMessage = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
 
-/** Pending files belong to one draft generation; reset and detach invalidate its completions. */
-export function createIssueCommentAttachmentSelection() {
+export type IssueCommentAttachmentSelection = ReturnType<
+  typeof createIssueCommentAttachmentSelection
+>
+
+/**
+ * Pending files belong to one draft generation; reset invalidates its completions. Detaching does
+ * too, unless the selection is retained with its draft.
+ */
+export function createIssueCommentAttachmentSelection({ retained = false } = {}) {
   let snapshot = emptySelection()
   let revision = 0
   let nextId = 0
@@ -26,14 +33,14 @@ export function createIssueCommentAttachmentSelection() {
     snapshot = next
     listeners.forEach(listener => listener())
   }
-  const active = (request: number) => request === revision && listeners.size > 0
+  const active = (request: number) => request === revision && (retained || listeners.size > 0)
   return {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => {
         listeners.delete(listener)
-        if (listeners.size) return
+        if (listeners.size || retained) return
         revision++
         snapshot = { ...snapshot, uploadingFiles: new Map() }
       }

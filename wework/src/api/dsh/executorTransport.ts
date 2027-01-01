@@ -21,8 +21,14 @@ import {
 
 const EXECUTOR_BASE_PATH = '/wework/executor/v1'
 const executorEventReconnectors = new Set<() => void>()
-const executorEventSubscribers = new Map<number, (event: DshExecutorEventEnvelope) => void>()
-const executorEventSubscriberSources = new Map<number, string[]>()
+const executorEventSubscribers = new Map<
+  number,
+  {
+    id: number
+    subscriber: (event: DshExecutorEventEnvelope) => void
+    sources?: string[]
+  }
+>()
 let lastExecutorEventSubscriber = 0
 let disconnectExecutorEventStream: (() => void) | null = null
 const INITIAL_RECONNECT_DELAY_MS = 500
@@ -310,8 +316,8 @@ async function performDshExecutorRequest<T>(
   return body.result
 }
 
-function isCancellableRuntimeRead(method: string): boolean {
-  return method === 'runtime.tasks.transcript'
+export function isCancellableRuntimeRead(method: string): boolean {
+  return method === 'runtime.tasks.transcript' || method === 'todos.get'
 }
 
 function connectionError(error: unknown): unknown {
@@ -329,14 +335,15 @@ export function subscribeDshExecutorEvents(
   listener: (event: DshExecutorEventEnvelope) => void
 ): () => void {
   const subscription = ++lastExecutorEventSubscriber
-  executorEventSubscribers.set(subscription, listener)
   const e2e = import.meta.env.MODE === 'e2e' || import.meta.env.VITE_WEWORK_E2E === 'true'
-  if (e2e) {
-    executorEventSubscriberSources.set(subscription, runtimeSubscriberSources(new Error()))
-  }
+  executorEventSubscribers.set(subscription, {
+    id: subscription,
+    subscriber: listener,
+    sources: e2e ? runtimeSubscriberSources(new Error()) : undefined,
+  })
   if (!disconnectExecutorEventStream) {
     disconnectExecutorEventStream = connectDshExecutorEventStream((event, throughSubscriber) => {
-      for (const [id, subscriber] of executorEventSubscribers) {
+      for (const { id, subscriber, sources } of executorEventSubscribers.values()) {
         if (id > throughSubscriber) break
         const startedAt = e2e ? performance.now() : 0
         try {
@@ -355,7 +362,7 @@ export function subscribeDshExecutorEvents(
               sequence: event.sequence,
               durationMs,
               subscriberCount: executorEventSubscribers.size,
-              sources: executorEventSubscriberSources.get(id),
+              sources,
             })
         }
       }
@@ -363,7 +370,6 @@ export function subscribeDshExecutorEvents(
   }
   return () => {
     executorEventSubscribers.delete(subscription)
-    executorEventSubscriberSources.delete(subscription)
     if (executorEventSubscribers.size === 0) {
       disconnectExecutorEventStream?.()
       disconnectExecutorEventStream = null
@@ -534,11 +540,12 @@ function connectDshExecutorEventStream(
         reconnectSource()
         return
       }
-      const events = Array.isArray(frame) ? frame : [frame]
+      const eventCount = Array.isArray(frame) ? frame.length : 1
       let parseDurationMs =
         import.meta.env.VITE_WEWORK_E2E === 'true' ? performance.now() - parseStartedAt : 0
       const throughSubscriber = lastExecutorEventSubscriber
-      for (const event of events) {
+      for (let index = 0; index < eventCount; index++) {
+        const event = Array.isArray(frame) ? frame[index] : frame
         if (
           event?.protocolVersion !== 1 ||
           !Number.isSafeInteger(event.sequence) ||

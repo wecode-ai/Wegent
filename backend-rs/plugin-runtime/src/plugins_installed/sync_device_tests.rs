@@ -221,7 +221,7 @@ fn pending_insert_records_epoch_last_sync_at() {
 async fn session_user_reports_the_source_auth_failure() {
     let mysql = crate::sql_test_support::KindQueryCapture::default();
     let mut session = &mysql;
-    let rejection = session_user(&mut session, "ghost")
+    let rejection = session_user(&mut session, &"ghost".into())
         .await
         .unwrap()
         .unwrap_err();
@@ -264,7 +264,7 @@ async fn request_session_read_runs_inside_an_explicit_transaction() {
                     .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
                 async |transaction| {
                     let mut session = &mut *transaction;
-                    session_user(&mut session, "guangzu1").await
+                    session_user(&mut session, &"guangzu1".into()).await
                 },
             )
             .await;

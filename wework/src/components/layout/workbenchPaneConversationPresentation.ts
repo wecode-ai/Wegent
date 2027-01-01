@@ -23,6 +23,12 @@ export interface PaneTranscript {
   subscribe: (listener: (textOnly?: boolean) => void) => () => void
 }
 
+// Tool output and authorization can change without a new conversation snapshot.
+export function hasPlainTextTail(snapshot: Conversation) {
+  const tail = snapshot.messages.at(-1)
+  return !tail?.blocks?.length && !tail?.error && !tail?.connectorAuth
+}
+
 export function equalExcept<T extends object>(before: T, after: T, ...omitted: (keyof T)[]) {
   if (before === after) return true
   for (const key of Object.keys(before) as (keyof T)[]) {
@@ -147,7 +153,7 @@ function isFirstReplyText(
 export function isTranscriptOnlyStreamingUpdate(
   previous: Conversation,
   current: Conversation,
-  atDisplayDeadline = false
+  source: 'stream' | 'deadline' | 'notification' = 'stream'
 ) {
   const before = previous.turns.at(-1)
   const after = current.turns.at(-1)
@@ -155,7 +161,7 @@ export function isTranscriptOnlyStreamingUpdate(
     !before ||
     !after ||
     before.status !== 'streaming' ||
-    !sameTurnsBeforeLast(previous.turns, current.turns)
+    !sameTurnsBeforeLast(previous.turns, current.turns, source === 'notification')
   ) {
     return false
   }
@@ -170,7 +176,7 @@ export function isTranscriptOnlyStreamingUpdate(
   const next = after.items.at(-1)
   const appended = first && next && isKnownTextAppend(first, next)
   // An opportunistic paint must not rescan a whole answer to prove prefix identity.
-  if (atDisplayDeadline && !appended) return false
+  if (source !== 'stream' && !appended) return false
   // The turn reducer shares this key only when all items before the tail are unchanged.
   const sharedPrefix = runtimeTurnTailRevisionKey(before) === runtimeTurnTailRevisionKey(after)
   // Tail revisions preserve turn metadata except thinking content. Recorded appends
@@ -181,7 +187,8 @@ export function isTranscriptOnlyStreamingUpdate(
       !hasConnectorAuth(previous, current)
     )
   }
-  if (!equalExcept(before, after, 'items', 'streamingThinkingContent')) return false
+  if (source === 'notification' || !equalExcept(before, after, 'items', 'streamingThinkingContent'))
+    return false
   if (isReasoningUpdate(first, next)) {
     return (
       sharedPrefix ||

@@ -413,6 +413,8 @@ export interface RequestUserInputQuestion {
   id?: string;
   header?: string;
   question?: string;
+  question_context?: string;
+  multi_select?: boolean;
   is_other?: boolean;
   isOther?: boolean;
   options?: RequestUserInputOption[];

@@ -22,7 +22,7 @@ import {
   issueQuestionHandoff,
   hasRecordedIssueResolution,
 } from './issueHumanInteractions'
-import { createIssueQuestionEnricher } from './enrichIssueQuestions'
+import { createIssueQuestionPoller } from './enrichIssueQuestions'
 import {
   interactionReplyTarget,
   commandApprovalKey,
@@ -96,6 +96,7 @@ export function createRuntimeInteractionsSource(
   const inbox = createRuntimeInteractionInboxState(context.source?.services)
   let inboxSnapshot = inbox.getSnapshot()
   let issueDiscovery = { ...inboxSnapshot, refresh: inbox.refresh, discover: inbox.discover }
+  const pollQuestions = createIssueQuestionPoller(() => issueDiscovery.items)
   let stopInbox: (() => void) | undefined
   const cacheKey = `wework.interactions:${accountKey}:pending`
   const acceptancePrefix = `wework.interactions:${accountKey}:accepted:`
@@ -340,11 +341,7 @@ export function createRuntimeInteractionsSource(
           loaded[item.key]?.some(request => !request.answered)
       )
       // Limit concurrent history reads without blocking unrelated tasks on one failure.
-      const issueQuestions = createIssueQuestionEnricher(
-        current.services,
-        current.userId,
-        () => issueDiscovery.items
-      )
+      const issueQuestions = pollQuestions(current, force)
       let index = 0
       await Promise.all(
         Array.from({ length: Math.min(4, items.length) }, async () => {

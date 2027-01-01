@@ -129,18 +129,23 @@ fn partial_output_is_never_a_failure_or_cancellation_reason() {
     use super::lifecycle::notification_text;
     let payload = serde_json::json!({"text":"partial","data":{"error":{"message":"设备离线","trace":"private"}}});
     assert_eq!(
-        notification_text("failed", &payload).as_deref(),
+        notification_text("failed", &runtime_identity(payload).for_issue()).as_deref(),
         Some("设备离线")
     );
     assert_eq!(
-        notification_text("cancelled", &serde_json::json!({"text":"partial"})),
+        notification_text(
+            "cancelled",
+            &runtime_identity(json!({"text":"partial"})).for_issue()
+        ),
         None
     );
 }
 
 #[test]
 fn the_final_text_prefers_the_runtime_value() {
-    let payload = json!({"data": {"value": "answer", "text": "other"}});
+    let payload = json!({"data": {"value": "answer", "text": "other","response":{"output":[
+        {"type":"message","role":"assistant","content":[{"type":"output_text","text":"partial"}]}
+    ]}}});
     assert_eq!(final_text(&payload).as_deref(), Some("answer"));
     let payload = json!({"data": {"response": {"output": []}}});
     assert_eq!(final_text(&payload), None);
@@ -1025,7 +1030,7 @@ async fn response_completed_discovers_the_turn_activity_before_the_stream() {
         &mut transaction,
         &crate::TestActivities,
         ChatLookup::Deferred(3246, "fixture-device", None),
-        &identity,
+        &identity.for_issue(),
         false,
         &mut Vec::new(),
     )
@@ -1307,7 +1312,7 @@ async fn only_the_exact_admitted_comment_completion_creates_a_public_reply() {
             3,
             "app-record-267161",
             &execution,
-            &identity,
+            &identity.for_issue(),
             &mut projected,
         )
         .await

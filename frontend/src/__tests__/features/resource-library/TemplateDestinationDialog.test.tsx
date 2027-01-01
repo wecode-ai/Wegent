@@ -18,9 +18,9 @@ jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush, replace: jest.fn() }),
   usePathname: () => '/resource-library',
 }))
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-CN' } }),
-}))
+jest.mock('@/hooks/useTranslation', () =>
+  jest.requireActual('@/test/translations').languageKeys('zh-CN')
+)
 jest.mock('@/features/resource-library/useCollaborationTemplates', () => ({
   useCollaborationTemplates: () => mockStore,
 }))

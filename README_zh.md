@@ -85,7 +85,7 @@
   </tr>
 </table>
 
-- **同一个问题，最多四个模型并排做。** 新建普通 Codex 任务时可[多选兼容模型](docs/zh/wework/user-guide/model-settings.md#parallel-models)，共享第一条消息和附件，分别追问。选择新建工作树后，每个模型都在独立的 Git 工作树里修改文件。
+- **同一份草稿，最多并行启动四个任务。** 新建普通任务时，点「全部执行器」右侧的[多选图标](docs/zh/wework/user-guide/model-settings.md#parallel-models)，逐项添加执行器和模型。可以同时用 Codex 和 Claude Code 处理同一条消息和附件，分别追问。选择新建工作树后，每个任务都有独立的 Git 工作树。
 - **临时追问，挑出结论再带回主对话。** 选中一段回复[开侧聊](docs/zh/wework/workbench.md#temporary-chat)，只把想采用的几句放回主对话草稿。遇到 AI 提出的问题，也可以[先聊聊](docs/zh/wework/workbench.md#ai-questions)，想清楚再提交。
 - **直接在网页和图片上提意见。** 在[浏览器](docs/zh/wework/browser.md#browser-annotations)点选元素，预览文字、尺寸和间距的变化，按住对照原版。在[图片](docs/zh/wework/tasks.md#image-preview)上可以钉多条评论，把每条意见连同位置一起发给 AI。
 - **Excel 预览会提示过期风险。** [工作台](docs/zh/wework/workbench.md#file-tree-path-menu-and-ide)会重算常用公式、跨表引用和相关图表，提示无法重算的公式数量。原文件保持不变。

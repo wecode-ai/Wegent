@@ -10,6 +10,10 @@
     "./src/test/setup.ts"
   ],
   "exports": {
+    "./bot-accounts": "./src/bot-accounts/index.tsx",
+    "./icons/artwork": "./src/icons/artwork.cjs",
+    "./icons/lucide": "./src/icons/lucide.cjs",
+    "./icons/geometry": "./src/icons/geometry.json",
     "./issue-detail/issueMessageIndex": "./src/issue-detail/issueMessageIndex.ts",
     "./issue-detail/localIssueMessage": {
       "types": "./src/issue-detail/localIssueMessage.ts",

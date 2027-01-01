@@ -973,3 +973,44 @@ fn schedule_update_trigger_changes_recompute_the_next_occurrence() {
         }
     }
 }
+
+#[test]
+fn missed_recurring_runs_are_reported_once_per_schedule_after_the_read_position() {
+    let root = tempdir().unwrap();
+    let store = AutomationStore::new(root.path().join("automations.json"));
+    let started = Utc::now();
+    for (id, policy, owner) in [
+        ("report", "all_runs", json!(null)),
+        ("muted", "never", json!(null)),
+        ("owned", "all_runs", json!({"userId":7,"roleId":"@primary"})),
+    ] {
+        let automation = serde_json::from_value(json!({
+            "id":id,"version":0,"name":id,"prompt":"Run",
+            "schedule":{"type":"interval","value":1,"unit":"hours"},
+            "notificationPolicy":policy,
+            "taskRequest":{"standInOwner":owner},"taskPayload":{"runtime":"codex"}
+        }))
+        .unwrap();
+        store.create(automation).unwrap();
+    }
+    let first_due = store.get("report").unwrap().next_run_at.unwrap();
+    let reopened = first_due + chrono::Duration::hours(3);
+    store.due(reopened).unwrap();
+    let second_reopened = reopened + chrono::Duration::hours(3);
+    store.due(second_reopened).unwrap();
+
+    assert!(store.opened_at() <= started);
+    assert_eq!(store.missed_since(store.opened_at()).len(), 1);
+    let missed = store.missed_since(started);
+    assert_eq!(missed.len(), 1);
+    assert_eq!(missed[0].automation_id, "report");
+    assert_eq!(missed[0].scheduled_for, first_due);
+    assert_eq!(missed[0].recorded_at, second_reopened);
+    assert!(store.missed_since(missed[0].recorded_at).is_empty());
+
+    // A run skipped because the previous one is active was not missed.
+    store.start_manual_run("report").unwrap();
+    let next = store.get("report").unwrap().next_run_at.unwrap();
+    store.due(next).unwrap();
+    assert!(store.missed_since(second_reopened).is_empty());
+}

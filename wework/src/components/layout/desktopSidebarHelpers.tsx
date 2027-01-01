@@ -63,14 +63,14 @@ export const PROJECT_APPEARANCE_COLORS = [
 ] as const
 
 export const PROJECT_APPEARANCE_COLOR_VALUES: Record<string, string> = {
-  black: '#4b5563',
-  blue: '#3b82f6',
-  green: '#22c55e',
-  orange: '#f97316',
-  pink: '#ec4899',
-  purple: '#a855f7',
-  red: '#ef4444',
-  yellow: '#eab308',
+  black: 'light-dark(#4b5563, #9ca3af)',
+  blue: 'light-dark(#2563eb, #60a5fa)',
+  green: 'light-dark(#15803d, #4ade80)',
+  orange: 'light-dark(#c25408, #fb923c)',
+  pink: 'light-dark(#db2777, #f472b6)',
+  purple: 'light-dark(#9333ea, #c084fc)',
+  red: 'light-dark(#dc2626, #f87171)',
+  yellow: 'light-dark(#a86800, #facc15)',
 }
 
 export function getStandaloneDeviceLabel(device: DeviceInfo): string {

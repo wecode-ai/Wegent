@@ -32,6 +32,7 @@ export function useResolvedWorkbenchServices(
     accountSession,
   } = connection
   const userId = identity?.id
+  const impersonating = Boolean(connection.impersonation)
   const name = identity?.user_name
   const email = identity?.email
   const fixedToken = getTokenForAccount ? null : connection.token
@@ -39,6 +40,7 @@ export function useResolvedWorkbenchServices(
     if (services) return services
     return createDefaultWorkbenchServices({
       isConnected,
+      impersonating,
       backendUrl,
       apiBaseUrl,
       socketBaseUrl,
@@ -56,6 +58,7 @@ export function useResolvedWorkbenchServices(
   }, [
     services,
     isConnected,
+    impersonating,
     backendUrl,
     apiBaseUrl,
     socketBaseUrl,

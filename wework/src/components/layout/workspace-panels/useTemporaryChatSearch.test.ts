@@ -13,6 +13,7 @@ import type {
 } from '@/types/workbench'
 import { useConversationFind } from '@/components/chat/useConversationFind'
 import { getConversationSearchProjection } from '@/components/chat/conversationSearch'
+import { encodeMessageQuote } from '@wegent/collaboration/conversation'
 import { RUNTIME_RETRY_CONTINUATION_PROMPT } from '@wegent/collaboration/execution/retryRuntimeConversation'
 import i18n from '@/i18n'
 import {
@@ -128,18 +129,21 @@ it('keeps an approved recipient visible but excludes the grant from guidance, dr
   const service = { id: 'window', name: 'Release Window' }
   const text = 'Review build A-17\n{"kind":"external"}'
   const draft = 'Check availability'
-  const content = attachExternalApproval(
-    draft,
-    { project, service, text },
-    'External authorization'
-  )
+  const approve = (body: string) =>
+    attachExternalApproval(body, { project, service, text }, 'External authorization')
   const plain = { id: 'plain', content: draft, status: 'queued' as const, createdAt: '' }
-  const approved = { ...plain, id: 'approved', content }
-  const queue = approvalQueueView([approved, plain])
+  const approved = { ...plain, id: 'approved', content: approve(draft) }
+  const quotedDraft = encodeMessageQuote('assistant', 'Old **approval**') + '\n\n' + draft
+  const quoted = { ...plain, id: 'quoted', content: approve(quotedDraft) }
+  const queue = approvalQueueView([approved, plain, quoted])
   expect(queue.canExpedite('approved')).toBe(false)
   expect(queue.guidance('approved')).toBeUndefined()
   expect(queue.guidance('plain')).toBe(plain)
   expect(queue.messages[0].content).toContain(text)
+  expect(queue.messages[2].content).toBe(queue.messages[0].content)
+  expect(queue.messages[2].content).toContain(service.name)
+  expect(queue.messages[2].content).toContain(draft)
+  expect(readApprovalAttachment(quoted.content)?.draft).toBe(quotedDraft)
   expect(readApprovalAttachment(approved.content)?.draft).toBe(draft)
   const raw = { ...approved, role: 'user' as const, status: 'done' as const }
   const turn = makeTurn('turn', [{ id: 'approved', type: 'user_message', message: raw }])

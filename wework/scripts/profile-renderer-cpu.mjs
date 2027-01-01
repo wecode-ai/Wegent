@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { cpus, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -15,6 +15,40 @@ export async function buildCpuSampler() {
   const source = fileURLToPath(new URL('./profile-renderer-cpu.c', import.meta.url))
   await run('xcrun', ['clang', source, '-o', sampler])
   return sampler
+}
+
+function hostCpuTime() {
+  const cores = cpus()
+  let busy = 0
+  let idle = 0
+  for (const { times } of cores) {
+    busy += times.user + times.nice + times.sys + times.irq
+    idle += times.idle
+  }
+  return { cores: cores.length, busy, idle }
+}
+
+// Let transient host work drain before submitting the one measured turn. Aim for
+// a core each for the renderer and executor, capped at half the host. A busy host
+// still runs the full check once, with the same wall-clock and CPU limits.
+export async function waitForInputCpuHeadroom(read = hostCpuTime) {
+  const start = performance.now()
+  let previous = read()
+  while (true) {
+    await new Promise(resolve => setTimeout(resolve, 250))
+    const current = read()
+    const idle = current.idle - previous.idle
+    const busy = current.busy - previous.busy
+    const elapsedMs = Math.round(performance.now() - start)
+    const { cores } = current
+    if (!cores || previous.cores !== cores || idle < 0 || busy < 0 || idle + busy <= 0) {
+      return { elapsedMs, unavailable: true }
+    }
+    const idleCores = (cores * idle) / (idle + busy)
+    const ready = idleCores >= Math.min(2, cores / 2)
+    if (ready || elapsedMs >= 10_000) return { elapsedMs, cores, idleCores, ready }
+    previous = current
+  }
 }
 
 // The idle marker identifies the actual renderer thread without probing the page

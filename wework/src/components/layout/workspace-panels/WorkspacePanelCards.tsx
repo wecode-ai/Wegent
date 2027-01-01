@@ -10,20 +10,17 @@ import {
 import { isLocalTerminalAvailable } from '@/lib/local-terminal'
 import { cn } from '@/lib/utils'
 import { findWorkbenchDevice } from '@/lib/workbench-device'
-import type { DeviceInfo, ProjectWithTasks } from '@/types/api'
-import type { WorkspaceTarget } from '@/types/workspace-files'
 import { deviceSurfaceExtension } from '@extensions/device-surface'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import { File, FileDiff, Globe2, Loader2, SquareTerminal } from 'lucide-react'
+import { Loader2, SquareTerminal } from 'lucide-react'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
-import type { WorkspaceAddMenuItem } from './WorkspaceAddMenu'
+import type { WorkspacePanelRenderContext } from '../desktopWorkbenchPaneTypes'
 import { WorkspaceTerminalWindow } from './WorkspaceTerminalWindow'
 import {
   getProjectDeviceId,
   getProjectLocalPath,
   usesLocalProjectConfig,
   type WorkspacePanelMenuActions,
-  type WorkspaceTool,
 } from './workspace-panel-tools'
 import {
   createWorkspacePanelCardsState,
@@ -32,20 +29,11 @@ import {
 
 interface WorkspacePanelCardsProps {
   showWorkbenchBackground?: boolean
-  currentProject: ProjectWithTasks | null
-  devices?: DeviceInfo[]
-  workspaceTarget?: WorkspaceTarget | null
-  defaultOpenTool?: WorkspaceTool
+  panelContext: WorkspacePanelRenderContext
   onRequestClose?: () => void
-  canOpenReview?: boolean
-  onSelectReview?: () => void
-  onSelectBrowser?: () => void
-  onSelectFiles?: () => void
-  hideTerminalChrome?: boolean
-  preferLocalTerminal?: boolean
-  panelActive?: boolean
+  panelActive: boolean
+  panelVisible: boolean
   testIdsEnabled?: boolean
-  terminalContextTitle?: string | null
   onTerminalTitleChange?: (title: string) => void
   onMenuActionsChange?: (actions: WorkspacePanelMenuActions | null) => void
   workspaceSessionApi?: WorkspaceSessionApi
@@ -53,33 +41,27 @@ interface WorkspacePanelCardsProps {
 
 export function WorkspacePanelCards({
   showWorkbenchBackground = false,
-  currentProject,
-  devices = [],
-  workspaceTarget = null,
-  defaultOpenTool,
+  panelContext: {
+    currentProject,
+    devices,
+    workspaceTarget,
+    preferLocalTerminal,
+    terminalContextTitle,
+    taskId: activeWorkspaceTaskId,
+  },
   onRequestClose,
-  canOpenReview = false,
-  onSelectReview,
-  onSelectBrowser,
-  onSelectFiles,
-  hideTerminalChrome = false,
-  preferLocalTerminal = false,
-  panelActive = true,
+  panelActive,
+  panelVisible,
   testIdsEnabled = true,
-  terminalContextTitle,
   onTerminalTitleChange,
   onMenuActionsChange,
   workspaceSessionApi,
 }: WorkspacePanelCardsProps) {
   const { t, i18n } = useTranslation('common')
-  const testId = useCallback(
-    (value: string) => (testIdsEnabled ? value : undefined),
-    [testIdsEnabled]
-  )
+  const testId = (value: string) => (testIdsEnabled ? value : undefined)
   const [source] = useState(createWorkspacePanelCardsState)
   const projectDeviceId = getProjectDeviceId(currentProject)
   const workspaceSource = workspaceTarget?.source
-  const activeWorkspaceTaskId = workspaceTarget?.taskId
   const activeWorkspaceDeviceId = workspaceTarget?.deviceId ?? projectDeviceId
   const activeWorkspacePath =
     workspaceTarget?.path ?? (currentProject ? getProjectLocalPath(currentProject) : undefined)
@@ -137,17 +119,17 @@ export function WorkspacePanelCards({
   const showTerminalEntry = Boolean(
     projectTerminalAvailable || (hasWorkspaceContext && remoteSessionTarget)
   )
-  const projectKey = hasWorkspaceContext
+  const launchKey = hasWorkspaceContext
     ? [
         currentProject?.id ?? 'workspace',
         activeWorkspaceDeviceId ?? '',
-        activeWorkspacePath ?? '',
-        preferLocalTerminal ? 'local' : 'configured',
+        localTerminalCheckKey,
+        localTerminalSupported ? 'local' : useDeviceTerminalSession ? 'device' : 'project',
       ].join(':')
     : ''
   const context = useMemo<WorkspacePanelCardsContext>(
     () => ({
-      projectKey,
+      launchKey,
       currentProject,
       activeWorkspaceDeviceId,
       activeWorkspacePath,
@@ -158,9 +140,8 @@ export function WorkspacePanelCards({
       localTerminalCheckKey,
       projectTerminalAvailable,
       useDeviceTerminalSession,
-      defaultOpenTool,
       panelActive,
-      hideTerminalChrome,
+      panelVisible,
       terminalContextTitle,
       workspaceSessionApi,
       showTerminalEntry,
@@ -174,7 +155,7 @@ export function WorkspacePanelCards({
       onRequestClose,
     }),
     [
-      projectKey,
+      launchKey,
       currentProject,
       activeWorkspaceDeviceId,
       activeWorkspacePath,
@@ -185,9 +166,8 @@ export function WorkspacePanelCards({
       localTerminalCheckKey,
       projectTerminalAvailable,
       useDeviceTerminalSession,
-      defaultOpenTool,
       panelActive,
-      hideTerminalChrome,
+      panelVisible,
       terminalContextTitle,
       workspaceSessionApi,
       showTerminalEntry,
@@ -200,20 +180,16 @@ export function WorkspacePanelCards({
       onRequestClose,
     ]
   )
-  const sessionState = useSyncExternalStore(source.subscribeSessions, source.getSessionsSnapshot)
+  const session = useSyncExternalStore(source.subscribeSession, source.getSessionSnapshot)
   const subscribeTools = useCallback(
     (notify: () => void) => source.subscribeTools(notify, context),
     [source, context]
   )
   const toolState = useSyncExternalStore(subscribeTools, source.getToolsSnapshot)
-  const terminalSessions =
-    sessionState.projectKey === projectKey ? sessionState.terminalSessions : []
-  const activeTerminalSessionId =
-    sessionState.projectKey === projectKey ? sessionState.activeTerminalSessionId : null
   const availableTools =
-    toolState.projectKey === projectKey ? toolState.availableTools : { terminal: true }
-  const error = toolState.projectKey === projectKey ? toolState.error : null
-  const loadingTool = toolState.projectKey === projectKey ? toolState.loadingTool : null
+    toolState.launchKey === launchKey ? toolState.availableTools : { terminal: true }
+  const error = toolState.launchKey === launchKey ? toolState.error : null
+  const loadingTool = toolState.launchKey === launchKey ? toolState.loadingTool : null
   const localTerminalCheckPending = Boolean(
     localTerminalSupported &&
     localTerminalRuntimeAvailable &&
@@ -223,113 +199,36 @@ export function WorkspacePanelCards({
   const hasLimitedProjectTools = Boolean(
     hasWorkspaceContext && !cloudToolsAvailable && !localTerminalCheckPending && !showTerminalEntry
   )
-  const activeTerminalSession =
-    terminalSessions.find(session => session.session_id === activeTerminalSessionId) ??
-    terminalSessions[0] ??
-    null
-  const handleTerminalClick = useCallback(() => {
-    void source.startTerminal(projectKey)
-  }, [source, projectKey])
-  const handleCloseTerminalSession = (id: string) => source.closeSession(projectKey, id)
-  const handleTerminalSessionExit = (id: string) => source.exited(projectKey, id)
-  const handleTerminalTitleChange = (id: string, title: string) =>
-    source.titleChanged(projectKey, id, title)
+  const handleTerminalClick = () => void source.startTerminal(launchKey)
   const handleExtensionBusyChange = useCallback(
-    (busy: boolean) => source.extensionBusy(projectKey, busy),
-    [source, projectKey]
+    (busy: boolean) => source.extensionBusy(launchKey, busy),
+    [source, launchKey]
   )
   const setProjectError = useCallback(
-    (error: string | null) => source.extensionError(projectKey, error),
-    [source, projectKey]
+    (error: string | null) => source.extensionError(launchKey, error),
+    [source, launchKey]
   )
   const handleExtensionOpened = useCallback(
-    () => source.extensionOpened(projectKey),
-    [source, projectKey]
+    () => source.extensionOpened(launchKey),
+    [source, launchKey]
   )
   const handleExtensionLaunchActionChange = useCallback(
-    (action: DeviceSurfaceLaunchAction | null) => source.setExtensionAction(projectKey, action),
-    [source, projectKey]
+    (action: DeviceSurfaceLaunchAction | null) => source.setExtensionAction(launchKey, action),
+    [source, launchKey]
   )
-  const terminalAddMenuItems = useMemo(() => {
-    const items: WorkspaceAddMenuItem[] = []
-
-    if (onSelectReview) {
-      items.push({
-        id: 'review',
-        testId: testId('workspace-add-review-option'),
-        icon: FileDiff,
-        label: t('workbench.workspace_tab_review', '审查'),
-        disabled: !canOpenReview,
-        onSelect: onSelectReview,
-      })
-    }
-
-    items.push({
-      id: 'terminal',
-      testId: testId('workspace-add-terminal-option'),
-      icon: SquareTerminal,
-      label: t('workbench.terminal', '终端'),
-      disabled: toolsDisabled || !projectTerminalAvailable || !availableTools.terminal,
-      title: !projectTerminalAvailable
-        ? t('workbench.project_terminal_unavailable_tooltip')
-        : undefined,
-      onSelect: handleTerminalClick,
-    })
-
-    if (onSelectBrowser) {
-      items.push({
-        id: 'browser',
-        testId: testId('workspace-add-browser-option'),
-        icon: Globe2,
-        label: t('workbench.browser'),
-        onSelect: onSelectBrowser,
-      })
-    }
-
-    if (onSelectFiles) {
-      items.push({
-        id: 'files',
-        testId: testId('workspace-add-files-option'),
-        icon: File,
-        label: t('workbench.workspace_tab_files', '文件'),
-        onSelect: onSelectFiles,
-      })
-    }
-
-    return items
-  }, [
-    availableTools.terminal,
-    canOpenReview,
-    handleTerminalClick,
-    onSelectBrowser,
-    onSelectFiles,
-    onSelectReview,
-    projectTerminalAvailable,
-    t,
-    testId,
-    toolsDisabled,
-  ])
-
   return (
     <div className="relative h-full min-h-0 w-full">
-      {activeTerminalSession && (
+      {session && (
         <WorkspaceTerminalWindow
           showWorkbenchBackground={showWorkbenchBackground}
-          hideTerminalChrome={hideTerminalChrome}
           panelActive={panelActive}
           testIdsEnabled={testIdsEnabled}
-          terminalSessions={terminalSessions}
-          activeTerminalSession={activeTerminalSession}
-          workspaceTarget={workspaceTarget}
-          activeWorkspacePath={activeWorkspacePath}
-          terminalAddMenuItems={terminalAddMenuItems}
-          onSelectTerminalSession={id => source.selectSession(projectKey, id)}
-          onCloseTerminalSession={handleCloseTerminalSession}
-          onTerminalSessionExit={handleTerminalSessionExit}
-          onTerminalTitleChange={handleTerminalTitleChange}
+          session={session}
+          onExit={source.exited}
+          onTitleChange={source.titleChanged}
         />
       )}
-      {activeTerminalSession && error && (
+      {session && error && (
         <p
           data-testid={testId('workspace-tool-error')}
           role="alert"
@@ -339,8 +238,8 @@ export function WorkspacePanelCards({
         </p>
       )}
       <div
-        data-testid={activeTerminalSession ? undefined : testId('workspace-tool-launcher')}
-        className={cn('h-full min-h-0 w-full flex-col', activeTerminalSession ? 'hidden' : 'flex')}
+        data-testid={session ? undefined : testId('workspace-tool-launcher')}
+        className={cn('h-full min-h-0 w-full flex-col', session ? 'hidden' : 'flex')}
       >
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 px-8 py-6">
           {!hasWorkspaceContext && (
@@ -350,7 +249,7 @@ export function WorkspacePanelCards({
           )}
           {error && (
             <p
-              data-testid={activeTerminalSession ? undefined : testId('workspace-tool-error')}
+              data-testid={session ? undefined : testId('workspace-tool-error')}
               className="text-center text-sm leading-[18px] text-destructive [overflow-wrap:anywhere] wework:text-red-500"
               role="alert"
             >
@@ -376,9 +275,7 @@ export function WorkspacePanelCards({
                 <ControlButton
                   variant="unstyled"
                   type="button"
-                  data-testid={
-                    activeTerminalSession ? undefined : testId('workspace-terminal-card')
-                  }
+                  data-testid={session ? undefined : testId('workspace-terminal-card')}
                   onClick={handleTerminalClick}
                   disabled={toolsDisabled || !projectTerminalAvailable || !availableTools.terminal}
                   tooltip={
@@ -407,14 +304,14 @@ export function WorkspacePanelCards({
               )}
               {deviceSurfaceAvailable && activeWorkspaceDeviceId && (
                 <deviceSurfaceExtension.WorkspaceAction
-                  contextKey={projectKey}
+                  contextKey={launchKey}
                   deviceId={activeWorkspaceDeviceId}
                   disabled={toolsDisabled || projectDevice?.status !== 'online'}
                   onBusyChange={handleExtensionBusyChange}
                   onErrorChange={setProjectError}
                   onLaunchActionChange={handleExtensionLaunchActionChange}
                   onOpened={handleExtensionOpened}
-                  testIdsEnabled={testIdsEnabled && !activeTerminalSession}
+                  testIdsEnabled={testIdsEnabled && !session}
                 />
               )}
             </div>

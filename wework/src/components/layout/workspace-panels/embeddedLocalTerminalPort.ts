@@ -34,7 +34,7 @@ function openLocalTerminalView(
   initial: LocalTerminalViewInput,
   isBound: () => boolean
 ) {
-  const { sessionId, showWorkbenchBackground } = initial
+  const { sessionId } = initial
   let input = initial
   let disposed = false
   let exited = false
@@ -44,9 +44,12 @@ function openLocalTerminalView(
   let activationFrame: number | null = null
   let typographyFrame: number | null = null
   let initialFitFrame: number | null = null
-  const isCurrent = () => !disposed && isBound() && container.isConnected
+  // Switching tasks detaches the pane DOM while its terminal still owns the stream.
+  const isCurrent = () => !disposed && isBound()
+  const canRender = () => isCurrent() && input.active && container.isConnected
   const terminal = new Terminal({
-    allowTransparency: showWorkbenchBackground,
+    // xterm requires this capability at open, even if the initial theme is opaque.
+    allowTransparency: true,
     cursorBlink: import.meta.env.VITE_WEWORK_E2E !== 'true',
     convertEol: true,
     fontFamily: initial.fontFamily,
@@ -54,7 +57,7 @@ function openLocalTerminalView(
     lineHeight: 1.2,
     screenReaderMode: import.meta.env.VITE_WEWORK_E2E === 'true',
     scrollback: 2000,
-    theme: getTerminalTheme(showWorkbenchBackground),
+    theme: getTerminalTheme(input.showWorkbenchBackground),
   })
   const fitAddon = new FitAddon()
   const unlisteners: Array<() => void> = []
@@ -82,26 +85,18 @@ function openLocalTerminalView(
   const textDrag = installXtermTextDrag({ container, terminal })
   inputFallback = installXtermInputFallback({ terminal, writeData: writeInput })
   installXtermMacKeybindings({ terminal, writeData: writeInput })
-  applyTerminalTheme(terminal, container, getTerminalTheme(), showWorkbenchBackground)
+  applyTerminalTheme(terminal, container, getTerminalTheme(), input.showWorkbenchBackground)
   const unobserveTheme = observeTerminalTheme(theme => {
-    if (isCurrent()) applyTerminalTheme(terminal, container, theme, showWorkbenchBackground)
+    if (isCurrent()) applyTerminalTheme(terminal, container, theme, input.showWorkbenchBackground)
   })
   function syncSize() {
-    if (
-      !isCurrent() ||
-      !inputReady ||
-      exited ||
-      !input.active ||
-      terminal.rows <= 0 ||
-      terminal.cols <= 0
-    )
-      return
+    if (!canRender() || !inputReady || exited || terminal.rows <= 0 || terminal.cols <= 0) return
     if (lastSize?.rows === terminal.rows && lastSize.cols === terminal.cols) return
     lastSize = { rows: terminal.rows, cols: terminal.cols }
     void resizeLocalTerminal(sessionId, lastSize.rows, lastSize.cols)
   }
   function fitAndResize() {
-    if (!isCurrent() || !input.active) return
+    if (!canRender()) return
     try {
       fitAddon.fit()
       refreshXterm(terminal)
@@ -142,7 +137,7 @@ function openLocalTerminalView(
             pendingInput = ''
             writeInput(data)
           }
-          refreshXterm(terminal)
+          if (canRender()) refreshXterm(terminal)
         }
       })
     },
@@ -182,9 +177,9 @@ function openLocalTerminalView(
     if (!input.active) return
     activationFrame = requestAnimationFrame(() => {
       activationFrame = null
-      if (!isCurrent() || !input.active) return
+      if (!canRender()) return
       try {
-        applyTerminalTheme(terminal, container, getTerminalTheme(), showWorkbenchBackground)
+        applyTerminalTheme(terminal, container, getTerminalTheme(), input.showWorkbenchBackground)
         fitAddon.fit()
         refreshXterm(terminal)
         log('activation-complete')
@@ -199,23 +194,20 @@ function openLocalTerminalView(
   activate()
   return {
     matches(node: HTMLDivElement, next: LocalTerminalViewInput) {
-      return (
-        !disposed &&
-        node === container &&
-        next.sessionId === sessionId &&
-        next.showWorkbenchBackground === showWorkbenchBackground
-      )
+      return !disposed && node === container && next.sessionId === sessionId
     },
     update(next: LocalTerminalViewInput) {
       const previous = input
       input = next
+      if (previous.showWorkbenchBackground !== next.showWorkbenchBackground)
+        applyTerminalTheme(terminal, container, getTerminalTheme(), next.showWorkbenchBackground)
       if (previous.fontFamily !== next.fontFamily || previous.fontSize !== next.fontSize) {
         terminal.options.fontFamily = next.fontFamily
         terminal.options.fontSize = next.fontSize
         if (typographyFrame !== null) cancelAnimationFrame(typographyFrame)
         typographyFrame = requestAnimationFrame(() => {
           typographyFrame = null
-          if (!isCurrent()) return
+          if (!canRender()) return
           try {
             fitAddon.fit()
           } catch (error) {

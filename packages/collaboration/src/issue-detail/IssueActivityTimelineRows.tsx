@@ -1,7 +1,11 @@
 import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import { CollapsiblePanel, CollapsibleRoot, CollapsibleTrigger } from '../controls/Collapsible'
-import { IssueCollapsedActivity, useNewestActivityFirst } from './IssueActivityFeed'
+import {
+  IssueActivityItems,
+  IssueCollapsedActivity,
+  useNewestActivityFirst,
+} from './IssueActivityFeed'
 import { IssueActivityAvatar, IssueCreatedActivity } from './IssueActivityPresentation'
 import {
   assignmentHistoryLabels,
@@ -25,16 +29,17 @@ function AgentProgressGroup({
   open,
   onToggle,
   translate,
-  renderBeforeComment,
+  renderUnreadDivider,
   renderComment,
 }: {
   group: AgentProgressGroupRow
   open: boolean
   onToggle: (nextOpen: boolean) => void
   translate: CollaborationTranslate
-  renderBeforeComment?: (card: CommentActivity['card']) => ReactNode
+  renderUnreadDivider?: (card: CommentActivity['card']) => ReactNode
   renderComment: (card: CommentActivity['card'], at: string) => ReactNode
 }) {
+  const newestFirst = useNewestActivityFirst()
   const summaryLabel = translate('activity.issue_agent_progress_updates', undefined, {
     count: group.items.length,
   })
@@ -62,12 +67,15 @@ function AgentProgressGroup({
         <CollapsiblePanel>
           {open ? (
             <div className="desktop-issue-agent-progress-list">
-              {group.items.map(item => (
-                <Fragment key={item.card.root.messageId}>
-                  {renderBeforeComment?.(item.card)}
-                  {renderComment(item.card, item.at)}
-                </Fragment>
-              ))}
+              <IssueActivityItems items={group.items}>
+                {item => (
+                  <Fragment key={item.card.root.messageId}>
+                    {!newestFirst && renderUnreadDivider?.(item.card)}
+                    {renderComment(item.card, item.at)}
+                    {newestFirst && renderUnreadDivider?.(item.card)}
+                  </Fragment>
+                )}
+              </IssueActivityItems>
             </div>
           ) : null}
         </CollapsiblePanel>
@@ -90,7 +98,7 @@ export function IssueActivityTimelineRows({
   expandLabel,
   onExpand,
   renderComment,
-  renderBeforeComment,
+  renderUnreadDivider,
   renderAssignmentDetails,
   groupHistoryByDate = false,
   collapseAgentProgress = false,
@@ -104,7 +112,7 @@ export function IssueActivityTimelineRows({
   expandLabel: (count: number) => string
   onExpand: () => void
   renderComment: (card: CommentActivity['card'], at: string) => ReactNode
-  renderBeforeComment?: (card: CommentActivity['card']) => ReactNode
+  renderUnreadDivider?: (card: CommentActivity['card']) => ReactNode
   renderAssignmentDetails?: (activity: AssignmentActivity) => ReactNode
   groupHistoryByDate?: boolean
   collapseAgentProgress?: boolean
@@ -173,7 +181,7 @@ export function IssueActivityTimelineRows({
                 if (next) onProgressGroupOpen?.()
               }}
               translate={translate}
-              renderBeforeComment={renderBeforeComment}
+              renderUnreadDivider={renderUnreadDivider}
               renderComment={renderComment}
             />
           )
@@ -234,10 +242,22 @@ export function IssueActivityTimelineRows({
               </div>
             )
           case 'comment':
+            if (activity.card.executionParentId) {
+              return (
+                <div
+                  key={activity.card.root.messageId}
+                  className="ms-4 min-w-0 border-s border-border ps-3 md:ms-8"
+                  data-execution-parent={activity.card.executionParentId}
+                >
+                  {renderComment(activity.card, activity.at)}
+                </div>
+              )
+            }
             return (
               <Fragment key={activity.card.root.messageId}>
-                {renderBeforeComment?.(activity.card)}
+                {!newestFirst && renderUnreadDivider?.(activity.card)}
                 {renderComment(activity.card, activity.at)}
+                {newestFirst && renderUnreadDivider?.(activity.card)}
               </Fragment>
             )
         }

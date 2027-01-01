@@ -459,6 +459,7 @@ impl RuntimeWorkRpcHandler {
         if !item.is_object() {
             return;
         }
+        crate::codex_phase::inherit_agent_message_phase(&mut item, notification.params);
         item["lifecycleCompleted"] = json!(notification.method == "item/completed");
         if is_codex_context_compaction_item_type(&item_type(&item)) || item_type(&item) == "plan" {
             item["status"] = json!(if notification.method == "item/completed" {
@@ -500,23 +501,6 @@ impl RuntimeWorkRpcHandler {
             }
         } else {
             transcript.push_item(item_id, item);
-        }
-        let progress = (notification.method == "item/completed").then(|| {
-            transcript
-                .items
-                .values()
-                .filter_map(|item| {
-                    (string_field(item, "type").as_deref() == Some("agentMessage"))
-                        .then(|| string_field(item, "text"))
-                        .flatten()
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n")
-        });
-        let private_discussion = transcript.private_discussion;
-        drop(active_items);
-        if let Some(progress) = progress.filter(|text| !text.is_empty()) {
-            self.project_queue_progress(local_task_id, &progress, private_discussion);
         }
     }
 

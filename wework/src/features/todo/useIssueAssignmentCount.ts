@@ -12,17 +12,18 @@ import { useCloudIssueApis } from './useCloudIssueApis'
 
 export function useIssueAssignmentCount(cloud: CloudConnectionContextValue, enabled: boolean) {
   const projects = useContext(ProjectAssignmentCountContext)
+  const readAt = projects?.independentReadAt
   const personal = useCloudIssueApis(cloud)?.personal
   const resource = useMemo(
     () =>
       enabled && personal
         ? createAsyncResource(
             'issue-assignment-count',
-            signal => personal.independentAssignmentCount(signal),
+            signal => personal.independentAssignmentCount(signal, readAt),
             { delayMs: 180 }
           )
         : null,
-    [enabled, personal]
+    [enabled, personal, readAt]
   )
   const lastFocusRefresh = useRef(0)
   useDOMEvent('window', ISSUE_ASSIGNMENTS_CHANGED, () => void resource?.reload(), {
@@ -43,9 +44,13 @@ export function useIssueAssignmentCount(cloud: CloudConnectionContextValue, enab
     resource?.getSnapshot ?? getIdleResourceSnapshot,
     getIdleResourceSnapshot
   )
-  if (!enabled || projects == null) return null
   const independent = !personal ? 0 : snapshot.error ? undefined : snapshot.data?.unlinked_count
-  const count = projects.count + (independent ?? 0)
-  if (projects.complete && independent != null) return count
-  return count > 0 ? (`${count}+` as const) : null
+  const latest = snapshot.data?.latest_assigned_ms ?? undefined
+  return useMemo(() => {
+    if (!enabled || !projects) return null
+    const total = projects.count + (independent ?? 0)
+    const count =
+      projects.complete && independent != null ? total : total > 0 ? (`${total}+` as const) : null
+    return { count, markAllRead: () => projects.markAllRead(latest) }
+  }, [enabled, projects, independent, latest])
 }

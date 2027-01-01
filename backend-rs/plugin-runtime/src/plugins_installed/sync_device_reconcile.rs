@@ -67,8 +67,8 @@ pub(in crate::plugins_installed) async fn reconcile_device_plugins(
                     .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
                 async |transaction| {
                     let mut session = &mut *transaction;
-                    let (user_id, personal_key_id) = match &actor.api_key {
-                        Some(api_key) => {
+                    let (user_id, personal_key_id) = match actor {
+                        auth::SyncDeviceUser::DeviceKey { key: api_key, .. } => {
                             match auth::verify_personal_api_key_on(&mut session, api_key).await? {
                                 Some((user, id)) => (user.id, Some(id)),
                                 None => {
@@ -79,13 +79,15 @@ pub(in crate::plugins_installed) async fn reconcile_device_plugins(
                                 }
                             }
                         }
-                        None => match session_user(&mut session, &actor.user_name).await? {
-                            Ok(user) => (user.id, None),
-                            Err(rejection) => {
-                                slot = Some(ReconcileSession::Rejected(rejection));
-                                return Err(request_session_rollback());
+                        auth::SyncDeviceUser::Session(identity) => {
+                            match session_user(&mut session, identity).await? {
+                                Ok(id) => (id, None),
+                                Err(rejection) => {
+                                    slot = Some(ReconcileSession::Rejected(rejection));
+                                    return Err(request_session_rollback());
+                                }
                             }
-                        },
+                        }
                     };
                     let normalized_device_id = match device_id {
                         Ok(id) if !id.is_empty() => id,
@@ -158,7 +160,7 @@ pub(in crate::plugins_installed) async fn reconcile_device_plugins(
         tracing::warn!(user_id, %error, "automatic builtin reconciliation failed; continuing account plugin sync");
     }
     let legacy = periodic::Report::default();
-    let (report, versioned) = match personal_key_id.filter(|_| actor.legacy_candidate) {
+    let (report, versioned) = match personal_key_id.filter(|_| actor.legacy_candidate()) {
         Some(key_id) => {
             let (supported, eligibility) =
                 legacy_timer_binding(state, user_id, &binding, &request_id, key_id).await;

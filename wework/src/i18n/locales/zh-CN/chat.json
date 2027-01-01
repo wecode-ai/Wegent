@@ -12,6 +12,12 @@
     "retry": "重试"
   },
   "visualization": {
+    "expand": "放大预览",
+    "close": "收起预览",
+    "open_browser": "在右侧浏览器中打开",
+    "zoom_out": "缩小",
+    "zoom_in": "放大",
+    "reset_zoom": "当前缩放 {{zoom}}%，点击恢复到 100%",
     "loading": "正在加载可视化…",
     "load_failed": "可视化加载失败",
     "retry": "重试"

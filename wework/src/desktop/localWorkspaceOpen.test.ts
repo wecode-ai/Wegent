@@ -6,11 +6,26 @@ import {
   type LocalWorkspaceOpenRequest,
 } from './localWorkspaceOpen'
 
-vi.mock('@/lib/runtime-environment', () => ({ isElectronRuntime: () => true }))
+let windowLabel = 'main'
+vi.mock('@/lib/runtime-environment', () => ({
+  isElectronRuntime: () => true,
+  getDesktopWindowLabel: () => windowLabel,
+}))
 vi.mock('@/api/dsh/desktopHost', () => ({
   invokeDesktopHost: vi.fn(),
   subscribeDesktopHostEvents: vi.fn(() => () => {}),
 }))
+
+test('does not claim the CLI queue inside an isolated child surface', () => {
+  windowLabel = 'isolated-surface'
+  try {
+    expect(installLocalWorkspaceOpenListener(vi.fn())).toBeNull()
+    expect(invokeDesktopHost).not.toHaveBeenCalled()
+    expect(subscribeDesktopHostEvents).not.toHaveBeenCalled()
+  } finally {
+    windowLabel = 'main'
+  }
+})
 
 test('keeps a claimed batch with its owner and sends new requests to the active session', async () => {
   const first = Promise.withResolvers<LocalWorkspaceOpenRequest[]>()

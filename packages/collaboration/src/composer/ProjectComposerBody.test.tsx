@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createRef, startTransition, Suspense, useState } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import { setupTestRoot } from '../test/setupTestRoot'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Attachment } from '@wegent/chat-core/runtime'
 import { ProjectComposerBody, type ProjectComposerBodyProps } from './ProjectComposerBody'
@@ -23,8 +23,6 @@ const textAttachment: Attachment = {
 }
 
 describe('shared PC composer body', () => {
-  let root: Root
-  let container: HTMLDivElement
   let frames: FrameRequestCallback[]
   const input = createRef<ComposerInputHandle>()
   const submit = vi.fn()
@@ -32,7 +30,6 @@ describe('shared PC composer body', () => {
   const remove = vi.fn()
   const rangeGeometry = Object.getOwnPropertyDescriptors(Range.prototype)
   beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true
     vi.clearAllMocks()
     // jsdom omits the geometry ProseMirror reads when revealing the caret.
     Object.defineProperties(Range.prototype, {
@@ -49,13 +46,8 @@ describe('shared PC composer body', () => {
         disconnect() {}
       }
     )
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
   })
   afterEach(() => {
-    act(() => root.unmount())
-    container.remove()
     for (const name of ['getClientRects', 'getBoundingClientRect']) {
       const descriptor = rangeGeometry[name]
       if (descriptor) Object.defineProperty(Range.prototype, name, descriptor)
@@ -63,6 +55,8 @@ describe('shared PC composer body', () => {
     }
     vi.unstubAllGlobals()
   })
+
+  const view = setupTestRoot('sync')
   function Harness({
     buffered = false,
     ...overrides
@@ -107,10 +101,10 @@ describe('shared PC composer body', () => {
     )
   }
   async function mount(props: Partial<ProjectComposerBodyProps> & { buffered?: boolean } = {}) {
-    await act(async () => root.render(<Harness {...props} />))
+    await view.render(<Harness {...props} />)
   }
   function button(id: string) {
-    return container.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!
+    return view.queryByTestId<HTMLButtonElement>(id)!
   }
   async function setValue(value: string) {
     await act(async () => input.current!.setValue(value))
@@ -236,10 +230,10 @@ describe('shared PC composer body', () => {
         </Suspense>
       )
     }
-    await act(async () => root.render(<Frame ready />))
+    await view.render(<Frame ready />)
     await setValue('请先迁移当前进程，并验证任务仍在运行。')
     await act(async () => {
-      startTransition(() => root.render(<Frame ready={false} />))
+      startTransition(() => view.root.render(<Frame ready={false} />))
     })
     expect(suspended).toHaveBeenCalled()
     expect(button('send').disabled).toBe(false)
@@ -388,7 +382,7 @@ describe('shared PC composer body', () => {
       onFileSelect: vi.fn().mockRejectedValue(new Error('Transfer failed')),
     })
     await drop(target)
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe('Transfer failed')
+    expect(view.container.querySelector('[role="alert"]')?.textContent).toBe('Transfer failed')
     expect(input.current!.getValue()).toBe('Keep me')
   })
 })

@@ -13,25 +13,8 @@ export type GitHubRepositoriesResponse = GitRepoInfo[]
 
 export type GitBranchesResponse = GitBranch[]
 
-interface GitHubTokenValidationResponse {
-  valid: boolean
-  user: unknown | null
-}
-
 // GitHub Services
 export const githubApis = {
-  async validateToken(token: string): Promise<boolean> {
-    try {
-      const response = await apiClient.get<GitHubTokenValidationResponse>(
-        `/git/validate-token?token=${encodeURIComponent(token)}`
-      )
-      return (response as GitHubTokenValidationResponse).valid === true
-    } catch (error) {
-      console.error('Token validation failed:', error)
-      return false
-    }
-  },
-
   async getRepositories(): Promise<GitHubRepositoriesResponse> {
     // Request all user repositories in one request (backend caches the full list)
     return await apiClient.get(`/git/repositories?limit=${REPOSITORY_FETCH_LIMIT}`)

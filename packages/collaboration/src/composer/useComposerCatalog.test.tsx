@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { beforeEach, describe, it, expect, vi } from 'vitest'
 import { useComposerCatalog, type ComposerCatalogStore } from './useComposerCatalog'
 
 type App = { id: string; name: string; isEnabled?: boolean }
@@ -37,22 +37,13 @@ function createStore() {
 }
 
 describe('shared composer catalog lifecycle', () => {
-  let root: Root
-  let container: HTMLDivElement
   let current: ReturnType<typeof useComposerCatalog<string, App>>
   let store: ComposerCatalogStore<App>
   beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true
     menuOpen = true
     store = createStore()
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
   })
-  afterEach(() => {
-    act(() => root.unmount())
-    container.remove()
-  })
+  const view = setupTestRoot('sync')
   function Harness({
     apps,
     skills,
@@ -71,7 +62,7 @@ describe('shared composer catalog lifecycle', () => {
     return <div>{catalog.apps.map(app => `${app.name}:${app.isEnabled}`).join(',')}</div>
   }
   async function mount(apps: () => Promise<App[]>, skills?: () => Promise<string[]>) {
-    await act(async () => root.render(<Harness apps={apps} skills={skills} />))
+    await view.render(<Harness apps={apps} skills={skills} />)
   }
 
   it.each([false, true])(
@@ -126,9 +117,9 @@ describe('shared composer catalog lifecycle', () => {
     const apps = vi.fn().mockResolvedValue([{ id: 'plugin', name: 'Old name', isEnabled: true }])
     await mount(apps)
     await act(async () => current.loadLocalMentions())
-    expect(container.textContent).toBe('Old name:true')
+    expect(view.container.textContent).toBe('Old name:true')
     await act(async () => store.publish([{ id: 'plugin', name: 'New name', isEnabled: false }]))
-    expect(container.textContent).toBe('New name:false')
+    expect(view.container.textContent).toBe('New name:false')
     expect(apps).toHaveBeenCalledTimes(1)
   })
 
@@ -174,7 +165,7 @@ describe('shared composer catalog lifecycle', () => {
     await mount(newApps)
     await act(async () => current.loadLocalMentions())
     await act(async () => finishOld([{ id: 'old', name: 'Old source' }]))
-    expect(container.textContent).toBe('New source:undefined')
+    expect(view.container.textContent).toBe('New source:undefined')
     expect(store.get()).toEqual([{ id: 'new', name: 'New source' }])
   })
 
@@ -244,13 +235,13 @@ describe('shared composer catalog lifecycle', () => {
     await mount(apps)
     await act(async () => current.loadLocalMentions())
     const old = current
-    await act(async () => root.render(<div>Closed composer</div>))
+    await view.render(<div>Closed composer</div>)
     await act(async () => {
       window.dispatchEvent(new Event(events.catalogChanged))
       window.dispatchEvent(new Event(events.requestSync))
       old.loadLocalMentions({ force: true })
     })
     expect(apps).toHaveBeenCalledTimes(1)
-    expect(container.textContent).toBe('Closed composer')
+    expect(view.container.textContent).toBe('Closed composer')
   })
 })

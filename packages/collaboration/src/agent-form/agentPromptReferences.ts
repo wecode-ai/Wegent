@@ -2,12 +2,32 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { AgentCapabilitySkill } from './AgentCapabilitiesSelector'
+import { parseComposerReferences } from '../composer/composerReference'
 import type { UnifiedAgentPluginRef, UnifiedAgentSkillRef } from './types'
 
-export function resolveAgentPromptCapabilityReferences(
-  value: string,
+export function createAgentPromptResolver(
   plugins: UnifiedAgentPluginRef[],
-  skills: AgentCapabilitySkill[],
+  skills: AgentCapabilitySkill[]
+) {
+  const pluginIds = new Map<string, string>()
+  const skillPaths = new Map<string, AgentCapabilitySkill>()
+  for (const plugin of plugins) {
+    const href = 'plugin://' + plugin.pluginName + '@' + plugin.marketplaceId
+    if (!pluginIds.has(href)) pluginIds.set(href, plugin.id)
+    pluginIds.set('app://' + plugin.id, plugin.id)
+  }
+  for (const skill of skills) {
+    const path = (skill.namespace || 'default') + '/' + skill.name
+    if (!skillPaths.has(path)) skillPaths.set(path, skill)
+  }
+  return (value: string, retained?: ReadonlyMap<string, UnifiedAgentSkillRef>) =>
+    resolveReferences(value, pluginIds, skillPaths, retained)
+}
+
+function resolveReferences(
+  value: string,
+  plugins: ReadonlyMap<string, string>,
+  skills: ReadonlyMap<string, AgentCapabilitySkill>,
   retained?: ReadonlyMap<string, UnifiedAgentSkillRef>
 ): {
   pluginIds: Set<string>
@@ -20,23 +40,10 @@ export function resolveAgentPromptCapabilityReferences(
   const skillIds = new Set<number>()
   const retainedSkillNames = new Set<string>()
 
-  for (const match of value.matchAll(/\[\$[^\]]+]\(([^)\n]+)\)/g)) {
-    const href = match[1] ?? ''
-    if (href.startsWith('plugin://')) {
-      const identity = href.slice('plugin://'.length)
-      const separator = identity.lastIndexOf('@')
-      const pluginName = identity.slice(0, separator)
-      const marketplaceId = identity.slice(separator + 1)
-      const plugin = plugins.find(
-        candidate =>
-          candidate.pluginName === pluginName && candidate.marketplaceId === marketplaceId
-      )
-      if (plugin) pluginIds.add(plugin.id)
-      continue
-    }
-    if (href.startsWith('app://')) {
-      const plugin = plugins.find(candidate => candidate.id === href.slice('app://'.length))
-      if (plugin) pluginIds.add(plugin.id)
+  for (const { href } of parseComposerReferences(value)) {
+    const plugin = plugins.get(href)
+    if (plugin !== undefined) {
+      pluginIds.add(plugin)
       continue
     }
     if (!href.startsWith('skill:///') || !href.endsWith('/SKILL.md')) continue
@@ -51,9 +58,7 @@ export function resolveAgentPromptCapabilityReferences(
         retainedSkillNames.add(name)
       continue
     }
-    const skill = skills.find(
-      candidate => candidate.name === name && (candidate.namespace || 'default') === namespace
-    )
+    const skill = skills.get(path)
     if (skill) {
       skillKeys.add(agentPromptSkillKey(skill))
       skillIds.add(skill.id)

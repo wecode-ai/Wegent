@@ -78,6 +78,8 @@ export class RendererStorageStore {
   private closed = false
   private readFailure: LocalJsonReadError | null = null
   private pendingSeed: Record<string, string> | null = null
+  // All windows share this store. Keep only the last committed snapshot for single-key reads.
+  private committedEntries?: Readonly<Record<string, string>>
   private readonly writes = new Set<Promise<unknown>>()
   private closing?: Promise<void>
 
@@ -145,6 +147,7 @@ export class RendererStorageStore {
       await writeFile(backup, original, { flag: 'wx', flush: true, mode: 0o600 })
       await atomicReleaseWrite(path, `${JSON.stringify({ version: 1, entries: {} })}\n`)
       this.pendingSeed = null
+      this.committedEntries = undefined
       this.readFailure = null
       this.retirements = undefined
       return backup
@@ -176,9 +179,22 @@ export class RendererStorageStore {
     return this.serial(async () => (await this.readFile())?.entries ?? this.pendingSeed ?? {})
   }
 
+  readValue(key: string): Promise<string | null> {
+    return this.serial(async () => {
+      if (!this.committedEntries) {
+        this.committedEntries = (await this.readFile())?.entries
+        if (this.readFailure) throw this.readFailure
+      }
+      // A failed initial save leaves the seed as the base of the next update.
+      const entries = this.committedEntries ?? this.pendingSeed
+      return entries && Object.hasOwn(entries, key) ? entries[key] : null
+    })
+  }
+
   initialize(seed: Record<string, string>): Promise<Record<string, string>> {
     return this.write(async () => {
       const state = await this.readFile()
+      this.committedEntries = state?.entries
       if (state) return state.entries
       if (this.readFailure) return seed
 
@@ -303,6 +319,7 @@ export class RendererStorageStore {
 
   private async writeFile(state: RendererStorageState): Promise<void> {
     await this.writeJsonFile(this.path(), state)
+    this.committedEntries = state.entries
     this.pendingSeed = null
   }
 

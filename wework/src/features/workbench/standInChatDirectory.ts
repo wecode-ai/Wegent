@@ -113,7 +113,12 @@ export function createStandInChatDirectory(
     const unread = receipts.unreadCount(item.key)
     const count = unread && includes(device, item.standInId ?? '@primary', active) ? unread : 0
     total += count - (counts.get(item.key) ?? 0)
-    counts.set(item.key, count)
+    if (count) counts.set(item.key, count)
+    else counts.delete(item.key)
+  }
+  function* unreadAddresses() {
+    if (!active) return
+    for (const key of counts.keys()) yield active.byKey.get(key)!.address
   }
   function notify(previous: number) {
     if (total !== previous) listeners.forEach(listener => listener())
@@ -167,10 +172,9 @@ export function createStandInChatDirectory(
       account = next
       refresh()
     })
-    const stopReceipts = receipts.subscribe((key, previousKey) => {
+    const stopReceipts = receipts.subscribe(keys => {
       const previous = total
-      if (previousKey) update(active?.byKey.get(previousKey))
-      update(active?.byKey.get(key))
+      for (const key of keys) update(active?.byKey.get(key))
       notify(previous)
     })
     return () => {
@@ -231,5 +235,5 @@ export function createStandInChatDirectory(
       }
     }
   }
-  return { userId, receipts, subscribe, publishRoutes, getSnapshot: () => total }
+  return { userId, receipts, subscribe, publishRoutes, unreadAddresses, getSnapshot: () => total }
 }

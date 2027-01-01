@@ -4,14 +4,59 @@ import {
   getIdleResourceSnapshot,
   subscribeIdleResource,
 } from '@wegent/chat-core/async-resource'
-import { isLocalHarnessAvailable, listLocalHarnesses } from '@/lib/local-terminal'
-import type { LocalHarnessId, LocalHarnessPreference } from '@/lib/local-harness'
+import {
+  isLocalHarnessAvailable,
+  listLocalHarnesses,
+  type LocalHarnessDescriptor,
+} from '@/lib/local-terminal'
+import {
+  createInstallationCheck,
+  type LocalHarnessId,
+  type LocalHarnessPreference,
+} from '@/lib/local-harness'
 
-export function useLocalHarnessCatalog(
-  enabled: boolean,
-  preferences: LocalHarnessPreference[],
+function createLocalHarnessResource(scope: string, executableOverridesKey: string) {
+  const executableOverrides: Partial<Record<LocalHarnessId, string | null>> =
+    JSON.parse(executableOverridesKey)
+  let previous: LocalHarnessDescriptor[] = []
+  return createAsyncResource(
+    `${scope}/${executableOverridesKey}`,
+    createInstallationCheck(async () => {
+      const paths = await listLocalHarnesses(executableOverrides, { pathsOnly: true })
+      // Keep the conversation tool index stable when the fixed terminal list is unchanged.
+      if (
+        paths.length !== previous.length ||
+        paths.some(
+          (entry, index) =>
+            entry.id !== previous[index].id ||
+            entry.executable_path !== previous[index].executable_path
+        )
+      )
+        previous = paths
+      return previous
+    }),
+    {
+      refreshOnSubscribe: true,
+      failure: error => console.error('Failed to detect local harnesses:', error),
+    }
+  )
+}
+
+const EMPTY_HARNESSES: LocalHarnessDescriptor[] = []
+
+export function useLocalHarnessCatalog({
+  enabled,
+  preferences,
+  detect,
+  ownershipKey,
+  deviceId,
+}: {
+  enabled: boolean
+  preferences: LocalHarnessPreference[]
   detect: boolean
-) {
+  ownershipKey: string
+  deviceId: string | null | undefined
+}) {
   // Keep the probe identity across picker visibility and unrelated preference changes.
   const executableOverridesKey = useMemo(
     () =>
@@ -27,33 +72,23 @@ export function useLocalHarnessCatalog(
     [enabled, preferences]
   )
   const available = detect && enabledLocalHarnesses.length > 0 && isLocalHarnessAvailable()
-  const resource = useMemo(() => {
-    const executableOverrides: Partial<Record<LocalHarnessId, string | null>> =
-      JSON.parse(executableOverridesKey)
-    // Closing the picker unsubscribes, but the executor probe continues.
-    let pending: ReturnType<typeof listLocalHarnesses> | undefined
-    return createAsyncResource(
-      executableOverridesKey,
-      () => {
-        pending ??= listLocalHarnesses(executableOverrides).finally(() => {
-          pending = undefined
-        })
-        return pending
-      },
-      {
-        failure: error => console.error('Failed to detect local harnesses:', error),
-      }
-    )
-  }, [executableOverridesKey])
+  const resource = useMemo(
+    () => createLocalHarnessResource(`${ownershipKey}/${deviceId ?? ''}`, executableOverridesKey),
+    [ownershipKey, deviceId, executableOverridesKey]
+  )
+  // Opening controls the subscription. Keep the scoped result stable while the picker is closed.
+  const getSnapshot = enabledLocalHarnesses.length ? resource.getSnapshot : getIdleResourceSnapshot
   const snapshot = useSyncExternalStore(
     available ? resource.subscribe : subscribeIdleResource,
-    available ? resource.getSnapshot : getIdleResourceSnapshot,
-    available ? resource.getSnapshot : getIdleResourceSnapshot
+    getSnapshot,
+    getSnapshot
   )
   return {
     enabledLocalHarnesses,
-    localHarnesses: snapshot.status === 'error' ? [] : (snapshot.data ?? []),
+    localHarnesses: snapshot.data ?? EMPTY_HARNESSES,
     localHarnessesLoading: available && !snapshot.settled,
-    localHarnessDetectionFailed: snapshot.status === 'error',
+    localHarnessDetectionFailed: available && snapshot.status === 'error',
+    // The first open subscribes and loads automatically. A selected CLI keeps this subscription.
+    refreshLocalHarnesses: available ? resource.reload : undefined,
   }
 }

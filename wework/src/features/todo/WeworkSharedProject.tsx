@@ -4,6 +4,7 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { createWeworkProjectSession } from './weworkProjectSession'
 import { createWorkingMethodsRefresh } from './workingMethodsRefresh'
 import { RuntimeTaskLifecycleContext } from '@/features/workbench/runtimeTaskLifecycle/internalContext'
+import { useStableEvent } from '@/features/workbench/useStableEvent'
 
 import { DesktopProjectSettingsPages } from './DesktopProjectSettingsPages'
 
@@ -176,8 +177,25 @@ export function WeworkSharedProject({
   const clearNotice = session.clearNotice
   const [pinnedProgressIssueId, setPinnedProgressIssueId] = useState<string | null>(null)
   if (location.issueId && pinnedProgressIssueId !== null) setPinnedProgressIssueId(null)
-  const workspaceId = workspace?.id ?? null
-  const hasFullWorkspaceAccess = workspace !== null && 'access_role' in workspace
+  const workspaceId =
+    project.workspace_id === undefined ? (workspace?.id ?? null) : project.workspace_id
+  // Viewer roles can change without a new project version. Resolving the
+  // workspace directory alone must not reset an already open Issue.
+  const viewer = useMemo(
+    () => ({
+      api,
+      session,
+      workspaceId,
+      role: project.access_role,
+      workspaceRole: project.workspace_access_role,
+    }),
+    [api, session, workspaceId, project.access_role, project.workspace_access_role]
+  )
+  const readCatalogScope = useStableEvent((owner: typeof viewer) => {
+    if (owner !== viewer) return null
+    const full = workspaceId && workspace?.id === workspaceId && 'access_role' in workspace
+    return { project, listWorkspaceId: full ? workspaceId : undefined }
+  })
   const scopedApi = useMemo<SharedWorkspaceApi>(
     () => ({
       ...api,
@@ -185,9 +203,13 @@ export function WeworkSharedProject({
         ...api.projects,
         listForIssueHierarchy: () => api.projects.list(),
         list: async () => {
-          if (hasFullWorkspaceAccess && workspaceId) return api.projects.list(workspaceId)
-          const accessibleProjects = await api.projects.list()
-          return accessibleProjects.filter(candidate => String(candidate.id) === String(project.id))
+          const before = readCatalogScope(viewer)
+          if (!before) return []
+          const projects = await api.projects.list(before.listWorkspaceId)
+          const after = readCatalogScope(viewer)
+          if (!after) return []
+          if (before.listWorkspaceId) return after.listWorkspaceId ? projects : [after.project]
+          return projects.filter(candidate => String(candidate.id) === String(after.project.id))
         },
         create: input =>
           api.projects.create({
@@ -209,7 +231,7 @@ export function WeworkSharedProject({
         },
       },
     }),
-    [api, project.id, workspaceId, hasFullWorkspaceAccess, session]
+    [api, viewer, workspaceId, readCatalogScope, session]
   )
   const projectAgentConfiguration = useMemo(
     () =>
@@ -325,7 +347,6 @@ export function WeworkSharedProject({
                   agentTeamProjectId: currentProject.id,
                   issueId: null,
                 }))
-                if (focusedItemId) onFocusedItemHandled?.()
               }}
             />
           )}
@@ -367,7 +388,8 @@ export function WeworkSharedProject({
               next.view === 'manage' ? (next.projectSettingsSection ?? null) : null,
             issueId: next.issueId,
           }))
-          if (!next.issueId && focusedItemId) onFocusedItemHandled?.()
+          if (!next.issueId && focusedItemId && next.projectId === project.id)
+            onFocusedItemHandled?.()
         }),
       notify,
       ...(onOpenSettings

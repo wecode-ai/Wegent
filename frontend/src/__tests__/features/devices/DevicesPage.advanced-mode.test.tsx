@@ -79,7 +79,7 @@ jest.mock('@/features/tasks/components/sidebar', () => ({
 
 jest.mock('@/features/layout/GithubStarButton', () => ({ GithubStarButton: () => null }))
 jest.mock('@/features/theme/ThemeToggle', () => ({ ThemeToggle: () => null }))
-jest.mock('@/features/layout/hooks/useMediaQuery', () => ({ useIsMobile: () => false }))
+jest.mock('@/features/layout/hooks/useMediaQuery')
 jest.mock('@/features/tasks/session/TaskSession', () => ({
   useTaskSession: () => ({ selectTask: jest.fn() }),
 }))

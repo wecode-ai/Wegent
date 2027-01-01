@@ -297,6 +297,8 @@ impl wegent_project_coordination::cloud_projects::WorkbenchPublisher for Workben
 
 #[brz_socket_io::event("wework:workbench:watch", namespace = "/wework-runtime")]
 async fn watch_workbench(
+    #[context] context: &brz_socket_io::ConnectionContext,
+    #[inject(runtime)] runtime: &Arc<SocketRuntime>,
     #[payload] data: Value,
     #[auth] user: &super::AuthenticatedUser,
     #[inject(mysql)] mysql: &MysqlService,
@@ -313,7 +315,12 @@ async fn watch_workbench(
         )));
     };
     let reply = Reply::payload(serde_json::json!({"ok":true,"result":channels}));
-    Ok(channels.into_iter().fold(reply, |ack, room| ack.join(room)))
+    runtime.emitters().join_rooms(
+        wegent_socket_adapter::RUNTIME_NAMESPACE,
+        context.id(),
+        channels,
+    )?;
+    Ok(reply)
 }
 
 #[brz_socket_io::event("wework:workbench:unwatch", namespace = "/wework-runtime")]

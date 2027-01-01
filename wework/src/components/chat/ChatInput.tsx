@@ -68,10 +68,7 @@ import { PluginTrialTemplateStrip } from '@wegent/collaboration/composer/PluginT
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import type { ProjectWorkBarProps } from '@wegent/collaboration/controls/ProjectWorkBar'
-import type {
-  ModelSelectorCloseReason,
-  ParallelModelSelection,
-} from '@wegent/collaboration/controls/model-selector-types'
+import type { ModelSelectorCloseReason } from '@wegent/collaboration/controls/model-selector-types'
 import {
   forwardRef,
   useCallback,
@@ -92,6 +89,7 @@ import { ComposerPluginIcon } from './composer/ComposerPluginIcon'
 import type { ComposerTextareaHandle } from './composer/ComposerTextarea'
 import type { ComposerFollowUpBehavior } from './composer/composerTextareaTypes'
 import { ConversationEventContext } from './composer/ConversationEventContext'
+import { ComposerAvailabilityContext } from './composer/composerAvailability'
 import { ProjectChatComposer } from './composer/ProjectChatComposer'
 import { TaskPlanProgress } from './composer/TaskPlanProgress'
 import type {
@@ -110,6 +108,7 @@ import {
   runtimePermissionMode,
 } from '@wegent/chat-core/runtime-permission'
 import type { ComposerPermissionControls } from '@wegent/collaboration/controls'
+import { composerPermissionLimits } from '@wegent/collaboration/controls/runtimeModelSelection'
 import { Tooltip } from '@/components/ui/tooltip'
 
 export type ProjectCreateMode = 'scratch' | 'existing' | 'git'
@@ -150,7 +149,6 @@ export interface ProjectChatControls {
   errors: Map<string, string>
   contextUsage?: RuntimeContextUsage
   isOptionsLocked: boolean
-  parallelSelection?: ParallelModelSelection
   modelSelectorOpenSignal?: number
   modelSelectorEmptyState?: ReactNode
   modelSelectorCatalogNotice?: ReactNode
@@ -761,9 +759,28 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
       controls.listLocalApps,
     ]
   )
+  const targetRuntime = controls.pendingHandoffRuntime ?? workbenchPicker?.harness?.harnessId
+  const boundRuntime = controls.hasConversationContext
+    ? (currentRuntimeTaskSummary?.runtime ?? projectWork?.currentRuntimeTask?.runtime)
+    : undefined
+  const useRuntimeLimits = Boolean(
+    targetRuntime ||
+    (controls.permissionControls === undefined &&
+      (!controls.hasConversationContext || boundRuntime))
+  )
+  const limits = useMemo(
+    () =>
+      useRuntimeLimits
+        ? composerPermissionLimits(effectiveModel, { target: targetRuntime, bound: boundRuntime })
+        : { supportedModes: restrictedRuntimePermissionModes(effectiveModel) },
+    [effectiveModel, targetRuntime, boundRuntime, useRuntimeLimits]
+  )
+  const permissionMode =
+    controls.permissionControls?.value ?? runtimePermissionMode(controls.selectedModelOptions)
+  const unsupportedPermission = limits.supportedModes?.includes(permissionMode) === false
   const messageSequence = useComposerMessageSequence({
     target: variant === 'desktop' ? messageSequenceTarget : undefined,
-    disabled,
+    disabled: disabled || unsupportedPermission,
     readDraft: () => composerRef.current?.getValue() ?? value,
     clearDraft: clearSequenceDraft,
     mode: goalDraftActive ? 'goal' : planModeActive ? 'plan' : 'normal',
@@ -970,24 +987,28 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     controls.onModelSelectorOpenChange?.(false, 'dismiss')
   }
 
-  const pendingFullAccessOnlyHandoff =
-    controls.pendingHandoffRuntime === 'acp' || controls.pendingHandoffRuntime === 'claude_code'
-  const supportedPermissionModes = pendingFullAccessOnlyHandoff
-    ? (['full-access'] as const)
-    : restrictedRuntimePermissionModes(controls.selectedModel ?? controls.activeModel)
-  const permissionMode =
-    controls.permissionControls?.value ?? runtimePermissionMode(controls.selectedModelOptions)
-  const unsupportedPermission = supportedPermissionModes?.includes(permissionMode) === false
+  const availability = useContext(ComposerAvailabilityContext)
+  const specializedEditor =
+    sequenceQueueOnly ||
+    editingQueuedStep ||
+    draftEditorHidden ||
+    controls.trialPluginName ||
+    controls.trialTemplates?.length
+  const editor = specializedEditor
+    ? 'specialized'
+    : unsupportedPermission
+      ? 'permission'
+      : planModeActive || swarmModeActive
+        ? 'configured'
+        : 'ordinary'
+  useImperativeHandle(availability?.editor.report, () => editor, [editor])
   const {
-    pendingHandoffRuntime: controlPendingHandoffRuntime,
     permissionControls: controlPermissionControls,
     selectedModelOptions: controlSelectedModelOptions,
     setSelectedModelOption: controlSetSelectedModelOption,
   } = controls
   const effectivePermissionControls = useMemo<ComposerPermissionControls | null | undefined>(() => {
-    const fullAccessOnlyTarget =
-      controlPendingHandoffRuntime === 'acp' || controlPendingHandoffRuntime === 'claude_code'
-    if (!fullAccessOnlyTarget || controlPermissionControls === null) {
+    if (!useRuntimeLimits || !limits.supportedModes || controlPermissionControls === null) {
       return controlPermissionControls
     }
     const base: ComposerPermissionControls = controlPermissionControls ?? {
@@ -1002,10 +1023,11 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
     }
     return {
       ...base,
-      supportedModes: ['full-access'],
+      ...limits,
     }
   }, [
-    controlPendingHandoffRuntime,
+    limits,
+    useRuntimeLimits,
     controlPermissionControls,
     controlSelectedModelOptions,
     controlSetSelectedModelOption,
@@ -1329,7 +1351,6 @@ const ChatInputBody = forwardRef<ChatInputHandle, ChatInputProps>(function ChatI
             activeModel={controls.activeModel}
             selectedModelOptions={controls.selectedModelOptions}
             permissionControls={effectivePermissionControls}
-            parallelSelection={controls.parallelSelection}
             modelSelectorOpenSignal={controls.modelSelectorOpenSignal}
             onModelSelectorOpenChange={controls.onModelSelectorOpenChange}
             isModelSelectionReady={

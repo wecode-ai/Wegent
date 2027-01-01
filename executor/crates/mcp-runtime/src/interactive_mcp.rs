@@ -3,7 +3,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use serde_json::{json, Map, Value};
-use std::{collections::BTreeMap, env, time::Duration};
+use std::{
+    collections::BTreeMap,
+    env,
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
 
 mod diagnostics;
 
@@ -492,18 +497,32 @@ fn mcp_timeout_value_to_seconds(timeout: u64) -> u64 {
     }
 }
 
+fn shared_mcp_http_client() -> Result<reqwest::Client, reqwest::Error> {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    static INIT_LOCK: Mutex<()> = Mutex::new(());
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let _guard = INIT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = reqwest::Client::builder().build()?;
+    let _ = CLIENT.set(client.clone());
+    Ok(client)
+}
+
 async fn call_streamable_http_mcp(
     request: &DeferredMcpProxyRequest,
     client_version: &str,
 ) -> Result<Value, String> {
     let timeout = Duration::from_secs(request.timeout_seconds.unwrap_or(300));
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .build()
-        .map_err(|error| {
-            diagnostics::log_http_error(request, "initialize", "client", &error);
-            format!("failed to build MCP HTTP client: {error}")
-        })?;
+    let client = shared_mcp_http_client().map_err(|error| {
+        diagnostics::log_http_error(request, "initialize", "client", &error);
+        format!("failed to build MCP HTTP client: {error}")
+    })?;
     let initialize = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -515,13 +534,20 @@ async fn call_streamable_http_mcp(
         }
     });
     let (_initialize_result, session_id) =
-        send_mcp_json_rpc(&client, request, initialize, None).await?;
+        send_mcp_json_rpc(&client, request, timeout, initialize, None).await?;
     let initialized = json!({
         "jsonrpc": "2.0",
         "method": "notifications/initialized",
         "params": {}
     });
-    let _ = send_mcp_json_rpc(&client, request, initialized, session_id.as_deref()).await;
+    let _ = send_mcp_json_rpc(
+        &client,
+        request,
+        timeout,
+        initialized,
+        session_id.as_deref(),
+    )
+    .await;
     let call = json!({
         "jsonrpc": "2.0",
         "id": 2,
@@ -531,13 +557,15 @@ async fn call_streamable_http_mcp(
             "arguments": request.arguments
         }
     });
-    let (result, _) = send_mcp_json_rpc(&client, request, call, session_id.as_deref()).await?;
+    let (result, _) =
+        send_mcp_json_rpc(&client, request, timeout, call, session_id.as_deref()).await?;
     Ok(result)
 }
 
 async fn send_mcp_json_rpc(
     client: &reqwest::Client,
     request: &DeferredMcpProxyRequest,
+    timeout: Duration,
     payload: Value,
     session_id: Option<&str>,
 ) -> Result<(Value, Option<String>), String> {
@@ -547,6 +575,7 @@ async fn send_mcp_json_rpc(
         .unwrap_or("unknown");
     let mut builder = client
         .post(&request.server_url)
+        .timeout(timeout)
         .header("Accept", "application/json, text/event-stream")
         .header("Content-Type", "application/json");
     for (key, value) in header_map(&request.headers) {

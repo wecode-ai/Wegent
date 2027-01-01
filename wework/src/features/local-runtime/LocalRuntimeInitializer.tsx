@@ -37,7 +37,7 @@ type CopyDebugState = 'idle' | 'copying' | 'copied' | 'failed'
 interface LocalRuntimeInitializerProps {
   children: ReactNode
   startupReady?: boolean
-  cloudConnection?: LocalExecutorCloudInput
+  cloudConnection?: LocalExecutorCloudInput | 'keep-registration'
 }
 
 interface LocalRuntimeErrorText {

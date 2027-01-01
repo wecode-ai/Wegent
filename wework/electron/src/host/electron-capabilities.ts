@@ -485,6 +485,8 @@ export interface ElectronE2EHost {
   setSystemDragContext: (context: { conversationTitle: string | null }) => void
   setPopoutMode: (mode: 'composer' | 'menu' | 'conversation') => void
   setSystemSleepEnabled: (enabled: boolean) => void
+  getAwayMode: () => boolean
+  setAwayMode: (enabled: boolean) => Promise<boolean>
   setSystemSleepTaskActive: (source: string, active: boolean) => void
   showPopout: () => Promise<void>
   showSystemDragPanel: () => number | void | Promise<number | void>
@@ -586,6 +588,10 @@ export function createElectronCapabilityRouter(
     setSystemDragContext: () => undefined,
     setPopoutMode: () => undefined,
     setSystemSleepEnabled: () => undefined,
+    getAwayMode: () => false,
+    setAwayMode: async () => {
+      throw new Error('Away mode is unavailable')
+    },
     setSystemSleepTaskActive: () => undefined,
     showPopout: () => Promise.reject(new Error('Popout Window is unavailable')),
     showSystemDragPanel: () => Promise.reject(new Error('System drag is unavailable')),
@@ -633,11 +639,20 @@ export function createElectronCapabilityRouter(
   router.register('app.relaunch', (_params, context) => {
     context.deferUntilResponseSent(desktopServices.relaunchApplication)
   })
-  router.register('desktop.events', params =>
-    params.wait === true
+  router.register('desktop.events', params => {
+    // A read-only baseline lets a fresh renderer start after history without
+    // marking events as read or replaying the broker's retained buffer.
+    if (params.baseline === true) {
+      return {
+        events: [],
+        latestSequence: desktopServices.events.latestSequence(),
+        historyLost: false,
+      }
+    }
+    return params.wait === true
       ? desktopServices.events.wait(integerParam(params, 'after') ?? 0)
       : desktopServices.events.read(integerParam(params, 'after') ?? 0)
-  )
+  })
   router.register('renderer.startupReady', params => {
     const source = optionalStringParam(params, 'source')
     return e2eHost.rendererStartupReady(
@@ -2127,6 +2142,10 @@ export function createElectronCapabilityRouter(
       await router.invoke(principal, 'systemDrag.setContext', params)
     return e2eHost.takePendingSystemDrops(windowLabel)
   })
+  router.register('awayMode.get', () => e2eHost.getAwayMode())
+  router.register('awayMode.set', params =>
+    e2eHost.setAwayMode(requiredBooleanParam(params, 'enabled'))
+  )
   router.register('systemSleep.setTaskActivity', async params => {
     const preferencesSnapshot = await preferences.read()
     e2eHost.setSystemSleepEnabled(preferencesSnapshot.preventSleepWhileTasksRunning !== false)
@@ -2154,6 +2173,9 @@ export function registerRendererStorageCapabilities(
   )
   router.register('rendererStorage.initialize', params =>
     rendererStorage.initialize(stringRecordParam(params, 'entries'))
+  )
+  router.register('rendererStorage.readValue', params =>
+    rendererStorage.readValue(rawStringParam(params, 'key'))
   )
   router.register('rendererStorage.update', async params => {
     const clear = requiredBooleanParam(params, 'clear')

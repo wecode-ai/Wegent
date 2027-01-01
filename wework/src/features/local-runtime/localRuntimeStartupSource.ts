@@ -41,6 +41,9 @@ export function createLocalRuntimeStartupSource(enabled: boolean, slowStartupMs:
     if (!enabled || stopRestartListener || !isElectronRuntime()) return
     stopRestartListener = subscribeDesktopHostEvents(event => {
       if (event.type !== 'executor.restarted' || !listeners.size) return
+      // A window that does not own the executor's cloud connection must not
+      // reconfigure the executor on a replayed restart event.
+      if (!cloud) return
       if (!cloudService.handleExecutorRestarted()) {
         void reconfigureLocalExecutor().catch(error => {
           console.warn(
@@ -79,10 +82,10 @@ export function createLocalRuntimeStartupSource(enabled: boolean, slowStartupMs:
     subscribe(
       listener: () => void,
       resolver: StartupResolver,
-      cloudInput?: LocalExecutorCloudInput
+      cloudInput?: LocalExecutorCloudInput | 'keep-registration'
     ) {
       resolve = resolver
-      cloud = cloudInput
+      if (cloudInput !== 'keep-registration') cloud = cloudInput
       listeners.add(listener)
       synchronizeCloud()
       if (enabled && !observing) {

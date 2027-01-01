@@ -8,6 +8,8 @@ import { normalizeModelOptions } from '@/lib/model-ui'
 import { projectAntigravityCatalogModel } from './antigravityCatalogModels'
 import { antigravityMenuToolId, withAntigravityBilling } from './antigravityBillingPicker'
 import {
+  composerLaunchOptions,
+  composerPermissionLimits,
   conversationExecutionTool,
   conversationExecutionToolLabel,
   conversationExecutionTools,
@@ -22,6 +24,38 @@ import {
 } from './runtimeModelSelection'
 
 describe('runtimeModelSelection', () => {
+  test('checks the launching tool even with a proxy model or a native default', () => {
+    const model: UnifiedModel = { name: 'proxy', type: 'runtime', runtime: { family: 'codex' } }
+    const draft = { permissionMode: 'workspace-write', commandApproval: 'ai' }
+    expect(composerLaunchOptions(model, draft)).toEqual(draft)
+    for (const selection of [model, null]) {
+      expect(composerLaunchOptions(selection, draft, 'claude_code')).toBeUndefined()
+      const full = { permissionMode: 'full-access', commandApproval: 'ai' }
+      expect(composerLaunchOptions(selection, full, 'claude_code')).toEqual({
+        ...full,
+        commandApproval: 'manual',
+      })
+      const automatic = { ...full, commandApproval: 'automatic' }
+      expect(composerLaunchOptions(selection, automatic, 'claude_code')).toEqual(automatic)
+    }
+  })
+
+  test('resolves permission limits across a handoff before the model catalog catches up', () => {
+    const model: UnifiedModel = {
+      name: 'proxy',
+      type: 'runtime',
+      runtime: { family: 'acp' },
+      config: { supportedPermissionModes: ['read-only', 'full-access'] },
+    }
+    expect(composerPermissionLimits(model, { bound: 'acp' }).supportedModes).toContain('read-only')
+    expect(composerPermissionLimits(model, { bound: 'claude_code' }).supportedModes).toEqual([
+      'full-access',
+    ])
+    expect(
+      composerPermissionLimits(model, { bound: 'claude_code', target: 'codex' }).supportedModes
+    ).toBeUndefined()
+  })
+
   test('restores session restrictions despite conflicting saved launcher and model options', () => {
     const saved = {
       permissionMode: 'full-access',
@@ -112,8 +146,9 @@ describe('runtimeModelSelection', () => {
   })
 
   test('distinguishes missing presets from incomplete inventory and managed model access', () => {
-    const noSetup = { antigravity: false, openCode: false, claudeCode: false }
-    expect(conversationToolSetup(new Map())).toEqual(noSetup)
+    const noSetup = { antigravity: false, presets: new Map(), claudeCode: false }
+    expect(conversationToolSetup(new Map(), undefined, false)).toEqual(noSetup)
+    expect(conversationToolSetup(new Map()).presets.has('acp:acp-kimi-code')).toBe(true)
     const tools = conversationExecutionTools(
       [
         {
@@ -135,20 +170,23 @@ describe('runtimeModelSelection', () => {
       ]
     )
     expect(tools.get('acp:antigravity')?.preferredModel?.name).toBe('managed')
-    expect(conversationToolSetup(tools)).toEqual({
-      antigravity: true,
-      openCode: true,
-      claudeCode: true,
-    })
+    const missing = conversationToolSetup(tools)
+    expect(missing).toMatchObject({ antigravity: true, claudeCode: true })
+    expect(missing.presets.get('acp:acp-opencode')?.kind).toBe('opencode')
+    expect(missing.presets.get('acp:acp-kimi-code')?.kind).toBe('kimi_code')
     const connected = conversationExecutionTools(
       [],
       [
         { id: 'antigravity', label: 'Antigravity', runtime: 'acp', available: true },
         { id: 'acp-opencode', label: 'OpenCode', runtime: 'acp', available: true },
+        { id: 'acp-kimi-code', label: 'Kimi Code', runtime: 'acp', available: false },
         { id: 'claude_code', label: 'Claude Code', runtime: 'claude_code', available: true },
       ]
     )
-    expect(conversationToolSetup(connected)).toEqual(noSetup)
+    const setup = conversationToolSetup(connected)
+    expect(setup).toMatchObject({ antigravity: false, claudeCode: false })
+    expect(setup.presets.has('acp:acp-opencode')).toBe(false)
+    expect(setup.presets.has('acp:acp-kimi-code')).toBe(true)
   })
 
   test('groups every Antigravity model by its stable instance without including other tools', () => {
@@ -226,7 +264,9 @@ describe('runtimeModelSelection', () => {
     expect(models).toHaveLength(2)
     const tools = conversationExecutionTools(models, [sub, app], true)
     expect([...tools.keys()]).toEqual(['acp:antigravity_app'])
-    expect(conversationToolSetup(tools)).toMatchObject({ antigravity: false, openCode: true })
+    const setup = conversationToolSetup(tools)
+    expect(setup.antigravity).toBe(false)
+    expect(setup.presets.has('acp:acp-opencode')).toBe(true)
     const selected = tools.get('acp:antigravity_app')!
     expect(selected.label).toBe('Antigravity')
     expect(selected.preferredModel?.config?.ui).toMatchObject({

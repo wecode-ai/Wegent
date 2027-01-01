@@ -4,7 +4,7 @@
 
 use std::{
     collections::HashMap,
-    env, fs,
+    fs,
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -14,45 +14,15 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use tokio::{process::Command, time::timeout};
 
-use crate::{path_compat::strip_windows_verbatim_prefix, process_environment};
+use crate::path_compat::strip_windows_verbatim_prefix;
+use wegent_runtime_config::executables::{Harness, CLAUDE, KIMI, OPENCODE};
 
 const HARNESS_VERSION_TIMEOUT: Duration = Duration::from_secs(15);
 
-#[derive(Clone, Copy)]
-struct LocalHarnessDefinition {
-    id: &'static str,
-    executable: &'static str,
-    version_args: &'static [&'static str],
-    home_relative_paths: &'static [&'static str],
-}
-
-const LOCAL_HARNESSES: [LocalHarnessDefinition; 3] = [
-    LocalHarnessDefinition {
-        id: "opencode",
-        executable: "opencode",
-        version_args: &["--version"],
-        home_relative_paths: &[".opencode/bin/opencode"],
-    },
-    LocalHarnessDefinition {
-        id: "claude_code",
-        executable: "claude",
-        version_args: &["--version"],
-        home_relative_paths: &[
-            ".local/bin/claude",
-            ".claude/local/claude",
-            ".claude/bin/claude",
-        ],
-    },
-    LocalHarnessDefinition {
-        id: "kimi_code",
-        executable: "kimi",
-        version_args: &["--version"],
-        home_relative_paths: &[".local/bin/kimi", ".kimi-code/bin/kimi"],
-    },
-];
-
 #[derive(Debug, Default, Deserialize)]
 pub struct ListLocalHarnessesRequest {
+    #[serde(default)]
+    pub paths_only: bool,
     #[serde(default)]
     pub executable_overrides: HashMap<String, Option<String>>,
 }
@@ -86,16 +56,24 @@ pub struct PreparedLocalHarnessLaunch {
 
 pub async fn list_local_harnesses(
     request: ListLocalHarnessesRequest,
-) -> Vec<LocalHarnessDescriptor> {
-    let detections = LOCAL_HARNESSES.into_iter().map(|definition| {
-        let executable_override = request
-            .executable_overrides
-            .get(definition.id)
-            .and_then(|value| value.as_deref())
-            .map(str::to_owned);
-        async move { detect_local_harness(definition, executable_override.as_deref()).await }
-    });
-    futures_util::future::join_all(detections).await
+) -> Result<Vec<LocalHarnessDescriptor>, tokio::task::JoinError> {
+    let paths = tokio::task::spawn_blocking(move || {
+        [*OPENCODE, CLAUDE, *KIMI].map(|definition| {
+            let executable = request
+                .executable_overrides
+                .get(definition.id)
+                .and_then(|value| value.as_deref())
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .unwrap_or(definition.command);
+            (definition, definition.find(executable))
+        })
+    })
+    .await?;
+    let detections = paths
+        .into_iter()
+        .map(|(definition, path)| describe_local_harness(definition, path, request.paths_only));
+    Ok(futures_util::future::join_all(detections).await)
 }
 
 pub fn prepare_local_harness_launch(
@@ -314,14 +292,14 @@ fn write_json(path: &Path, value: &Value, label: &str) -> Result<(), String> {
     .map_err(|error| format!("Failed to write {label} {}: {error}", path.display()))
 }
 
-async fn detect_local_harness(
-    definition: LocalHarnessDefinition,
-    executable_override: Option<&str>,
+async fn describe_local_harness(
+    definition: Harness,
+    executable_path: Option<PathBuf>,
+    paths_only: bool,
 ) -> LocalHarnessDescriptor {
-    let executable_path = resolve_local_harness_executable(definition, executable_override);
     let version = match executable_path.as_deref() {
-        Some(path) => read_command_version(path, definition.version_args).await,
-        None => None,
+        Some(path) if !paths_only => read_command_version(path).await,
+        _ => None,
     };
     LocalHarnessDescriptor {
         id: definition.id.to_owned(),
@@ -331,100 +309,10 @@ async fn detect_local_harness(
     }
 }
 
-pub(crate) fn resolve_installed_harness(id: &str) -> Option<PathBuf> {
-    let definition = LOCAL_HARNESSES.into_iter().find(|item| item.id == id)?;
-    resolve_local_harness_executable(definition, None)
-}
-
-fn resolve_local_harness_executable(
-    definition: LocalHarnessDefinition,
-    executable_override: Option<&str>,
-) -> Option<PathBuf> {
-    let current_path = env::var("PATH").unwrap_or_default();
-    let search_path = process_environment::normalized_process_path(&current_path);
-    let home = env::var_os("HOME")
-        .map(PathBuf::from)
-        .or_else(dirs::home_dir);
-    let executable = executable_override
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(definition.executable);
-    resolve_executable(
-        executable,
-        &search_path,
-        home.as_deref(),
-        if executable_override.is_some() {
-            &[]
-        } else {
-            definition.home_relative_paths
-        },
-    )
-}
-
-fn resolve_executable(
-    executable: &str,
-    search_path: &str,
-    home: Option<&Path>,
-    home_relative_paths: &[&str],
-) -> Option<PathBuf> {
-    let path = Path::new(executable);
-    if path.components().count() > 1 {
-        return executable_candidates(path.to_path_buf())
-            .into_iter()
-            .find(|candidate| is_executable_file(candidate));
-    }
-
-    env::split_paths(search_path)
-        .flat_map(|directory| executable_candidates(directory.join(executable)))
-        .chain(home.into_iter().flat_map(|directory| {
-            home_relative_paths
-                .iter()
-                .flat_map(move |path| executable_candidates(directory.join(path)))
-        }))
-        .find(|candidate| is_executable_file(candidate))
-}
-
-fn executable_candidates(path: PathBuf) -> Vec<PathBuf> {
-    #[cfg(windows)]
-    {
-        if path.extension().is_some() {
-            return vec![path];
-        }
-        [".exe", ".cmd", ".bat", ".com"]
-            .iter()
-            .map(|extension| path.with_extension(&extension[1..]))
-            .collect()
-    }
-
-    #[cfg(not(windows))]
-    {
-        vec![path]
-    }
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    if !path.is_file() {
-        return false;
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        path.metadata()
-            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
-    }
-
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
-
-async fn read_command_version(path: &Path, args: &[&str]) -> Option<String> {
+async fn read_command_version(path: &Path) -> Option<String> {
     let mut command = Command::new(path);
     command
-        .args(args)
+        .arg("--version")
         .kill_on_drop(true)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());

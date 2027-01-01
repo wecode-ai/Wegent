@@ -23,6 +23,60 @@ const TASK_SHARE_LINK_QUERY: &str = "SELECT share_links.resource_id AS resource_
       (share_links.resource_type = 'Task' AND share_links.token_version = 1)) \
      AND share_links.is_active = true AND share_links.expires_at > UTC_TIMESTAMP() LIMIT 1";
 
+/// Probe historical raw and URL-quoted locators with bound parameters. The
+/// digest must also match because the unique token index can be case-insensitive.
+pub(crate) fn legacy_token_params<'a>(
+    token: &'a str,
+    digest: &'a str,
+) -> (&'a str, String, String, String, String, &'a str) {
+    let raw = wegent_identity::share_token::decode_share_token(token).into_owned();
+    let plus = raw.replace('+', "%2B");
+    let equals = raw.replace('=', "%3D");
+    let quoted = plus.replace('=', "%3D");
+    (token, raw, plus, equals, quoted, digest)
+}
+
+#[derive(FromMysqlRow)]
+pub(crate) struct ShareInfoLink {
+    pub resource_id: i64,
+    pub created_by_user_id: i64,
+    pub token_version: i32,
+    pub expired: i64,
+    pub user_name: Option<String>,
+}
+
+pub(crate) async fn find_share_info_link(
+    mysql: &brz_mysql::MysqlService,
+    token: &str,
+) -> MysqlResult<Option<ShareInfoLink>> {
+    const SELECT: &str = "SELECT share_links.resource_id, share_links.created_by_user_id, share_links.token_version, \
+         share_links.expires_at < UTC_TIMESTAMP(6) AS expired, users.user_name \
+         FROM share_links LEFT JOIN users ON users.id = share_links.created_by_user_id \
+         AND users.is_active = true WHERE share_links.is_active = true AND ";
+    let digest = token_hash(token);
+    if let Some(link) = mysql
+        .fetch_optional(
+            format!(
+                "{SELECT}share_links.token_hash = ? AND \
+                ((share_links.resource_type = 'TaskShare' AND share_links.token_version = 2) OR \
+                 (share_links.resource_type = 'Task' AND share_links.token_version = 1)) LIMIT 1"
+            ),
+            (digest.as_str(),),
+        )
+        .await?
+    {
+        return Ok(Some(link));
+    }
+    mysql
+        .fetch_optional(
+            format!("{SELECT}share_links.share_token IN (?,?,?,?,?) AND share_links.token_hash IS NULL \
+                AND share_links.resource_type = 'Task' AND share_links.token_version = 1 \
+                AND SHA2(REPLACE(REPLACE(share_links.share_token, '%2B', '+'), '%3D', '='), 256) = ? LIMIT 1"),
+            legacy_token_params(token, &digest),
+        )
+        .await
+}
+
 pub async fn find_task_share_link(
     mysql: &brz_mysql::MysqlService,
     token: &str,

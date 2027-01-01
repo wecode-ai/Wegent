@@ -23,7 +23,8 @@ function nativeMarker(line, browserPid) {
     );
   if (!match) return;
   const [, pid, level, file, colon, parens] = match;
-  const category =
+  const networkError = file === "ssl_client_socket_impl.cc" && /net_error (-\d{1,4})\b/.exec(line);
+  const category = networkError ? "tls-" + networkError[1].slice(1) :
     [
       ["out-of-space", "No space left on device"],
       ["out-of-memory", "Cannot allocate memory"],
@@ -38,9 +39,10 @@ function nativeMarker(line, browserPid) {
   if (level === "ERROR") {
     const origin = !pid ? "unknown" : browser ? "browser" : "other";
     return {
+      source: safeSource(file, colon ?? parens),
       level,
       browser,
-      classified: category !== "unclassified",
+      priority: category === "unclassified" ? 0 : networkError ? 1 : 2,
       label: "origin=" + origin + " reason=" + category,
     };
   }
@@ -51,11 +53,28 @@ function nativeMarker(line, browserPid) {
   };
 }
 
+// Never echo arbitrary names from stderr, even if a line resembles a native header.
+const nativeSources = new Set([
+  "cert_verify_proc_builtin.cc", "ssl_client_socket_impl.cc", "ssl_client_socket.cc",
+  "service_worker_context_core.cc", "service_worker_registration.cc", "indexed_db_factory.cc",
+  "bus.cc", "object_proxy.cc", "network_service_instance_impl.cc",
+  "gpu_process_host.cc", "gpu_data_manager_impl_private.cc", "command_buffer_proxy_impl.cc",
+  "platform_thread_posix.cc", "zygote_host_impl_linux.cc", "process_singleton_posix.cc",
+  "shared_memory_switch.cc", "platform_shared_memory_region_posix.cc", "file_posix.cc",
+  "render_process_host_impl.cc", "render_frame_host_impl.cc", "navigation_request.cc",
+  "service_worker_version.cc", "web_contents_impl.cc", "child_process_launcher_helper_linux.cc",
+]);
+
+function safeSource(file, line) {
+  return nativeSources.has(file) ? file + ":" + line : "unknown";
+}
+
 function observeStderr(child) {
   if (!child.stderr) return;
   const browserPid = String(child.pid);
   const counts = { bytes: 0, lines: 0, truncated: 0, v8Fatal: 0, signals: 0 };
   const markers = { FATAL: undefined, ERROR: undefined };
+  const recentErrors = [];
   let signalSeen = false;
   let stackEnded = false;
   const frames = new Map();
@@ -83,12 +102,21 @@ function observeStderr(child) {
         if (sources.size > 4) sources.delete(sources.values().next().value);
       }
     } else if (marker) {
+      // Keep the final distinct errors as well as the highest priority marker.
+      // A startup warning otherwise masks later errors before a silent SIGTRAP.
+      if (marker.level === "ERROR") {
+        const label = marker.label + " source=" + marker.source;
+        if (recentErrors.at(-1) !== label) {
+          if (recentErrors.length === 4) recentErrors.shift();
+          recentErrors.push(label);
+        }
+      }
       // Subprocesses share stderr. Prefer the browser's own marker.
       const previous = markers[marker.level];
       if (
         !previous ||
         (!previous.browser && marker.browser) ||
-        (marker.browser === previous.browser && !previous.classified && marker.classified)
+        (marker.browser === previous.browser && marker.priority > previous.priority)
       ) {
         markers[marker.level] = marker;
       }
@@ -123,7 +151,7 @@ function observeStderr(child) {
       markers.FATAL?.label ?? "no-fatal-marker",
       "error-marker",
       markers.ERROR?.label ?? "none",
-      JSON.stringify({ ...counts, signalSeen, stackEnded, frames: [...frames], sources: [...sources] }),
+      JSON.stringify({ ...counts, signalSeen, stackEnded, frames: [...frames], sources: [...sources], recentErrors }),
     );
   });
 }

@@ -377,12 +377,21 @@ async fn installed_kind_catalog_score<Q: MysqlExecutor>(
     Ok((i64::from(key_ok), i64::from(release_ok), row_id))
 }
 
+#[path = "builtin_reconcile.rs"]
+mod builtin;
+pub(super) use builtin::reconcile_target;
+
+enum MatchContext<'a> {
+    Previous(Option<&'a PluginRow>),
+    Confirmed(&'a PluginRow),
+}
+
 /// `_reconcile_installed_kind_catalog_ref`. Returns whether the row changed.
 ///
 /// The call's `plugin`, `release`, and `matched` locals keep their rows in the
 /// identity map for the duration of the call; all of them die at return.
 async fn reconcile_installed_kind_catalog_ref<Q, R>(
-    matched_alive: Option<&PluginRow>,
+    context: MatchContext<'_>,
     mysql: &mut Q,
     redis: Option<&R>,
     resolvers: &EntityResolvers<R>,
@@ -394,6 +403,10 @@ where
     Q: MysqlExecutor + crate::permissions::EntityQuery,
     R: brz_redis::Redis,
 {
+    let matched_alive = match context {
+        MatchContext::Previous(plugin) => plugin,
+        MatchContext::Confirmed(plugin) => Some(plugin),
+    };
     let json = row.json.0.to_value();
     if source_type(&json) != Some("marketplace") {
         return Ok(false);
@@ -415,21 +428,25 @@ where
         None => None,
     };
     let marketplace = source_str(&json, "marketplace");
-    let matched = matching_published_plugin(
-        matched_alive,
-        plugin.as_ref(),
-        mysql,
-        redis,
-        resolvers,
-        &PluginMatch {
-            user_id,
-            plugin_key,
-            plugin_id,
-            marketplace: &marketplace,
-        },
-    )
-    .await?;
-
+    let matched = match context {
+        MatchContext::Confirmed(plugin) => Some(plugin.clone()),
+        MatchContext::Previous(_) => {
+            matching_published_plugin(
+                matched_alive,
+                plugin.as_ref(),
+                mysql,
+                redis,
+                resolvers,
+                &PluginMatch {
+                    user_id,
+                    plugin_key,
+                    plugin_id,
+                    marketplace: &marketplace,
+                },
+            )
+            .await?
+        }
+    };
     let key_mismatch = plugin.as_ref().is_some_and(|plugin| {
         !plugin_key.to_lowercase().eq(&plugin.name.to_lowercase())
             && !plugin_key.to_lowercase().eq(&plugin.slug.to_lowercase())
@@ -722,7 +739,7 @@ where
             continue;
         }
         if reconcile_installed_kind_catalog_ref(
-            matched_local.as_ref(),
+            MatchContext::Previous(matched_local.as_ref()),
             mysql,
             redis,
             resolvers,

@@ -13,6 +13,7 @@ import { createCloudEmailLifecycle } from '../modules/stand-in-cloud-email.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import {
+  configureAssistantModel,
   openStandInManualCreate,
   openStandInDetails,
   openStandInExamples,
@@ -209,6 +210,23 @@ export function createDesktopScenario({
   async function createRole(control, name, deviceId) {
     await openStandInManualCreate(control)
     await saveNewRole(control, name, deviceId)
+  }
+  async function createChatRole(control, name, deviceId) {
+    await createRole(control, name, deviceId)
+    const deviceRpc = deviceId === CLOUD_DEVICE_ID ? remoteRpc : rpc.bind(null, control)
+    const profile = await deviceRpc('runtime.stand_in.personal.get', { userId: USER })
+    const role = profile.roles.find(row => row.name === name)
+    assert.equal(role?.executionDeviceId, deviceId)
+    await control.command('clickWhenEnabled', testId(`stand-in-overview-role-${role.id}`), {
+      timeoutMs: uiTimeoutMs,
+    })
+    // Model selection changes the profile version. Finish it before taking a proposal baseline.
+    await configureAssistantModel(control, {
+      chat: testId('stand-in-conversation'),
+      role: true,
+      deviceRpc,
+      timeoutMs: uiTimeoutMs,
+    })
   }
   async function saveNewRole(control, name, deviceId) {
     assert.equal(
@@ -1054,7 +1072,7 @@ export function createDesktopScenario({
         remoteRpc,
         readCloudAssistant,
         readPrimaryDevice,
-        createRole,
+        createRole: createChatRole,
         chat,
         sendChat,
         captureScreenshot,
@@ -1096,7 +1114,7 @@ export function createDesktopScenario({
         await stop(control)
       }
       await restorePrimaryComposerDevice(control, localDevice)
-      await createRole(control, 'Account-local history', localDevice)
+      await createChatRole(control, 'Account-local history', localDevice)
       const initial = await rpc(control, 'runtime.stand_in.personal.get', { userId: USER })
       const historyRole = initial.roles.find(row => row.name === 'Account-local history')
       assert.ok(historyRole)
@@ -1186,7 +1204,7 @@ export function createDesktopScenario({
         remoteClient,
         localRpc,
       })
-      await createRole(control, CLOUD_NAME, CLOUD_DEVICE_ID)
+      await createChatRole(control, CLOUD_NAME, CLOUD_DEVICE_ID)
       const role = readProfile(remoteHome, USER).roles.find(row => row.name === CLOUD_NAME)
       assert.ok(role, 'The bound real cloud Executor must persist the role')
       assert.equal(role.executionDeviceId, CLOUD_DEVICE_ID)

@@ -84,7 +84,9 @@ async fn finish(mysql: &impl Mysql, hash: &str) -> Result<Admin, FastApiError> {
             return Ok(Err(initialized()));
         }
         let admin: Option<Admin> = tx.fetch_optional(
-            "SELECT id,user_name FROM users WHERE user_name='admin' FOR UPDATE", ()).await?;
+            "SELECT id,user_name FROM users WHERE user_name='admin' AND auth_source<>? FOR UPDATE",
+            (crate::auth::BOT_AUTH_SOURCE,),
+        ).await?;
         let Some(admin) = admin else {
             return Ok(Err(FastApiError::detail(StatusCode::CONFLICT, "Initial admin user is not available")));
         };

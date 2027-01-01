@@ -4,13 +4,14 @@
 
 use brz_mysql::{MysqlResult, MysqlTransaction};
 
-use super::{ExecutionRow, Message, RuntimeIdentity, event_data, final_text};
+use super::{ExecutionRow, IssueEvent, Message, RuntimeIdentity, event_data};
 
 // A failed or cancelled turn can also contain partial assistant output.
-pub(super) fn notification_text(status: &str, payload: &serde_json::Value) -> Option<String> {
+pub(super) fn notification_text(status: &str, identity: &IssueEvent<'_>) -> Option<String> {
     match status {
-        "completed" => final_text(payload),
+        "completed" => identity.final_text().map(str::to_owned),
         "failed" | "cancelled" => {
+            let payload = identity.payload;
             let error = payload
                 .get("error")
                 .or_else(|| event_data(payload)?.get("error"))?;
@@ -25,7 +26,7 @@ pub(super) async fn lifecycle_effects(
     tx: &mut impl MysqlTransaction,
     matched: Option<ExecutionRow>,
     previous_version: Option<i64>,
-    identity: &RuntimeIdentity<'_>,
+    identity: &IssueEvent<'_>,
     messages: Vec<Message>,
 ) -> MysqlResult<Effects> {
     let changed = previous_version.is_some()
@@ -36,7 +37,7 @@ pub(super) async fn lifecycle_effects(
     let detail = matched
         .as_ref()
         .filter(|row| !row.authorization_revoked())
-        .and_then(|row| notification_text(row.status_or_empty(), identity.payload))
+        .and_then(|row| notification_text(row.status_or_empty(), identity))
         .unwrap_or_default();
     Ok(Effects {
         matched,

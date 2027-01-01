@@ -111,6 +111,7 @@ export interface FollowUpHost {
   api: Pick<RuntimeApi, 'sendMessage' | 'guideTask'>
   lifecycle: RuntimeTaskLifecycleProjection
   publish: () => void
+  confirmIdle?: (address: RuntimeTaskAddress) => Promise<boolean>
   captureReceipt: CaptureReceipt
 }
 export interface MobileFollowUp {
@@ -409,8 +410,11 @@ export class FollowUpQueue {
         }
         return
       }
-      if (result.accepted === false || result.success === false)
+      if (result.accepted === false || result.success === false) {
+        if (result.code === 'no_active_turn')
+          await this.host.confirmIdle?.(address).catch(() => false)
         throw deliveryError(mode, result.error || '引导未被执行器接受', result.code)
+      }
       const native = result.turnId ?? result.turn_id
       const active = lifecycle.activeSubtaskId(address)
       // The executor can correct a stale target. Only an observed start
@@ -461,6 +465,8 @@ export class FollowUpQueue {
           }
           throw cause
         }
+      } finally {
+        lifecycle.finishSend(transition)
       }
       if (this.revision === revision) this.revision++
     }

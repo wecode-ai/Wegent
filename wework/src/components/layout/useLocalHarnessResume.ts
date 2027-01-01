@@ -17,10 +17,6 @@ interface HarnessResumeInput {
   launch(input: {
     preference: LocalHarnessPreference
     model: LocalHarnessModelOption | null
-    prompt: string
-    isPrimary: boolean
-    projectId: number | null
-    cwd: string
     resumeSession: LocalHarnessWorkbenchSession
   }): Promise<LocalHarnessWorkbenchSession | null>
 }
@@ -109,10 +105,6 @@ function createLocalHarnessResumeSource() {
           await input.launch({
             preference: input.preference,
             model: input.model,
-            prompt: '',
-            isPrimary: session.isPrimary,
-            projectId: session.projectId,
-            cwd: session.cwd,
             resumeSession: session,
           })
           if (current === revision && listeners.size)

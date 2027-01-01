@@ -14,13 +14,9 @@ jest.mock('@/hooks/useTranslation', () => ({
   }),
 }))
 
-jest.mock('@/features/theme/ThemeProvider', () => ({
-  useTheme: () => ({ theme: 'light' }),
-}))
+jest.mock('@/features/theme/ThemeProvider')
 
-jest.mock('@/hooks/use-toast', () => ({
-  useToast: () => ({ toast: jest.fn() }),
-}))
+jest.mock('@/hooks/use-toast')
 
 jest.mock('@/components/common/EnhancedMarkdown', () => () => null)
 jest.mock('@/features/knowledge/artifact/components/InteractiveMindMap', () => ({

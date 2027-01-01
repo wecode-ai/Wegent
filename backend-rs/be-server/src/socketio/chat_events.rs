@@ -139,7 +139,10 @@ pub(crate) async fn resume(
         return Ok(Reply::payload(error_ack("Access denied")));
     }
     emit_cached_suffix(redis, runtime, socket_id, subtask_id, offset).await;
-    Ok(Reply::payload(json!({"success": true})).join(format!("task:{task_id}")))
+    runtime
+        .emitters()
+        .join_rooms(CHAT_NAMESPACE, socket_id, [format!("task:{task_id}")])?;
+    Ok(Reply::payload(json!({"success": true})))
 }
 
 /// `_subtask_belongs_to_task`.

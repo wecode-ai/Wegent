@@ -1,5 +1,6 @@
 // Register provider mocks before importing modules that consume them.
-import { context, harness, view } from './runtimeInteractionsProvider.fixtures'
+import { context, harness, openStandInQuestion, view } from './runtimeInteractionsProvider.fixtures'
+import { ApiError } from '@/api/http'
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { useRuntimeTaskReminders } from '@/features/workbench/runtimeTaskReminders'
@@ -139,6 +140,9 @@ describe('unified human response', () => {
     const transcript = interactionTranscript()
     transcript.messages[0].createdAt = '2026-10-29T00:00:00Z'
     const updated = interactionTranscript({ ...interactionQuestion, itemId: 'new-request' })
+    updated.messages[0].createdAt = transcript.messages[0].createdAt
+    const askedAt = Date.parse('2026-10-29T00:01:00Z')
+    updated.messages[0].blocks![0].timestamp = askedAt
     harness.list.mockImplementation(async () => workspaceWork(['first', 'second']))
     view(undefined, undefined, false, undefined, false)
     harness.transcript.mockResolvedValue(transcript)
@@ -157,6 +161,7 @@ describe('unified human response', () => {
     await waitFor(() =>
       expect(context!.pending.some(item => item.payload.itemId === 'new-request')).toBe(true)
     )
+    expect(context!.pending[0].createdAt).toBe(askedAt)
     expect(context!.loading).toBe(true)
     await act(async () => {
       held.resolve(transcript)
@@ -262,7 +267,8 @@ describe('unified human response', () => {
               cloud_project_id: 'project',
               assignee_user_id: 0,
               status: 'inbox',
-              updated_at: '2026-10-30T00:00:00Z',
+              created_at: id === 'one' ? '2026-10-31T00:00:00Z' : '2026-10-30T00:00:00Z',
+              updated_at: id === 'one' ? '2026-10-31T00:00:00Z' : '2026-10-30T00:00:00Z',
             })),
           }),
         },
@@ -302,7 +308,12 @@ describe('unified human response', () => {
     update('one')
     await waitFor(() => expect(context?.pendingProjectCount).toBe(1))
     const visible = context?.projectIssues
-    expect(visible?.assignmentCount).toEqual({ count: 2, complete: true })
+    const readAt = Date.parse('2026-10-30T00:00:00Z')
+    expect(visible?.unreadCount(readAt)).toBe(0)
+    expect(visible?.assignmentCount()).toEqual({ count: 2, complete: true })
+    // Another window can acknowledge an older snapshot without a new work page.
+    expect(visible?.assignmentCount({ local: readAt }).count).toBe(1)
+    expect(visible?.assignmentCount({ local: Date.parse('2026-10-31T00:00:00Z') }).count).toBe(0)
     expect(screen.getByTestId('interaction-list-item')).toHaveTextContent('two')
     update('one', 'other')
     expect(context?.projectIssues).toBe(visible)
@@ -311,8 +322,10 @@ describe('unified human response', () => {
     expect(context?.projectIssues).toBe(visible)
     update('two')
     expect(screen.getByTestId('interaction-list-item')).toHaveTextContent('one')
+    expect(context?.projectIssues?.unreadCount(readAt)).toBe(1)
     update()
     expect(context?.pendingProjectCount).toBe(2)
+    expect(context?.projectIssues?.unreadCount(readAt)).toBe(1)
     expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(2)
 
     // A remote handoff can replace the selected Issue with a question in one update.
@@ -788,42 +801,27 @@ describe('unified human response', () => {
     expect(canReplyToInteraction(context!.pending[0])).toBe(false)
   })
 
-  async function openStandInQuestion(createdAt?: string) {
-    const { taskSource, rerenderSource } = view(undefined, undefined, false, undefined, false)
-    await waitFor(() => expect(context!.loading).toBe(false))
-    const origin = {
-      type: 'issue_dispatch',
-      initiatedBy: 'stand_in',
-      publicConversation: true,
-      runtimeTaskId: interactionTask.address.taskId,
-      deviceId: interactionTask.address.deviceId,
-      userId: 7,
-      standInId: 'reviewer',
-      projectStore: 'cloud',
-      cloudProjectId: '22',
-      loopItemId: 'issue',
-      triggerCommentId: 'mention',
-    }
-    const transcript = { ...interactionTranscript(), origin }
-    transcript.messages[0].createdAt = '2026-10-29T00:00:00Z'
-    transcript.messages[0].blocks![0].createdAt = createdAt
-    const list = vi.fn().mockResolvedValue({ items: [] })
-    harness.transcript.mockResolvedValue(transcript)
-    rerenderSource({
-      ...taskSource,
-      userId: 7,
-      items: [interactionTask],
-      services: {
-        ...taskSource.services,
-        issueHumanRequestsApi: { inbox: async () => ({ items: [] }), list },
-      } as WorkbenchServices,
-    })
-    await waitFor(() => expect(context!.pending).toHaveLength(1))
-    const item = context!.pending[0]
-    expect(interactionReplyTarget(item)).toBe('owner')
-    expect(canReplyToInteraction(item)).toBe(true)
-    return { item, list, transcript, origin }
-  }
+  it('backs off missing Issues without retiring questions and rechecks access on refresh', async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    onTestFinished(() => vi.useRealTimers())
+    const { item, list } = await openStandInQuestion()
+    list.mockClear().mockRejectedValue(new ApiError('Issue not found', 404))
+    await act(() => vi.advanceTimersByTimeAsync(30_000))
+    expect(list).toHaveBeenCalledOnce()
+    expect(context!.pending[0]).toMatchObject({ id: item.id, replyUnavailable: true })
+    await act(() => vi.advanceTimersByTimeAsync(270_000))
+    expect(list).toHaveBeenCalledOnce()
+    expect(context!.history).toHaveLength(0)
+    await act(() => vi.advanceTimersByTimeAsync(30_000))
+    expect(list).toHaveBeenCalledTimes(2)
+    list.mockResolvedValue({ items: [] })
+    await act(() => context!.refresh())
+    expect(canReplyToInteraction(context!.pending[0])).toBe(true)
+    await act(() => vi.advanceTimersByTimeAsync(30_000))
+    expect(list).toHaveBeenCalledTimes(4)
+  })
 
   it('rechecks the owner and shared handoff before answering a private Issue question', async () => {
     const { item, list, transcript, origin } = await openStandInQuestion()

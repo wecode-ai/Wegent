@@ -1,7 +1,7 @@
 {
   "serverInfo": {
     "name": "wework-web-search-builtin",
-    "version": "0.1.3"
+    "version": "0.1.4"
   },
   "protocolVersions": ["2025-11-25", "2025-06-18", "2024-11-05"],
   "tools": [
@@ -13,12 +13,13 @@
         "properties": {
           "query": {
             "type": "string",
-            "description": "Search keywords or question."
+            "minLength": 1,
+            "description": "Non-blank search keywords or question, up to 64 KiB in UTF-8."
           },
           "max_results": {
             "type": "integer",
             "minimum": 1,
-            "description": "Maximum number of results."
+            "description": "Defaults to the provider's limit and cannot exceed it. The response reports the applied cap in effective_max_results. Fewer results may be available."
           },
           "provider": {
             "type": "string",
@@ -36,7 +37,7 @@
     },
     {
       "name": "get_search_configuration",
-      "description": "Check this plugin's SearXNG and HTTP JSON profiles only when using or configuring the plugin. Native web search needs no plugin configuration. Returns profile names and readiness without sending a search or exposing credentials.",
+      "description": "Check this plugin's SearXNG and HTTP JSON profiles only when using or configuring the plugin. Native web search needs no plugin configuration. Returns providers with id (use as provider), configured and max_results for ready profiles or error for unavailable profiles. Sends no search and exposes no credentials.",
       "inputSchema": {
         "type": "object",
         "properties": {},

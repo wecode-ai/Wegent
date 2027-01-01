@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react'
-import { setupTestRoot } from '../test/setupTestRoot'
+import { setupTestRoot, queryByTestId } from '../test/setupTestRoot'
 import { expect, it, vi } from 'vitest'
 import { ConfirmationDialog } from './ConfirmationDialog'
 import { useDialogRequests } from './useDialogRequests'
@@ -11,8 +11,7 @@ const labels = {
   pending: 'Deleting',
   failed: 'Failed',
 }
-const button = (suffix: string) =>
-  view.container.querySelector<HTMLButtonElement>(`[data-testid="confirm-${suffix}"]`)!
+const button = (suffix: string) => view.queryByTestId<HTMLButtonElement>(`confirm-${suffix}`)!
 function dialog(onConfirm: () => Promise<void>, onClose: () => void, key = 'a') {
   return createElement(ConfirmationDialog, {
     key,
@@ -29,19 +28,17 @@ it('does not close a replacement dialog when an earlier deletion finishes', asyn
   let done!: () => void
   const closeA = vi.fn(),
     closeB = vi.fn()
-  await act(async () =>
-    view.root.render(
-      dialog(
-        () =>
-          new Promise(resolve => {
-            done = resolve
-          }),
-        closeA
-      )
+  await view.render(
+    dialog(
+      () =>
+        new Promise(resolve => {
+          done = resolve
+        }),
+      closeA
     )
   )
   await act(async () => button('confirm').click())
-  await act(async () => view.root.render(dialog(async () => {}, closeB, 'b')))
+  await view.render(dialog(async () => {}, closeB, 'b'))
   await act(async () => done())
   expect(closeA).not.toHaveBeenCalled()
   expect(closeB).not.toHaveBeenCalled()
@@ -50,15 +47,13 @@ it('does not close a replacement dialog when an earlier deletion finishes', asyn
 it('retains keyboard focus while pending and restores an actionable control after failure', async () => {
   let fail!: (reason: Error) => void
   const close = vi.fn()
-  await act(async () =>
-    view.root.render(
-      dialog(
-        () =>
-          new Promise((_resolve, reject) => {
-            fail = reject
-          }),
-        close
-      )
+  await view.render(
+    dialog(
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = reject
+        }),
+      close
     )
   )
   button('confirm').focus()
@@ -87,10 +82,10 @@ it('isolates background controls and restores their state and focus after closin
   opener.textContent = 'Project navigation'
   document.body.append(opener)
   opener.focus()
-  await act(async () => view.root.render(dialog(async () => {}, vi.fn())))
+  await view.render(dialog(async () => {}, vi.fn()))
   await vi.waitFor(() => expect(opener.hasAttribute('inert')).toBe(true))
   await vi.waitFor(() => expect(document.activeElement).toBe(button('cancel')))
-  await act(async () => view.root.render(null))
+  await view.render(null)
   expect(opener.hasAttribute('inert')).toBe(false)
   expect(document.activeElement).toBe(opener)
   opener.remove()
@@ -102,7 +97,7 @@ it('settles queued requests through explicit approval, cancellation and owner di
     requests = useDialogRequests((_key, fallback) => fallback)
     return requests.dialogs
   }
-  await act(async () => view.root.render(createElement(Host)))
+  await view.render(createElement(Host))
   let approval!: Promise<boolean>
   let queued!: Promise<string | null>
   await act(async () => {
@@ -110,29 +105,19 @@ it('settles queued requests through explicit approval, cancellation and owner di
     queued = requests.prompt('Reason', ' draft ')
   })
   expect(document.querySelectorAll('[role="alertdialog"]')).toHaveLength(1)
-  expect(document.querySelector('[data-testid="text-input-request"]')).toBeNull()
-  await act(async () =>
-    document
-      .querySelector<HTMLButtonElement>('[data-testid="confirmation-request-confirm"]')!
-      .click()
-  )
+  expect(queryByTestId('text-input-request')).toBeNull()
+  await act(async () => queryByTestId<HTMLButtonElement>('confirmation-request-confirm')!.click())
   expect(await approval).toBe(true)
-  expect(
-    document.querySelector<HTMLInputElement>('[data-testid="text-input-request"]')!.value
-  ).toBe(' draft ')
+  expect(queryByTestId<HTMLInputElement>('text-input-request')!.value).toBe(' draft ')
   await act(async () =>
-    document
-      .querySelector<HTMLButtonElement>('[data-testid="text-input-request-cancel-button"]')!
-      .click()
+    queryByTestId<HTMLButtonElement>('text-input-request-cancel-button')!.click()
   )
   expect(await queued).toBeNull()
   let emptyReason!: Promise<string | null>
   await act(async () => {
     emptyReason = requests.prompt('Optional reason')
   })
-  await act(async () =>
-    document.querySelector<HTMLButtonElement>('[data-testid="text-input-request-confirm"]')!.click()
-  )
+  await act(async () => queryByTestId<HTMLButtonElement>('text-input-request-confirm')!.click())
   expect(await emptyReason).toBe('')
   let cancelled!: Promise<boolean>
   let disposed!: Promise<string | null>
@@ -140,7 +125,7 @@ it('settles queued requests through explicit approval, cancellation and owner di
     cancelled = requests.confirm('Delete another resource?')
     disposed = requests.prompt('Another reason')
   })
-  await act(async () => view.root.render(null))
+  await view.render(null)
   expect(await cancelled).toBe(false)
   expect(await disposed).toBeNull()
   expect(await requests.confirm('Stale action')).toBe(false)

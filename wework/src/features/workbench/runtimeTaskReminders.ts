@@ -65,7 +65,13 @@ export function useWorkbenchTaskReminders(): RuntimeTaskReminderState {
   return useContext(RuntimeTaskRemindersContext) ?? EMPTY_RUNTIME_TASK_REMINDERS
 }
 
-const emptySidebar = { ...EMPTY_RUNTIME_TASK_REMINDERS, standInUnreadCount: 0, taskUnreadCount: 0 }
+export type SidebarUnread = Record<'task' | 'assistant', { count: number; markAllRead: () => void }>
+
+const emptyUnread = { count: 0, markAllRead: () => {} }
+const emptySidebar = {
+  ...EMPTY_RUNTIME_TASK_REMINDERS,
+  unreadByView: { task: emptyUnread, assistant: emptyUnread },
+}
 
 export function useWorkbenchSidebarReminders() {
   return useContext(WorkbenchSidebarRemindersContext) ?? emptySidebar
@@ -118,7 +124,7 @@ function indexRuntimeTaskReminderItems(runtimeWork: RuntimeWorkListResponse | nu
 
 const EMPTY_DEVICES: DeviceInfo[] = []
 
-function useSidebarMembership(
+function useSidebarTaskAddress(
   inventory: ReturnType<typeof indexRuntimeTaskReminderItems>,
   devices: DeviceInfo[] = EMPTY_DEVICES,
   userId?: number
@@ -135,11 +141,12 @@ function useSidebarMembership(
     }
     return (key: string) => {
       const row = rows.get(key)
-      if (!row) return false
-      return (
+      if (!row) return
+      if (
         (isRuntimeSidebarTaskVisible(row.task) && visible(row.workspace)) ||
-        Boolean(aliases.get(key)?.some(visible))
+        aliases.get(key)?.some(visible)
       )
+        return row.address
     }
   }, [filter, inventory, onlineFilter])
 }
@@ -192,7 +199,7 @@ export function useRuntimeTaskReminders({
   ) {
     setRouteDevices(devices)
   }
-  const inSidebar = useSidebarMembership(inventory, routeDevices, userId)
+  const sidebarAddress = useSidebarTaskAddress(inventory, routeDevices, userId)
   const {
     rows: listedItems,
     loaded,
@@ -230,24 +237,25 @@ export function useRuntimeTaskReminders({
     })
     return unlisted.length ? [...listedItems, ...unlisted] : listedItems
   }, [listedItems, interactions])
-  const { unreadMessageCounts, standInUnreadCount } = useStandInMessageReminders(
-    items,
-    lifecycleStore,
-    notificationPreferences,
-    routeDevices,
-    userId,
-    services,
-    runtimeWork != null,
-    pendingIdentityKeys,
-    cloudInventoryReady
-  )
+  const { unreadMessageCounts, standInUnreadCount, markAllStandInRead } =
+    useStandInMessageReminders(
+      items,
+      lifecycleStore,
+      notificationPreferences,
+      routeDevices,
+      userId,
+      services,
+      runtimeWork != null,
+      pendingIdentityKeys,
+      cloudInventoryReady
+    )
   const source = useMemo(() => createRuntimeTaskReminderSource(lifecycleStore), [lifecycleStore])
   const subscribe = useCallback(
     (listener: () => void) =>
       source.subscribe(listener, {
         items,
         listedItems,
-        inSidebar,
+        sidebarAddress,
         notificationPreferences,
         unreadMessageCounts,
         runningProjectIssues,
@@ -258,7 +266,7 @@ export function useRuntimeTaskReminders({
       source,
       items,
       listedItems,
-      inSidebar,
+      sidebarAddress,
       notificationPreferences,
       unreadMessageCounts,
       runningProjectIssues,
@@ -269,6 +277,13 @@ export function useRuntimeTaskReminders({
   const { unreadTaskKeys, taskUnreadCount } = useSyncExternalStore(
     subscribe,
     source.getUnreadSnapshot
+  )
+  const unreadByView = useMemo<SidebarUnread>(
+    () => ({
+      task: { count: taskUnreadCount, markAllRead: source.markAllSidebarTasksRead },
+      assistant: { count: standInUnreadCount, markAllRead: markAllStandInRead },
+    }),
+    [taskUnreadCount, source, standInUnreadCount, markAllStandInRead]
   )
   const hasRunningTasks = lifecycleSnapshot.runningTaskKeys.size > 0
   return useMemo(
@@ -282,13 +297,11 @@ export function useRuntimeTaskReminders({
         items,
         markRuntimeTaskRead: source.markRuntimeTaskRead,
       }),
-      taskUnreadCount,
-      standInUnreadCount,
+      unreadByView,
       unreadKeySource: source,
     }),
     [
-      taskUnreadCount,
-      standInUnreadCount,
+      unreadByView,
       unreadTaskKeys,
       unreadMessageCounts,
       hasRunningTasks,

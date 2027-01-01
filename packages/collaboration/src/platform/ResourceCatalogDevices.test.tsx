@@ -191,10 +191,8 @@ it("formats observed instants consistently across offsets and preserves unknown 
 
 it("keeps a pending local catalog request alive when a cloud record is deleted", async () => {
   const { useDeviceCatalog } = await import("./useDeviceCatalog");
-  let finishLocal!: (items: CollaborationExecutionEnvironment[]) => void;
-  const local = new Promise<CollaborationExecutionEnvironment[]>((resolve) => {
-    finishLocal = resolve;
-  });
+  const { promise: local, resolve: finishLocal } =
+    Promise.withResolvers<CollaborationExecutionEnvironment[]>()
   const api = {
     resources: {
       devices: {
@@ -365,12 +363,7 @@ it("preserves current-registration protection during identity loss and recovers 
 
 it("keeps online cloud discovery visible when local identity is pending or fails", async () => {
   const { useDeviceCatalog } = await import("./useDeviceCatalog");
-  let reject!: (error: Error) => void;
-  const local = new Promise<CollaborationExecutionEnvironment[]>(
-    (_resolve, fail) => {
-      reject = fail;
-    },
-  );
+  const { promise: local, reject } = Promise.withResolvers<CollaborationExecutionEnvironment[]>()
   const cloud = {
     ...device,
     status: "online" as const,

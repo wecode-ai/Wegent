@@ -5,46 +5,35 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { setupTestRoot, queryByTestId } from '../test/setupTestRoot'
+import { beforeEach, expect, it, vi } from 'vitest'
 import { TagEditor } from './TagEditor'
 
-let container: HTMLDivElement
-let root: Root
 const onChange = vi.fn()
 
 beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true
   onChange.mockReset()
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
 })
 
-afterEach(async () => {
-  await act(async () => root.unmount())
-  container.remove()
-})
+const view = setupTestRoot()
 
 async function type(value: string) {
-  const input = container.querySelector('input')!
+  const input = view.container.querySelector('input')!
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
   await act(async () => input.dispatchEvent(new Event('input', { bubbles: true })))
   return input
 }
 
 it.each(['a', '标', '😀'])('preserves 32 code points and rejects 33: %s', async character => {
-  await act(async () =>
-    root.render(
-      <TagEditor tags={[]} onChange={onChange} testIdPrefix="tags" lengthErrorLabel="Too long" />
-    )
+  await view.render(
+    <TagEditor tags={[]} onChange={onChange} testIdPrefix="tags" lengthErrorLabel="Too long" />
   )
   const tag = character.repeat(32)
   const input = await type(`${tag}${character},`)
   expect(onChange).not.toHaveBeenCalled()
   expect(input.value).toBe(tag + character)
   expect(input.getAttribute('aria-invalid')).toBe('true')
-  expect(container.querySelector('[role="alert"]')?.textContent).toBe('Too long')
+  expect(view.container.querySelector('[role="alert"]')?.textContent).toBe('Too long')
   await act(async () =>
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
   )
@@ -60,7 +49,7 @@ it.each(['a', '标', '😀'])('preserves 32 code points and rejects 33: %s', asy
 it('accepts the twentieth tag, keeps an overflowing draft and recovers after removal', async () => {
   const tags = Array.from({ length: 19 }, (_, index) => `tag-${index}`)
   const render = (tags: string[]) =>
-    root.render(
+    view.root.render(
       <TagEditor
         tags={tags}
         onChange={onChange}
@@ -78,10 +67,10 @@ it('accepts the twentieth tag, keeps an overflowing draft and recovers after rem
   await type('twenty-first,')
   expect(onChange).not.toHaveBeenCalled()
   expect(input.value).toBe('twenty-first')
-  expect(container.querySelector('[role="alert"]')?.textContent).toBe('Too many tags')
-  expect(container.querySelector('[data-testid="tags-suggestions"]')).toBeNull()
+  expect(view.container.querySelector('[role="alert"]')?.textContent).toBe('Too many tags')
+  expect(view.queryByTestId('tags-suggestions')).toBeNull()
   await act(async () => render(tags))
-  expect(container.querySelector('[role="alert"]')).toBeNull()
+  expect(view.container.querySelector('[role="alert"]')).toBeNull()
   await act(async () =>
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
   )
@@ -91,7 +80,7 @@ it('accepts the twentieth tag, keeps an overflowing draft and recovers after rem
 it('toggles multiple checkbox suggestions while keeping the menu open and supports inline creation', async () => {
   let currentTags = ['alpha']
   const render = () =>
-    root.render(
+    view.root.render(
       <TagEditor
         tags={currentTags}
         onChange={next => {
@@ -105,12 +94,12 @@ it('toggles multiple checkbox suggestions while keeping the menu open and suppor
       />
     )
   await act(async () => render())
-  const input = container.querySelector('input')!
+  const input = view.container.querySelector('input')!
   await act(async () => {
     input.focus()
   })
-  const alphaOption = document.querySelector('[data-testid="tags-suggestion-alpha"]') as HTMLElement
-  const betaOption = document.querySelector('[data-testid="tags-suggestion-beta"]') as HTMLElement
+  const alphaOption = queryByTestId('tags-suggestion-alpha') as HTMLElement
+  const betaOption = queryByTestId('tags-suggestion-beta') as HTMLElement
   expect(alphaOption).not.toBeNull()
   expect(alphaOption.getAttribute('aria-selected')).toBe('true')
   expect(betaOption.getAttribute('aria-selected')).toBe('false')
@@ -120,10 +109,10 @@ it('toggles multiple checkbox suggestions while keeping the menu open and suppor
   })
   expect(onChange).toHaveBeenLastCalledWith(['alpha', 'beta'])
   await act(async () => render())
-  expect(document.querySelector('[data-testid="tags-suggestions"]')).not.toBeNull()
+  expect(queryByTestId('tags-suggestions')).not.toBeNull()
 
   await type('gamma')
-  const createButton = document.querySelector('[data-testid="tags-create"]') as HTMLElement
+  const createButton = queryByTestId('tags-create') as HTMLElement
   expect(createButton).not.toBeNull()
   await act(async () => {
     createButton.click()

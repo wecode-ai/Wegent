@@ -209,6 +209,7 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn list_tasks(&self, payload: &Value) -> Result<Value, AppIpcError> {
+        self.store.evict_idle_transcript_caches();
         let started_at = Instant::now();
         let project_index = self.load_task_list_project_index(started_at);
         self.list_tasks_with_project_index(payload, &project_index, started_at)
@@ -219,6 +220,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: &Value,
     ) -> Result<wegent_execution_contracts::ipc::AppIpcRuntimeResult, AppIpcError> {
+        self.store.evict_idle_transcript_caches();
         let started_at = Instant::now();
         let project_index = self.load_task_list_project_index(started_at);
         let (result, events) = self
@@ -388,13 +390,13 @@ impl RuntimeWorkRpcHandler {
     fn reconcile_codex_threads_after_cached_list(&self) {
         let handler = self.clone();
         tokio::spawn(async move {
-            if !handler.codex_app_server.binary_available().await {
+            let Some(client) = handler.codex_app_server.startup_client().await else {
                 return;
-            }
+            };
             let started_at = Instant::now();
             // The bootstrap event triggers the authoritative list read; only warm the provider here.
-            handler.ensure_notification_router().await;
-            if let Err(error) = handler.codex_app_server.ensure_started().await {
+            handler.ensure_notification_router_for(&client).await;
+            if let Err(error) = client.ensure_started().await {
                 log_executor_event(
                     "runtime work cached list provider startup failed",
                     &[("error", error)],

@@ -1,4 +1,5 @@
 import { useStableEvent } from './useStableEvent'
+import { discoverMissingLocalQuotas } from '@/api/local/localQuotaAvailability'
 import { useProgramAccount } from '@/features/todo/programAccount'
 import { recoverPrograms } from '@/features/todo/programRecovery'
 import { useHarnessAppLaunchInput } from '@/features/harness-apps/useHarnessAppLaunchInput'
@@ -160,6 +161,8 @@ export function OwnedWorkbenchProvider({
   syncRemoteProjects = true,
   temporaryProjectSession = false,
   syncRuntimeTaskLifecycle = true,
+  syncStreams = true,
+  devicesOnly = false,
   workbenchIdentity,
   ownershipKey,
 }: WorkbenchProviderProps & { workbenchIdentity: User; ownershipKey: string }) {
@@ -223,10 +226,18 @@ export function OwnedWorkbenchProvider({
   const notifyReady = useCallback(
     (ready: boolean) => {
       onStartupReadyChange?.(ready)
+      if (ready && onStartupReadyChange && !loadTaskComposerCatalogs) discoverMissingLocalQuotas()
       if (ready && programAccount)
         recoverPrograms(cloudConnection, workbenchIdentity, resolvedServices, programAccount)
     },
-    [cloudConnection, onStartupReadyChange, programAccount, resolvedServices, workbenchIdentity]
+    [
+      cloudConnection,
+      loadTaskComposerCatalogs,
+      onStartupReadyChange,
+      programAccount,
+      resolvedServices,
+      workbenchIdentity,
+    ]
   )
   const observation = session.observe({
     get dataRefresh() {
@@ -248,6 +259,7 @@ export function OwnedWorkbenchProvider({
     isWorkspaceTabActive,
     temporaryProjectSession,
     syncRuntimeTaskLifecycle,
+    syncStreams,
     syncRemoteProjects,
     consumePluginTrials,
     composerAppsSourceActive,
@@ -649,6 +661,7 @@ export function OwnedWorkbenchProvider({
     canNavigate: canNavigateWorkspaceTab,
     executorClient,
     services: resolvedServices,
+    devicesOnly,
   })
 
   const markRuntimeTasksArchived = useMarkRuntimeTasksArchived({

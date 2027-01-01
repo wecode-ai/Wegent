@@ -1,5 +1,6 @@
 import { getRuntimeProviderByShell, listRuntimeProviders } from '@/providers'
 import type { HttpClient } from './http'
+import { fetchAllPages } from '@wegent/chat-core'
 import { createModelApi } from '@wegent/chat-core/model-api'
 import { createExternalAgentApi } from '@wegent/collaboration'
 import { getClientRequestCache } from '@wegent/chat-core/request-cache'
@@ -34,6 +35,7 @@ export type UnifiedAgentSpec = UnifiedAgentDefinition
 
 /** The editable Agent resource behind a Team plus its leader Bot. */
 export interface AgentResourceDetail {
+  ownerUserId?: number
   botCount?: number
   teamId: number
   botId: number
@@ -83,6 +85,7 @@ interface TeamDetailBot {
 }
 
 interface TeamDetailResponse {
+  user_id?: number
   description?: string | null
   collaboration_category?: string | null
   id: number
@@ -93,13 +96,16 @@ interface TeamDetailResponse {
 }
 
 export interface AgentResourceOwnerGroup {
+  id: number
   name: string
   displayName: string
   role: string
 }
 
 interface GroupListResponse {
-  items?: Array<{
+  total: number
+  items: Array<{
+    id: number
     name?: string | null
     display_name?: string | null
     my_role?: string | null
@@ -176,20 +182,64 @@ export function createAgentResourceApi(
     listModels(): Promise<UnifiedModel[]> {
       return models.listModels().then(response => response.data)
     },
+    async listBindingSkills(namespace: string, signal?: AbortSignal): Promise<UnifiedSkill[]> {
+      type Row = {
+        metadata: { name: string; namespace: string; labels: { id: string; user_id: string } }
+        spec: Pick<UnifiedSkill, 'description' | 'displayName' | 'visible'>
+      }
+      const skills: UnifiedSkill[] = []
+      const limit = 100
+      const query = new URLSearchParams({ binding_namespace: namespace, limit: String(limit) })
+      if (namespace !== 'default') query.set('target_group_names', namespace)
+      for (let skip = 0; ; skip += limit) {
+        query.set('skip', String(skip))
+        const { items } = await client.get<{ items: Row[] }>('/v1/kinds/skills?' + query, {
+          signal,
+          cache: 'no-store',
+        })
+        for (const { metadata, spec } of items) {
+          if (spec.visible === false) continue
+          const user_id = Number(metadata.labels.user_id)
+          skills.push({
+            name: metadata.name,
+            namespace: metadata.namespace,
+            id: Number(metadata.labels.id),
+            user_id,
+            is_active: true,
+            is_public: user_id === 0,
+            displayName: spec.displayName,
+            description: spec.description,
+            visible: spec.visible,
+          })
+        }
+        if (items.length < limit) return skills
+      }
+    },
     listSkills(): Promise<UnifiedSkill[]> {
       const query = new URLSearchParams()
       query.set('scope', 'all')
       const endpoint = `/v1/kinds/skills/unified?${query.toString()}`
       return cache.get(endpoint, () => client.get(endpoint))
     },
-    async listOwnerGroups(): Promise<AgentResourceOwnerGroup[]> {
-      const response = await client.get<GroupListResponse>('/groups?page=1&limit=100')
-      return (response.items ?? []).flatMap(group => {
-        if (!group.name || !['Owner', 'Maintainer', 'Developer'].includes(group.my_role ?? '')) {
+    async listOwnerGroups(name?: string, signal?: AbortSignal): Promise<AgentResourceOwnerGroup[]> {
+      const search = name ? '&q=' + encodeURIComponent(name) : ''
+      const response = await fetchAllPages((page, limit) =>
+        client.get<GroupListResponse>(
+          `/groups/search?page=${page}&limit=${limit}&include_organization=true&include_member_counts=false${search}`,
+          { cache: 'no-store', signal }
+        )
+      )
+      return response.items.flatMap(group => {
+        if (
+          !group.name ||
+          (name && name !== group.name) ||
+          !['Owner', 'Maintainer', 'Developer'].includes(group.my_role ?? '')
+        ) {
           return []
         }
         return [
           {
+            id: group.id,
             name: group.name,
             displayName: group.display_name || group.name,
             role: group.my_role || '',
@@ -224,6 +274,7 @@ export function createAgentResourceApi(
       const config = bot.agent_config ?? {}
       const shellName = bot.shell_name ?? ''
       return {
+        ownerUserId: team.user_id,
         botCount: team.bots?.length ?? 0,
         teamId: team.id,
         botId: bot.id,

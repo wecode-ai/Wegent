@@ -14,7 +14,7 @@ import {
   FileText,
   FolderOpen,
   HardDrive,
-  LayoutGrid,
+  LayoutTemplate,
   ListTodo,
   MessageSquare,
   Plus,
@@ -277,7 +277,7 @@ export function StandInWelcome({
             onClick={() => setLibraryOpen(true)}
           >
             <span className={iconClass}>
-              <LayoutGrid aria-hidden="true" className="size-4" />
+              <LayoutTemplate aria-hidden="true" className="size-4" />
             </span>
             <span className="min-w-0 flex-1">{t('standIn.welcome.more_templates')}</span>
             <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-text-secondary" />

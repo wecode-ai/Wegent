@@ -225,12 +225,7 @@ jest.mock('@/components/ui/switch', () => ({
   ),
 }))
 
-jest.mock('@/components/ui/tooltip', () => ({
-  Tooltip: ({ children }: { children: ReactNode }) => <>{children}</>,
-  TooltipContent: ({ children }: { children: ReactNode }) => <>{children}</>,
-  TooltipProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
-  TooltipTrigger: ({ children }: { children: ReactNode }) => <>{children}</>,
-}))
+jest.mock('@/components/ui/tooltip')
 
 jest.mock('@/features/settings/components/teams/TeamIconPicker', () => ({
   TeamIconPicker: () => null,

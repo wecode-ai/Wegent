@@ -27,7 +27,7 @@ export function WeworkCollaborationEmbeddedBrowserHost({
 
   return (
     <aside
-      className="fixed bottom-3 right-3 top-14 z-[80] flex w-[min(560px,calc(100vw-24px))] flex-col overflow-hidden rounded-2xl border border-border bg-background shadow-xl max-sm:left-3 max-sm:w-auto"
+      className="workbench-bottom-overlay fixed bottom-3 right-3 top-14 z-[80] flex w-[min(560px,calc(100vw-24px))] flex-col overflow-hidden rounded-2xl border border-border bg-background shadow-xl max-sm:left-3 max-sm:w-auto"
       data-testid="collaboration-embedded-browser-panel"
       aria-label={t('workbench.browser')}
     >

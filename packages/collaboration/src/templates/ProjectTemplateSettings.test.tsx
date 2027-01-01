@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import { setupTestRoot, queryByTestId } from '../test/setupTestRoot'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ProjectTemplateSettings } from './ProjectTemplateSettings'
 import { CollaborationTemplatePage } from './CollaborationTemplatePage'
@@ -39,13 +39,6 @@ const group: CollaborationGroup = {
   created_at: '',
   updated_at: '',
 }
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>(done => {
-    resolve = done
-  })
-  return { promise, resolve }
-}
 function fixture() {
   return {
     projects: {
@@ -56,14 +49,8 @@ function fixture() {
     agents: { list: vi.fn(async () => []) },
   }
 }
-let root: Root
-let container: HTMLDivElement
 let store: CollaborationTemplateStore
 beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
   store = new CollaborationTemplateStore({
     scope: 'local:settings-test',
     ownerId: 7,
@@ -77,32 +64,30 @@ beforeEach(() => {
   }
 })
 afterEach(() => {
-  act(() => root.unmount())
-  container.remove()
   Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal')
   Reflect.deleteProperty(HTMLDialogElement.prototype, 'close')
   vi.restoreAllMocks()
 })
+
+const view = setupTestRoot('sync')
 async function render(
   api: ReturnType<typeof fixture>,
   current = project,
   locale: CollaborationLocale = 'en'
 ) {
-  await act(async () =>
-    root.render(
-      <CollaborationTemplateContext value={store}>
-        <ProjectTemplateSettings
-          api={api as unknown as SharedWorkspaceApi}
-          project={current}
-          locale={locale}
-          canManage
-        />
-      </CollaborationTemplateContext>
-    )
+  await view.render(
+    <CollaborationTemplateContext value={store}>
+      <ProjectTemplateSettings
+        api={api as unknown as SharedWorkspaceApi}
+        project={current}
+        locale={locale}
+        canManage
+      />
+    </CollaborationTemplateContext>
   )
 }
 function button(id: string) {
-  return container.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!
+  return view.queryByTestId<HTMLButtonElement>(id)!
 }
 
 it('uses the loaded configuration for saving and changes locale without refetching', async () => {
@@ -112,11 +97,9 @@ it('uses the loaded configuration for saving and changes locale without refetchi
   expect(api.projects.get).toHaveBeenCalledTimes(1)
   expect(api.automations.list).toHaveBeenCalledTimes(1)
   await act(async () => button('project-template-save').click())
-  expect(
-    container.querySelector<HTMLInputElement>('[data-testid="template-save-name"]')?.value
-  ).toBe('Loaded project')
+  expect(view.queryByTestId<HTMLInputElement>('template-save-name')?.value).toBe('Loaded project')
   await render(api, { ...project, id: 'next-project' })
-  expect(container.querySelector('[data-testid="template-save-name"]')).toBeNull()
+  expect(view.queryByTestId('template-save-name')).toBeNull()
   expect(button('project-template-save').disabled).toBe(false)
 })
 
@@ -124,23 +107,23 @@ it('localizes load failures without another request and supports an explicit ret
   const api = fixture()
   api.projects.get.mockRejectedValueOnce(new Error('offline'))
   await render(api)
-  expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+  expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
     templateMessages.en.failed
   )
   await render(api, project, 'zh-CN')
   expect(api.projects.get).toHaveBeenCalledTimes(1)
-  expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+  expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
     templateMessages['zh-CN'].failed
   )
   await act(async () => button('project-template-retry').click())
   expect(api.projects.get).toHaveBeenCalledTimes(2)
-  expect(container.querySelector('[role="alert"]')).toBeNull()
+  expect(view.container.querySelector('[role="alert"]')).toBeNull()
   expect(button('project-template-save').disabled).toBe(false)
 })
 
 it('ignores a pending snapshot after changing the API owner for the same project', async () => {
   const first = fixture()
-  const pending = deferred<[]>()
+  const pending = Promise.withResolvers<[]>()
   first.agents.list.mockReturnValueOnce(pending.promise)
   await render(first)
   await act(async () => button('project-template-save').click())
@@ -149,8 +132,8 @@ it('ignores a pending snapshot after changing the API owner for the same project
   await render(second)
   expect(button('project-template-save').disabled).toBe(false)
   await act(async () => pending.resolve([]))
-  expect(container.querySelector('[data-testid="template-save-name"]')).toBeNull()
-  expect(container.querySelector('[role="alert"]')).toBeNull()
+  expect(view.queryByTestId('template-save-name')).toBeNull()
+  expect(view.container.querySelector('[role="alert"]')).toBeNull()
 })
 
 it('keeps a failed upload local and retries the same template without another save', async () => {
@@ -164,7 +147,7 @@ it('keeps a failed upload local and retries the same template without another sa
   const result = () => button('project-template-save-result').textContent
   expect(result()).toContain(templateMessages.en.saveOffline)
   expect(result()).not.toContain(templateMessages.en.saveOnline)
-  expect(container.textContent).toContain(templateMessages.en.syncFailed)
+  expect(view.container.textContent).toContain(templateMessages.en.syncFailed)
   await act(async () => button('template-save-retry-sync').click())
   expect(result()).toContain(templateMessages.en.saveOnline)
   expect(button('template-save-retry-sync')).toBeNull()
@@ -179,12 +162,11 @@ it('follows an open draft through upload and checks publication outside discover
     .mockResolvedValueOnce('available')
     .mockRejectedValueOnce(new Error('Offline'))
     .mockResolvedValueOnce('published')
-  await act(async () => root.render(<CollaborationTemplatePage store={online} locale="en" />))
+  await view.render(<CollaborationTemplatePage store={online} locale="en" />)
   await act(async () => button('template-tab-mine').click())
   const open = () =>
     act(async () => button(`template-details-${draft.document.metadata.name}`).click())
-  const action = (id: string) =>
-    document.querySelector<HTMLButtonElement>(`[data-testid="template-${id}"]`)
+  const action = (id: string) => queryByTestId<HTMLButtonElement>(`template-${id}`)
   await open()
   expect(action('publish')).toBeNull()
   await act(async () => {

@@ -24,6 +24,7 @@ pub(super) struct CodexRunState {
     pending_text: String,
     pending_message_id: Option<String>,
     pending_message_saw_delta: bool,
+    pending_unphased_completion: bool,
     agent_message_phases: CodexAgentMessagePhaseTracker,
     root_thread_id: Option<String>,
     goal_status: Option<String>,
@@ -88,10 +89,12 @@ impl CodexRunState {
     pub(super) fn response_value_origin(&self) -> CodexResponseValueOrigin {
         if !self.final_text.is_empty() {
             CodexResponseValueOrigin::Final
-        } else if !self.pending_text.is_empty() {
-            CodexResponseValueOrigin::ProcessFallback
-        } else {
+        } else if self.pending_text.is_empty() {
             CodexResponseValueOrigin::Empty
+        } else if self.pending_unphased_completion {
+            CodexResponseValueOrigin::Unphased
+        } else {
+            CodexResponseValueOrigin::ProcessFallback
         }
     }
 
@@ -102,6 +105,7 @@ impl CodexRunState {
         self.pending_text.clear();
         self.pending_message_id = None;
         self.pending_message_saw_delta = false;
+        self.pending_unphased_completion = false;
         self.agent_message_phases = CodexAgentMessagePhaseTracker::default();
     }
 
@@ -226,9 +230,12 @@ impl CodexRunState {
     }
 
     fn append_delta(&mut self, params: &Value) {
-        self.agent_message_phases.phase_for_delta(params);
+        if params.get("phase").is_some() || params.get("channel").is_some() {
+            self.agent_message_phases.observe_item(params);
+        }
         if let Some(delta) = params.get("delta").and_then(Value::as_str) {
             self.begin_pending_message(codex_item_id(params), true);
+            self.pending_unphased_completion = false;
             self.pending_text.push_str(delta);
             self.pending_message_saw_delta = true;
         }
@@ -252,6 +259,7 @@ impl CodexRunState {
         if codex_phase_is_process(phase.as_deref()) {
             let text = extract_text(item).unwrap_or_default();
             self.begin_pending_message(codex_item_id(params), false);
+            self.pending_unphased_completion = false;
             self.pending_text = text;
             self.pending_message_saw_delta = false;
             return;
@@ -266,6 +274,9 @@ impl CodexRunState {
         if let Some(text) = extract_text(item) {
             let item_id = codex_item_id(params);
             if !codex_phase_is_final(phase.as_deref()) {
+                // A native turn snapshot can include a partial stream with no item completion.
+                self.pending_unphased_completion =
+                    phase.is_none() && item["lifecycleCompleted"] != false;
                 if self.pending_message_saw_delta
                     && final_message_ids_match(self.pending_message_id.as_deref(), item_id)
                 {

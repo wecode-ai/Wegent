@@ -152,18 +152,14 @@ pub async fn authenticate<M: brz_mysql::Mysql>(
             })?;
     let user = match identity {
         RuntimeModelIdentity::Inference(..) => return Err(AuthError::InvalidCredentials),
-        RuntimeModelIdentity::Session(username) => {
-            let user = wegent_identity::auth::active_user_by_name(mysql, &username)
-                .await
-                .map_err(|failure| match failure {
-                    wegent_identity::auth::AuthFailure::Dependency => {
-                        AuthError::Internal("Model user lookup failed".into())
-                    }
-                    wegent_identity::auth::AuthFailure::UserNotActivated => {
-                        AuthError::UserNotActive
-                    }
-                    _ => AuthError::InvalidCredentials,
-                })?;
+        RuntimeModelIdentity::Session(session) => {
+            let user = session.load(mysql).await.map_err(|failure| match failure {
+                wegent_identity::auth::AuthFailure::Dependency => {
+                    AuthError::Internal("Model user lookup failed".into())
+                }
+                wegent_identity::auth::AuthFailure::UserNotActivated => AuthError::UserNotActive,
+                _ => AuthError::InvalidCredentials,
+            })?;
             return Ok(AuthenticatedUser(UserRow {
                 id: user.id,
                 user_name: user.user_name,
@@ -242,6 +238,8 @@ mod tests {
 
     fn claims(scope: Option<&str>, token_use: Option<&str>) -> SessionClaims {
         SessionClaims {
+            act: None,
+            user_id: None,
             sub: Some("haibo16".to_string()),
             scope: scope.map(serde_json::Value::from),
             token_use: token_use.map(ToOwned::to_owned),

@@ -5,14 +5,16 @@
 //! Account installation. The write name is discovered before SET NX and
 //! revalidated under the same lease before the account mutation.
 use super::*;
+use crate::plugins_installed::KindRow;
 use crate::plugins_installed::{
     auto_update::kind_name,
     catalog_reconcile::reconcile_for_install,
-    catalog_write::write_kind,
+    catalog_write::replace_kind,
     sql_text::quote,
     write_coordination::{complete_plugin_write, installed_write_name},
 };
-use brz_mysql::{MysqlRow, MysqlTransaction, MysqlTransactionService};
+use brz_mysql::{MysqlTransaction, MysqlTransactionService};
+use builtin::Catalog;
 
 #[path = "marketplace_fences.rs"]
 mod fences;
@@ -32,37 +34,61 @@ pub(super) async fn legacy_install(
     let user_id = user.id;
     let request = params.clone();
     let app = state.clone();
-    let plugin=complete_plugin_write(&state.write_tracker, async move {
-        let mut held=None;
-        let mut abandoned=Vec::new();
-        let result=app.mysql.with_transaction_options(
-            MysqlTransactionOptions::default().with_isolation_level(MysqlIsolationLevel::ReadCommitted),
-            async |tx| {
-                if request.restore_deleted {
-                    abandoned=restore(tx,marketplace_id,user_id).await?;
-                }
-                let mut q=&mut *tx;
-                let plugin=required_plugin(&mut q,marketplace_id).await?;
-                reconcile_for_install(&mut q,app.redis.as_ref(),&app.entity_resolvers,user_id,marketplace_id).await?;
-                let name=kind_name(&plugin.catalog_namespace,&plugin.slug);
-                let existing=find_installed(&mut q,user_id,marketplace_id,Some(&name)).await?;
-                let identity=existing.map_or(name,|row|row.name);
-                let lease=PluginWriteLease::acquire_names(app.redis.as_ref(),user_id,vec![identity.clone()]).await?;
-                let lease=held.insert(lease);
-                mutate(tx,&app,lease,user_id,marketplace_id,&request,&identity).await
-            }
-        ).await;
-        if let Some(lease)=held {lease.release().await}
-        let id=result?;
+    let plugin = complete_plugin_write(&state.write_tracker, async move {
+        let mut held = None;
+        let mut abandoned = Vec::new();
+        let result = app
+            .mysql
+            .with_transaction_options(
+                MysqlTransactionOptions::default()
+                    .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
+                async |tx| {
+                    if request.restore_deleted {
+                        abandoned = restore(tx, marketplace_id, user_id).await?;
+                    }
+                    let mut q = &mut *tx;
+                    let plugin = required_plugin(&mut q, marketplace_id).await?;
+                    reconcile_for_install(
+                        &mut q,
+                        app.redis.as_ref(),
+                        &app.entity_resolvers,
+                        user_id,
+                        marketplace_id,
+                    )
+                    .await?;
+                    let name = kind_name(&plugin.catalog_namespace, &plugin.slug);
+                    let existing =
+                        find_installed(&mut q, user_id, marketplace_id, Some(&name)).await?;
+                    let identity = existing.map_or(name, |row| row.name);
+                    let lease = PluginWriteLease::acquire_names(
+                        app.redis.as_ref(),
+                        user_id,
+                        vec![identity.clone()],
+                    )
+                    .await?;
+                    let lease = held.insert(lease);
+                    mutate(
+                        tx,
+                        &app,
+                        lease,
+                        user_id,
+                        Catalog::Market(marketplace_id),
+                        &request,
+                        &identity,
+                    )
+                    .await
+                },
+            )
+            .await;
+        if let Some(lease) = held {
+            lease.release().await
+        }
+        let installed = result?;
         wegent_storage::plugin_package::Storage::discard_staging(abandoned);
-        let sql = format!(
-            "SELECT kinds.id, kinds.user_id, kinds.kind, kinds.name, kinds.namespace, \
-             kinds.json, kinds.is_active, kinds.created_at, kinds.updated_at \nFROM kinds \nWHERE kinds.id = {id}"
-        );
-        let row:MysqlRow=app.mysql.fetch_one(sql,()).await?;
-        let document:brz_mysql::Json<Value>=row.get_required("json")?;
-        kind_to_item(&super::super::KindRow{id,json:document.0}).ok_or_else(conflict)
-    }).await.map_err(map_install_error)?;
+        kind_to_item(&installed).ok_or_else(conflict)
+    })
+    .await
+    .map_err(map_install_error)?;
     sync::finish(state, user_id, plugin, params.device_id.clone()).await
 }
 
@@ -80,15 +106,15 @@ fn insert_sql(user: i64, name: &str, document: &Value) -> String {
     )
 }
 
-async fn mutate(
+pub(super) async fn mutate(
     tx: &mut MysqlTransactionService,
     app: &PluginState,
     lease: &PluginWriteLease<'_, brz_redis::RedisService>,
     user: i64,
-    plugin_id: i64,
+    catalog: Catalog,
     params: &InstallParams,
     name: &str,
-) -> MysqlResult<i64> {
+) -> MysqlResult<KindRow> {
     let mut revisions = lease.install_revisions(tx).await?;
     let creation = if revisions.is_empty() {
         let mut query = &mut *tx;
@@ -109,37 +135,44 @@ async fn mutate(
         None
     };
     lease.verify_owned().await?;
-    // Session.expire_all() on admission invalidates the pre-lease catalog read.
-    let plugin = required_plugin(&mut &mut *tx, plugin_id).await?;
-    let canonical = kind_name(&plugin.catalog_namespace, &plugin.slug);
-    let existing = find_installed(&mut &mut *tx, user, plugin_id, Some(&canonical)).await?;
-    if let Some(row) = &existing {
-        if installed_write_name(tx, user, row.id).await? != name
-            || !lease.owns_name(&row.name)
-            || creation.is_some()
-        {
-            return Err(conflict());
-        }
-        lease.verify_owned().await?;
-    } else if canonical != name || creation.is_none() {
-        return Err(conflict());
-    }
-    let plugin = published_plugin(&mut &mut *tx, &app.entity_resolvers, user, &plugin).await?;
-    check_release(params, existing.as_ref(), &plugin, user)?;
-    let release = installable_release(&mut &mut *tx, &plugin, params.release_id).await?;
-    let payload = install_payload(params, existing.as_ref(), &plugin, &release)?;
-    lease.verify_owned().await?;
-    let id = if let Some(row) = existing {
-        write_kind(&mut &mut *tx, &row, &payload, Some(name), Some(true)).await?;
-        row.id
-    } else {
-        let id = tx
-            .execute(insert_sql(user, name, &payload), ())
+    let installed = match catalog {
+        Catalog::Market(plugin_id) => {
+            let plugin = required_plugin(&mut &mut *tx, plugin_id).await?;
+            let canonical = kind_name(&plugin.catalog_namespace, &plugin.slug);
+            let existing = find_installed(&mut &mut *tx, user, plugin_id, Some(&canonical)).await?;
+            market_write(
+                tx,
+                app,
+                lease,
+                user,
+                (plugin, existing),
+                params,
+                name,
+                creation.is_some(),
+            )
             .await?
-            .last_insert_id as i64;
-        revisions = lease.install_revisions(tx).await?;
-        id
+        }
+        // The slug lookup holds a shared catalog lock. The named lease and the
+        // revision CAS below revalidate the previously matched installation.
+        Catalog::Resolved(target) => {
+            market_write(
+                tx,
+                app,
+                lease,
+                user,
+                *target,
+                params,
+                name,
+                creation.is_some(),
+            )
+            .await?
+        }
+        Catalog::Bundled(package) => package.write(tx, user, name, creation.is_some()).await?,
     };
+    let id = installed.id;
+    if creation.is_some() {
+        revisions = lease.install_revisions(tx).await?;
+    }
     if !revisions.iter().any(|revision| revision.id == id) {
         return Err(conflict());
     }
@@ -148,7 +181,46 @@ async fn mutate(
         lease.advance_plugin_revision(tx, expected).await?;
     }
     fences::commit(tx, lease, user, name, creation).await?;
-    Ok(id)
+    Ok(installed)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn market_write(
+    tx: &mut MysqlTransactionService,
+    app: &PluginState,
+    lease: &PluginWriteLease<'_, brz_redis::RedisService>,
+    user: i64,
+    (plugin, existing): (PluginRow, Option<InstalledKindRow>),
+    params: &InstallParams,
+    name: &str,
+    creating: bool,
+) -> MysqlResult<KindRow> {
+    let canonical = kind_name(&plugin.catalog_namespace, &plugin.slug);
+    if let Some(row) = &existing {
+        if installed_write_name(tx, user, row.id).await? != name
+            || !lease.owns_name(&row.name)
+            || creating
+        {
+            return Err(conflict());
+        }
+        lease.verify_owned().await?;
+    } else if canonical != name || !creating {
+        return Err(conflict());
+    }
+    let plugin = published_plugin(&mut &mut *tx, &app.entity_resolvers, user, &plugin).await?;
+    check_release(params, existing.as_ref(), &plugin, user)?;
+    let release = installable_release(&mut &mut *tx, &plugin, params.release_id).await?;
+    let mut payload = install_payload(params, existing.as_ref(), &plugin, &release)?;
+    lease.verify_owned().await?;
+    let id = if let Some(row) = existing {
+        payload = replace_kind(&mut &mut *tx, &row, payload, Some(name), Some(true)).await?;
+        row.id
+    } else {
+        tx.execute(insert_sql(user, name, &payload), ())
+            .await?
+            .last_insert_id as i64
+    };
+    Ok(KindRow { id, json: payload })
 }
 
 pub(super) const UPGRADE: &str = "Use PUT /plugins/installed/{id} to upgrade an installed plugin";

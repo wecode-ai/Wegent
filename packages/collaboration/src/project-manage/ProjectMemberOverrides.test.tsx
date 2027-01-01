@@ -4,8 +4,8 @@ import { sdkSelectValue as selectValue } from '../test/selectControl'
 // SPDX-License-Identifier: Apache-2.0
 
 import { act, useState } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { describe, expect, it, vi } from 'vitest'
 import { createCollaborationTranslator } from '../i18n'
 import { CollaborationProjectViewShell } from '../project-shell/CollaborationProjectViewShell'
 import type { CollaborationProjectView } from '../workspace-header/ProjectViewSwitcher'
@@ -140,34 +140,21 @@ function ProjectScreen({
 }
 
 describe('Project member overrides', () => {
-  let root: Root
-  let container: HTMLDivElement
-  beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
-  })
-  afterEach(async () => {
-    await act(async () => root.unmount())
-    container.remove()
-  })
+  const testView = setupTestRoot()
   function find<T extends HTMLElement = HTMLElement>(id: string) {
-    return container.querySelector<T>(`[data-testid="${id}"]`)!
+    return testView.queryByTestId<T>(id)!
   }
   async function render(api: ReturnType<typeof createApi>, initialProject = project) {
     const host = createHost()
     const onProjectUpdated = vi.fn()
-    await act(async () => {
-      root.render(
-        <ProjectScreen
-          api={api}
-          host={host}
-          initialProject={initialProject}
-          onProjectUpdated={onProjectUpdated}
-        />
-      )
-    })
+    await testView.render(
+      <ProjectScreen
+        api={api}
+        host={host}
+        initialProject={initialProject}
+        onProjectUpdated={onProjectUpdated}
+      />
+    )
     return { host, onProjectUpdated }
   }
   async function changeRole(role: 'Maintainer' | 'Developer' | 'Viewer') {

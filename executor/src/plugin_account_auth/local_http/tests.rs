@@ -168,6 +168,17 @@ async fn a_scoped_socket_call_cannot_switch_routes_when_native_activates() {
     );
     let socket = context.for_plugin(42, true);
     configure(&context, 1, &base);
+    assert_eq!(
+        context
+            .exchange(
+                "runtime:request",
+                json!({"method":"runtime.plugin.renew"}),
+                timeout
+            )
+            .await
+            .unwrap_err(),
+        "Socket.IO client is not connected"
+    );
     let socket = socket.for_plugin(42, true);
     assert!(!socket.uses_native_http());
     assert!(!socket.available(true));

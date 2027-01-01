@@ -14,26 +14,6 @@ export const getSharedTagStyle = (): CSSProperties => ({
 })
 
 /**
- * Get workflow tag style
- */
-export const getWorkflowTagStyle = (): CSSProperties => ({
-  backgroundColor: 'hsl(var(--muted))',
-  color: 'hsl(var(--muted-foreground))',
-  border: '1px solid hsl(var(--border))',
-  lineHeight: '16px',
-})
-
-/**
- * Get subtle badge style
- */
-export const getSubtleBadgeStyle = (): CSSProperties => ({
-  backgroundColor: 'hsl(var(--muted))',
-  color: 'hsl(var(--muted-foreground))',
-  border: '1px solid hsl(var(--border))',
-  lineHeight: '16px',
-})
-
-/**
  * Prompt badge variant type
  */
 export type PromptBadgeVariant = 'configured' | 'pending' | 'none'

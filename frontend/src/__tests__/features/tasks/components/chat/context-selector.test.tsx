@@ -7,6 +7,7 @@ import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-li
 import { useState, type ComponentProps } from 'react'
 import ContextSelectorBase from '@/features/tasks/components/chat/ContextSelector'
 import { useDingTalkTree } from '@/features/tasks/components/chat/useDingTalkTree'
+import type { DingtalkDocNode } from '@/types/dingtalk-doc'
 import type { ContextItem } from '@/types/context'
 
 type ContextSelectorProps = ComponentProps<typeof ContextSelectorBase>
@@ -145,6 +146,44 @@ jest.mock('@/components/ui/tabs', () => ({
   ),
   TabsContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }))
+
+function renderSelector(props: Partial<ContextSelectorProps> = {}) {
+  return render(
+    <ContextSelector
+      open
+      onOpenChange={jest.fn()}
+      selectedContexts={[]}
+      onSelect={jest.fn()}
+      onDeselect={jest.fn()}
+      {...props}
+    >
+      <button>trigger</button>
+    </ContextSelector>
+  )
+}
+
+type DirectoryNode = Omit<DingtalkDocNode, 'content_updated_at' | 'children'> & {
+  children: DirectoryNode[]
+}
+
+function dingtalkNode(
+  props: Pick<DirectoryNode, 'id' | 'name' | 'dingtalk_node_id'> & Partial<DirectoryNode>
+): DirectoryNode {
+  return {
+    doc_url: `https://alidocs.dingtalk.com/i/nodes/${props.dingtalk_node_id}`,
+    parent_node_id: '',
+    node_type: 'file',
+    workspace_id: 'workspace-1',
+    content_type: 'ALIDOC',
+    source: 'docs',
+    is_active: true,
+    last_synced_at: '',
+    created_at: '',
+    updated_at: '',
+    children: [],
+    ...props,
+  }
+}
 
 function createGroupedKnowledgeBase(data: {
   id: number
@@ -306,22 +345,8 @@ describe('ContextSelector organization grouping', () => {
     return contextChanges
   }
 
-  function renderEmptySelector() {
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[]}
-        onSelect={jest.fn()}
-        onDeselect={jest.fn()}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
-  }
-
   it('shows knowledge bases under the organization section when the organization namespace is dynamic', async () => {
-    renderEmptySelector()
+    renderSelector()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-source-organization')).toBeInTheDocument()
@@ -346,7 +371,7 @@ describe('ContextSelector organization grouping', () => {
       has_more: false,
     })
 
-    renderEmptySelector()
+    renderSelector()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-source-organization')).toBeInTheDocument()
@@ -364,7 +389,7 @@ describe('ContextSelector organization grouping', () => {
   })
 
   it('opens above the input toolbar to match adjacent toolbar popovers', async () => {
-    renderEmptySelector()
+    renderSelector()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-source-organization')).toBeInTheDocument()
@@ -377,27 +402,20 @@ describe('ContextSelector organization grouping', () => {
     mockIsMobile = true
     const onOpenChange = jest.fn()
 
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={onOpenChange}
-        selectedContexts={[
-          {
-            id: 'docs:file-1',
-            name: 'DingTalk document',
-            type: 'dingtalk_doc',
-            doc_url: 'https://alidocs.dingtalk.com/i/nodes/file-1',
-            node_type: 'file',
-            dingtalk_node_id: 'file-1',
-            source: 'docs',
-          },
-        ]}
-        onSelect={jest.fn()}
-        onDeselect={jest.fn()}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderSelector({
+      onOpenChange,
+      selectedContexts: [
+        {
+          id: 'docs:file-1',
+          name: 'DingTalk document',
+          type: 'dingtalk_doc',
+          doc_url: 'https://alidocs.dingtalk.com/i/nodes/file-1',
+          node_type: 'file',
+          dingtalk_node_id: 'file-1',
+          source: 'docs',
+        },
+      ],
+    })
 
     await waitFor(() => {
       expect(screen.getByTestId('context-selector-drawer')).toBeInTheDocument()
@@ -437,17 +455,7 @@ describe('ContextSelector organization grouping', () => {
         })
       )
 
-      render(
-        <ContextSelector
-          open={true}
-          onOpenChange={jest.fn()}
-          selectedContexts={[]}
-          onSelect={onSelect}
-          onDeselect={jest.fn()}
-        >
-          <button>trigger</button>
-        </ContextSelector>
-      )
+      renderSelector({ onSelect })
 
       await waitFor(() => {
         expect(screen.getByTestId('knowledge-picker-source-organization')).toBeInTheDocument()
@@ -485,7 +493,7 @@ describe('ContextSelector organization grouping', () => {
 
   it('uses a drill-down document view on narrow screens', async () => {
     mockIsMobile = true
-    renderEmptySelector()
+    renderSelector()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-source-organization')).toBeInTheDocument()
@@ -538,7 +546,7 @@ describe('ContextSelector organization grouping', () => {
       })
     )
 
-    renderEmptySelector()
+    renderSelector()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-source-group')).toBeInTheDocument()
@@ -593,7 +601,7 @@ describe('ContextSelector organization grouping', () => {
       })
     )
 
-    renderEmptySelector()
+    renderSelector()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-source-group')).toBeInTheDocument()
@@ -647,19 +655,7 @@ describe('ContextSelector organization grouping', () => {
       })
     )
 
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[]}
-        onSelect={onSelect}
-        onDeselect={jest.fn()}
-        taskId={42}
-        isGroupChat={true}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderSelector({ onSelect, taskId: 42, isGroupChat: true })
 
     await waitFor(() => {
       expect(screen.getByText('picker.boundKnowledgeBases')).toBeInTheDocument()
@@ -697,7 +693,7 @@ describe('ContextSelector organization grouping', () => {
       })
     )
 
-    renderEmptySelector()
+    renderSelector()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-source-group')).toBeInTheDocument()
@@ -775,27 +771,19 @@ describe('ContextSelector organization grouping', () => {
       ],
     })
 
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[
-          {
-            id: 1,
-            name: 'Org KB',
-            type: 'knowledge_base',
-            scope_restricted: true,
-            document_ids: [101, 102],
-            document_names: ['API.md', 'Guide.md'],
-          },
-        ]}
-        onSelect={jest.fn()}
-        onDeselect={jest.fn()}
-        onReplaceContexts={onReplaceContexts}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderSelector({
+      selectedContexts: [
+        {
+          id: 1,
+          name: 'Org KB',
+          type: 'knowledge_base',
+          scope_restricted: true,
+          document_ids: [101, 102],
+          document_names: ['API.md', 'Guide.md'],
+        },
+      ],
+      onReplaceContexts,
+    })
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-source-organization')).toBeInTheDocument()
@@ -823,28 +811,20 @@ describe('ContextSelector organization grouping', () => {
       ],
     })
 
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[
-          {
-            id: 1,
-            name: 'Org KB',
-            type: 'knowledge_base',
-            scope_restricted: true,
-            folder_ids: [10, 20],
-            folder_names: ['Specs', 'Guides'],
-            include_subfolders: true,
-          },
-        ]}
-        onSelect={jest.fn()}
-        onDeselect={jest.fn()}
-        onReplaceContexts={onReplaceContexts}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderSelector({
+      selectedContexts: [
+        {
+          id: 1,
+          name: 'Org KB',
+          type: 'knowledge_base',
+          scope_restricted: true,
+          folder_ids: [10, 20],
+          folder_names: ['Specs', 'Guides'],
+          include_subfolders: true,
+        },
+      ],
+      onReplaceContexts,
+    })
 
     fireEvent.click(await screen.findByTestId('knowledge-picker-source-organization'))
     fireEvent.click(await screen.findByTestId('knowledge-picker-kb-1'))
@@ -882,28 +862,20 @@ describe('ContextSelector organization grouping', () => {
       ],
     })
 
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[
-          {
-            id: 1,
-            name: 'Org KB',
-            type: 'knowledge_base',
-            scope_restricted: true,
-            folder_ids: [10],
-            folder_names: ['Parent'],
-            include_subfolders: true,
-          },
-        ]}
-        onSelect={jest.fn()}
-        onDeselect={jest.fn()}
-        onReplaceContexts={onReplaceContexts}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderSelector({
+      selectedContexts: [
+        {
+          id: 1,
+          name: 'Org KB',
+          type: 'knowledge_base',
+          scope_restricted: true,
+          folder_ids: [10],
+          folder_names: ['Parent'],
+          include_subfolders: true,
+        },
+      ],
+      onReplaceContexts,
+    })
 
     fireEvent.click(await screen.findByTestId('knowledge-picker-source-organization'))
     fireEvent.click(await screen.findByTestId('knowledge-picker-kb-1'))
@@ -987,7 +959,7 @@ describe('ContextSelector organization grouping', () => {
       ],
     })
 
-    renderEmptySelector()
+    renderSelector()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-source-organization')).toBeInTheDocument()
@@ -1045,17 +1017,7 @@ describe('ContextSelector organization grouping', () => {
         has_more: false,
       })
 
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[]}
-        onSelect={onSelect}
-        onDeselect={jest.fn()}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderSelector({ onSelect })
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-source-organization')).toBeInTheDocument()
@@ -1103,7 +1065,7 @@ describe('ContextSelector organization grouping', () => {
       has_more: false,
     })
 
-    renderEmptySelector()
+    renderSelector()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-source-organization')).toBeInTheDocument()
@@ -1179,70 +1141,26 @@ describe('ContextSelector organization grouping', () => {
     mockGetDingTalkDocs.mockResolvedValue({
       total_count: 3,
       nodes: [
-        {
+        dingtalkNode({
           id: 1,
           dingtalk_node_id: 'folder-1',
           name: '视频转码',
-          doc_url: 'https://alidocs.dingtalk.com/i/nodes/folder-1',
-          parent_node_id: '',
           node_type: 'folder',
-          workspace_id: 'workspace-1',
           content_type: '',
-          source: 'docs',
-          is_active: true,
-          last_synced_at: '',
-          created_at: '',
-          updated_at: '',
           children: [
-            {
+            dingtalkNode({
               id: 2,
               dingtalk_node_id: 'file-1',
               name: '任务执行流程',
-              doc_url: 'https://alidocs.dingtalk.com/i/nodes/file-1',
               parent_node_id: 'folder-1',
-              node_type: 'file',
-              workspace_id: 'workspace-1',
-              content_type: 'ALIDOC',
-              source: 'docs',
-              is_active: true,
-              last_synced_at: '',
-              created_at: '',
-              updated_at: '',
-              children: [],
-            },
+            }),
           ],
-        },
-        {
-          id: 3,
-          dingtalk_node_id: 'file-2',
-          name: '预算说明',
-          doc_url: 'https://alidocs.dingtalk.com/i/nodes/file-2',
-          parent_node_id: '',
-          node_type: 'file',
-          workspace_id: 'workspace-1',
-          content_type: 'ALIDOC',
-          source: 'docs',
-          is_active: true,
-          last_synced_at: '',
-          created_at: '',
-          updated_at: '',
-          children: [],
-        },
+        }),
+        dingtalkNode({ id: 3, dingtalk_node_id: 'file-2', name: '预算说明' }),
       ],
     })
 
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[]}
-        onSelect={jest.fn()}
-        onDeselect={jest.fn()}
-        onSelectMultiple={onSelectMultiple}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderSelector({ onSelectMultiple })
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-dingtalk-parent')).toBeInTheDocument()
@@ -1279,54 +1197,30 @@ describe('ContextSelector organization grouping', () => {
     mockGetDingTalkWikispaceNodes.mockResolvedValue({
       total_count: 2,
       nodes: [
-        {
+        dingtalkNode({
           id: 10,
           dingtalk_node_id: 'space-1',
           name: '视频业务研发',
           doc_url: 'https://alidocs.dingtalk.com/i/spaces/space-1/overview',
-          parent_node_id: '',
           node_type: 'folder',
           workspace_id: 'space-1',
           content_type: '',
           source: 'wikispace',
-          is_active: true,
-          last_synced_at: '',
-          created_at: '',
-          updated_at: '',
           children: [
-            {
+            dingtalkNode({
               id: 11,
               dingtalk_node_id: 'wiki-file-1',
               name: '研发文档',
-              doc_url: 'https://alidocs.dingtalk.com/i/nodes/wiki-file-1',
               parent_node_id: 'space-1',
-              node_type: 'file',
               workspace_id: 'space-1',
-              content_type: 'ALIDOC',
               source: 'wikispace',
-              is_active: true,
-              last_synced_at: '',
-              created_at: '',
-              updated_at: '',
-              children: [],
-            },
+            }),
           ],
-        },
+        }),
       ],
     })
 
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[]}
-        onSelect={jest.fn()}
-        onDeselect={jest.fn()}
-        onSelectMultiple={onSelectMultiple}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderSelector({ onSelectMultiple })
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-dingtalk-parent')).toBeInTheDocument()
@@ -1380,26 +1274,20 @@ describe('ContextSelector organization grouping', () => {
     mockGetDingTalkWikispaceNodes.mockResolvedValue({
       total_count: 1,
       nodes: [
-        {
+        dingtalkNode({
           id: 10,
           dingtalk_node_id: 'space-1',
           name: '研发空间',
           doc_url: 'https://alidocs.dingtalk.com/i/spaces/space-1/overview',
-          parent_node_id: '',
           node_type: 'folder',
           workspace_id: 'space-1',
           content_type: '',
           source: 'wikispace',
-          is_active: true,
-          last_synced_at: '',
-          created_at: '',
-          updated_at: '',
-          children: [],
-        },
+        }),
       ],
     })
 
-    renderEmptySelector()
+    renderSelector()
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-dingtalk-parent')).toBeInTheDocument()
@@ -1436,25 +1324,17 @@ describe('ContextSelector organization grouping', () => {
       ],
     })
 
-    render(
-      <ContextSelector
-        open={true}
-        onOpenChange={jest.fn()}
-        selectedContexts={[
-          {
-            id: 1,
-            name: 'Org KB',
-            type: 'knowledge_base',
-            document_ids: [101],
-            scope_restricted: true,
-          },
-        ]}
-        onSelect={jest.fn()}
-        onDeselect={jest.fn()}
-      >
-        <button>trigger</button>
-      </ContextSelector>
-    )
+    renderSelector({
+      selectedContexts: [
+        {
+          id: 1,
+          name: 'Org KB',
+          type: 'knowledge_base',
+          document_ids: [101],
+          scope_restricted: true,
+        },
+      ],
+    })
 
     await waitFor(() => {
       expect(screen.getByTestId('knowledge-picker-source-organization')).toBeInTheDocument()

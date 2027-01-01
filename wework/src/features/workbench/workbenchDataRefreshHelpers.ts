@@ -1,5 +1,4 @@
 import type { CloudRuntimeState } from '@/types/workbench'
-import type { ExecutorClient } from '@/api/executorAccess'
 import type {
   DeviceInfo,
   ProjectWithTasks,
@@ -49,6 +48,8 @@ export interface CloudBackgroundRefreshOptions {
   recoveredInventory?: AbortController
   localWorkReady?: Promise<void>
   isCancelled?: () => boolean
+  /** Read only cloud device inventory; skip teams and runtime work. */
+  devicesOnly?: boolean
 }
 
 export interface RuntimeProjectRemovalContext {
@@ -134,13 +135,13 @@ export function createRuntimeWorkRefreshQueue(refresh: () => Promise<void>) {
 }
 
 export async function loadDevicesForRefresh(
-  executorClient: ExecutorClient,
+  listDevices: () => Promise<DeviceInfo[]>,
   cacheScope: string,
   options?: { useCacheFallback?: boolean }
 ): Promise<DeviceInfo[]> {
   let devices: DeviceInfo[]
   try {
-    devices = await executorClient.commands.listDevices()
+    devices = await listDevices()
   } catch (error) {
     if (options?.useCacheFallback === false) throw error
     const cachedDevices = readCachedDeviceList(cacheScope)

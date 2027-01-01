@@ -9,6 +9,7 @@ import { focusEditorTarget, useDOMEvent } from '@wegent/collaboration/dom-events
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ChevronRight, Lightbulb } from 'lucide-react'
 import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
+import { TaskHomeGuide, type TaskHomeGuidance } from './TaskHomeGuide'
 
 const EMPTY_CONVERSATION = { messages: [] }
 
@@ -75,6 +76,7 @@ function HomeTip() {
 }
 
 interface DesktopEmptyTaskLauncherProps {
+  guidance?: TaskHomeGuidance
   projectName?: string | null
   onOpenProjectSelector: (anchorElement: HTMLButtonElement) => void
   onSelectSuggestion: (prompt: string) => void
@@ -91,6 +93,7 @@ interface DesktopEmptyTaskLauncherProps {
 }
 
 export function DesktopEmptyTaskLauncher({
+  guidance,
   projectName,
   onOpenProjectSelector,
   onSelectSuggestion,
@@ -130,9 +133,7 @@ export function DesktopEmptyTaskLauncher({
 
   const selectSuggestion = (prompt: string) => {
     onSelectSuggestion(prompt)
-    window.requestAnimationFrame(() => {
-      focusComposerAtEnd(launcherRef.current?.querySelector<HTMLElement>(composerInputSelector))
-    })
+    window.requestAnimationFrame(focusComposer)
   }
 
   const heading = useMemo(
@@ -175,19 +176,33 @@ export function DesktopEmptyTaskLauncher({
     >
       <ConversationFindBar find={find} />
       {!compact && (
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-          <div className="my-auto shrink-0 pb-8">
-            <DshContributionSlotSurface
-              attachedClassName="w-full"
-              slot={WEWORK_DSH_SLOTS.home}
-              props={{ heading, onSelectSuggestion: selectSuggestion, showWorkbenchBackground }}
-            />
-          </div>
-          {visible && (
-            <div className={contentWidth}>
-              <HomeTip />
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+            <div className="my-auto shrink-0 pb-8">
+              <DshContributionSlotSurface
+                attachedClassName="w-full"
+                slot={WEWORK_DSH_SLOTS.home}
+                props={{ heading, onSelectSuggestion: selectSuggestion, showWorkbenchBackground }}
+              />
             </div>
-          )}
+          </div>
+          <div className={`${contentWidth} max-h-[50%] overflow-y-auto`} hidden={!visible}>
+            {guidance ? (
+              <TaskHomeGuide
+                {...guidance}
+                visible={visible}
+                projectName={projectName}
+                onFocusComposer={() =>
+                  launcherRef.current?.querySelector<HTMLElement>(composerInputSelector)?.focus()
+                }
+                onInsert={selectSuggestion}
+              >
+                <HomeTip />
+              </TaskHomeGuide>
+            ) : (
+              visible && <HomeTip />
+            )}
+          </div>
         </div>
       )}
       <div

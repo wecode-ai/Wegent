@@ -82,10 +82,22 @@ pub(crate) async fn collect<M: Mysql, R: Redis + Clone>(
     request_id: &str,
     message_id: Option<i64>,
 ) -> Result<Collected, String> {
+    collect_classified(ctx, target_url, request, request_id, message_id)
+        .await
+        .map_err(|failure| failure.message)
+}
+
+pub(crate) async fn collect_classified<M: Mysql, R: Redis + Clone>(
+    ctx: &ConsumerContext<'_, M, R>,
+    target_url: &str,
+    request: &ExecutionRequest,
+    request_id: &str,
+    message_id: Option<i64>,
+) -> Result<Collected, Failure> {
     if super::package_runtime::is_target(target_url) {
-        let app = ctx
-            .app
-            .ok_or("Embedded Chat dispatch lost application state")?;
+        let app = ctx.app.ok_or_else(|| {
+            Failure::terminal_persistence("Embedded Chat dispatch lost application state")
+        })?;
         if let Err(error) =
             claim_embedded_dispatch(&app.requests.mysql, &app.requests.task_store, request).await
         {
@@ -125,7 +137,7 @@ pub(crate) async fn collect<M: Mysql, R: Redis + Clone>(
                     );
                 }
             }
-            return Err(error);
+            return Err(Failure::terminal_persistence(error));
         }
     }
     let _stream = ctx

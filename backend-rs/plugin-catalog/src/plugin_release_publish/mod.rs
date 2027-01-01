@@ -20,6 +20,7 @@
 pub(crate) mod artifact;
 pub(crate) use service::uuid4;
 mod gitlab;
+pub(crate) use gitlab::close_merge_request;
 mod marketplace;
 mod webhook;
 pub(crate) use marketplace::{

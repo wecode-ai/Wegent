@@ -1,35 +1,15 @@
+import type { WorkflowWorkspaceBindingInput } from '@wegent/collaboration'
 import type { HttpClient } from './http'
 import type { ModelType, RuntimeProjectPluginRef } from '@/types/api'
 
 export type ProjectChatWorkspaceBinding =
-  | {
-      type: 'backend_project'
-      status: 'ready' | 'needs_rebind'
-      projectId: number
-      deviceWorkspaceId?: number | null
-      deviceId?: string | null
-    }
-  | {
-      type: 'device_project'
-      status: 'ready' | 'needs_rebind'
-      deviceId: string
-      runtimeProjectKey: string
-    }
-  | {
-      type: 'standalone'
-      status: 'ready' | 'needs_rebind'
-    }
+  | (WorkflowWorkspaceBindingInput & { status: 'ready' | 'needs_rebind' })
   | {
       type: 'legacy_project'
       status: 'needs_rebind'
       projectId: number
       deviceId?: string | null
     }
-
-export type ProjectChatWorkspaceBindingInput =
-  | Omit<Extract<ProjectChatWorkspaceBinding, { type: 'backend_project' }>, 'status'>
-  | Omit<Extract<ProjectChatWorkspaceBinding, { type: 'device_project' }>, 'status'>
-  | Omit<Extract<ProjectChatWorkspaceBinding, { type: 'standalone' }>, 'status'>
 
 export interface ProjectChatAgent {
   id: string
@@ -94,7 +74,7 @@ export type ProjectChatAgentInput = Pick<
   | 'workspacePolicy'
   | 'defaultRuntimeProfileId'
   | 'plugins'
-> & { workspaceBinding?: ProjectChatWorkspaceBindingInput | null }
+> & { workspaceBinding?: WorkflowWorkspaceBindingInput | null }
 
 export function createProjectChatAgentApi(client: HttpClient) {
   return {
@@ -137,7 +117,7 @@ export function createProjectChatAgentApi(client: HttpClient) {
           | 'plugins'
         >
       > & {
-        workspaceBinding?: ProjectChatWorkspaceBindingInput | null
+        workspaceBinding?: WorkflowWorkspaceBindingInput | null
       } & Pick<ProjectChatAgent, 'version'>
     ) {
       return client.patch<ProjectChatAgent>(

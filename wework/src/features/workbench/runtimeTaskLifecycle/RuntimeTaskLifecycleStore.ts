@@ -650,8 +650,25 @@ export class RuntimeTaskLifecycleStore {
   }
 
   markRead(address: RuntimeTaskAddress): void {
-    this.messageReceipts.markRead(getRuntimeTaskLifecycleKey(this.canonicalizeAddress(address)))
-    this.dispatch(address, { type: 'marked_read' })
+    this.markManyRead([address])
+  }
+
+  markManyRead(addresses: Iterable<RuntimeTaskAddress>): void {
+    const tasks = new Map<string, RuntimeTaskAddress>()
+    const receiptKeys = new Set<string>()
+    for (const address of addresses) {
+      const canonical = this.canonicalizeAddress(address)
+      const key = getRuntimeTaskLifecycleKey(canonical)
+      tasks.set(key, canonical)
+      receiptKeys.add(key)
+      // Live transcripts can still arrive under a device alias after device discovery.
+      if (canonical !== address) receiptKeys.add(getRuntimeTaskLifecycleKey(address))
+    }
+    if (!tasks.size) return
+    this.batch(() => {
+      this.messageReceipts.markManyRead(receiptKeys)
+      for (const address of tasks.values()) this.dispatch(address, { type: 'marked_read' })
+    })
   }
 
   remove(address: RuntimeTaskAddress): void {

@@ -6,6 +6,46 @@ use serde_json::json;
 
 use super::*;
 
+#[test]
+fn codex_discovery_and_launch_follow_a_moved_installation() {
+    crate::test_env::run_with_executor_home(async {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        fs::create_dir_all(&first).unwrap();
+        fs::create_dir_all(&second).unwrap();
+        let _paths = crate::test_env::ScalarEnv::set(
+            "WEGENT_EXTRA_PATHS",
+            env::join_paths([&first, &second]).unwrap(),
+        );
+        let name = "wegent-codex-discovery-test.exe";
+        let original = first.join(name);
+        let moved = second.join(name);
+        crate::test_env::install_codex_script(&original, "#!/bin/sh\nexit 1\n");
+        let client = CodexAppServerClient::new(name);
+        let pinned = CodexAppServerClient::new(original.to_string_lossy());
+        assert_eq!(
+            client.startup_client().await.unwrap().binary,
+            original.to_string_lossy()
+        );
+        fs::rename(&original, &moved).unwrap();
+        assert_eq!(client.installed_binary().as_ref(), Some(&moved));
+        assert_eq!(
+            client.startup_client().await.unwrap().binary,
+            moved.to_string_lossy()
+        );
+        assert_eq!(
+            codex_launch_binary(&client.binary).await.unwrap(),
+            moved.to_string_lossy()
+        );
+        assert!(pinned.startup_client().await.is_none());
+        assert_eq!(
+            codex_launch_binary(&pinned.binary).await.unwrap(),
+            original.to_string_lossy()
+        );
+    });
+}
+
 #[tokio::test]
 async fn guidance_input_delivers_file_only_and_rejects_missing_files() {
     let directory = tempfile::tempdir().unwrap();
@@ -5752,6 +5792,65 @@ fn codex_run_state_ignores_cross_thread_final_deltas() {
             content: "root".to_owned()
         }
     );
+    assert_eq!(
+        state.response_value_origin(),
+        CodexResponseValueOrigin::ProcessFallback
+    );
+}
+
+#[test]
+fn codex_run_state_only_publishes_completed_unphased_replies_to_public_issues() {
+    let mut issue = ExecutionRequest::default();
+    issue
+        .extra
+        .insert("origin".into(), json!({"type":"board_comment"}));
+    let mut private = issue.clone();
+    private
+        .extra
+        .insert("conversationContext".into(), json!("private_discussion"));
+    let mut state = CodexRunState::default();
+    // Reuse item IDs across turns to exercise both phase tracking and output reset.
+    for (turn, legacy_reply) in [("first", false), ("second", true), ("third", false)] {
+        state.handle_message(&json!({"method":"turn/started","params":{"turn":{"id":turn}}}));
+        state.handle_message(&json!({"method":"item/started","params":{"turnId":turn,
+            "item":{"id":"ack","type":"agentMessage","phase":"commentary"}}}));
+        for delta in ["Check", "ing"] {
+            state.handle_message(&json!({"method":"item/agentMessage/delta","params":{
+                "turnId":turn,"itemId":"ack","delta":delta}}));
+        }
+        state.handle_message(&json!({"method":"item/completed","params":{"turnId":turn,
+            "item":{"id":"ack","type":"agentMessage","text":"Checking"}}}));
+        if legacy_reply {
+            state.handle_message(&json!({"method":"item/agentMessage/delta","params":{
+                "turnId":turn,"itemId":"reply","delta":"Done"}}));
+            state.handle_message(&json!({"method":"item/completed","params":{"turnId":turn,
+                "item":{"id":"reply","type":"agentMessage","text":"Done"}}}));
+        }
+        let outcome = state
+            .handle_message(&json!({"method":"turn/completed","params":{
+            "turn":{"id":turn,"status":"completed"}}}))
+            .unwrap();
+        let origin = state.response_value_origin();
+        assert_eq!(
+            outcome,
+            ExecutionOutcome::Completed {
+                content: if legacy_reply { "Done" } else { "Checking" }.into()
+            }
+        );
+        assert_eq!(
+            origin.for_event(&issue),
+            if legacy_reply {
+                "final"
+            } else {
+                "process_fallback"
+            }
+        );
+        assert_eq!(origin.for_event(&private), "process_fallback");
+        assert_eq!(
+            origin.for_event(&ExecutionRequest::default()),
+            "process_fallback"
+        );
+    }
 }
 
 #[test]

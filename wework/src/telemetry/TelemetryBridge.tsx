@@ -16,6 +16,8 @@ function appSurface(): 'main' | 'popout' | 'workspace' {
   const label = isElectronRuntime() ? getDesktopWindowLabel() : 'main'
   if (label === 'popout-window') return 'popout'
   if (label?.startsWith('workspace-')) return 'workspace'
+  // Isolated child surfaces are not main workbench windows; keep them out of app_started main counts.
+  if (label === 'isolated-surface') return 'workspace'
   return 'main'
 }
 

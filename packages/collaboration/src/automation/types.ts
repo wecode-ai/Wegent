@@ -1,3 +1,5 @@
+import type { RuntimeProjectPluginRef } from "@wegent/chat-core/runtime-task-api-types";
+
 export type AutomationRunStatus =
   | "pending"
   | "queued"
@@ -20,81 +22,8 @@ export type AutomationEventType =
   | "change_request.comment_created"
   | "document.changed";
 
-export type AutomationEventSourceType =
-  | "github"
-  | "gitlab"
-  | "wework"
-  | "generic";
-export type AutomationEventCollectionMode =
-  | "webhook"
-  | "poll"
-  | "internal"
-  | "hybrid";
 export type WorkflowContextSource = "final_result" | "deliveries" | "activity";
 export type AutomationTargetKind = "human" | "agent" | "collaboration_group";
-
-export interface AutomationEventConfig extends Record<string, unknown> {
-  collectionMode?: unknown;
-  collection_mode?: unknown;
-  poll_interval_seconds?: unknown;
-  repositories?: unknown;
-  runtime_workflow_definition?: unknown;
-  sourceType?: unknown;
-  source_type?: unknown;
-  subscriptionId?: unknown;
-  subscription_id?: unknown;
-  tags?: unknown;
-  targetBranches?: unknown;
-  target_branches?: unknown;
-}
-
-export interface AutomationBackendRule {
-  id: string;
-  projectId: string;
-  name: string;
-  prompt: string;
-  triggerType: "manual" | "schedule" | "event" | "workflow";
-  eventType: AutomationEventType | null;
-  eventConfig: AutomationEventConfig;
-  cronExpression: string | null;
-  workdayOnly?: boolean;
-  timezone: string;
-  runnerSelection?: import("../agent-form/runnerRouting").RunnerSelection;
-  executionDeviceId: string | null;
-  targetKind: AutomationTargetKind;
-  targetId: string;
-  targetName: string;
-  enabled: boolean;
-  nextRunAt: string | null;
-  lastRunAt: string | null;
-  lastRunStatus: AutomationRunStatus | null;
-  version: number;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface AutomationBackendRun {
-  id: string;
-  automationId: string;
-  projectId: string;
-  trigger: "scheduled" | "manual" | "event";
-  status: AutomationRunStatus;
-  timezone: string;
-  scheduledFor: string;
-  expiresAt: string | null;
-  taskId: string | null;
-  taskTitle?: string | null;
-  backendTaskId: number | null;
-  deviceId: string | null;
-  error: string | null;
-  createdAt: string;
-  updatedAt: string;
-  completedAt: string | null;
-  retryable?: boolean;
-  triggerType?: "schedule" | "event" | "workflow" | null;
-  eventType?: AutomationEventType | null;
-  eventConfig?: AutomationEventConfig | null;
-}
 
 export interface WorkflowExecutionConfig {
   agent_id: string | null;
@@ -111,7 +40,7 @@ export interface WorkflowExecutionConfig {
   additional_skills?: unknown[] | null;
   attachment_ids?: number[] | null;
   attachments?: unknown[] | null;
-  project_plugins?: WorkflowProjectPluginRef[] | null;
+  project_plugins?: RuntimeProjectPluginRef[] | null;
   additional_context?: unknown;
   ephemeral?: boolean | null;
 }
@@ -132,15 +61,6 @@ export type WorkflowWorkspaceBindingInput =
       type: "standalone";
     };
 
-export interface WorkflowProjectPluginRef {
-  id: string;
-  pluginName: string;
-  marketplaceId: string;
-  displayName: string;
-  description?: string;
-  catalogSource?: "cloud" | "local" | "local_cloud";
-}
-
 export interface WorkflowDeliverableRequirement {
   id: string;
   name: string;
@@ -159,7 +79,9 @@ export interface WorkflowDeliverableRequirement {
   } | null;
 }
 
-export interface WorkflowNodeDefinition {
+export interface WorkflowNodeDefinition<
+  Config extends WorkflowExecutionConfig = WorkflowExecutionConfig,
+> {
   id: string;
   name: string;
   prompt?: string;
@@ -200,56 +122,19 @@ export interface WorkflowNodeDefinition {
   automation_rule_id?: string | null;
   required_assignee_type?: "user" | "agent" | "team" | null;
   required_assignee_id?: string | null;
-  execution_config?: WorkflowExecutionConfig | null;
+  execution_config?: Config | null;
   execution_config_override?: boolean;
 }
 
-export interface ProjectWorkflowDefinition {
+export interface ProjectWorkflowDefinition<
+  Config extends WorkflowExecutionConfig = WorkflowExecutionConfig,
+> {
   version: number;
   stage_mode?: "none" | "dag";
   advancement_policy?: "manual" | "ai";
   coordinator_prompt?: string;
   approval_policy?: "required" | "automatic";
   ai_automation_rule_id?: string | null;
-  execution_config?: WorkflowExecutionConfig | null;
-  nodes: WorkflowNodeDefinition[];
-}
-
-export interface AutomationProject {
-  id: string | number;
-  name: string;
-  version: number;
-  tags: string[];
-  updated_at: string;
-  workflow_automation_id?: string | null;
-  workflow_definition?: ProjectWorkflowDefinition;
-  current_user_id?: number;
-}
-
-export interface AutomationBackendInput {
-  name: string;
-  prompt: string;
-  triggerType: "manual" | "schedule" | "event" | "workflow";
-  eventType: AutomationEventType | null;
-  eventConfig: Record<string, unknown>;
-  cronExpression: string | null;
-  workdayOnly?: boolean;
-  timezone: string;
-  runnerSelection?: import("../agent-form/runnerRouting").RunnerSelection;
-  executionDeviceId: string | null;
-  targetKind: AutomationTargetKind;
-  targetId: string;
-  enabled: boolean;
-}
-
-export interface AutomationEventSourceCatalogItem {
-  sourceType: AutomationEventSourceType;
-  collectionModes: AutomationEventCollectionMode[];
-  resourceTypes: string[];
-  eventTypes: string[];
-  executionTargets: Array<
-    "existing_issue" | "continue_binding" | "create_issue"
-  >;
-  nameKey: string;
-  descriptionKey: string;
+  execution_config?: Config | null;
+  nodes: WorkflowNodeDefinition<Config>[];
 }

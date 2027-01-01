@@ -1,4 +1,5 @@
 import { openIssueLinkedTasks } from '../modules/issue-linked-tasks.mjs'
+import { expectReadDisabled, markSidebarTabRead } from '../modules/workbench-navigation.mjs'
 import { standInRoleFixture } from '../modules/stand-in-role-fixture.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -1100,6 +1101,9 @@ export function createDesktopScenario({
         visible: true,
       })
       await captureScreenshot(control, '11-assignee-collaboration-tab.png')
+      await markSidebarTabRead(control, 'board', badge, 'board')
+      await wait(control, `${boardTab} [data-issue-assignment-count="0"]`, { visible: true })
+      await expectReadDisabled(control, 'board')
       await click(control, boardTab)
       await click(control, selector('personal-home-scope-assigned'))
       await wait(control, '[data-testid="personal-home-scope-assigned"][aria-pressed="true"]')

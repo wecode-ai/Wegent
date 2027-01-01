@@ -39,17 +39,9 @@ export const claudeCodeHarnessLaunchPolicy: RuntimeProviderHarnessLaunchPolicy =
   },
 
   buildTerminalSessionLaunch(input: HarnessTerminalLaunchInput): HarnessTerminalLaunchSpec {
-    const nativeSessionId = input.persistedNativeSessionId || crypto.randomUUID()
-    const launchArgs = [...input.args]
-    if (input.persisted) {
-      launchArgs.push('--resume', nativeSessionId)
-    } else {
-      launchArgs.push('--session-id', nativeSessionId)
-    }
-    const prompt = input.prompt.trim()
-    if (!input.persisted && prompt) {
-      launchArgs.push(prompt)
-    }
+    const nativeSessionId = input.persistedNativeSessionId ?? null
+    const launchArgs = [...input.args, '--resume']
+    if (nativeSessionId) launchArgs.push(nativeSessionId)
     const acceptBypassPermissions =
       launchArgs.includes('--dangerously-skip-permissions') ||
       launchArgs.some(

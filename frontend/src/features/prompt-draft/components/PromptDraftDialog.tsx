@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Copy } from 'lucide-react'
 import { modelApis, type UnifiedModel } from '@/apis/models'
 import { taskApis } from '@/apis/tasks'
+import { accountDraftKey } from '@/apis/user'
 import {
   clearPromptDraft,
   appendPromptDraftVersion,
@@ -111,7 +112,10 @@ export function PromptDraftDialog({ open, onOpenChange, taskId }: PromptDraftDia
   const copyResetTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const requestVersionRef = useRef(0)
   const openRef = useRef(open)
-  const conversationStorageKey = taskId ? `task-${taskId}` : null
+  const conversationStorageKey = useMemo(
+    () => (taskId ? accountDraftKey(`task-${taskId}`) : null),
+    [taskId]
+  )
 
   const currentVersion = useMemo(() => {
     if (!versionsState) return null

@@ -50,10 +50,14 @@ impl CodexAgentMessagePhaseTracker {
         self.phases_by_item_id.insert(item_id, phase);
     }
 
-    pub(crate) fn phase_for_delta(&self, params: &Value) -> Option<String> {
-        codex_phase_name(params).or_else(|| {
-            codex_item_id(params).and_then(|item_id| self.phases_by_item_id.get(&item_id).cloned())
-        })
+    pub(crate) fn phase_for_delta(&mut self, params: &Value) -> Option<String> {
+        if let Some(phase) = codex_phase_name(params) {
+            if let Some(id) = codex_item_id(params) {
+                self.phases_by_item_id.insert(id, phase.clone());
+            }
+            return Some(phase);
+        }
+        codex_item_id(params).and_then(|item_id| self.phases_by_item_id.get(&item_id).cloned())
     }
 
     pub(crate) fn phase_for_item(&self, params: &Value) -> Option<String> {
@@ -75,10 +79,31 @@ impl CodexAgentMessagePhaseTracker {
     }
 }
 
-pub(crate) fn codex_phase_name(value: &Value) -> Option<String> {
+pub(crate) fn raw_phase(value: &Value) -> Option<&str> {
     ["phase", "channel"]
         .into_iter()
-        .find_map(|key| value.get(key).and_then(Value::as_str))
+        .filter_map(|key| value.get(key).and_then(Value::as_str))
+        .find(|phase| !phase.trim().is_empty())
+}
+
+/// A delta can revise the phase assigned to an item at stream start.
+pub(crate) fn update_agent_message_phase(item: &mut Value, phase: Option<&str>) {
+    if let Some(phase) = phase {
+        if item["type"] == "agentMessage" && raw_phase(item) != Some(phase) {
+            item["phase"] = Value::String(phase.to_owned());
+        }
+    }
+}
+
+/// A snapshot's own phase wins. Only fill it in when the snapshot omits it.
+pub(crate) fn inherit_agent_message_phase(item: &mut Value, source: &Value) {
+    if raw_phase(item).is_none() {
+        update_agent_message_phase(item, raw_phase(source));
+    }
+}
+
+pub(crate) fn codex_phase_name(value: &Value) -> Option<String> {
+    raw_phase(value)
         .map(normalize_codex_phase)
         .filter(|phase| !phase.is_empty())
 }

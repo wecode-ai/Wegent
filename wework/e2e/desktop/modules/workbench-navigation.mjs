@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { DEFAULT_STEP_TIMEOUT_MS } from './shared.mjs'
 
 export const ACTIVE_WORKSPACE = '[data-workspace-tab-content][aria-hidden="false"]'
 
@@ -36,6 +37,75 @@ export async function selectDesktopView(control, view, timeoutMs) {
   const options = { visible: true, timeoutMs }
   await control.command('clickWhenEnabled', selector, options)
   await control.command('waitFor', `${selector}[aria-selected="true"]`, options)
+}
+
+export async function openWorkspaceOpenerMenu(
+  control,
+  target,
+  timeoutMs = DEFAULT_STEP_TIMEOUT_MS
+) {
+  const options = { visible: true, timeoutMs }
+  const titlebar = `[data-testid="${target}-workspace-titlebar-control"]`
+  await control.command(
+    'clickWhenEnabled',
+    `${titlebar} [data-testid^="workbench-pane-menu-"]`,
+    options
+  )
+  await control.command(
+    'clickWhenEnabled',
+    `[data-testid="open-${target}-workspace-picker-button"]`,
+    options
+  )
+  await control.command('waitFor', `[data-testid="open-${target}-workspace-picker-menu"]`, options)
+}
+
+export async function closeWorkspaceOpenerMenu(control, target) {
+  const menu = `[data-testid="open-${target}-workspace-picker-menu"]`
+  const trigger = `[data-testid="open-${target}-workspace-picker-button"]`
+  const closed = { visible: false, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+  await control.command('press', menu, { key: 'Escape' })
+  await control.command('waitFor', menu, closed)
+  await control.command('press', trigger, { key: 'Escape' })
+  await control.command('waitFor', trigger, closed)
+}
+
+const views = `${ACTIVE_WORKSPACE} [data-testid="desktop-views"]`
+const viewMenu = '[data-testid="sidebar-view-context-menu"]'
+
+async function openReadMenu(control, view) {
+  const kind = view === 'pending' ? 'auxiliary' : view
+  const action = `${viewMenu} [data-testid="sidebar-${view}-mark-all-read"]`
+  await control.command('contextMenu', `${views} [data-tab-kind="${kind}"]`)
+  await control.command('waitFor', action, { visible: true })
+  assert.equal(
+    await control.command('getElementCount', `${viewMenu} [role="menuitem"]`),
+    '1',
+    `Only Mark all read belongs in the ${view} sidebar tab menu`
+  )
+  return action
+}
+
+export async function markSidebarTabRead(control, view, badge, activeView) {
+  const active = `${views} [data-tab-kind="${activeView}"][aria-selected="true"]`
+  await control.command('waitFor', active, { visible: true })
+  await control.command('waitFor', badge, { visible: true })
+  const action = await openReadMenu(control, view)
+  await control.command('clickWhenEnabled', action, { visible: true })
+  await control.command('waitFor', viewMenu, { visible: false })
+  await control.command('waitFor', badge, { visible: false })
+  assert.equal(await control.command('getElementCount', badge), '0')
+  assert.equal(
+    await control.command('getElementCount', active),
+    '1',
+    'Reading must not switch views'
+  )
+}
+
+export async function expectReadDisabled(control, view) {
+  const action = await openReadMenu(control, view)
+  await control.command('waitFor', `${action}[aria-disabled="true"]`, { visible: true })
+  await control.command('press', viewMenu, { key: 'Escape' })
+  await control.command('waitFor', viewMenu, { visible: false })
 }
 
 const centerY = item => item.top + item.height / 2
@@ -101,7 +171,14 @@ export async function verifyTaskNavigation(control, timeoutMs) {
   const ids = [
     'workspace-tab-add',
     'titlebar-main-actions',
+    'workbench-status-bar',
+    'workbench-quota-button',
+    'workbench-away-mode',
+    'settings-button',
+    'plugins-button',
+    'workbench-settings-button',
     'wework-notifications-button',
+    'topnav-feedback-button',
     'workspace-rail-brand',
     'workbench-launcher',
     'runtime-search-button',
@@ -115,12 +192,28 @@ export async function verifyTaskNavigation(control, timeoutMs) {
     'workspace-tab-select-fixed-board',
     'workspace-tab-select-pending-interactions',
   ]
-  const selectors = [...ids, 'automation-button'].map(id => `[data-testid="${id}"]`)
+  const selectors = [
+    ...ids,
+    'automation-button',
+    'login-menu-button',
+    'workbench-account-button',
+    'sidebar-devices-button',
+    'workbench-cloud-status',
+    'workbench-local-status',
+  ].map(id => `[data-testid="${id}"]`)
   selectors.push('[data-testid="new-chat-button"] > span')
   await control.command('waitFor', '[data-testid="titlebar-main-actions"]', {
     visible: true,
     timeoutMs,
   })
+  await control.command(
+    'waitFor',
+    '[data-testid="workbench-status-bar"] [data-testid="topnav-feedback-button"]',
+    {
+      visible: true,
+      timeoutMs,
+    }
+  )
   const controls = JSON.parse(
     await control.command('getElementMetrics', selectors.join(', '), {
       value: JSON.stringify({ includeText: true, attributeNames: ['aria-selected'] }),
@@ -133,7 +226,14 @@ export async function verifyTaskNavigation(control, timeoutMs) {
   const [
     addTab,
     tools,
+    statusBar,
+    quota,
+    away,
+    accountMenu,
+    plugins,
+    settings,
     bell,
+    feedback,
     brand,
     launcher,
     search,
@@ -146,8 +246,63 @@ export async function verifyTaskNavigation(control, timeoutMs) {
   ] = ids.map(id => singleControl(controls, id))
   const sameRow = items =>
     Math.max(...items.map(item => item.top)) < Math.min(...items.map(item => item.bottom))
-  assert.ok(sameRow([addTab, tools, bell]), 'Conversation and window tools share one row')
-  assert.ok(addTab.right <= tools.left && tools.right <= bell.left, 'Header actions must fit')
+  assert.ok(sameRow([addTab, tools]), 'Keep conversation tools on the tab row')
+  assert.ok(
+    addTab.right <= tools.left && tools.right <= tools.viewportWidth,
+    'Header actions must fit'
+  )
+  assert.ok(tools.bottom <= brand.top && create.bottom <= statusBar.top, 'Separate the two bars')
+  assert.equal(
+    statusBar.bottom,
+    statusBar.viewportHeight,
+    'Anchor the status bar at the window bottom'
+  )
+  assert.equal(statusBar.height, 24, 'Keep the desktop status bar compact')
+  const login = controls.find(item => item.testId === 'login-menu-button')
+  const account = controls.find(item => item.testId === 'workbench-account-button')
+  assert.ok(!(login && account), 'Show either sign-in or the signed-in account')
+  const device = controls.find(item => item.testId === 'sidebar-devices-button')
+  const leading = [login, accountMenu, plugins, device].filter(Boolean)
+  const warnings = controls.filter(
+    item => item.testId === 'workbench-cloud-status' || item.testId === 'workbench-local-status'
+  )
+  assert.ok(
+    sameRow([statusBar, ...leading, ...warnings, quota, settings, away, bell, feedback]),
+    'Keep status and global actions on one row'
+  )
+  assert.match(plugins.text, /插件|Plugins/)
+  if (login) {
+    assert.match(login.text, /登录 Wegent|Sign in to Wegent/)
+    assert.ok(
+      login.hitTestVisible && login.right <= accountMenu.left,
+      'Keep sign-in before the menu'
+    )
+  }
+  if (account) {
+    assert.ok(account.text.trim(), 'Show the signed-in name or email')
+    assert.ok(accountMenu.text.includes(account.text), 'The account name opens the account menu')
+  }
+  assert.ok(accountMenu.right <= plugins.left, 'Keep the account menu before Plugins')
+  assert.ok(
+    leading[0].left - statusBar.left <= 16 && statusBar.right - feedback.right <= 16,
+    'Anchor primary actions on the left and feedback on the right'
+  )
+  assert.ok(
+    (!device || plugins.right <= device.left) &&
+      leading.at(-1).right <= settings.left &&
+      settings.right <= quota.left &&
+      quota.right <= bell.left &&
+      quota.right <= away.left &&
+      away.right <= bell.left &&
+      bell.right <= feedback.left &&
+      feedback.right <= statusBar.right,
+    'Keep settings with workspace shortcuts and away mode between model quota and notifications'
+  )
+  for (const button of [...leading, quota, settings, away, bell, feedback]) {
+    assert.equal(button.top, statusBar.top, `Align ${button.testId} with the status bar`)
+    assert.equal(button.height, statusBar.height, `Match ${button.testId} to the status bar height`)
+    assert.ok(button.width >= 24, 'Preserve desktop pointer targets')
+  }
   assert.ok(sameRow(views), 'All four views must fit on one row')
   const label = controls[controls.indexOf(create) + 1]
   assertSidebarNavigation(brand, launcher, search, more, strip, create, label, trigger)
@@ -157,7 +312,9 @@ export async function verifyTaskNavigation(control, timeoutMs) {
   assert.ok(Math.abs(views.at(-1).right - strip.right) <= 0.5, 'Fill the entire view strip')
   assert.ok(views.every(view => launcher.bottom <= view.top && view.bottom <= create.top))
   assert.ok(
-    [...views, addTab, bell].every(item => item.hitTestVisible),
+    [...views, addTab, ...leading, quota, settings, away, bell, feedback].every(
+      item => item.hitTestVisible
+    ),
     'Navigation must be unobstructed'
   )
   assert.equal(views[0].attributes['aria-selected'], 'true')

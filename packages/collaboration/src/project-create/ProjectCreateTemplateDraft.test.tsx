@@ -23,27 +23,25 @@ it.each(['用户说明：仅审核桌面端。\n保留权限范围 🔒', ''])(
       ownerId: 7,
       persistence: { read: async () => [], write: async () => {} },
     })
-    await act(async () =>
-      view.root.render(
-        <CollaborationTemplateContext value={store}>
-          <ProjectCreateDialog
-            targets={[{ location: 'cloud', create: vi.fn() }]}
-            defaultLocation="cloud"
-            labels={projectCreateLabels['zh-CN']}
-            allowDingTalkAITable={false}
-            onClose={vi.fn()}
-            onCreated={vi.fn()}
-            resourceSetup={{
-              location: 'cloud',
-              currentUser: { id: 7, name: 'Owner' },
-              members: [],
-              agents: [],
-              groups: [],
-              configure: vi.fn(),
-            }}
-          />
-        </CollaborationTemplateContext>
-      )
+    await view.render(
+      <CollaborationTemplateContext value={store}>
+        <ProjectCreateDialog
+          targets={[{ location: 'cloud', create: vi.fn() }]}
+          defaultLocation="cloud"
+          labels={projectCreateLabels['zh-CN']}
+          allowDingTalkAITable={false}
+          onClose={vi.fn()}
+          onCreated={vi.fn()}
+          resourceSetup={{
+            location: 'cloud',
+            currentUser: { id: 7, name: 'Owner' },
+            members: [],
+            agents: [],
+            groups: [],
+            configure: vi.fn(),
+          }}
+        />
+      </CollaborationTemplateContext>
     )
     await click('collaboration-project-create-advanced')
     const field = get<HTMLTextAreaElement>('cloud-project-description')

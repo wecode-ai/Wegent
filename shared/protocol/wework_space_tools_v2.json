@@ -77,7 +77,7 @@
     },
     {
       "name": "search_board_items",
-      "description": "Search project Issues (事项), distinct from personal tasks and conversations, by assignee, creator and structured filters within an explicit project, workspace or accessible scope. Use participation:mine with scope kind accessible for all currently readable Issues whose Issue participant list contains the authenticated user. Identify the project and Issue ID in results; if a queried project has no matching Issues, state that scoped empty result. Read all pages and coverage before claiming complete results; reuse query_id for aggregation.",
+      "description": "Search project Issues (事项), distinct from personal tasks and conversations. For selected projects, pass scope.kind=projects and copy list_spaces items[].space into scope.spaces. Use participation:mine with scope kind accessible for all readable Issues whose participant list includes the authenticated user. While state=collecting, pass only the returned continuation_cursor. Empty items at this stage are provisional. Then pass each next_cursor as cursor without filters until null. Inspect coverage.complete and coverage.sources before reporting complete or empty results. Identify the project and Issue ID in matches. Reuse query_id for aggregation.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -330,7 +330,8 @@
             "additionalProperties": false
           },
           "include_archived": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Omit this field. Current sources reject archive selection even when false."
           },
           "projection": {
             "enum": ["summary", "detail"]
@@ -383,7 +384,7 @@
     },
     {
       "name": "aggregate_board_items",
-      "description": "Aggregate the complete authorized query, not the current page. Partial coverage and multi-valued tag counts are explicit.",
+      "description": "Aggregate all collected Issues by group_by. Supply exactly one of query_id from search_board_items or a new search object. While state=collecting, repeat with the returned query_id and the same group_by. For more buckets, keep query_id and group_by and pass next_cursor as cursor. Check coverage.complete before reporting totals. An Issue can count toward several tags.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -643,7 +644,8 @@
                 "additionalProperties": false
               },
               "include_archived": {
-                "type": "boolean"
+                "type": "boolean",
+                "description": "Omit this field. Current sources reject archive selection even when false."
               },
               "projection": {
                 "enum": ["summary", "detail"]

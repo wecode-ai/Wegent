@@ -1,3 +1,4 @@
+import './chatAreaMocks'
 import '@testing-library/jest-dom'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { TaskDetail, Team } from '@/types/api'
@@ -72,10 +73,6 @@ jest.mock('@/contexts/DeviceContext', () => ({
     selectedDeviceId: 'device-1',
     setSelectedDeviceId: mockSetSelectedDeviceId,
   }),
-}))
-
-jest.mock('@/features/inbox', () => ({
-  QueueMessageHandler: () => <div data-testid="queue-message-handler" />,
 }))
 
 jest.mock('@/hooks/useTranslation', () => ({
@@ -160,14 +157,6 @@ jest.mock('@/features/tasks/session/TaskSession', () => ({
   }),
   useOptionalTaskSession: () => ({
     sendMessage: jest.fn(),
-  }),
-}))
-
-jest.mock('@/features/projects/contexts/projectContext', () => ({
-  useProjectContext: () => ({
-    projects: [],
-    projectTaskIds: new Set(),
-    isWorkspaceEnabled: false,
   }),
 }))
 
@@ -275,9 +264,6 @@ jest.mock('@/features/tasks/components/chat/QuickAccessCards', () => ({
     </div>
   ),
 }))
-jest.mock('@/features/tasks/components/chat/SloganDisplay', () => ({
-  SloganDisplay: () => <div data-testid="slogan-display" />,
-}))
 jest.mock('@/features/tasks/components/input/ChatInputCard', () => ({
   ChatInputCard: (props: Record<string, unknown>) => mockChatInputCard(props),
 }))
@@ -288,55 +274,6 @@ jest.mock(
       return <div data-testid="pipeline-stage-indicator" />
     }
 )
-jest.mock('@/features/tasks/components/chat/ScrollToBottomIndicator', () => ({
-  ScrollToBottomIndicator: () => <div data-testid="scroll-to-bottom-indicator" />,
-}))
-jest.mock('@/features/tasks/components/chat/ScrollbarMarkers', () => ({
-  ScrollbarMarkers: () => <div data-testid="scrollbar-markers" />,
-}))
-jest.mock('@/features/knowledge/document/components/GuidedQuestions', () => ({
-  GuidedQuestions: () => <div data-testid="guided-questions" />,
-}))
-jest.mock('@/features/tasks/components/text-selection', () => ({
-  QuoteProvider: function MockQuoteProvider({ children }: { children: React.ReactNode }) {
-    return <>{children}</>
-  },
-  SelectionTooltip: function MockSelectionTooltip() {
-    return null
-  },
-  useQuote: () => ({
-    quote: null,
-    clearQuote: jest.fn(),
-    formatQuoteForMessage: (message: string) => message,
-  }),
-}))
-jest.mock('@/features/tasks/components/hooks/useScrollManagement', () => ({
-  useScrollManagement: () => ({
-    scrollContainerRef: { current: null },
-    isUserNearBottomRef: { current: true },
-    showScrollIndicator: false,
-    scrollToBottom: jest.fn(),
-    handleMessagesContentChange: jest.fn(),
-  }),
-}))
-jest.mock('@/features/tasks/components/hooks/useFloatingInput', () => ({
-  useFloatingInput: () => ({
-    chatAreaRef: { current: null },
-    floatingInputRef: { current: null },
-    inputControlsRef: { current: null },
-    floatingMetrics: { left: 0, width: 0 },
-    inputHeight: 0,
-    controlsContainerWidth: 0,
-  }),
-}))
-jest.mock('@/apis/attachments', () => ({
-  getAttachment: jest.fn(),
-  getFileExtension: (filename: string) => filename.slice(filename.lastIndexOf('.')),
-  isAudioExtension: (extension: string) => ['.mp3', '.m4a'].includes(extension),
-  isImageExtension: (extension: string) => ['.jpg', '.jpeg', '.png', '.webp'].includes(extension),
-  isVideoExtension: (extension: string) => ['.mp4', '.mov'].includes(extension),
-  formatsToAcceptString: jest.fn(() => 'image/*'),
-}))
 let mockCurrentUser: { id: number } | null = null
 jest.mock('@/features/common/UserContext', () => ({ useUser: () => ({ user: mockCurrentUser }) }))
 
@@ -344,15 +281,6 @@ jest.mock('@/apis/user', () => ({
   userApis: {
     prepareQuickLaunchPreset: jest.fn(),
   },
-}))
-jest.mock('@/features/tasks/components/hooks/useAttachmentUpload', () => ({
-  useAttachmentUpload: () => ({
-    handleDragEnter: jest.fn(),
-    handleDragLeave: jest.fn(),
-    handleDragOver: jest.fn(),
-    handleDrop: jest.fn(),
-    handlePasteFile: jest.fn(),
-  }),
 }))
 jest.mock('@/lib/scheme', () => ({
   useSchemeMessageActions: jest.fn(),
@@ -372,16 +300,6 @@ jest.mock('@/features/tasks/hooks/useSkillSelector', () => ({
     setSelectedSkillNames: jest.fn(),
   }),
 }))
-jest.mock('@/features/tasks/hooks/useModelSelection', () => ({
-  useModelSelection: () => ({
-    selectedModel: null,
-    isLoading: false,
-    selectModelByKey: jest.fn(),
-  }),
-}))
-jest.mock('@/features/tasks/components/selector/ModelSelector', () => ({
-  allBotsHavePredefinedModel: () => true,
-}))
 
 function renderChatArea(
   props: Partial<React.ComponentProps<typeof ChatArea>> &
@@ -396,6 +314,33 @@ function renderChatArea(
       {...props}
     />
   )
+}
+
+const preparePreset = jest.mocked(userApis.prepareQuickLaunchPreset)
+function selectRoadmapPreset() {
+  preparePreset.mockResolvedValue({
+    function_id: 'create_ppt',
+    preset_id: 'roadmap',
+    attachments: [
+      {
+        id: 901,
+        filename: 'roadmap-template.pdf',
+        file_size: 2048,
+        mime_type: 'application/pdf',
+        status: 'ready',
+        text_length: 120,
+        error_message: null,
+        error_code: null,
+        subtask_id: null,
+        file_extension: '.pdf',
+        created_at: '2026-06-04T00:00:00Z',
+      },
+    ],
+  })
+
+  render(<ChatArea teams={[]} isTeamsLoading={false} taskType="chat" showRepositorySelector />)
+
+  fireEvent.click(screen.getByTestId('quick-preset-trigger'))
 }
 
 describe('ChatArea queue message handler mounting', () => {
@@ -429,9 +374,7 @@ describe('ChatArea queue message handler mounting', () => {
     mockResetContexts.mockClear()
     mockResetSkills.mockClear()
     mockRestoreDefaultTeam.mockClear()
-    ;(
-      userApis as unknown as { prepareQuickLaunchPreset: jest.Mock }
-    ).prepareQuickLaunchPreset.mockReset()
+    preparePreset.mockReset()
   })
 
   it('mounts QueueMessageHandler for chat mode', () => {
@@ -764,36 +707,10 @@ describe('ChatArea queue message handler mounting', () => {
   })
 
   it('prepares and displays quick launch preset attachments', async () => {
-    ;(
-      userApis as unknown as { prepareQuickLaunchPreset: jest.Mock }
-    ).prepareQuickLaunchPreset.mockResolvedValue({
-      function_id: 'create_ppt',
-      preset_id: 'roadmap',
-      attachments: [
-        {
-          id: 901,
-          filename: 'roadmap-template.pdf',
-          file_size: 2048,
-          mime_type: 'application/pdf',
-          status: 'ready',
-          text_length: 120,
-          error_message: null,
-          error_code: null,
-          subtask_id: null,
-          file_extension: '.pdf',
-          created_at: '2026-06-04T00:00:00Z',
-        },
-      ],
-    })
-
-    render(<ChatArea teams={[]} isTeamsLoading={false} taskType="chat" showRepositorySelector />)
-
-    fireEvent.click(screen.getByTestId('quick-preset-trigger'))
+    selectRoadmapPreset()
 
     await waitFor(() => {
-      expect(
-        (userApis as unknown as { prepareQuickLaunchPreset: jest.Mock }).prepareQuickLaunchPreset
-      ).toHaveBeenCalledWith({
+      expect(preparePreset).toHaveBeenCalledWith({
         function_id: 'create_ppt',
         preset_id: 'roadmap',
       })
@@ -815,31 +732,7 @@ describe('ChatArea queue message handler mounting', () => {
   })
 
   it('keeps quick launch preset attachments when the user uploads another file', async () => {
-    ;(
-      userApis as unknown as { prepareQuickLaunchPreset: jest.Mock }
-    ).prepareQuickLaunchPreset.mockResolvedValue({
-      function_id: 'create_ppt',
-      preset_id: 'roadmap',
-      attachments: [
-        {
-          id: 901,
-          filename: 'roadmap-template.pdf',
-          file_size: 2048,
-          mime_type: 'application/pdf',
-          status: 'ready',
-          text_length: 120,
-          error_message: null,
-          error_code: null,
-          subtask_id: null,
-          file_extension: '.pdf',
-          created_at: '2026-06-04T00:00:00Z',
-        },
-      ],
-    })
-
-    render(<ChatArea teams={[]} isTeamsLoading={false} taskType="chat" showRepositorySelector />)
-
-    fireEvent.click(screen.getByTestId('quick-preset-trigger'))
+    selectRoadmapPreset()
     await waitFor(() => {
       expect(mockAddExistingAttachment).toHaveBeenCalled()
     })
@@ -858,36 +751,10 @@ describe('ChatArea queue message handler mounting', () => {
 
   it('adds quick launch preset attachments when user attachments already exist', async () => {
     mockAttachments = [{ id: 700 }]
-    ;(
-      userApis as unknown as { prepareQuickLaunchPreset: jest.Mock }
-    ).prepareQuickLaunchPreset.mockResolvedValue({
-      function_id: 'create_ppt',
-      preset_id: 'roadmap',
-      attachments: [
-        {
-          id: 901,
-          filename: 'roadmap-template.pdf',
-          file_size: 2048,
-          mime_type: 'application/pdf',
-          status: 'ready',
-          text_length: 120,
-          error_message: null,
-          error_code: null,
-          subtask_id: null,
-          file_extension: '.pdf',
-          created_at: '2026-06-04T00:00:00Z',
-        },
-      ],
-    })
-
-    render(<ChatArea teams={[]} isTeamsLoading={false} taskType="chat" showRepositorySelector />)
-
-    fireEvent.click(screen.getByTestId('quick-preset-trigger'))
+    selectRoadmapPreset()
 
     await waitFor(() => {
-      expect(
-        (userApis as unknown as { prepareQuickLaunchPreset: jest.Mock }).prepareQuickLaunchPreset
-      ).toHaveBeenCalledWith({
+      expect(preparePreset).toHaveBeenCalledWith({
         function_id: 'create_ppt',
         preset_id: 'roadmap',
       })

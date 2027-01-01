@@ -13,6 +13,10 @@ import {
 } from '@/components/layout/runtimeTaskSidebarHelpers'
 import type { RuntimeWorkListResponse } from '@/types/api'
 import {
+  getRuntimeWorkbenchPaneKeys,
+  resolveRuntimeWorkbenchPane,
+} from '@/components/layout/workbenchPaneIdentity'
+import {
   findRuntimeProjectWorkByUiId,
   findRuntimeTaskWorkspaceProject,
   resolveRuntimeTaskWorkspacePath,
@@ -150,6 +154,8 @@ describe('workbenchRuntimeHelpers', () => {
     const address = { deviceId: 'local-alias', taskId: 'shared' }
 
     expect(findRuntimeTask(inventory, address)).toBe(chat.tasks[0])
+    const keys = getRuntimeWorkbenchPaneKeys(inventory)
+    expect(keys).toEqual(['runtime:local:shared', 'runtime:other:shared'])
     expect(otherProjectId).toHaveBeenCalled()
     otherProjectId.mockClear()
     expect(findRuntimeTaskProjectWork(inventory, address)).toBe(project)
@@ -167,7 +173,17 @@ describe('workbenchRuntimeHelpers', () => {
       resolveRuntimeTaskWorkspacePath(inventory, { ...address, workspacePath: '/explicit' })
     ).toBe('/explicit')
 
-    const updated = updateRuntimeWorkTask(inventory, address, { title: 'Accepted' })
+    const updated = updateRuntimeWorkTask(inventory, address, {
+      title: 'Accepted',
+      threadId: 'accepted-thread',
+    })
+    expect(getRuntimeWorkbenchPaneKeys(updated)).toBe(keys)
+    const pane = resolveRuntimeWorkbenchPane(updated, 'runtime:local:shared')
+    expect(pane?.currentRuntimeTask?.threadId).toBe('accepted-thread')
+    expect(pane?.currentProject?.name).toBe('Project')
+    expect(
+      resolveRuntimeWorkbenchPane(inventory, 'runtime:local:shared')?.currentRuntimeTask?.threadId
+    ).toBeUndefined()
     expect(findRuntimeTask(updated, address)?.title).toBe('Accepted')
     expect(findRuntimeTaskProjectWork(updated, address)?.deviceWorkspaces[0].tasks[0].title).toBe(
       'Accepted'
@@ -180,6 +196,10 @@ describe('workbenchRuntimeHelpers', () => {
     expect(otherTaskId).not.toHaveBeenCalled()
 
     const reidentified = updateRuntimeWorkTask(updated, address, { taskId: 'new-id' })
+    expect(getRuntimeWorkbenchPaneKeys(reidentified)).toEqual([
+      'runtime:local:new-id',
+      'runtime:other:shared',
+    ])
     expect(findRuntimeTask(reidentified, address)).toBeNull()
     expect(resolveRuntimeTaskWorkspacePath(reidentified, address)).toBe('/workspace/other')
     expect(findRuntimeTask(reidentified, { ...address, taskId: 'new-id' })?.title).toBe('Accepted')

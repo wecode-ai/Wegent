@@ -202,8 +202,15 @@ fn control_queries_use_the_desktop_read_channel_and_existing_cloud_apis() {
             assert!(ids.contains(&"cloudconv_123"));
             assert_eq!(result["coverage"]["authorized_index_complete"], true);
             assert!(!result.to_string().contains("private-secret"));
+            workbench_control::assert_output_contract("search_conversations", &result);
+            let archived_id = workbench_control::conversation_id("other-device", "archived-task");
+            let items = result["items"].as_array().unwrap();
+            for (id, archived) in [(&remote_id, false), (&archived_id, true)] {
+                let item = items.iter().find(|item| item["conversation_id"] == id.as_str()).unwrap();
+                assert_eq!(item["archived"], archived);
+            }
             let archived = handler.control_operation(&ctx, "get_conversation", json!({
-                "conversation_id":workbench_control::conversation_id("other-device", "archived-task")
+                "conversation_id":archived_id
             })).await.unwrap();
             assert_eq!(archived["status"], "archived");
             assert_eq!(archived["title"], "Archived remote conversation");

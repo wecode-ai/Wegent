@@ -104,7 +104,7 @@ export function McpAppHost({
           : mode === 'fullscreen' && !closed && !panelDismissed
             ? 'flex h-full min-h-0 flex-1 flex-col bg-background text-text-primary'
             : mode === 'pip' && !closed
-              ? 'fixed bottom-4 right-4 z-critical w-96 overflow-hidden rounded-xl border border-border bg-background text-text-primary shadow-lg'
+              ? 'workbench-bottom-overlay fixed bottom-4 right-4 z-critical w-96 overflow-hidden rounded-xl border border-border bg-background text-text-primary shadow-lg'
               : `mb-4 overflow-hidden bg-background text-text-primary ${prefersBorder ? 'rounded-lg border border-border' : ''}`
       }
     >

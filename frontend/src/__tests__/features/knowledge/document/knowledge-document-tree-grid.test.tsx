@@ -10,12 +10,7 @@ import { buildKnowledgeResourceTree } from '@/features/knowledge/document/utils/
 import type { KnowledgeDocument, KnowledgeFolder } from '@/types/knowledge'
 import { createDocument, createFolder } from '@/test/knowledgeFixtures'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string, params?: Record<string, number>) =>
-      params?.count !== undefined ? `${key}:${params.count}` : key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').countKeys)
 
 jest.mock('@/apis/attachments', () => {
   const actual = jest.requireActual('@/apis/attachments')
@@ -25,31 +20,35 @@ jest.mock('@/apis/attachments', () => {
   }
 })
 
-const requiredTreeGridProps = {
-  sortField: 'createdAt' as const,
-  sortOrder: 'desc' as const,
-  onSortChange: jest.fn(),
-  isAllSelected: false,
-  isPartialSelected: false,
-  onSelectAll: jest.fn(),
-  selectAllLabel: 'select all',
+function treeProps(documents: KnowledgeDocument[], folders: KnowledgeFolder[] = []) {
+  const { nodes, index } = buildKnowledgeResourceTree(folders, documents)
+  return {
+    nodes,
+    treeIndex: index,
+    folders,
+    documents,
+    showSelectionColumn: true,
+    showActionsColumn: true,
+    selectedFolderIds: new Set<number>(),
+    selectedDocumentIds: new Set<number>(),
+    sortField: 'createdAt' as const,
+    sortOrder: 'desc' as const,
+    onSortChange: jest.fn(),
+    isAllSelected: false,
+    isPartialSelected: false,
+    onSelectAll: jest.fn(),
+    selectAllLabel: 'select all',
+  }
 }
 
 describe('KnowledgeDocumentTreeGrid', () => {
   it('identifies imported documents as external rather than just their file extension', () => {
     const documents = [createDocument({ source_type: 'external', file_extension: '.PDF' })]
-    const { nodes, index } = buildKnowledgeResourceTree([], documents)
     render(
       <KnowledgeDocumentTreeGrid
-        nodes={nodes}
-        treeIndex={index}
-        folders={[]}
-        documents={documents}
-        {...requiredTreeGridProps}
+        {...treeProps(documents)}
         showSelectionColumn={false}
         showActionsColumn={false}
-        selectedFolderIds={new Set()}
-        selectedDocumentIds={new Set()}
       />
     )
     expect(screen.getByText('document.document.type.external')).toBeInTheDocument()
@@ -80,18 +79,11 @@ describe('KnowledgeDocumentTreeGrid', () => {
           },
         }),
       ]
-      const { nodes, index } = buildKnowledgeResourceTree([], documents)
       render(
         <KnowledgeDocumentTreeGrid
-          nodes={nodes}
-          treeIndex={index}
-          folders={[]}
-          documents={documents}
-          {...requiredTreeGridProps}
+          {...treeProps(documents)}
           showSelectionColumn={false}
           showActionsColumn={false}
-          selectedFolderIds={new Set()}
-          selectedDocumentIds={new Set()}
         />
       )
 
@@ -106,22 +98,8 @@ describe('KnowledgeDocumentTreeGrid', () => {
   it('renders folders and documents through visible TreeGrid rows', () => {
     const folders = [createFolder()]
     const documents = [createDocument({ id: 11, name: 'inside-folder.txt', folder_id: 1 })]
-    const { nodes, index } = buildKnowledgeResourceTree(folders, documents)
 
-    render(
-      <KnowledgeDocumentTreeGrid
-        nodes={nodes}
-        treeIndex={index}
-        folders={folders}
-        documents={documents}
-        {...requiredTreeGridProps}
-        showSelectionColumn={true}
-        showActionsColumn={true}
-        canSelectFolders={true}
-        selectedFolderIds={new Set()}
-        selectedDocumentIds={new Set()}
-      />
-    )
+    render(<KnowledgeDocumentTreeGrid {...treeProps(documents, folders)} canSelectFolders={true} />)
 
     expect(screen.getByText('Reports')).toBeInTheDocument()
     expect(screen.getByText('inside-folder.txt')).toBeInTheDocument()
@@ -132,20 +110,11 @@ describe('KnowledgeDocumentTreeGrid', () => {
     const onSelectDocument = jest.fn()
     const folders = [createFolder()]
     const documents = [createDocument({ id: 11, name: 'inside-folder.txt', folder_id: 1 })]
-    const { nodes, index } = buildKnowledgeResourceTree(folders, documents)
 
     render(
       <KnowledgeDocumentTreeGrid
-        nodes={nodes}
-        treeIndex={index}
-        folders={folders}
-        documents={documents}
-        {...requiredTreeGridProps}
-        showSelectionColumn={true}
-        showActionsColumn={true}
+        {...treeProps(documents, folders)}
         canSelectFolders={true}
-        selectedFolderIds={new Set()}
-        selectedDocumentIds={new Set()}
         onSelectFolder={onSelectFolder}
         canSelect={() => true}
         onSelect={onSelectDocument}
@@ -162,20 +131,11 @@ describe('KnowledgeDocumentTreeGrid', () => {
     const onActivateFolder = jest.fn()
     const folders = [createFolder()]
     const documents = [createDocument({ id: 11, name: 'inside-folder.txt', folder_id: 1 })]
-    const { nodes, index } = buildKnowledgeResourceTree(folders, documents)
 
     render(
       <KnowledgeDocumentTreeGrid
-        nodes={nodes}
-        treeIndex={index}
-        folders={folders}
-        documents={documents}
-        {...requiredTreeGridProps}
-        showSelectionColumn={true}
-        showActionsColumn={true}
+        {...treeProps(documents, folders)}
         canSelectFolders={true}
-        selectedFolderIds={new Set()}
-        selectedDocumentIds={new Set()}
         onActivateFolder={onActivateFolder}
       />
     )
@@ -192,26 +152,9 @@ describe('KnowledgeDocumentTreeGrid', () => {
 
   it('delegates sortable header changes to the controlled sort contract', () => {
     const onSortChange = jest.fn()
-    const folders: KnowledgeFolder[] = []
     const documents = [createDocument({ id: 11, name: 'root.txt', folder_id: 0 })]
-    const { nodes, index } = buildKnowledgeResourceTree(folders, documents)
 
-    render(
-      <KnowledgeDocumentTreeGrid
-        nodes={nodes}
-        treeIndex={index}
-        folders={folders}
-        documents={documents}
-        {...requiredTreeGridProps}
-        sortField="createdAt"
-        sortOrder="desc"
-        onSortChange={onSortChange}
-        showSelectionColumn={true}
-        showActionsColumn={true}
-        selectedFolderIds={new Set()}
-        selectedDocumentIds={new Set()}
-      />
-    )
+    render(<KnowledgeDocumentTreeGrid {...treeProps(documents)} onSortChange={onSortChange} />)
 
     fireEvent.click(screen.getByRole('button', { name: /document.document.columns.size/ }))
 
@@ -219,23 +162,9 @@ describe('KnowledgeDocumentTreeGrid', () => {
   })
 
   it('keeps horizontal scrolling owned by the outer table viewport', () => {
-    const folders: KnowledgeFolder[] = []
     const documents = [createDocument({ id: 11, name: 'root.txt', folder_id: 0 })]
-    const { nodes, index } = buildKnowledgeResourceTree(folders, documents)
 
-    render(
-      <KnowledgeDocumentTreeGrid
-        nodes={nodes}
-        treeIndex={index}
-        folders={folders}
-        documents={documents}
-        {...requiredTreeGridProps}
-        showSelectionColumn={true}
-        showActionsColumn={true}
-        selectedFolderIds={new Set()}
-        selectedDocumentIds={new Set()}
-      />
-    )
+    render(<KnowledgeDocumentTreeGrid {...treeProps(documents)} />)
 
     expect(screen.getByTestId('knowledge-document-treegrid-virtual-scroll')).toHaveClass(
       'overflow-y-auto',
@@ -246,35 +175,15 @@ describe('KnowledgeDocumentTreeGrid', () => {
   it('renders icon actions only when handlers exist and exposes stable selectors', () => {
     const onEdit = jest.fn()
     const onDelete = jest.fn()
-    const folders: KnowledgeFolder[] = []
     const documents = [createDocument({ id: 11, name: 'root.txt', folder_id: 0 })]
-    const { nodes, index } = buildKnowledgeResourceTree(folders, documents)
-
-    const { rerender } = render(
-      <KnowledgeDocumentTreeGrid
-        nodes={nodes}
-        treeIndex={index}
-        folders={folders}
-        documents={documents}
-        {...requiredTreeGridProps}
-        showSelectionColumn={true}
-        showActionsColumn={true}
-        selectedFolderIds={new Set()}
-        selectedDocumentIds={new Set()}
-      />
-    )
+    const tree = treeProps(documents)
+    const { rerender } = render(<KnowledgeDocumentTreeGrid {...tree} />)
 
     expect(screen.queryByTestId('edit-document-11')).not.toBeInTheDocument()
 
     rerender(
       <KnowledgeDocumentTreeGrid
-        nodes={nodes}
-        treeIndex={index}
-        folders={folders}
-        documents={documents}
-        {...requiredTreeGridProps}
-        showSelectionColumn={true}
-        showActionsColumn={true}
+        {...tree}
         selectedFolderIds={new Set()}
         selectedDocumentIds={new Set()}
         onEdit={onEdit}
@@ -293,7 +202,6 @@ describe('KnowledgeDocumentTreeGrid', () => {
 
   it('opens only safe external source links', () => {
     const openSpy = jest.spyOn(window, 'open').mockImplementation(() => null)
-    const folders: KnowledgeFolder[] = []
     const unsafeDocument = createDocument({
       id: 11,
       name: 'unsafe.md',
@@ -307,38 +215,12 @@ describe('KnowledgeDocumentTreeGrid', () => {
       source_config: { url: 'https://example.com/page' },
     })
 
-    const unsafeTree = buildKnowledgeResourceTree(folders, [unsafeDocument])
-    const { rerender } = render(
-      <KnowledgeDocumentTreeGrid
-        nodes={unsafeTree.nodes}
-        treeIndex={unsafeTree.index}
-        folders={folders}
-        documents={[unsafeDocument]}
-        {...requiredTreeGridProps}
-        showSelectionColumn={true}
-        showActionsColumn={true}
-        selectedFolderIds={new Set()}
-        selectedDocumentIds={new Set()}
-      />
-    )
+    const { rerender } = render(<KnowledgeDocumentTreeGrid {...treeProps([unsafeDocument])} />)
 
     fireEvent.click(screen.getByTestId('open-document-source-11'))
     expect(openSpy).not.toHaveBeenCalled()
 
-    const safeTree = buildKnowledgeResourceTree(folders, [safeDocument])
-    rerender(
-      <KnowledgeDocumentTreeGrid
-        nodes={safeTree.nodes}
-        treeIndex={safeTree.index}
-        folders={folders}
-        documents={[safeDocument]}
-        {...requiredTreeGridProps}
-        showSelectionColumn={true}
-        showActionsColumn={true}
-        selectedFolderIds={new Set()}
-        selectedDocumentIds={new Set()}
-      />
-    )
+    rerender(<KnowledgeDocumentTreeGrid {...treeProps([safeDocument])} />)
 
     fireEvent.click(screen.getByTestId('open-document-source-12'))
     expect(openSpy).toHaveBeenCalledWith(
@@ -352,7 +234,6 @@ describe('KnowledgeDocumentTreeGrid', () => {
 
   it('offers the dedicated retry entry for failed external imports', () => {
     const onReindex = jest.fn()
-    const folders: KnowledgeFolder[] = []
     const failedExternal = createDocument({
       id: 21,
       name: 'external-doc.md',
@@ -366,19 +247,10 @@ describe('KnowledgeDocumentTreeGrid', () => {
       index_status: 'failed',
       is_active: false,
     })
-    const { nodes, index } = buildKnowledgeResourceTree(folders, [failedExternal, failedRegular])
 
     render(
       <KnowledgeDocumentTreeGrid
-        nodes={nodes}
-        treeIndex={index}
-        folders={folders}
-        documents={[failedExternal, failedRegular]}
-        {...requiredTreeGridProps}
-        showSelectionColumn={true}
-        showActionsColumn={true}
-        selectedFolderIds={new Set()}
-        selectedDocumentIds={new Set()}
+        {...treeProps([failedExternal, failedRegular])}
         onReindex={onReindex}
         canManage={() => true}
         ragConfigured={false}
@@ -412,19 +284,10 @@ describe('KnowledgeDocumentTreeGrid', () => {
         },
       },
     })
-    const { nodes, index } = buildKnowledgeResourceTree([], [syncedWiki])
 
     render(
       <KnowledgeDocumentTreeGrid
-        nodes={nodes}
-        treeIndex={index}
-        folders={[]}
-        documents={[syncedWiki]}
-        {...requiredTreeGridProps}
-        showSelectionColumn={true}
-        showActionsColumn={true}
-        selectedFolderIds={new Set()}
-        selectedDocumentIds={new Set()}
+        {...treeProps([syncedWiki])}
         onMove={jest.fn()}
         onSync={jest.fn()}
         onReindex={jest.fn()}
@@ -457,19 +320,12 @@ describe('KnowledgeDocumentTreeGrid', () => {
         },
       },
     })
-    const { nodes, index } = buildKnowledgeResourceTree([], [syncedWiki])
 
     render(
       <KnowledgeDocumentTreeGrid
-        nodes={nodes}
-        treeIndex={index}
-        folders={[]}
-        documents={[syncedWiki]}
-        {...requiredTreeGridProps}
+        {...treeProps([syncedWiki])}
         showSelectionColumn={false}
         showActionsColumn={false}
-        selectedFolderIds={new Set()}
-        selectedDocumentIds={new Set()}
       />
     )
 
@@ -502,19 +358,10 @@ describe('KnowledgeDocumentTreeGrid', () => {
       index_status: 'failed',
     })
     const documents = [successful, failed]
-    const { nodes, index } = buildKnowledgeResourceTree([], documents)
 
     render(
       <KnowledgeDocumentTreeGrid
-        nodes={nodes}
-        treeIndex={index}
-        folders={[]}
-        documents={documents}
-        {...requiredTreeGridProps}
-        showSelectionColumn={true}
-        showActionsColumn={true}
-        selectedFolderIds={new Set()}
-        selectedDocumentIds={new Set()}
+        {...treeProps(documents)}
         onSync={jest.fn()}
         onReindex={jest.fn()}
         canManage={() => true}
@@ -543,19 +390,11 @@ describe('KnowledgeDocumentTreeGrid', () => {
       },
     })
     const onSync = jest.fn()
-    const { nodes, index } = buildKnowledgeResourceTree([], [syncedWiki])
 
     render(
       <KnowledgeDocumentTreeGrid
-        nodes={nodes}
-        treeIndex={index}
-        folders={[]}
-        documents={[syncedWiki]}
-        {...requiredTreeGridProps}
+        {...treeProps([syncedWiki])}
         showSelectionColumn={false}
-        showActionsColumn
-        selectedFolderIds={new Set()}
-        selectedDocumentIds={new Set()}
         onSync={onSync}
         isSyncing={documentId => documentId === 27}
         canManage={() => true}
@@ -570,24 +409,9 @@ describe('KnowledgeDocumentTreeGrid', () => {
 
   it('activates document rows from the keyboard', () => {
     const onViewDetail = jest.fn()
-    const folders: KnowledgeFolder[] = []
     const documents = [createDocument({ id: 11, name: 'root.txt', folder_id: 0 })]
-    const { nodes, index } = buildKnowledgeResourceTree(folders, documents)
 
-    render(
-      <KnowledgeDocumentTreeGrid
-        nodes={nodes}
-        treeIndex={index}
-        folders={folders}
-        documents={documents}
-        {...requiredTreeGridProps}
-        showSelectionColumn={true}
-        showActionsColumn={true}
-        selectedFolderIds={new Set()}
-        selectedDocumentIds={new Set()}
-        onViewDetail={onViewDetail}
-      />
-    )
+    render(<KnowledgeDocumentTreeGrid {...treeProps(documents)} onViewDetail={onViewDetail} />)
 
     fireEvent.keyDown(screen.getByRole('button', { name: /root.txt/ }), { key: 'Enter' })
 
@@ -598,7 +422,6 @@ describe('KnowledgeDocumentTreeGrid', () => {
     const formatLocal = (iso: string) =>
       new Date(iso).toLocaleString('sv-SE', { hour12: false }).replace(/-/g, '/')
 
-    const folders: KnowledgeFolder[] = []
     const syncedWiki = createDocument({
       id: 31,
       name: 'synced-wiki.md',
@@ -618,19 +441,12 @@ describe('KnowledgeDocumentTreeGrid', () => {
         },
       },
     })
-    const { nodes, index } = buildKnowledgeResourceTree(folders, [syncedWiki])
 
     render(
       <KnowledgeDocumentTreeGrid
-        nodes={nodes}
-        treeIndex={index}
-        folders={folders}
-        documents={[syncedWiki]}
-        {...requiredTreeGridProps}
+        {...treeProps([syncedWiki])}
         showSelectionColumn={false}
         showActionsColumn={false}
-        selectedFolderIds={new Set()}
-        selectedDocumentIds={new Set()}
       />
     )
 
@@ -660,19 +476,14 @@ function createDingtalkCopy(overrides?: Partial<KnowledgeDocument>): KnowledgeDo
   })
 }
 
-function renderDocumentRow(document: KnowledgeDocument, props?: Record<string, unknown>) {
-  const { nodes, index } = buildKnowledgeResourceTree([], [document])
+function renderDocumentRow(
+  document: KnowledgeDocument,
+  props?: Partial<React.ComponentProps<typeof KnowledgeDocumentTreeGrid>>
+) {
   return render(
     <KnowledgeDocumentTreeGrid
-      nodes={nodes}
-      treeIndex={index}
-      folders={[]}
-      documents={[document]}
-      {...requiredTreeGridProps}
+      {...treeProps([document])}
       showSelectionColumn={false}
-      showActionsColumn
-      selectedFolderIds={new Set()}
-      selectedDocumentIds={new Set()}
       canManage={() => true}
       onSync={jest.fn()}
       {...props}

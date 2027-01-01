@@ -140,7 +140,8 @@ async function ensureSideChatVisible(control) {
   ) {
     await control.command('click', '[data-testid="toggle-right-workspace-panel-button"]')
   }
-  await control.command('waitFor', RIGHT_PANEL_SHELL_SELECTOR, {
+  // The shell enters the viewport before its launcher buttons do.
+  await control.command('waitFor', `${RIGHT_PANEL_SHELL_SELECTOR}[data-panel-settled="true"]`, {
     visible: true,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })

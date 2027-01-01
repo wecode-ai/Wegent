@@ -384,3 +384,45 @@ fn connector_action_counts(
     }
     counts
 }
+
+#[cfg(unix)]
+#[test]
+fn standalone_plugin_skips_incompatible_python_and_runs_once() {
+    use std::{os::unix::fs::symlink, process::Command};
+    let version = Command::new("python3")
+        .args([
+            "-I",
+            "-S",
+            "-c",
+            "import sys; print('%d.%d'%sys.version_info[:2]); print(sys.executable)",
+        ])
+        .output()
+        .unwrap();
+    assert!(version.status.success());
+    let output = String::from_utf8(version.stdout).unwrap();
+    let mut lines = output.lines();
+    let minor = lines.next().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    symlink("/usr/bin/false", dir.join("python3")).unwrap();
+    symlink(lines.next().unwrap(), dir.join(format!("python{minor}"))).unwrap();
+    fs::create_dir(dir.join(".codex-plugin")).unwrap();
+    fs::write(dir.join(".codex-plugin/plugin.json"),json!({
+        "name":"test","runtimeRequirements":{"python":{"systemFallback":{"version":minor,"dependencies":[]}}}
+    }).to_string()).unwrap();
+    let script = dir.join("probe.py");
+    fs::write(&script, "import sys; print('%d.%d'%sys.version_info[:2])").unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_wegent-executor"))
+        .env_clear()
+        .env("PATH", dir)
+        .arg("plugin-python")
+        .arg(script)
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(String::from_utf8(run.stdout).unwrap(), format!("{minor}\n"));
+}

@@ -5,7 +5,6 @@ import TaskAccessPage from '@/app/shared/task/access/page'
 const mockGetInfo = jest.fn()
 const mockJoin = jest.fn()
 const mockPush = jest.fn()
-const mockTranslate = (key: string) => key
 let mockToken: string | null = 'session'
 let mockSearch = new URLSearchParams('token=approval-token')
 const info = {
@@ -37,9 +36,7 @@ jest.mock('@/features/layout/TopNavigation', () => ({
   __esModule: true,
   default: () => <header />,
 }))
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: mockTranslate }),
-}))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').stableKeys)
 
 describe('Task access share page', () => {
   beforeEach(() => {

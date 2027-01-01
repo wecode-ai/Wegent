@@ -1,8 +1,13 @@
-import { invokeDesktopHost, subscribeDesktopHostEvents } from '@/api/dsh/desktopHost'
+import {
+  invokeDesktopHost,
+  onDesktopHostEventBaselineReady,
+  subscribeDesktopHostEvents,
+} from '@/api/dsh/desktopHost'
+import { getRuntimeConfig } from '@/config/runtime'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 import {
   defaultLocalModelRequestPath,
-  LOCAL_MODEL_SETTINGS_CHANGED_EVENT,
+  notifyLocalCatalogChanged,
   listLegacyLocalModelConfigs,
   removeMigratedLocalModelConfigs,
   type LocalModelConfig,
@@ -196,7 +201,7 @@ async function loadProviderConfiguration(sequence: number): Promise<void> {
       )
     }
     publish(snapshot, snapshot.error ?? null)
-    if (changed) window.dispatchEvent(new CustomEvent(LOCAL_MODEL_SETTINGS_CHANGED_EVENT))
+    if (changed) notifyLocalCatalogChanged()
   } catch (error) {
     if (sequence === reloadSequence)
       publish(
@@ -206,10 +211,23 @@ async function loadProviderConfiguration(sequence: number): Promise<void> {
   }
 }
 
-/** Initialize the desktop configuration once and subscribe to native revision notifications. */
+/**
+ * Initialize the desktop configuration once and subscribe to native revision
+ * notifications. An isolated guest cannot wait for the host event baseline
+ * before its first load without blocking startup, so it starts the load in
+ * parallel and reloads once the baseline (or a retry of it) is fixed. That
+ * reload keeps the guest converging when a model change landed between the
+ * first snapshot and the event cursor.
+ */
 export function initializeProviderModelConfiguration(): Promise<void> {
   if (!isElectronRuntime()) return Promise.resolve()
   initialized ??= (async () => {
+    const runtime = getRuntimeConfig()
+    if (runtime.desktopHost === 'electron' && runtime.desktopWindowLabel === 'isolated-surface') {
+      onDesktopHostEventBaselineReady(() => {
+        void reloadProviderConfiguration()
+      })
+    }
     subscribeDesktopHostEvents(event => {
       if (event.type === 'model-configuration.changed') void reloadProviderConfiguration()
     })

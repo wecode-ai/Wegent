@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { access } from 'node:fs/promises'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
+import { readPersistedRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
 import { readRequestBody } from '../modules/response-protocol.mjs'
 import {
@@ -14,6 +15,8 @@ import {
   CLOUD_PUBLIC_MODEL_NAME,
   CLOUD_PUBLIC_MODEL_OPTIONS,
 } from '../modules/shared.mjs'
+import { chooseTaskHarness } from '../modules/composer-picker.mjs'
+import { mixedRuntimeTasks } from '../modules/mixed-runtime-tasks.mjs'
 import { waitForValue, withTimeout } from '../modules/wait.mjs'
 import { waitForWorkbenchDebugState } from '../modules/workspace-flows.mjs'
 import { CLAUDE_BINARY, writeText } from './claude-runtime.scenario.mjs'
@@ -21,7 +24,9 @@ import { CLAUDE_BINARY, writeText } from './claude-runtime.scenario.mjs'
 const TIMEOUT_MS = 25_000
 const marker = (location, name) => `WEWORK_CLAUDE_SEQUENCE_${location}_${name}`
 
-export async function createDesktopScenario({ workspacePath }) {
+export async function createDesktopScenario(context) {
+  const { workspacePath, uiTimeoutMs } = context
+  const mixed = CLOUD_ONLY ? null : mixedRuntimeTasks(context)
   const claudeBinary = process.env.CLAUDE_BINARY_PATH || CLAUDE_BINARY
   await access(claudeBinary, constants.X_OK)
   const location = CLOUD_ONLY ? 'CLOUD' : 'LOCAL'
@@ -37,13 +42,14 @@ export async function createDesktopScenario({ workspacePath }) {
     claudeBinary,
     requiresCloudEnvironment: CLOUD_ONLY,
     requiresNativeCloudAuthorization: CLOUD_ONLY,
-    appEnvironment: { CLAUDE_BINARY_PATH: claudeBinary },
+    appEnvironment: { CLAUDE_BINARY_PATH: claudeBinary, ...mixed?.appEnvironment },
 
     setCloudEnvironment(value) {
       cloud = value
     },
 
     async handleHttp(request, response, url) {
+      if (await mixed?.handleHttp(request, response, url, writeText)) return true
       if (request.method !== 'POST' || !['/v1/responses', '/responses'].includes(url.pathname)) {
         return false
       }
@@ -72,8 +78,29 @@ export async function createDesktopScenario({ workspacePath }) {
       return true
     },
 
-    verify(control) {
-      return CLOUD_ONLY ? verifyCloudQueue() : verifyLocalQueue(control)
+    async verify(control) {
+      if (CLOUD_ONLY) return verifyCloudQueue()
+      await verifyLocalQueue(control)
+      await control.command(
+        'clickWhenEnabled',
+        `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="permission-mode-menu-button"]`
+      )
+      for (const mode of ['read-only', 'workspace-write']) {
+        const option = `[data-testid="permission-mode-${mode}"]`
+        await control.command('waitFor', option, { visible: true })
+        assert.equal(
+          await control.command('getAttribute', option, { value: 'aria-disabled' }),
+          'true',
+          `The bound Claude composer offered unsupported ${mode} access`
+        )
+      }
+      assert.equal(
+        Number(await control.command('getElementCount', '[data-testid="command-approval-ai"]')),
+        0,
+        'Claude Code cannot provide AI command review'
+      )
+      await control.command('clickWhenEnabled', '[data-testid="command-approval-manual"]')
+      await mixed.verify(control)
     },
   }
 
@@ -83,17 +110,11 @@ export async function createDesktopScenario({ workspacePath }) {
       value: JSON.stringify({ claude_code: claudeBinary }),
     })
     await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]')
-    const pane = selector => `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="${selector}"]`
-    await control.command('clickWhenEnabled', pane('workbench-harness-selector'))
-    await control.command(
-      'clickWhenEnabled',
-      '[data-testid="workbench-harness-option-claude_code"]'
-    )
-    await control.command('clickWhenEnabled', pane('workbench-harness-model-selector'))
+    await chooseTaskHarness(control, ACTIVE_WORKBENCH_SELECTOR, 'claude_code', uiTimeoutMs)
     await control.command(
       'clickDescendantInElementWithText',
       '[data-testid^="workbench-harness-model-option-claude_code-"]',
-      { text: 'Desktop E2E DeepSeek Pro Vision Main', target: 'span', timeoutMs: TIMEOUT_MS }
+      { text: 'Desktop E2E DeepSeek Pro Vision Main', target: 'span', timeoutMs: uiTimeoutMs }
     )
     return verifyEditableQueue(location, state, {
       async start() {
@@ -113,6 +134,11 @@ export async function createDesktopScenario({ workspacePath }) {
         )
         const address = active.workbench.currentRuntimeTask
         return {
+          verifyFirstTurn() {
+            const task = readPersistedRuntimeWorkTask(context.executorHome, address.taskId)
+            assert.equal(task?.runtime, 'claude_code')
+            assert.equal(task.runtime_handle.executionRequest.runtime_command_approval, 'manual')
+          },
           controlQueue: ({ action, ...payload }) =>
             requestExecutor(
               control,
@@ -203,6 +229,7 @@ async function verifyEditableQueue(
     )
     const pending = await controlQueue({ action: 'get' })
     assert.equal(pending.started, true)
+    queue.verifyFirstTurn?.()
     assert.deepEqual(
       pending.steps.map(step => step.content),
       [marker(location, 'FIRST'), marker(location, 'ORIGINAL_LAST')]

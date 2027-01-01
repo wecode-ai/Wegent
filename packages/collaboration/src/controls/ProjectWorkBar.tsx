@@ -1,5 +1,6 @@
 import { isWeWorkExecutorVersionCompatible } from '@wegent/chat-core/device-capabilities'
 import { isCloudDevice } from '@wegent/chat-core/device-selection'
+import { worktreeWorkspaceDeviceId } from '@wegent/chat-core/worktree-availability'
 import type { DeviceInfo, ProjectWithTasks } from '@wegent/chat-core/execution-project'
 import {
   buildProjectWorkspaceOptions,
@@ -34,6 +35,7 @@ import {
   getProjectMenuDeviceLabel,
   getProjectMenuDeviceName,
   isLocalProjectWorkspaceDevice,
+  workspacePathSummary,
 } from './project-work-bar-utils'
 import { ProjectFolderIcon } from './ProjectFolderIcon'
 import { DialogSurface } from './DialogSurface'
@@ -47,16 +49,6 @@ const PROJECT_MENU_LIST_MAX_HEIGHT = 230
 function workspaceFolderName(path: string): string {
   const normalized = path.trim().replace(/[\\/]+$/, '')
   return normalized.split(/[\\/]/).filter(Boolean).at(-1) || normalized || path
-}
-
-function workspacePathSummary(path: string): string {
-  const parts = path
-    .trim()
-    .replace(/[\\/]+$/, '')
-    .split(/[\\/]/)
-    .filter(Boolean)
-  if (parts.length <= 2) return path
-  return `…/${parts.slice(-2).join('/')}`
 }
 
 export interface ProjectWorkBarProps {
@@ -217,9 +209,8 @@ export function ProjectWorkBar({
       return currentProjectWorkspaceOption.workspace
     return null
   }, [currentProjectWorkspaceOption, selectedDeviceWorkspaceId])
-  const selectedWorkspaceDevice = selectedDeviceWorkspace
-    ? devicesById.get(selectedDeviceWorkspace.deviceId)
-    : undefined
+  const selectedDeviceId = worktreeWorkspaceDeviceId(selectedDeviceWorkspace)
+  const selectedWorkspaceDevice = selectedDeviceId ? devicesById.get(selectedDeviceId) : undefined
   const selectedWorkspaceIsRemote = Boolean(
     currentProject &&
     selectedDeviceWorkspace &&
@@ -482,11 +473,16 @@ export function ProjectWorkBar({
             {filteredProjects.map(project => {
               const option = projectWorkspaceOptionByProjectId.get(project.id)
               const singleWorkspace = option?.kind === 'single' ? option.workspace : null
-              const summaryWorkspace = singleWorkspace ?? option?.workspaces[0] ?? null
+              const selected = project.id === currentProjectId
+              const currentWorkspace = selected ? selectedDeviceWorkspace : null
+              const summaryWorkspace =
+                currentWorkspace ?? singleWorkspace ?? option?.workspaces[0] ?? null
               const summaryWorkspaceDevice = summaryWorkspace
                 ? devicesById.get(summaryWorkspace.deviceId)
                 : undefined
-              const device = getDeviceForProject(project) ?? summaryWorkspaceDevice
+              const device = currentWorkspace
+                ? selectedWorkspaceDevice
+                : (getDeviceForProject(project) ?? summaryWorkspaceDevice)
               const deviceIp = getProjectMenuDeviceLabel(device, summaryWorkspace)
               const deviceName = getProjectMenuDeviceName(
                 device,
@@ -506,13 +502,8 @@ export function ProjectWorkBar({
                   const workspaceDevice = devicesById.get(workspace.deviceId)
                   return Boolean(workspaceDevice && isLocalProjectWorkspaceDevice(workspaceDevice))
                 })
-                  ? ((project.id === currentProjectId
-                      ? option.workspaces.find(
-                          workspace => workspace.id === selectedDeviceWorkspaceId
-                        )
-                      : null) ?? option.workspaces[0])
+                  ? summaryWorkspace
                   : null
-              const selected = project.id === currentProjectId
               const expanded =
                 option?.kind === 'multi' &&
                 !localMultiRootWorkspace &&

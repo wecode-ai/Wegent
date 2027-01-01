@@ -731,7 +731,7 @@ impl RuntimeWorkRpcHandler {
         let event = match result.outcome {
             ExecutionOutcome::Completed { content } => {
                 data["value"] = json!(content);
-                data["valueOrigin"] = json!(result.response_value_origin.as_str());
+                data["valueOrigin"] = json!(result.response_value_origin.for_event(request));
                 let handle = &snapshot.runtime_handle;
                 if let Some(request_turn_id) = handle["lastRequestTurnId"].as_str().filter(|id| {
                     handle["lastTurnId"] == turn_id && handle["turnIdsBySubtask"][*id] == turn_id

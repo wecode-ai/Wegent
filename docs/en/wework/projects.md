@@ -112,6 +112,19 @@ Select a card under **I maintain** to edit an agent. Creation and editing share 
 - If you can manage roles, select **Add collaborator** under **Collaborators**. Enter a **Role name** and **Deliverables**. Choose a colleague or another agent as the default assignee, or keep **Unassigned**. Select **Add collaborator** for a new role or **Save role** when editing one. Confirming removal also clears related stage assignments.
 - **Projects and versions** shows linked workspaces and the current version. If authorized, you can also invite the agent to a project here.
 
+#### Create an agent from an assistant
+
+<a id="agent-from-assistant"></a>
+
+Sign in to your cloud account in the desktop app to create an independent agent from your own assistant. The copy reuses its name, instructions and any skills and plugins available at the destination. Edits leave your assistant unchanged. Conversations, memory, personal connections and permissions stay private.
+
+- **Start with a new agent.** Open **Collaboration → Agents → New agent**, select **Import assistant** and choose a personal assistant you can access. If you have a draft, select **Replace** to overwrite the name and instructions. Review **Saved in** and the instructions, then select **Create Agent**. Find the new agent under **I maintain**. You can save it in your personal resources and share it later.
+- **Create and share directly.** Under **Assistants → Personal assistants** in the sidebar, right-click the assistant and select **Create a group or project agent**. Under **Save location and group access**, choose a group you can publish to. Alternatively, keep **Personal resources** and use **Add to cloud project** to choose a project you can manage and share with. You can select both. For a group alone, keep **No project**. Select **Create and share** to return to Assistants. Select **View agent** in the confirmation to open the new agent.
+
+Review the instructions for private information before saving. The form lists and skips missing or unauthorized skills and plugins. Install the plugins or obtain access, then select **Check again**. If a group becomes unavailable, choose another group or check again after access is restored. If the agent was created but sharing or adding it to the project failed, check your access and connection, then select **Resume sharing**. This retries only the unfinished steps and leaves you with one agent.
+
+For the reverse workflow, see [Add an assistant from an agent](./personal-stand-in.md#assistant-from-agent).
+
 ### Give someone access or add a maintainer
 
 <a id="agent-access"></a>
@@ -274,7 +287,13 @@ In a wide window, drag the right sidebar divider to resize the panel or double-c
 
 The **Assistant tasks** entry above the chat shows pending items from the visible Issue list and running counts from known collaboration tasks. Counts appear only for known work; unread task sources are not treated as zero. Opening it uses the existing work list without additional background polling.
 
-Desktop **Discussion** lists messages from oldest to newest. Replies quote the original message in place. Deleting the original removes the quote and keeps the reply. Automatic assignments and empty execution records stay out of the discussion. When runs are linked, **Execution details** above the discussion shows their status and lets you open or reply to a task when authorized. Open **My tasks** for linked work and **History** for Issue changes. You can still reply to human assignments.
+On desktop, open **Issue details → Discussion** to see the newest comments and replies first. Use **By author**, **@Me** or **Unread** to filter messages. For messages longer than four lines, choose **Show full text** to read the rest.
+
+- Select the one-line quote in a reply to jump to the original comment or human assignment. If you start in **Unread**, the reply stays in the list when you return. Deleting the original removes the quote and keeps the reply.
+- Select **View conversation** to read the exchange from oldest to newest. Returning to the list restores your filters and moves keyboard focus back to the **View conversation** button on the original comment. In either view, **Reply** uses the same composer at the bottom.
+- If you haven't selected a reply target, sending posts a separate comment. Once saved, the discussion list scrolls to the new comment. If your filters would hide it, use the back button beside the comment to restore them. If sending fails, your view and draft stay in place.
+
+Each linked run shows its status below the related comment or reply. With permission, select **View execution** to open the task or reply in the discussion. Automatic assignments and execution records without a message do not count toward the discussion total. You can reply directly to human assignments. Open **My tasks** for linked work and **History** for Issue changes.
 
 In the desktop Issue details, properties, linked tasks, discussion, and history have separate sections. When a linked task is waiting for command approval, open its native approval card within the Issue to review the command and choose whether to allow it. DingTalk AI Table Issues read their fields from the source table. Select a member field and enter the DingTalk user and organization IDs. Choose **Add member** for a multiple-member field or **Select member** for a single-member field, then choose **Save** to write back to the table.
 
@@ -298,13 +317,13 @@ The **Assistant** tab opens a conversation using the default assistant’s ident
 
 Issue rows show title, status, assignee, tags, date and a content excerpt. When an actual assignment comment exists, **Assignment comment** shows its text and author. Assignment context and task bindings load in the same bounded page without per-Issue requests. The linked-task summary shows the task count, the first two names and up to two live statuses. Narrow lists prioritize the count and status, wrapping them when needed. A single task opens directly. Select the summary to choose between multiple tasks. Collaboration items awaiting you show a bell and **Needs my input**, linking to the Issue. Projects use readable group names, cards use #numbers, and detail tabs show Issue titles, with project names and numbers in their tooltips.
 
-Activity in Issue details shows the newest entries first. Click the order button beside Activity to switch to oldest first, then click again to switch back. Replies within each thread stay in chronological order.
+If Issue details includes an **Activity** section, click **Newest first** beside the heading to switch to **Oldest first**. Click again to switch back. This changes only the order of activity entries. Replies within each entry stay in chronological order.
 
-Discussions exceeding 20 activity entries preserve the first two and latest ten, with an expandable middle. Comment links and reply targets remain visible.
+When **Activity** has more than 20 entries, the earliest two and latest ten stay visible. Expand the middle to see the rest. Comment links and reply targets remain visible.
 
 The reply composer names its recipient. Ordinary discussions show **Continues this discussion**; **Continues the existing execution** appears only when an execution session is bound. Replies to human assignments explicitly indicate a new personal task and name the work to start. Cancel the reply to return to the new-discussion composer.
 
-Notifications remain in the title-bar bell. Reading them does not resolve pending work. Failed list requests show an error and retry action. Reopening the home or focusing the app refreshes the list.
+Click the bell on the right of the status bar to view notifications. Reading them does not resolve pending work. Failed list requests show an error and retry action. Reopening the home or focusing the app refreshes the list.
 
 Type **#** and select a matching Issue from this project. After switching projects, recheck/reselect references rather than retaining invalid old-project links. This creates an Issue, not a runtime task, so do not assume task plan-mode/plugin/Skill-slash controls are available. Review project, assignee and references before submitting, then continue in details.
 
@@ -776,7 +795,7 @@ Opening an issue from a project-space board shows its attachments directly in th
 
 Selecting **New task** in the issue detail opens the task conversation sidebar on the right. Describe the work in the composer and send it to create and link the execution task. Wework keeps this input step even when the issue is already **Pending** and never starts an empty task directly.
 
-For substantial assigned work, collaboration Agents delegate execution to native subagents by default while the primary Agent coordinates, verifies and replies concisely. No extra delegation request is needed. Normally only a brief acknowledgment and the final result are published; routine tool, wait and worker progress stays internal, while material blockers, questions and approvals remain visible. Simple questions are answered directly. Subagents retain the original task's context and permission limits without creating extra Issue execution tasks. Explicit single-agent mode still disables subagents.
+For substantial assigned work, collaboration Agents delegate execution to native subagents by default while the primary Agent coordinates, verifies and replies concisely. No extra delegation request is needed. Verified replies appear as Issue comments. The primary Agent can also post a material change, a blocker or a question that needs your input. Tool calls, waits and routine subagent updates stay in the execution conversation. Approval requests still appear when required. Simple questions are answered directly. Subagents retain the original task's context and permission limits without creating extra Issue execution tasks. Explicit single-agent mode still disables subagents.
 
 Comments in the issue activity have two different execution semantics:
 

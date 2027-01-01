@@ -5,6 +5,10 @@ import { join } from 'node:path'
 import { invokeLocalHost } from '../modules/runtime-request.mjs'
 import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
 import { ACTIVE_COMPOSER_SELECTOR, DEFAULT_STEP_TIMEOUT_MS } from '../modules/shared.mjs'
+import {
+  closeWorkspaceOpenerMenu,
+  openWorkspaceOpenerMenu,
+} from '../modules/workbench-navigation.mjs'
 import { verifyWorkspaceFileEditing } from '../modules/workspace-file-editing.mjs'
 
 const SETTINGS_PATH = '/settings/coding/openers'
@@ -14,6 +18,14 @@ const EDITING_FILE_NAME = 'workspace-file-editing.txt'
 const EDITING_FILE_CONTENT = 'Workspace file editing target'
 const DRAFT_TEXT = 'Draft written before adding a project'
 const DRAFT_FILE_NAME = 'draft-before-project.txt'
+const APP_BASE_PATH = '/wework/app'
+const ISOLATED_SURFACE_PROBE_POLICY = {
+  path: '/settings/coding/openers',
+  partitionPrefix: 'wework-e2e-isolated-probe:',
+  identityParameter: 'deviceId',
+  modeParameter: 'vncSurface',
+  modeValue: 'isolated',
+}
 const MISSING_TARGET_FRAGMENTS = [
   'The file or folder no longer exists. Refresh the workspace and try again.',
   '文件或文件夹已不存在。请刷新工作区后重试。',
@@ -107,10 +119,7 @@ async function readVisibleOpenerIds(control) {
 }
 
 async function readOpenerMenu(control, timeoutMs) {
-  await control.command('clickWhenEnabled', '[data-testid="open-local-workspace-picker-button"]', {
-    timeoutMs,
-  })
-  await control.command('waitFor', openerMenu, { timeoutMs })
+  await openWorkspaceOpenerMenu(control, 'local', timeoutMs)
   // The menu can open while the first catalog is still loading. A settled
   // catalog may legitimately be empty after the user hides the last opener.
   await control.command(
@@ -121,16 +130,17 @@ async function readOpenerMenu(control, timeoutMs) {
   return readVisibleOpenerIds(control)
 }
 
-async function closeOpenerMenu(control) {
-  await control.command('press', openerMenu, { key: 'Escape' })
-  await control.command('waitFor', openerMenu, { visible: false })
-}
-
 async function verifyOpenerRefreshRecovery(control, availableOpeners, captureScreenshot) {
   const gates = runtimeTransportGates(control)
   const refresh = { kind: 'response', name: 'workspace.listOpeners' }
   const alert = '[data-testid="workspace-opener-load-error"]'
-  await control.command('waitFor', '[data-testid="open-code-server-titlebar-button"]')
+  await control.command(
+    'waitFor',
+    '[data-testid="local-workspace-titlebar-control"][data-current-opener]',
+    {
+      visible: true,
+    }
+  )
   await gates.arm({ ...refresh, id: 'opener-refresh', drop: true })
   try {
     // Lose one real response after discovery. The last successful catalog must stay usable.
@@ -143,7 +153,7 @@ async function verifyOpenerRefreshRecovery(control, availableOpeners, captureScr
       'A failed refresh must preserve every available app in menu order'
     )
     await control.command('waitFor', '[data-testid="open-local-workspace-option-file-manager"]')
-    await closeOpenerMenu(control)
+    await closeWorkspaceOpenerMenu(control, 'local')
     assert.match(
       (await control.command('getText', alert)).trim(),
       /^(无法检测可用应用，请重试。|Couldn’t detect available apps\. Try again\.)$/
@@ -226,13 +236,135 @@ async function countInSection(control, section, id) {
   )
 }
 
+async function verifyIsolatedSurfaceWebview(control, timeoutMs) {
+  const initialLocation = new URL(JSON.parse(await control.command('snapshot', 'body')).location)
+  const initialAppPath = initialLocation.pathname.startsWith(APP_BASE_PATH + '/')
+    ? initialLocation.pathname.slice(APP_BASE_PATH.length)
+    : initialLocation.pathname
+  const restoreMainPath = (initialAppPath || '/') + initialLocation.search
+  try {
+    const expectedHref = await control.command('mountIsolatedSurfaceProbe', 'body', {
+      value: JSON.stringify({ ...ISOLATED_SURFACE_PROBE_POLICY, identity: 'e2e-isolated-device' }),
+      timeoutMs,
+    })
+    // desktopWindowLabel is rendered by runtime-config from x-wework-window-label,
+    // so 'isolated-surface' proves the guest label was registered for its first fetch.
+    await waitForIsolatedProbeState(control, expectedHref, timeoutMs, 'initial isolated load')
+
+    // Real main-window navigation must never mount nested workbench chrome in the guest.
+    assert.equal(
+      await control.command('navigate', 'body', { value: SETTINGS_PATH, timeoutMs }),
+      SETTINGS_PATH
+    )
+    await control.command('waitFor', '[data-testid="workspace-openers-settings-page"]', {
+      timeoutMs,
+    })
+    await waitForIsolatedProbeState(control, expectedHref, timeoutMs, 'main-window navigation')
+    assert.equal(
+      Number(await control.command('getElementCount', '.workspace-shell')),
+      1,
+      'Main window keeps exactly one workbench shell of its own'
+    )
+
+    // Guest history drift must converge back to the pinned target without workbench chrome.
+    await control.command('driftIsolatedSurfaceProbe', 'body', {
+      value: '/settings/browser',
+      timeoutMs,
+    })
+    await waitForIsolatedProbeState(control, expectedHref, timeoutMs, 'guest route drift')
+
+    // Regression: without a pinned target, an OIDC callback URL on the unavailable
+    // page must show only its pathname and never expose query secrets in the DOM.
+    const oidcQuery =
+      '?code=e2e-sensitive-code-9f8e7d6c&state=e2e-oidc-state-55&access_token=e2e-sensitive-token-1a2b3c4d'
+    await control.command('openIsolatedSurfaceProbeWithoutPin', 'body', {
+      value: '/login/oidc' + oidcQuery,
+      timeoutMs,
+    })
+    await waitForIsolatedUnavailablePath(control, '/login/oidc', timeoutMs, [
+      'e2e-sensitive-code-9f8e7d6c',
+      'e2e-sensitive-token-1a2b3c4d',
+      'e2e-oidc-state-55',
+      'access_token=',
+    ])
+  } finally {
+    await control.command('unmountIsolatedSurfaceProbe', 'body', { timeoutMs })
+    await control.command('navigate', 'body', { value: restoreMainPath, timeoutMs })
+  }
+}
+
+async function waitForIsolatedProbeState(control, expectedHref, timeoutMs, step) {
+  const deadline = Date.now() + timeoutMs
+  let last = null
+  while (Date.now() < deadline) {
+    last = JSON.parse(await control.command('inspectIsolatedSurfaceProbe', 'body', { timeoutMs }))
+    if (
+      last.connected === true &&
+      last.label === 'isolated-surface' &&
+      last.href === expectedHref &&
+      last.hasIsolatedRoute === true &&
+      last.shellCount === 0 &&
+      last.tabAddCount === 0
+    ) {
+      return last
+    }
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.fail(
+    step +
+      ': isolated guest did not reach the pinned surface state within ' +
+      timeoutMs +
+      'ms; expectedHref=' +
+      expectedHref +
+      '; last=' +
+      JSON.stringify(last)
+  )
+}
+
+async function waitForIsolatedUnavailablePath(
+  control,
+  expectedPath,
+  timeoutMs,
+  forbiddenFragments
+) {
+  const deadline = Date.now() + timeoutMs
+  let last = null
+  while (Date.now() < deadline) {
+    last = JSON.parse(await control.command('inspectIsolatedSurfaceProbe', 'body', { timeoutMs }))
+    if (
+      last.connected === true &&
+      last.label === 'isolated-surface' &&
+      last.hasUnavailableRoute === true &&
+      last.unavailableCode === expectedPath &&
+      forbiddenFragments.every(fragment => !String(last.unavailableText).includes(fragment))
+    ) {
+      return last
+    }
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  assert.fail(
+    'isolated unavailable route did not render pathname-only text within ' +
+      timeoutMs +
+      'ms; expectedPath=' +
+      expectedPath +
+      '; last=' +
+      JSON.stringify(last)
+  )
+}
+
 export function createDesktopScenario(options) {
   let restartDesktopApp
   return {
     setRestartDesktopApp(value) {
       restartDesktopApp = value
     },
+    prepareApp({ appEnvironment }) {
+      appEnvironment.WEWORK_E2E_ISOLATED_SURFACE_POLICIES_JSON = JSON.stringify([
+        ISOLATED_SURFACE_PROBE_POLICY,
+      ])
+    },
     async verify(control) {
+      await verifyIsolatedSurfaceWebview(control, options.uiTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS)
       assert.equal(
         typeof restartDesktopApp,
         'function',
@@ -305,6 +437,7 @@ export function createDesktopScenario(options) {
         availableOpeners.includes('file-manager'),
         'The file manager must be available in the opener menu'
       )
+      await closeWorkspaceOpenerMenu(control, 'local')
       await assert.rejects(
         () =>
           invokeLocalHost(control, 'workspace.open', {
@@ -529,7 +662,7 @@ export function createDesktopScenario(options) {
         !(await readOpenerMenu(control, options.uiTimeoutMs)).includes(targetId),
         'The opener menu must honor hidden preferences'
       )
-      await closeOpenerMenu(control)
+      await closeWorkspaceOpenerMenu(control, 'local')
       await openOpenersSettings(control)
 
       await restartDesktopApp()
@@ -568,7 +701,7 @@ export function createDesktopScenario(options) {
         availableOpeners,
         'Reset must restore the default opener menu order and visibility'
       )
-      await closeOpenerMenu(control)
+      await closeWorkspaceOpenerMenu(control, 'local')
     },
   }
 }

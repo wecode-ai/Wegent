@@ -96,7 +96,7 @@ export interface ComposerAutocompleteInputProps<
   isModelSelectionReady?: boolean
   appsStore?: ComposerCatalogStore<LocalDeviceApp>
   catalogEvents?: ComposerCatalogEvents
-  compareApps?: (left: LocalDeviceApp, right: LocalDeviceApp) => number
+  createAppComparator?: () => (left: LocalDeviceApp, right: LocalDeviceApp) => number
   resolveAppLogo?: (app: LocalDeviceApp) => {
     url: string | null
     contrastPad: boolean

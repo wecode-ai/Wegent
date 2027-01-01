@@ -4,7 +4,6 @@ use serde_json::{json, Value};
 
 use super::payload::{
     batch_payload, evaluate_action_violation, normalize_wait_result, wait_payload,
-    WaitConditionOptions,
 };
 use super::result_text::{action_text_result, text_result};
 use super::tools::tools;
@@ -96,7 +95,7 @@ async fn evaluate_tool_rejects_click_without_calling_bridge() {
     let result = execute_tool(
         &reqwest::Client::new(),
         "browser_evaluate",
-        &json!({ "expression": "document.querySelector('#su').click()" }),
+        &json!({ "expression": "document.querySelector('#su').click()", "timeoutMs":5000 }),
         &BrowserMcpRequestContext::new(None, "browser-test-session".to_owned()),
         1,
         Instant::now(),
@@ -148,13 +147,9 @@ fn open_and_inspect_waits_for_page_stability_across_redirects() {
     assert!(reload_text["options"]["condition"].get("text").is_none());
     assert!(reload_text.get("expression").is_none());
     let wait_summary = normalize_wait_result(
+        "browser_reload_and_inspect",
         &json!({ "condition": { "text": "图片已生成" } }),
         &json!({ "ok": true, "elapsedMs": 120 }),
-        WaitConditionOptions {
-            allow_flat_text: false,
-            allow_flat_selector: false,
-            allow_flat_url: false,
-        },
     );
     assert_eq!(wait_summary["reason"], "text_visible");
 
@@ -174,13 +169,47 @@ fn open_and_inspect_waits_for_page_stability_across_redirects() {
         wait_selector["options"]["condition"]["urlIncludes"],
         "/result"
     );
+
+    let wait = json!({"condition":{
+        "selector":"#loading", "fn":"document.readyState === 'complete'",
+        "revisionChanged":{"viewport":true}, "domStable":{"quietMs":200},
+        "inputValueChanged":{"ref":"r1"}, "elementGone":{"selector":".spinner"}
+    }});
+    let mut step = wait.clone();
+    step["action"] = json!("waitFor");
+    let batch = batch_payload(&json!({"steps":[step]})).unwrap();
+    assert_eq!(batch["steps"][0], wait_payload("browser_wait_for", &wait));
+    assert_eq!(
+        batch["steps"][0],
+        wait_payload("browser_wait_and_inspect", &wait)
+    );
+    assert_eq!(
+        batch["steps"][0]["options"]["condition"]["elementGone"]["selector"],
+        ".spinner"
+    );
+
+    for (arguments, field) in [
+        (
+            json!({"condition":{"selectorVisble":"#done"}}),
+            "selectorVisble",
+        ),
+        (json!({"waitUntil":"networkidle"}), "pageStable"),
+        (
+            json!({"inspectOptions":{"maxNodes":"100"}}),
+            "inspectOptions.maxNodes",
+        ),
+    ] {
+        let error = super::tools::validate("browser_click_and_inspect", &arguments)
+            .expect_err("invalid observations must not dispatch the preceding click");
+        assert!(error.contains(field), "{error}");
+    }
 }
 
 #[test]
 fn browser_tools_declare_conservative_read_only_and_destructive_annotations() {
     let tools = super::tools::tools();
     assert!(!tools.is_empty());
-    for tool in &tools {
+    for tool in tools {
         let name = tool["name"].as_str().unwrap();
         let annotations = tool["annotations"].as_object().expect(name);
         let expected_read_only = matches!(
@@ -281,6 +310,33 @@ fn approval_error_results_do_not_advise_blind_retries() {
         .unwrap();
     assert!(rejected_text.contains("Approval was rejected or cancelled"));
     assert!(rejected_text.contains("Do not retry automatically"));
+}
+
+#[test]
+fn combined_failure_retains_dispatched_action_and_identifies_failed_observation() {
+    let mut data = json!({
+        "kind":"browser.combined", "tool":"click_and_inspect",
+        "action":{"action":"click", "ok":true, "outcome":"dispatched_unverified"},
+        "wait":{"ok":true},
+        "inspect":{"ok":false, "error":{"code":"stale_tab"}}
+    });
+    let failure = super::result_text::combined_result(data.clone(), false);
+    assert_eq!(failure["isError"], true);
+    let text = failure["content"][0]["text"].as_str().unwrap();
+    for detail in [
+        "dispatched_unverified",
+        "Do not repeat",
+        "Failed stage: inspect",
+        "stale_tab",
+        "browser_tabs",
+    ] {
+        assert!(text.contains(detail), "{text}");
+    }
+    data["inspect"] = json!({"kind":"browser.inspect","inspectText":"Page: Done"});
+    assert_eq!(
+        super::result_text::combined_result(data, false)["isError"],
+        false
+    );
 }
 
 #[test]
@@ -497,6 +553,33 @@ fn semantic_targets_and_batch_settle_options_are_mapped_and_exposed() {
     }))
     .expect_err("clickCoordinates without y must be rejected");
     assert!(missing_y.contains("clickCoordinates"));
+
+    for (step, field) in [
+        (
+            json!({"action":"setChecked", "selector":"#consent"}),
+            "checked",
+        ),
+        (json!({"action":"setChecked","checked":"false"}), "checked"),
+        (json!({"action":"fill","index":0}), "text"),
+        (json!({"action":"waitFor","ref":"r1"}), "ref"),
+        (
+            json!({"action":"waitFor","condition":{"waitUntil":"networkidle"}}),
+            "condition.waitUntil",
+        ),
+    ] {
+        let error = batch_payload(&json!({"steps":[{"action":"click","index":1}, step]}))
+            .expect_err("invalid later steps must prevent dispatch of the whole batch");
+        assert!(error.contains(&format!("steps[1].{field}")), "{error}");
+    }
+    let explicit = batch_payload(&json!({"steps":[
+        {"action":"setChecked","checked":false},
+        {"action":"fill","text":""},
+        {"action":"typeText","value":"example"}
+    ]}))
+    .unwrap();
+    assert_eq!(explicit["steps"][0]["options"]["checked"], false);
+    assert_eq!(explicit["steps"][1]["text"], "");
+    assert_eq!(explicit["steps"][2]["text"], "example");
 
     let zero_coords = batch_payload(&json!({
         "steps": [

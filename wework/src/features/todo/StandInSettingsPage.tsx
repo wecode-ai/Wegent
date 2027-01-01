@@ -1,12 +1,10 @@
+import { useAssistantCopy, useRequirementsCatalog } from './useAssistantCopy'
+import type { AgentCopySource } from './agentCopySource'
 import { AssistantInitiative, type AssistantPlanning } from './AssistantInitiative'
 import { usesReadOnlyModelBinding } from '@/providers'
 import type { PersonalStandInSettings, StandInRole } from '@/api/personalStandIn'
 import { assistantPortableSettings } from '@/api/personalAssistantAccount'
-import {
-  connectionChangeEnablesIdentity,
-  roleSelectsProject,
-  standInRoleName,
-} from '@/api/personalStandIn'
+import { connectionChangeEnablesIdentity, roleSelectsProject } from '@/api/personalStandIn'
 import { StandInTeamCopyDialog } from './StandInTeamCopyDialog'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { StandInRoleDeleteDialog } from './StandInRoleDeleteDialog'
@@ -23,7 +21,7 @@ import type {
   WorkspaceStandInSettings,
 } from '@wegent/collaboration'
 import { createTagDraft } from '@wegent/collaboration'
-import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
+import { StandInRoleNameField } from './StandInRoleNameField'
 import { useFocusRequest } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { dequal } from 'dequal'
@@ -34,9 +32,9 @@ import { saveStandInRoleDevice } from './saveStandInRoleDevice'
 import { StandInComposer } from './StandInComposer'
 import type { StandInConnectionNavigationHandle } from './StandInConnectionSettings'
 import { StandInConnectionSettings } from './StandInConnectionSettings'
-import { StandInCreateTeam } from './StandInCreateTeam'
 import { StandInDeviceSelect } from './StandInDeviceSelect'
 import { useReferencedTeamPrompt } from './useReferencedTeamPrompt'
+import { AssistantCopyError, ProjectAssistantTemplate } from './ProjectAssistantTemplate'
 import { StandInRequirements } from './StandInRequirements'
 import { StandInSelfLearningSetting } from './StandInSelfLearningSetting'
 import { StandInTaskPermissionSettings } from './StandInTaskPermissionSettings'
@@ -69,6 +67,7 @@ export interface StandInSettingsHandle {
 }
 
 interface StandInSettingsPageProps {
+  copySource?: AgentCopySource
   shortcuts?: StandInSettingsShortcut[]
   footerLeading?: ReactNode
   onOpenChat?(): void
@@ -82,7 +81,7 @@ interface StandInSettingsPageProps {
   initialCreate?: boolean
   onCancel?(): void
   onSaved?(settings: WorkspaceStandInSettings): void
-  onScopeSaved?(settings: StandInRole): void
+  onNestedSaved?(): void
   onDeleted?(): void
   onSavingChange?(saving: boolean): void
   inDrawer?: boolean
@@ -92,13 +91,10 @@ interface StandInSettingsPageProps {
   ref?: Ref<StandInSettingsHandle>
 }
 
-/** Role configuration selects its own execution device. */
-export function StandInSettingsPage({ ref, ...props }: StandInSettingsPageProps) {
-  return <StandInSettingsEditor {...props} ref={ref} />
-}
-
 /** Edit one device-owned stand-in draft and persist it only after an explicit save. */
-function StandInSettingsEditor({
+export function StandInSettingsPage({
+  api,
+  copySource,
   shortcuts,
   footerLeading,
   onOpenChat,
@@ -111,7 +107,7 @@ function StandInSettingsEditor({
   initialCreate = false,
   onCancel,
   onSaved,
-  onScopeSaved,
+  onNestedSaved,
   onDeleted,
   onSavingChange,
   inDrawer = false,
@@ -133,7 +129,6 @@ function StandInSettingsEditor({
     setDraft,
     updateRole,
     loading,
-    saving,
     moving,
     setMoving,
     setError,
@@ -247,18 +242,41 @@ function StandInSettingsEditor({
     },
     [onCalendarViewChange]
   )
-  const unsavedInitialRole =
-    initialCreateDraft && !saved?.roles.some(row => row.id === initialCreateDraft.roleId)
-  const settingsBaseline = unsavedInitialRole ? initialCreateDraft.draft : saved
-  const roleDirty =
-    Boolean(draft && settingsBaseline && !dequal(draft, settingsBaseline)) || teamPrompt.edited
-  const dirty = roleDirty || scheduleDirty || connectionDraftDirty
   const { runtimeWork, runtimeError, retryRuntimeWork } = useStandInRuntimeWork(
     services.runtimeWorkApi,
     executionDeviceId,
     view === 'advanced' || ((view === 'main' || view === 'create') && Boolean(role?.workspace))
   )
 
+  const creating = initialCreate && !savedRole && !!role && initialRoleCreation?.roleId === role.id
+  const catalog = useRequirementsCatalog(
+    creating || view === 'main' ? role : undefined,
+    runtimeWork,
+    services
+  )
+  const copy = useAssistantCopy({
+    initial: copySource,
+    role: creating ? role : undefined,
+    api,
+    services,
+    catalog,
+    userId,
+    update: fields => {
+      if (!role) return
+      setRoleNameError(false)
+      updateRole(role.id, current => ({ ...current, ...fields }))
+    },
+  })
+  const saving = state.saving || copy.checking
+  const showFields = view === 'main' || (view === 'create' && (!copy.importing || !!copy.imported))
+  const unsavedInitialRole =
+    initialCreateDraft && !saved?.roles.some(row => row.id === initialCreateDraft.roleId)
+  const settingsBaseline = unsavedInitialRole ? initialCreateDraft.draft : saved
+  const roleDirty =
+    (creating && copy.retainedEdits) ||
+    Boolean(draft && settingsBaseline && !dequal(draft, settingsBaseline)) ||
+    teamPrompt.edited
+  const dirty = roleDirty || scheduleDirty || connectionDraftDirty
   const shortcutPage = shortcuts?.find(shortcut => shortcut.id === view && !shortcut.onClick)
   const openView = (next: View) => {
     setRoleNameError(false)
@@ -332,13 +350,14 @@ function StandInSettingsEditor({
     marketplace || (view === 'connections' && connectionScopeTitle) ? connectionView : null
   const [pendingTeamCopy, setPendingTeamCopy] = useState(false)
   const save = async (copyTeam = false) => {
-    if (!draft || !role || moving || connectionDraftDirty) return
+    if (!draft || !role || saving || copy.blocked || connectionDraftDirty) return
     if (!savedRole && !role.name.trim()) {
       if (view === 'advanced' || view === 'connections') closeView()
       setRoleNameError(true)
       return
     }
     setRoleNameError(false)
+    if (copy.importing && !(await copy.validate())) return
     const submission = planRoleSave(savedRole, role, scopeView, Boolean(changingDevice))
     const scopeOnly = submission.kind === 'scope'
     let value =
@@ -452,9 +471,11 @@ function StandInSettingsEditor({
           draft: remainingDraft,
         }))
       )
-      if (accepted) onScopeSaved?.(accepted)
+      if (accepted) onNestedSaved?.()
       connectionRef.current?.returnToScopeList()
     } else if (view !== savedRootView) {
+      // The conversation reads a separate settings resource even while this panel stays open.
+      onNestedSaved?.()
       setNotice('saved')
       setView(savedRootView)
     } else {
@@ -541,6 +562,7 @@ function StandInSettingsEditor({
         disabled={saving}
         saveDisabled={
           saving ||
+          copy.blocked ||
           moving ||
           scheduleDirty ||
           connectionDraftDirty ||
@@ -563,6 +585,13 @@ function StandInSettingsEditor({
                     : 'standIn.save'
         )}
       >
+        <AssistantCopyError
+          copy={copy}
+          retry={() => {
+            if (view !== 'create') closeView()
+            copy.retry()
+          }}
+        />
         {view === 'connections' && !scopeView ? (
           <span className="mr-auto text-xs text-text-secondary">
             {t('standIn.personal.connections_only')}
@@ -615,7 +644,11 @@ function StandInSettingsEditor({
         title={t(
           view === 'create' ? 'standIn.personal.create_title' : 'standIn.workspace.role_profile'
         )}
-        description={view === 'create' ? t('standIn.personal.create_help') : undefined}
+        description={
+          view === 'create'
+            ? t(copy.importing ? 'standIn.personal.private_copy' : 'standIn.personal.create_help')
+            : undefined
+        }
         disabled={saving}
         back={
           view !== rootView
@@ -638,7 +671,16 @@ function StandInSettingsEditor({
         }
         close={onCancel ? { testId: 'stand-in-close', onClick: closeSettings } : undefined}
       />
-      {onOpenChat && (view === 'main' || view === 'create') && (
+      {view === 'create' && creating && !loading && (
+        <ProjectAssistantTemplate
+          projects={projects}
+          api={api}
+          userId={userId}
+          disabled={saving}
+          copy={copy}
+        />
+      )}
+      {onOpenChat && !copy.importing && (view === 'main' || view === 'create') && (
         <StandInSettingsChatGuide
           create={view === 'create'}
           disabled={saving || loading}
@@ -652,82 +694,35 @@ function StandInSettingsEditor({
       ) : draft && role ? (
         <>
           <div className={calendarOpen ? 'flex min-h-0 flex-1 flex-col' : 'space-y-4'}>
-            {view === 'create' && !savedRole && services.standInApi && executionDeviceId && (
-              <StandInCreateTeam
-                api={services.standInApi}
+            {showFields && (
+              <StandInRoleNameField
+                saving={saving}
+                teamApi={creating && !copy.importing ? services.standInApi : undefined}
                 userId={userId}
-                deviceId={executionDeviceId}
-                teamRef={role.teamRef}
-                disabled={saving}
-                onSelect={team => {
+                role={role}
+                roleNameInput={roleNameInput}
+                creating={view === 'create'}
+                roleNameError={roleNameError}
+                index={view === 'create' ? 0 : draft.roles.indexOf(role)}
+                onChange={next => {
                   setRoleNameError(false)
-                  changeRole({
-                    ...role,
-                    teamRef: team?.id ?? null,
-                    prompt: team ? '' : role.prompt,
-                    name: role.name.trim() || team?.name || '',
-                  })
+                  changeRole(next)
                 }}
               />
             )}
-            {(view === 'main' || view === 'create') && (
-              <label className="grid gap-2">
-                <span className="text-text-secondary">{t('standIn.personal.role_name')}</span>
-                <ControlInput
-                  ref={roleNameInput}
-                  autoFocus={view === 'create'}
-                  data-testid="stand-in-role-name"
-                  value={role.name}
-                  disabled={saving}
-                  aria-invalid={roleNameError}
-                  aria-describedby={roleNameError ? 'stand-in-role-name-error' : undefined}
-                  onChange={event => {
-                    setRoleNameError(false)
-                    changeRole({ ...role, name: event.target.value })
-                  }}
-                  className="min-h-11 placeholder:text-text-secondary md:min-h-9"
-                  placeholder={
-                    view === 'create'
-                      ? t('standIn.personal.role_name_placeholder')
-                      : standInRoleName(
-                          role,
-                          draft.roles.indexOf(role),
-                          t('standIn.personal.unnamed_assistant')
-                        )
-                  }
-                />
-                {roleNameError && (
-                  <span id="stand-in-role-name-error" role="alert" className="text-xs text-error">
-                    {t('standIn.personal.role_name_required')}
-                  </span>
-                )}
-              </label>
+            {showFields && (view === 'main' || !role.teamRef?.startsWith('LA-')) && (
+              <StandInRequirements
+                key={role.id}
+                teamPrompt={teamPrompt}
+                catalog={catalog}
+                copy={copy}
+                role={role}
+                onChange={update => updateRole(role.id, update)}
+                disabled={saving}
+                onSave={() => void save()}
+              />
             )}
-            {(view === 'main' || (view === 'create' && !role.teamRef?.startsWith('LA-'))) && (
-              <div className="space-y-2">
-                <h2 className="font-medium">{t('standIn.personal.requirements')}</h2>
-                {teamPrompt.error != null && (
-                  <StandInSettingsError
-                    error={getStandInErrorMessage(teamPrompt.error, 'load_environment_failed')}
-                    retry={{ testId: 'stand-in-team-prompt-retry', onClick: teamPrompt.retry }}
-                  />
-                )}
-                {teamPrompt.ready && (
-                  <StandInRequirements
-                    key={role.id}
-                    role={role}
-                    referencedPrompt={teamPrompt.linked ? teamPrompt.prompt : undefined}
-                    onReferencedPromptChange={teamPrompt.linked ? teamPrompt.setPrompt : undefined}
-                    runtimeWork={runtimeWork}
-                    services={services}
-                    onChange={update => updateRole(role.id, update)}
-                    disabled={saving}
-                    onSave={() => void save()}
-                  />
-                )}
-              </div>
-            )}
-            {(view === 'main' || view === 'create') && (
+            {showFields && (
               <AssistantInitiative
                 identity={role}
                 prompt={teamPrompt.linked ? teamPrompt.prompt : role.prompt}
@@ -738,7 +733,7 @@ function StandInSettingsEditor({
                 }
               />
             )}
-            {(view === 'main' || view === 'create') && (
+            {showFields && (
               <StandInSettingsEntry
                 label={t('standIn.workspace.connections')}
                 description={t('standIn.workspace.connections_help')}
@@ -780,7 +775,7 @@ function StandInSettingsEditor({
                 }
               />
             )}
-            {(view === 'main' || view === 'create') && (
+            {showFields && (
               <StandInSettingsEntry
                 testId="stand-in-advanced-open"
                 disabled={saving}
@@ -948,7 +943,7 @@ function StandInSettingsEditor({
           {view === 'main' && (
             <StandInSettingsShortcuts shortcuts={shortcuts} disabled={saving} onOpen={openView} />
           )}
-          {experimental && (view === 'main' || view === 'create') && (
+          {experimental && showFields && (
             <StandInSelfLearningSetting
               role={role}
               services={services}

@@ -168,7 +168,7 @@ async fn acquire_lease(
     #[auth] user: crate::auth::TransactionSessionUser,
     body: serde_json::Value,
 ) -> Result<Response, FastApiError> {
-    let reply = acquire_lease_impl(&mysql, &user.user_name, transcript_id, &body).await;
+    let reply = acquire_lease_impl(&mysql, &user, transcript_id, &body).await;
     lease_response(reply, origin)
 }
 
@@ -183,8 +183,7 @@ async fn renew_lease(
     #[auth] user: crate::auth::TransactionSessionUser,
     body: serde_json::Value,
 ) -> Result<Response, FastApiError> {
-    let reply =
-        renew_lease_impl(&mysql, &user.user_name, transcript_id, fencing_token, &body).await;
+    let reply = renew_lease_impl(&mysql, &user, transcript_id, fencing_token, &body).await;
     lease_response(reply, origin)
 }
 
@@ -200,7 +199,7 @@ fn parse_fencing_token(token: &str) -> Result<i64, FastApiError> {
 
 async fn renew_lease_impl(
     mysql: &impl Mysql,
-    user_name: &str,
+    session: &crate::auth::TransactionSessionUser,
     transcript_id: &str,
     fencing_token: &str,
     body: &serde_json::Value,
@@ -208,7 +207,7 @@ async fn renew_lease_impl(
     let row_id = transaction::run(
         mysql,
         async |tx| {
-            let user = crate::auth::session_user_in_transaction(tx, user_name)
+            let user = crate::auth::session_user_in_transaction(tx, session)
                 .await
                 .map_err(crate::auth::session_auth_error)?;
             let fencing_token = parse_fencing_token(fencing_token)?;
@@ -273,14 +272,14 @@ fn lease_response(
 /// runs inside this transaction, before the fork validation and the row lock.
 async fn acquire_lease_impl(
     mysql: &impl Mysql,
-    user_name: &str,
+    session: &crate::auth::TransactionSessionUser,
     transcript_id: &str,
     body: &serde_json::Value,
 ) -> Result<TranscriptLeaseResponse, FastApiError> {
     let (user_id, request, first) = transaction::run(
         mysql,
         async |transaction| {
-            let user = crate::auth::session_user_in_transaction(transaction, user_name)
+            let user = crate::auth::session_user_in_transaction(transaction, session)
                 .await
                 .map_err(crate::auth::session_auth_error)?;
             // `_validate_fork_request`: a parent without a fork point (or the

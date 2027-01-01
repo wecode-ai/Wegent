@@ -28,8 +28,48 @@ Each edit, upload and submission belongs to a specific conversation editor. Desk
 - Desktop project, quick-phrase, model, execution-mode, and branch selectors
   use the same `text-sm` role at regular weight. Mobile variants may retain
   their larger touch-oriented typography.
-- Selecting a model is a terminal menu action and closes the model selector.
+- New workbench tasks and active conversations share one footer picker for
+  execution tool, model, and supported reasoning effort. Keep the project row
+  free of tool selectors. Preserve fixed tool bindings and existing handoff
+  eligibility. Issue and collaboration drafts keep their own tool controls.
+- On wide layouts, keep the searchable, pinnable tool list on the left. Show
+  one continuous list of models grouped by execution tool on the right.
+  Scrolling highlights the visible group on the left while preserving the
+  selected tool and model. Clicking a model selects both in one action.
+  Choosing a tool on the left jumps to its group. Keep native CLI tools
+  without selectable models accessible from the tool list and the setup
+  action below it. In narrow layouts, show the tool list and models in
+  sequence and preserve the draft and selection on Back.
+- Keep local setup scoped to the selected device. After connecting OpenCode
+  or adding an ACP tool, select the new tool only when its models are ready.
+  Preserve the draft and leave the prior selection intact on failure.
+- Keep the installed local default tool discoverable when it lacks a usable
+  model. Its setup action opens model settings without selecting a launch
+  target. A native CLI entry must not hide model setup guidance.
+- Choosing a tool keeps the picker open. Choosing a single model closes it.
   Reasoning and speed adjustments keep it open for consecutive changes.
+- Start each regular new task in single-task mode. Place a small icon to the
+  right of **All tools** above the scrolling list in the left pane. Keep it
+  there when tools are pinned or filtered. Show **Multi-select** on hover
+  and use it as the accessible name.
+  Exclude goal drafts, existing conversations, and tools offering only a
+  native CLI without selectable conversation models.
+- Open **Parallel tasks** with a row showing the execution tool and model
+  for each task. Open the same picker when users click **Add task** or an
+  added row. On wide layouts, let users choose directly from any tool group.
+  Choosing a model adds or replaces one row and returns to the list.
+  Allow up to four tasks across
+  tools, including the primary task. Allow users to replace or remove each
+  added task. Preserve these tasks while editing **Primary model settings**.
+- **Switch to single task** keeps the list for later use. Restore the last
+  list for the same account and device when the user explicitly selects
+  **Multi-select**. Flag unavailable entries and require the user
+  to replace or remove them before sending.
+- Use each selection's provider and model for its own task. Preserve the
+  user's permissions across tasks and never escalate access automatically.
+  Check each execution tool before launching any task, including tools
+  using a native default model. Block unsupported sandbox modes and ask
+  the user to review commands when Claude Code cannot provide AI review.
 - Keep the last successfully loaded local model catalog visible when a
   background refresh fails. A transient catalog or authentication-status
   request must not remove the model currently attached to an active thread.
@@ -43,7 +83,7 @@ Each edit, upload and submission belongs to a specific conversation editor. Desk
 - The home placeholder is the short “随心输入”. The active-thread placeholder
   is contextual, such as “要求后续变更”. Do not add explanatory helper copy.
 - The left footer begins with Add and the quiet “自定义” control. The right
-  footer holds model/reasoning, microphone, and the circular submit control in
+  footer holds the model picker, microphone, and circular submit control in
   that order. The submit control is neutral gray when unavailable and must not
   be green.
 - Collapse low-priority footer labels when the composer container is narrower
@@ -62,13 +102,41 @@ the first turn and on follow-ups. Goal drafts still require an objective.
 Transfers must preserve edits made while resolving files and show failures
 in the composer.
 
+在助理会话中，“引用消息”和“引用选中文字”都保存发言人和当时的文字。
+每个会话保留一段待发送的引文，替换或取消引用时保留草稿。
+输入框上方的预览和已发送气泡都显示发言人，长引文默认显示两行，点箭头可展开或收起。
+新回复始终单独显示在引文下方。再次引用这条消息时只取新回复。
+
+In assistant chats, **Quote message** and **Quote selection** capture the
+author and a snapshot of the text. Each chat holds one pending quote.
+Replacing or removing it preserves the draft. The preview and sent bubble
+show the author and up to two lines of text, with a chevron to expand or
+collapse long quotes. The reply stays visible below the quote. Quoting the
+whole reply again captures only the new text.
+
+沿用现有消息字段，无需更改表结构。Markdown 引文以 `> [!QUOTE] assistant`
+或 `> [!QUOTE] user` 开头，正文逐行转义并加上 `> ` 前缀，空行后接新回复。
+
+Use the existing message field without a schema change. Start the Markdown
+quote with `> [!QUOTE] assistant` or `> [!QUOTE] user`. Escape and prefix
+each quoted line with `> `, then separate the reply with a blank line.
+
 ```mermaid
 sequenceDiagram
     participant Composer as Side chat composer
     participant Chat as Temporary chat
     participant Runtime as Owning executor
+    opt Quote a message or selection in an assistant conversation
+        Chat->>Composer: Preview the author and text in this chat, preserving the draft
+    end
     Composer->>Chat: Submit text or images from this draft
-    Chat->>Chat: Show the message or enqueue it before attachment preparation
+    Chat->>Chat: Show or enqueue the reply before waiting for quote or attachment preparation
+    opt Reply with a quote
+        Chat->>Chat: Finish pending text extraction in the reserved queue position
+        Note over Chat: On failure, show the error and keep the reply for editing without sending it
+        Chat->>Chat: Prepend the Markdown quote and resolve mentions only from new input
+        Note over Chat: No history read, attachment transfer or approval comes from the quote
+    end
     opt Remote executor or enabled peer App
         Chat->>Chat: Upload local files and retain their attachment IDs
     end
@@ -78,6 +146,14 @@ sequenceDiagram
         Chat->>Runtime: Send or guide with attachments (peer App HTTP sends require a message label when text is empty)
     end
     Runtime-->>Chat: Report acceptance, queue state or failure
+    opt Rejected side chat reply
+        alt Draft unchanged
+            Chat->>Composer: Restore submitted text, quote and attachments together
+        else User started another draft
+            Chat->>Chat: Keep the failed reply editable without automatically sending it
+            Note over Chat: Carry failed drafts into the chat when a later submission opens it
+        end
+    end
 ```
 
 ```mermaid

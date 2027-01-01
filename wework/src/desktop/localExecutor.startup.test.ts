@@ -183,18 +183,21 @@ describe('local Codex startup admission', () => {
     expect(describeDshExecutor).toHaveBeenCalledOnce()
   })
 
-  test('keeps runtime readiness after a native transcript abort', async () => {
+  test.each([
+    ['runtime.tasks.transcript', { taskId: 'task-1' }, 'AbortError'],
+    ['todos.get', { project_id: 'project', task_id: 'task-1' }, 'TimeoutError'],
+  ] as const)('keeps runtime readiness after cancelling %s', async (method, params, name) => {
     await ensureLocalExecutorStarted()
     await ensureBundledPluginInstalled('smart-app-builder')
     const controller = new AbortController()
-    const error = new DOMException('The operation was aborted', 'AbortError')
+    const error = new DOMException('The operation was cancelled', name)
     requestMock.mockImplementationOnce(async () => {
-      controller.abort()
+      controller.abort(name === 'TimeoutError' ? error : undefined)
       throw error
     })
 
     await expect(
-      requestLocalExecutor('runtime.tasks.transcript', { taskId: 'task-1' }, undefined, {
+      requestLocalExecutor(method, params, undefined, {
         signal: controller.signal,
       })
     ).rejects.toBe(error)

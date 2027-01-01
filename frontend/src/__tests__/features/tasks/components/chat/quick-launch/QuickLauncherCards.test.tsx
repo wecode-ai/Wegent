@@ -6,8 +6,7 @@ import '@testing-library/jest-dom'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import { QuickLauncherCards } from '@/features/tasks/components/chat/quick-launch/quick-launcher-cards'
-import type { QuickLauncher } from '@/features/tasks/components/chat/quick-launch/types'
-import type { Team } from '@/types/api'
+import { makeTeam, makeLauncher } from './quickLaunchFixtures'
 
 let mockIsMobile = false
 
@@ -33,30 +32,19 @@ jest.mock('@/hooks/useTranslation', () => ({
   }),
 }))
 
-const makeTeam = (overrides: Partial<Team> = {}): Team => ({
-  id: 1,
-  name: 'team',
-  namespace: 'default',
-  description: 'Team description',
-  bots: [],
-  workflow: { mode: 'pipeline' },
-  is_active: true,
-  user_id: 1,
-  created_at: '2026-01-01T00:00:00Z',
-  updated_at: '2026-01-01T00:00:00Z',
-  bind_mode: ['chat'],
-  ...overrides,
-})
-
-const makeLauncher = (overrides: Partial<QuickLauncher>): QuickLauncher => ({
-  type: 'system_function',
-  key: 'system:create_ppt',
-  title: 'Create PPT',
-  inputPresets: [],
-  team: makeTeam(),
-  targetPage: 'chat',
-  ...overrides,
-})
+function favorite(id: number, title: string) {
+  return makeLauncher({ type: 'favorite_agent', key: `agent:${id}`, team: makeTeam({ id }), title })
+}
+function renderCards(props: Partial<React.ComponentProps<typeof QuickLauncherCards>> = {}) {
+  return render(
+    <QuickLauncherCards
+      systemLaunchers={[makeLauncher()]}
+      favoriteLaunchers={[]}
+      onSelectLauncher={jest.fn()}
+      {...props}
+    />
+  )
+}
 
 describe('QuickLauncherCards', () => {
   beforeEach(() => {
@@ -66,28 +54,18 @@ describe('QuickLauncherCards', () => {
   test('collapses mobile launchers into one compact quick-start row', () => {
     mockIsMobile = true
 
-    render(
-      <QuickLauncherCards
-        systemLaunchers={[
-          makeLauncher({ key: 'system:create_ppt', title: 'Create PPT' }),
-          makeLauncher({ key: 'system:create_skill', title: 'Create Skill' }),
-        ]}
-        favoriteLaunchers={[
-          makeLauncher({
-            type: 'favorite_agent',
-            key: 'agent:2',
-            team: makeTeam({ id: 2 }),
-            title: 'Writing Agent',
-          }),
-        ]}
-        onSelectLauncher={jest.fn()}
-        renderMoreButton={() => (
-          <button type="button" data-testid="quick-launch-more-card">
-            More
-          </button>
-        )}
-      />
-    )
+    renderCards({
+      systemLaunchers: [
+        makeLauncher(),
+        makeLauncher({ key: 'system:create_skill', title: 'Create Skill' }),
+      ],
+      favoriteLaunchers: [favorite(2, 'Writing Agent')],
+      renderMoreButton: () => (
+        <button type="button" data-testid="quick-launch-more-card">
+          More
+        </button>
+      ),
+    })
 
     expect(screen.getByTestId('quick-launch-cards')).toHaveTextContent('Quick start')
     expect(screen.getByTestId('quick-launch-mobile-row')).toHaveClass('pr-3', 'scroll-pr-3')
@@ -103,26 +81,7 @@ describe('QuickLauncherCards', () => {
   })
 
   test('renders quick launch row titles from the chat namespace', () => {
-    render(
-      <QuickLauncherCards
-        systemLaunchers={[
-          makeLauncher({
-            key: 'system:create_ppt',
-            team: makeTeam({ id: 1 }),
-            title: 'Create PPT',
-          }),
-        ]}
-        favoriteLaunchers={[
-          makeLauncher({
-            type: 'favorite_agent',
-            key: 'agent:2',
-            team: makeTeam({ id: 2 }),
-            title: 'Writing Agent',
-          }),
-        ]}
-        onSelectLauncher={jest.fn()}
-      />
-    )
+    renderCards({ favoriteLaunchers: [favorite(2, 'Writing Agent')] })
 
     expect(screen.getByTestId('quick-launch-system-row')).toHaveTextContent('Recommended features')
     expect(screen.getByTestId('quick-launch-favorites-row')).toHaveTextContent('My favorites')
@@ -130,37 +89,22 @@ describe('QuickLauncherCards', () => {
   })
 
   test('left aligns launcher cards in each row', () => {
-    render(
-      <QuickLauncherCards
-        systemLaunchers={[
-          makeLauncher({
-            key: 'system:create_ppt',
-            title: 'Create PPT',
-          }),
-        ]}
-        favoriteLaunchers={[]}
-        onSelectLauncher={jest.fn()}
-      />
-    )
+    renderCards()
 
     expect(screen.getByTestId('quick-launch-system-grid')).toHaveClass('justify-start')
     expect(screen.queryByTestId('quick-launch-system-grid')).not.toHaveClass('justify-center')
   })
 
   test('renders launcher cards with title and description', () => {
-    render(
-      <QuickLauncherCards
-        systemLaunchers={[
-          makeLauncher({
-            key: 'system:video_summary',
-            title: 'Analyze Weibo video',
-            description: 'Analyze this Weibo video and summarize the author viewpoint',
-          }),
-        ]}
-        favoriteLaunchers={[]}
-        onSelectLauncher={jest.fn()}
-      />
-    )
+    renderCards({
+      systemLaunchers: [
+        makeLauncher({
+          key: 'system:video_summary',
+          title: 'Analyze Weibo video',
+          description: 'Analyze this Weibo video and summarize the author viewpoint',
+        }),
+      ],
+    })
 
     const systemCard = screen.getByTestId('quick-launcher-system_function-system-video_summary')
 
@@ -171,29 +115,13 @@ describe('QuickLauncherCards', () => {
   })
 
   test('supports horizontal scrolling for both launcher rows without inline arrow slots', () => {
-    render(
-      <QuickLauncherCards
-        systemLaunchers={[
-          makeLauncher({ key: 'system:create_ppt', title: 'Create PPT' }),
-          makeLauncher({ key: 'system:create_skill', title: 'Create Skill' }),
-        ]}
-        favoriteLaunchers={[
-          makeLauncher({
-            type: 'favorite_agent',
-            key: 'agent:2',
-            team: makeTeam({ id: 2 }),
-            title: 'Writing Agent',
-          }),
-          makeLauncher({
-            type: 'favorite_agent',
-            key: 'agent:3',
-            team: makeTeam({ id: 3 }),
-            title: 'Docs Agent',
-          }),
-        ]}
-        onSelectLauncher={jest.fn()}
-      />
-    )
+    renderCards({
+      systemLaunchers: [
+        makeLauncher(),
+        makeLauncher({ key: 'system:create_skill', title: 'Create Skill' }),
+      ],
+      favoriteLaunchers: [favorite(2, 'Writing Agent'), favorite(3, 'Docs Agent')],
+    })
 
     for (const grid of [
       screen.getByTestId('quick-launch-system-grid'),
@@ -212,17 +140,13 @@ describe('QuickLauncherCards', () => {
   })
 
   test('shows flat fade overlay arrows only for available scroll directions', async () => {
-    render(
-      <QuickLauncherCards
-        systemLaunchers={[
-          makeLauncher({ key: 'system:create_ppt', title: 'Create PPT' }),
-          makeLauncher({ key: 'system:create_skill', title: 'Create Skill' }),
-          makeLauncher({ key: 'system:create_task', title: 'Create Task' }),
-        ]}
-        favoriteLaunchers={[]}
-        onSelectLauncher={jest.fn()}
-      />
-    )
+    renderCards({
+      systemLaunchers: [
+        makeLauncher(),
+        makeLauncher({ key: 'system:create_skill', title: 'Create Skill' }),
+        makeLauncher({ key: 'system:create_task', title: 'Create Task' }),
+      ],
+    })
 
     const grid = screen.getByTestId('quick-launch-system-grid')
     Object.defineProperty(grid, 'scrollWidth', { configurable: true, value: 600 })
@@ -258,30 +182,20 @@ describe('QuickLauncherCards', () => {
   })
 
   test('keeps more and create cards outside the horizontally scrolling favorites area', () => {
-    render(
-      <QuickLauncherCards
-        systemLaunchers={[]}
-        favoriteLaunchers={[
-          makeLauncher({
-            type: 'favorite_agent',
-            key: 'agent:2',
-            team: makeTeam({ id: 2 }),
-            title: 'Writing Agent',
-          }),
-        ]}
-        onSelectLauncher={jest.fn()}
-        renderMoreButton={() => (
-          <button type="button" data-testid="quick-launch-more-card">
-            More
-          </button>
-        )}
-        renderQuickCreateCard={() => (
-          <button type="button" data-testid="quick-launch-create-card">
-            Create
-          </button>
-        )}
-      />
-    )
+    renderCards({
+      systemLaunchers: [],
+      favoriteLaunchers: [favorite(2, 'Writing Agent')],
+      renderMoreButton: () => (
+        <button type="button" data-testid="quick-launch-more-card">
+          More
+        </button>
+      ),
+      renderQuickCreateCard: () => (
+        <button type="button" data-testid="quick-launch-create-card">
+          Create
+        </button>
+      ),
+    })
 
     const favoritesGrid = screen.getByTestId('quick-launch-favorites-grid')
     const actions = screen.getByTestId('quick-launch-favorites-actions')
@@ -295,18 +209,7 @@ describe('QuickLauncherCards', () => {
   })
 
   test('uses the main branch rounded card shape', () => {
-    render(
-      <QuickLauncherCards
-        systemLaunchers={[
-          makeLauncher({
-            key: 'system:create_ppt',
-            title: 'Create PPT',
-          }),
-        ]}
-        favoriteLaunchers={[]}
-        onSelectLauncher={jest.fn()}
-      />
-    )
+    renderCards()
 
     const systemCard = screen.getByTestId('quick-launcher-system_function-system-create_ppt')
 
@@ -314,18 +217,7 @@ describe('QuickLauncherCards', () => {
   })
 
   test('uses neutral card colors for unselected system functions', () => {
-    render(
-      <QuickLauncherCards
-        systemLaunchers={[
-          makeLauncher({
-            key: 'system:create_ppt',
-            title: 'Create PPT',
-          }),
-        ]}
-        favoriteLaunchers={[]}
-        onSelectLauncher={jest.fn()}
-      />
-    )
+    renderCards()
 
     const systemCard = screen.getByTestId('quick-launcher-system_function-system-create_ppt')
 
@@ -336,19 +228,7 @@ describe('QuickLauncherCards', () => {
   })
 
   test('shows the main branch selected state for the active launcher', () => {
-    render(
-      <QuickLauncherCards
-        systemLaunchers={[
-          makeLauncher({
-            key: 'system:create_ppt',
-            title: 'Create PPT',
-          }),
-        ]}
-        favoriteLaunchers={[]}
-        selectedLauncherKey="system:create_ppt"
-        onSelectLauncher={jest.fn()}
-      />
-    )
+    renderCards({ selectedLauncherKey: 'system:create_ppt' })
 
     const systemCard = screen.getByTestId('quick-launcher-system_function-system-create_ppt')
 

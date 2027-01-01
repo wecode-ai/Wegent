@@ -6,3 +6,4 @@ export * from "./model";
 export * from "./ProjectAgentConfiguration";
 export * from "./types";
 export * from "./externalAgentApi";
+export { canShareWithProject } from "./agentInvitation";

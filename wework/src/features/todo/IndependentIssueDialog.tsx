@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useContext, useMemo, useState } from 'react'
 import { weworkProjectAgentConfigurationHost } from '@/features/collaboration/WeworkProjectAgentConfigurationHost'
 import { IssueRunSettings } from './IssueRunSettings'
 import { createIssueRunSession, selectedIssueRun, type IssueRunDraft } from './issueRunDraft'
@@ -16,7 +16,8 @@ import {
 } from '@wegent/collaboration/platform'
 import { DefaultRunnerSetting } from '@/components/settings/DefaultRunnerSetting'
 import { useTranslation } from '@/hooks/useTranslation'
-import { useWorkbench } from '@/features/workbench/useWorkbench'
+import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
+import { useWorkbench, useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import { saveBlobToDownloads } from '@/lib/blobDownload'
 import type { PersonalIssuesApi } from '@/api/personalIssues'
 import { useIndependentIssueTaskActions } from './useIndependentIssueTaskActions'
@@ -38,6 +39,7 @@ export function IndependentIssueDialog(
     | 'taskActions'
     | 'attachments'
     | 'commentSendKey'
+    | 'commentDraftScope'
     | 'renderSourceAction'
     | 'saveAttachment'
   > & { api: PersonalIssuesApi }
@@ -49,6 +51,8 @@ export function IndependentIssueDialog(
   const { api, collaborationApi } = props
   const peerIssueActivity = usePeerIssueActivity()
   const workbench = useWorkbench()
+  const { workspaceTabId } = useWorkbenchPaneContext()
+  const cloud = useContext(CloudConnectionContext)
   const { agentResourceApi } = workbench.services
   const devices = workbench.state.devices
   const models = useMemo<ProjectAgentConfigurationHost | undefined>(
@@ -101,6 +105,7 @@ export function IndependentIssueDialog(
           collaborationApi?.attachments ?? workbench.services.sharedWorkspaceApi?.attachments
         }
         commentSendKey={workbench.state.user?.preferences?.send_key}
+        commentDraftScope={JSON.stringify([workspaceTabId, cloud?.apiBaseUrl, cloud?.user?.id])}
         saveAttachment={saveBlobToDownloads}
         renderDescriptionEditor={context => (
           <TaskDescriptionEditor

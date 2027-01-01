@@ -10,7 +10,6 @@ import json
 import os
 import secrets
 import signal
-import socket
 import subprocess
 import time
 from collections import Counter
@@ -19,6 +18,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 import httpx
+from _runtime_tools import loopback_port_pair
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL, CursorResult, Engine, RowMapping, make_url
 
@@ -283,23 +283,16 @@ class ReplicaFixture:
         )
 
 
-def free_port() -> int:
-    """Reserve an unused loopback port without stopping existing services."""
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        return listener.getsockname()[1]
-
-
 @contextmanager
 def gateway(fixture: ReplicaFixture, report: Path) -> Iterator[httpx.Client]:
     """Run the actual Python upstream and Rust gateway with separate read pools."""
     repository = Path(__file__).resolve().parents[3]
     binary = Path(os.environ["WEGENT_RS_BINARY_PATH"]).resolve()
     assert binary.is_file(), "build the current Rust gateway before E2E"
-    port, upstream = free_port(), free_port()
-    assert port != upstream
     empty_env = report / "gateway.env"
     empty_env.write_text("")
+    port, upstream = loopback_port_pair()
+    assert port != upstream
     environment = {
         **os.environ,
         "DATABASE_URL": fixture.writer,

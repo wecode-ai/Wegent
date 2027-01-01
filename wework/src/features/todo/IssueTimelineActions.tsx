@@ -1,5 +1,6 @@
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { useCopyFeedback } from '@wegent/collaboration/useCopyFeedback'
+import { Copy } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 interface IssueTimelineActionsProps {
@@ -55,7 +56,11 @@ export function IssueTimelineActions({ rootId, reply, copy, children }: IssueTim
             })
           }}
         >
-          {copyLabel}
+          {copyFeedback.status === 'copied' || copyFeedback.status === 'failed' ? (
+            copyLabel
+          ) : (
+            <Copy className="size-4" aria-hidden="true" />
+          )}
         </ControlButton>
       ) : null}
       {children}

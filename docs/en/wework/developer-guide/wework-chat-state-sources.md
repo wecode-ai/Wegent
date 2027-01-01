@@ -938,7 +938,8 @@ global titlebar portal must therefore identify its owning document tab, and
 `AppRoutes` must control portal visibility from the active-tab state. Do not
 rely only on conditional rendering inside the hidden workbench to withdraw a
 portal. After a tab switch, only the active tab may expose its main header,
-panel actions, right-workspace title, and feedback entry.
+panel actions and right-workspace title. The window owns the notification
+and feedback controls in the status bar. Opening feedback captures the active pane.
 
 ## Workbench Pane Cache
 

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { stubResizeObserver } from '../test/setupEditorTestRoot'
 import { act, useLayoutEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, onTestFinished, vi } from 'vitest'
@@ -149,14 +150,7 @@ it('keeps the visible anchor and scroll state in sync with native and programmat
 
 async function mountList() {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  vi.stubGlobal(
-    'ResizeObserver',
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    }
-  )
+  stubResizeObserver()
   const frames = new Map<number, FrameRequestCallback>()
   let nextFrame = 0
   vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
