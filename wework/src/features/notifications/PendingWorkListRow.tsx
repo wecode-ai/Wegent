@@ -164,7 +164,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
       }[action]
   const { t } = useTranslation('common')
   const projectMeta = !history && source === 'project' && (projectAction || waitingSince)
-  const showSummary = title && title !== heading
+  const showSourceTitle = title && title !== heading
   return (
     <div
       data-testid="interaction-list-row"
@@ -202,15 +202,17 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
           data-testid={`interaction-source-group-${source}`}
           className="flex min-w-0 flex-1 items-center gap-2"
         >
-          <Tooltip label={showSummary ? heading + '\n' + title : heading}>
+          <Tooltip label={showSourceTitle ? heading + '\n' + title : heading}>
             <span
               data-testid="interaction-list-title"
               className={cn(
-                'min-w-0 flex-1 truncate text-base leading-5',
+                'min-w-0 flex-1 text-base leading-5',
                 selected ? 'font-medium' : 'font-normal'
               )}
             >
-              {summary}
+              <span data-testid="interaction-list-summary" className="block truncate">
+                {summary}
+              </span>
             </span>
           </Tooltip>
           {draftLabel && (
@@ -221,6 +223,11 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
               {draftLabel}
             </span>
           )}
+          {(selected || !projectMeta) && (
+            <span className={selected ? 'ml-auto shrink-0' : 'sr-only'}>
+              <InteractionTime timestamp={timestamp} testId="interaction-list-time" />
+            </span>
+          )}
           {number != null && number > 0 && (
             <span className="ml-auto min-w-6 shrink-0 text-right text-xs tabular-nums text-text-secondary md:group-hover:opacity-0 md:group-focus-within:opacity-0">
               #{number}
@@ -229,11 +236,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
           <span className="sr-only">
             {t(`interactions.sources.${source}`)}
             {history && <HistoryStatus dismissed={dismissed} label={historyLabel} />}
-            {showSummary && !number && (
-              <span data-testid="interaction-list-summary" className="min-w-0 truncate">
-                {title}
-              </span>
-            )}
+            {showSourceTitle && !number && title}
             {projectMeta ? (
               <span className="ml-auto flex shrink-0 items-center gap-1.5 tabular-nums">
                 {projectAction && (
@@ -252,11 +255,6 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
               </span>
             ) : null}
           </span>
-          {!projectMeta && (
-            <span className={selected ? 'ml-auto shrink-0' : 'sr-only'}>
-              <InteractionTime timestamp={timestamp} testId="interaction-list-time" />
-            </span>
-          )}
         </span>
       </ControlButton>
       {!history && (
