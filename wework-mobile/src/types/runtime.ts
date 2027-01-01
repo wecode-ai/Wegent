@@ -88,6 +88,7 @@ export interface RuntimeTaskArchiveResponse {
 export interface RuntimeTaskSummary extends Pick<
   import('../../../packages/chat-core/src/runtime-task-api-types').RuntimeTaskSummary,
   | 'executionState'
+  | 'snapshotRevision'
   | 'interactionStatus'
   | 'supervisorCompletionPending'
   | 'goalStatus'

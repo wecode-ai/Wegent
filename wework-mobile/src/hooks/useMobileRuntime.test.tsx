@@ -951,13 +951,42 @@ describe('creating a conversation on the only computer', () => {
     expect(queue.getSnapshot()).toEqual([])
   })
 
+  it('releases completion notifications when a queued draft fails', async () => {
+    const { actions, address, complete } = await openRunning()
+    const results: string[] = []
+    const stop = state.pendingSignals.subscribe((_target, _event, _id, reminder) => {
+      if (reminder) results.push(reminder.kind)
+    })
+    const start = (subtaskId: string) =>
+      mocks.lifecycleSubscribe.mock.lastCall![0](address, {
+        name: 'response.created',
+        payload: { ...address, subtaskId },
+      })
+    mocks.randomUUID.mockReturnValueOnce('draft')
+    mocks.sendMessage.mockRejectedValueOnce(new Error('send failed'))
+    await actions.submit('queue', 'First', [])
+    await act(() => state.startNewConversation())
+    await act(complete)
+    expect(actions.queue!.getSnapshot()).toMatchObject([{ status: 'failed' }])
+    expect(results).toEqual([])
+    await act(() => start('independent'))
+    await act(complete)
+    expect(results).toEqual(['completed'])
+    stop()
+  })
+
   it('drains one follow-up per turn when a background completion precedes acceptance', async () => {
     const { actions, complete } = await openRunning()
+    const results: string[] = []
+    const stop = state.pendingSignals.subscribe((_target, _event, _id, reminder) => {
+      if (reminder) results.push(reminder.kind)
+    })
     mocks.randomUUID.mockReturnValueOnce('first').mockReturnValueOnce('second')
     await actions.submit('queue', 'One', [])
     await actions.submit('queue', 'Two', [])
     const receipt = deferred<{ accepted: boolean }>()
-    mocks.sendMessage.mockReturnValueOnce(receipt.promise)
+    const second = deferred<{ accepted: boolean }>()
+    mocks.sendMessage.mockReturnValueOnce(receipt.promise).mockReturnValueOnce(second.promise)
     await act(() => state.startNewConversation())
     await act(complete)
     expect(mocks.sendMessage).toHaveBeenCalledOnce()
@@ -965,7 +994,12 @@ describe('creating a conversation on the only computer', () => {
     expect(mocks.sendMessage).toHaveBeenCalledOnce()
     await act(() => receipt.resolve({ accepted: true }))
     expect(mocks.sendMessage.mock.calls.map(call => call[1])).toEqual(['One', 'Two'])
+    expect(results).toEqual([])
+    await act(complete)
+    expect(results).toEqual(['completed'])
+    await act(() => second.resolve({ accepted: true }))
     expect(actions.queue!.getSnapshot()).toEqual([])
+    stop()
   })
 
   it('keeps a busy rejection queued until the executor finishes the intervening turn', async () => {

@@ -1,5 +1,6 @@
 import React from 'react'
 import { createPendingSignals } from '@/domain/pendingSignals'
+import { adaptRuntimeWorkListResponse } from '@/domain/runtimeWorkAdapter'
 import { useTaskNotifications } from './useTaskNotifications'
 import type { MobileRuntimeState } from './mobileRuntimeTypes'
 import type { RuntimeTaskAddress } from '@/types/runtime'
@@ -164,7 +165,7 @@ it('keeps an outcome that arrives while a send is already projected as running',
 })
 
 const native = vi.hoisted(() => ({
-  app: { currentState: 'background', addEventListener: () => ({ remove: vi.fn() }) },
+  app: { currentState: 'background', addEventListener: vi.fn() },
   platform: { OS: 'ios', Version: 34 },
   permission: vi.fn(),
   request: vi.fn(),
@@ -246,6 +247,8 @@ async function mountNotifications() {
   }
   const hasQueued = vi.fn(() => false)
   const open = vi.fn()
+  const work: Record<string, ReturnType<typeof adaptRuntimeWorkListResponse>> = {}
+  const revocations = new Set<(ids: ReadonlySet<string>) => void>()
   const runtime = {
     devices: [phone, remote].map(({ deviceId }) => ({
       device_id: deviceId,
@@ -256,7 +259,10 @@ async function mountNotifications() {
     pendingSignals,
     loading: false,
     cloudConnected: true,
-    subscribeRevocations: () => () => {},
+    subscribeRevocations: (listener: (ids: ReadonlySet<string>) => void) => {
+      revocations.add(listener)
+      return () => revocations.delete(listener)
+    },
   } as unknown as MobileRuntimeState
   let state!: ReturnType<typeof useTaskNotifications>
   function Harness({ account }: { account?: string }) {
@@ -266,7 +272,7 @@ async function mountNotifications() {
       pendingSignals,
       hasQueued,
       currentAddressRef: { current: null },
-      workByDeviceRef: { current: {} },
+      workByDeviceRef: { current: work },
       setCurrentAddress: vi.fn(),
       commitDeviceWork: vi.fn(),
       publishTaskLifecycle: vi.fn(),
@@ -286,7 +292,10 @@ async function mountNotifications() {
   })
   return {
     api,
+    lifecycle,
     pendingSignals,
+    work,
+    revoke: (id: string) => revocations.forEach(listener => listener(new Set([id]))),
     hasQueued,
     open,
     state: () => state,
@@ -302,6 +311,7 @@ async function mountNotifications() {
 
 describe('task notifications through live runtime events', () => {
   beforeEach(() => {
+    native.app.addEventListener.mockReturnValue({ remove: vi.fn() })
     native.platform.OS = 'ios'
     native.app.currentState = 'background'
     native.permission.mockResolvedValue({ granted: true })
@@ -367,7 +377,174 @@ describe('task notifications through live runtime events', () => {
     )
   })
 
+  it('keeps project and stand-in questions out of task notifications and invalidates cancelled input', async () => {
+    const { work, emit } = await mountNotifications()
+    const task = {
+      taskId: remote.taskId,
+      running: true,
+      runtimeHandle: { origin: { type: 'issue_dispatch' } },
+    }
+    work[remote.deviceId] = adaptRuntimeWorkListResponse(
+      { workspaces: [{ workspacePath: '/work', tasks: [task] }] },
+      remote.deviceId
+    )
+    await act(async () => {
+      emit(remote, 'response.block.created', question)
+      emit(phone, 'response.created', {
+        task: { taskId: phone.taskId, runtimeHandle: { origin: { type: 'stand_in_identity' } } },
+      })
+      emit(phone, 'response.in_progress')
+      emit(phone, 'response.block.created', question)
+      emit(phone, 'response.completed')
+      for (const name of ['response.incomplete', 'runtime.task.cancelled']) {
+        emit(phone, 'response.created', {}, name)
+        emit(phone, 'response.block.created', question, name)
+        emit(phone, name, {}, name)
+      }
+    })
+    expect(native.schedule).not.toHaveBeenCalled()
+    await act(async () => {
+      emit(phone, 'response.created', {}, 'normal')
+      emit(phone, 'response.block.created', question, 'normal')
+      emit(
+        phone,
+        'response.completed',
+        {
+          silent_exit: true,
+          silent_exit_reason: 'waiting_for_user_input',
+        },
+        'normal'
+      )
+    })
+    expect(native.schedule).toHaveBeenCalledOnce()
+  })
+
+  it('uses live goal changes before a result over stale list and goal snapshots', async () => {
+    const { work, emit } = await mountNotifications()
+    const task = { taskId: remote.taskId, running: true, goalStatus: 'active' }
+    work[remote.deviceId] = adaptRuntimeWorkListResponse(
+      { workspaces: [{ workspacePath: '/work', tasks: [task] }] },
+      remote.deviceId
+    )
+    const goal = (status: string, updatedAt: number) =>
+      emit(remote, 'runtime.goal.updated', { goal: { status, updatedAt } })
+    await act(async () => {
+      emit(remote, 'response.created')
+      goal('complete', 2000)
+      goal('active', 1000)
+    })
+    expect(native.schedule).not.toHaveBeenCalled()
+    await act(async () => emit(remote, 'response.completed'))
+    expect(native.schedule).toHaveBeenCalledOnce()
+    await act(async () => {
+      emit(remote, 'response.created')
+      goal('active', 3000)
+      emit(remote, 'response.completed')
+      goal('complete', 2000)
+    })
+    expect(native.schedule).toHaveBeenCalledOnce()
+    await act(async () => goal('complete', 4000))
+    expect(native.schedule).toHaveBeenCalledTimes(2)
+  })
+
+  it('holds results for the matching review and goal, then releases only once', async () => {
+    const { emit } = await mountNotifications()
+    const snapshot = (revision: string, pending: boolean, turn = 'native') => ({
+      task: {
+        taskId: phone.taskId,
+        threadId: 'thread',
+        snapshotRevision: revision,
+        supervisorCompletionPending: pending,
+        goalStatus: 'active',
+        executionState: { phase: 'idle', latestTurnId: turn },
+      },
+    })
+    const complete = { thread_id: 'thread', turn_id: 'native', goal: { status: 'complete' } }
+    await act(async () => {
+      emit(phone, 'response.created')
+      emit(phone, 'response.completed', snapshot('10', true))
+      emit(phone, 'runtime.supervisor.updated', snapshot('9', false), 'supervisor-9')
+      emit(phone, 'runtime.supervisor.updated', snapshot('12', false, 'prior'), 'supervisor-12')
+      emit(phone, 'runtime.goal.updated', complete)
+    })
+    expect(native.schedule).not.toHaveBeenCalled()
+    await act(async () => {
+      emit(
+        phone,
+        'runtime.supervisor.updated',
+        {
+          task: { ...snapshot('11', false).task, goalStatus: 'complete' },
+        },
+        'supervisor-11'
+      )
+      emit(phone, 'runtime.goal.updated', complete)
+    })
+    expect(native.schedule).toHaveBeenCalledOnce()
+    for (const name of ['runtime.goal.updated', 'runtime.goal.cleared']) {
+      await act(async () => {
+        emit(phone, 'response.created')
+        emit(phone, 'response.completed', snapshot('14', false))
+        emit(phone, name, { ...complete, thread_id: 'stale' })
+        emit(phone, name, { ...complete, turn_id: 'prior' })
+      })
+      const count = native.schedule.mock.calls.length
+      await act(async () => {
+        emit(phone, name, name.endsWith('cleared') ? { thread_id: 'thread' } : complete)
+        emit(phone, name, complete)
+      })
+      expect(native.schedule).toHaveBeenCalledTimes(count + 1)
+    }
+    expect(native.schedule).toHaveBeenCalledTimes(3)
+  })
+
+  it('drops a deferred result on a new turn, device revocation or account change', async () => {
+    const { emit, revoke, switchTo } = await mountNotifications()
+    const defer = () => {
+      emit(remote, 'response.created')
+      emit(remote, 'response.completed', { task: { taskId: remote.taskId, goalStatus: 'active' } })
+    }
+    await act(async () => {
+      defer()
+      emit(remote, 'response.created', {}, 'new')
+      emit(remote, 'response.incomplete', {}, 'new')
+      emit(remote, 'runtime.goal.cleared')
+      defer()
+      revoke(remote.deviceId)
+      emit(remote, 'runtime.goal.cleared')
+      defer()
+    })
+    await switchTo('second')
+    await act(async () => emit(remote, 'runtime.goal.cleared'))
+    expect(native.schedule).not.toHaveBeenCalled()
+  })
+
+  it('releases question receipts on recovered idle and ignores late answers', async () => {
+    const { emit, lifecycle, pendingSignals } = await mountNotifications()
+    const reused = {
+      block: {
+        ...question.block,
+        render_payload: { ...question.block.render_payload, interactionScope: undefined },
+      },
+    }
+    for (const turn of ['first', 'second', 'third']) {
+      await act(async () => {
+        emit(phone, 'response.created', {}, turn)
+        emit(phone, 'response.block.created', reused, turn)
+        emit(phone, 'response.block.created', reused, turn)
+      })
+      if (turn === 'first') lifecycle.observeStatus(phone)(false, true)
+      else lifecycle.transcriptReceived(lifecycle.transcriptRequested(phone), false)
+      pendingSignals.answered(phone, { requestId: 0, answers: {} })
+    }
+    expect(native.schedule).toHaveBeenCalledTimes(3)
+  })
+
   it('requests Android permission only on opt-in, keeps denied settings off and isolates phone from logout', async () => {
+    const listeners = new Set<(state: string) => void>()
+    native.app.addEventListener.mockImplementation((_event, listener) => {
+      listeners.add(listener)
+      return { remove: () => listeners.delete(listener) }
+    })
     native.platform.OS = 'android'
     native.channel.mockResolvedValue({ importance: 4 })
     native.permission.mockResolvedValue({ granted: false, canAskAgain: true })
@@ -399,6 +576,12 @@ describe('task notifications through live runtime events', () => {
         content: expect.objectContaining({ data: expect.objectContaining(phone) }),
       })
     )
+    await act(async () => state().settings.phone!.save(false))
+    const reads = native.permission.mock.calls.length
+    for (let n = 0; n < 8; n++) {
+      await act(async () => listeners.forEach(listener => listener('active')))
+    }
+    expect(native.permission).toHaveBeenCalledTimes(reads)
   })
 
   it('consumes a cold tap once and cancels a pending task lookup when the account changes', async () => {

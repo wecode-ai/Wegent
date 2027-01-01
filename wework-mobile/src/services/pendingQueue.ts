@@ -728,6 +728,7 @@ export function createPendingQueue({ service, phone, backendScope, report }: Par
       if (!changedActivity.delete(affected)) changedActivity.add(affected)
     })
     const off = runtime.pendingSignals.subscribe((address, event, id) => {
+      if (event === 'continuation') return
       const device = address.deviceId
       if (!devices.has(device) || revoked.has(device)) return
       const key = runtimeTaskKey(address)

@@ -2,7 +2,6 @@ import { Platform } from 'react-native'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
 import type { NotificationResponse } from 'expo-notifications'
-import type { TaskReminder } from '@/domain/taskReminder'
 import type { PendingTransport } from './pendingAssignment'
 
 // Share one lazy native module load across concurrent delivery and tap listeners.
@@ -82,7 +81,7 @@ export async function taskNotificationPermission(ask: boolean) {
 
 export async function deliverTaskReminder(
   target: NotificationTarget,
-  kind: TaskReminder['kind'],
+  kind: keyof typeof messages,
   stillEligible: () => boolean
 ) {
   const native = await notifications()

@@ -15,7 +15,12 @@ import {
 import { withRuntimeTaskModelSelection } from '@/domain/work'
 import { listedTaskStatuses } from '@/domain/runtimeWorkAdapter'
 import type { RuntimeStreamEvent } from '@/domain/chatReducer'
-import { liveTaskReminder } from '@/domain/taskReminder'
+import {
+  liveTaskReminder,
+  reminderCategory,
+  reminderGoal,
+  type TaskReminder,
+} from '@/domain/taskReminder'
 import type { RuntimeStream } from '@/services/runtimeStream'
 import { recordMobileDiagnostic } from '@/services/mobileDiagnostics'
 import { showErrorAlert } from '@/services/errorAlerts'
@@ -66,11 +71,22 @@ export function useRuntimeLifecycleEvents({
   publishTaskLifecycle,
   reloadTranscript,
 }: RuntimeLifecycleEventsOptions) {
-  function reminder(address: RuntimeTaskAddress, event: RuntimeStreamEvent, terminal: boolean) {
+  function reminder(
+    address: RuntimeTaskAddress,
+    event: RuntimeStreamEvent,
+    terminal: boolean
+  ): TaskReminder | undefined {
+    if (
+      event.name === 'response.incomplete' ||
+      event.name.endsWith('cancelled') ||
+      event.name === 'canceled'
+    )
+      return { kind: 'cancelled' }
     // Check the pre-stop projection without rebuilding an offscreen conversation list.
     const work = workByDeviceRef.current[address.deviceId]
     const task = work && listedTaskStatuses(work)?.get(address.taskId)
-    if (!lifecycle.isRunning(runtimeTaskKey(address), task, address)) return
+    const key = runtimeTaskKey(address)
+    if (!lifecycle.isRunning(key, task, address)) return
     const current = currentAddressRef.current
     const target = current && sameRuntimeAddress(current, address) ? current : address
     if (terminal) {
@@ -84,7 +100,7 @@ export function useRuntimeLifecycleEvents({
       )
         return
     }
-    return liveTaskReminder(target, event, task)
+    return liveTaskReminder(target, event, task, lifecycle.activeTurn(key))
   }
 
   // A turn can arrive after optimistic send already marked the task running.
@@ -95,9 +111,13 @@ export function useRuntimeLifecycleEvents({
       stream.subscribeLifecycle((address, event) => {
         const terminal = isTerminalRuntimeEvent(event.name)
         const running = isRunningRuntimeEvent(event.name)
+        const continuation =
+          event.name === 'runtime.supervisor.updated' ||
+          event.name === 'runtime.goal.updated' ||
+          event.name === 'runtime.goal.cleared'
         const current = currentAddressRef.current
         let turnId: string | undefined
-        if (running || terminal) {
+        if (running || terminal || continuation) {
           // Lifecycle receives routing IDs before the visible transcript. Use
           // the same grant and thread before marking idle or draining a queue.
           const target = current && sameRuntimeAddress(current, address) ? current : address
@@ -112,6 +132,27 @@ export function useRuntimeLifecycleEvents({
           if (terminal && lifecycle.isOtherTurn(address, turnId)) {
             recordMobileDiagnostic('[MobileRuntime] Ignored terminal for another turn')
             return
+          }
+          if (continuation && pendingSignals) {
+            const key = runtimeTaskKey(address)
+            const work = workByDeviceRef.current[address.deviceId]
+            const listed = work && listedTaskStatuses(work)?.get(address.taskId)
+            if (lifecycle.isRunning(key, listed, address)) {
+              if (
+                event.name !== 'runtime.supervisor.updated' &&
+                !lifecycle.isOtherTurn(address, turnId)
+              ) {
+                const goal = reminderGoal(event, lifecycle.activeTurn(key)?.goal?.updatedAt)
+                if (goal) lifecycle.observeTurnGoal(key, goal)
+              }
+            } else {
+              const cancel = listed?.status === 'archived' || hasQueued?.(target)
+              pendingSignals.changed(
+                address,
+                'continuation',
+                cancel ? { kind: 'cancelled' } : { kind: 'update', event }
+              )
+            }
           }
         }
         if (onCommandExit && event.name === 'response.block.updated') {
@@ -180,6 +221,7 @@ export function useRuntimeLifecycleEvents({
             turn = {
               id: turnId,
               persistent: executing ? executing.options.reasoning === 'persistent' : undefined,
+              reminderCategory: reminderCategory(asRecord(data.task)?.runtimeHandle),
             }
           }
           const started = lifecycle.executorStarted(address, turn)

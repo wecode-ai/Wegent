@@ -36,6 +36,10 @@ export class RuntimeConversationQueue<Lifecycle = unknown> {
   get size() {
     return this.messages.size;
   }
+  get hasQueuedMessage() {
+    // A turn can finish before the sending message receives its acknowledgement.
+    return this.waiting.size > this.delivering.size
+  }
   get(id: string) {
     return this.messages.get(id)
   }

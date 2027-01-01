@@ -104,7 +104,8 @@ export function useMobileFollowUp(options: Options) {
     [local, remote, lifecycle]
   )
   const hasQueued = useMemo(
-    () => (target: RuntimeTaskAddress) => Boolean(local.get(target) || remote.get(target)),
+    () => (target: RuntimeTaskAddress) =>
+      Boolean(local.get(target)?.hasQueuedMessage || remote.get(target)?.hasQueuedMessage),
     [local, remote]
   )
   if (!address || !key || !queue) return { onIdle, revoke, hasQueued }

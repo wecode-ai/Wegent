@@ -4,6 +4,7 @@ import {
   runtimeSnapshotTurnPhase,
 } from '../../../packages/chat-core/src/conversation-queue'
 import { listedTaskStatuses } from './runtimeWorkAdapter'
+import type { ReminderCategory, ReminderGoal } from './taskReminder'
 import type {
   RuntimeDeviceWorkspace,
   RuntimeTaskAddress,
@@ -53,6 +54,8 @@ export interface RuntimeTranscriptObservation extends TaskIdentity {
 interface ActiveTurn {
   id?: string
   persistent?: boolean
+  reminderCategory?: ReminderCategory
+  goal?: ReminderGoal
 }
 
 interface WorkCursor {
@@ -72,7 +75,7 @@ export interface WorkRead {
   onListed?: (taskId: string) => void
 }
 
-type RunningListener = (key: string, running: boolean | undefined) => void
+type RunningListener = (key: string, running: boolean | undefined, address: TaskIdentity) => void
 
 export class RuntimeTaskLifecycleProjection {
   private readonly snapshotSettledTurns = new Map<string, Set<string>>()
@@ -266,11 +269,8 @@ export class RuntimeTaskLifecycleProjection {
     }
   }
 
-  private setRunning(
-    { deviceId, taskId }: TaskIdentity,
-    key: string,
-    running: boolean | undefined
-  ) {
+  private setRunning(address: TaskIdentity, key: string, running: boolean | undefined) {
+    const { deviceId, taskId } = address
     const tracked = this.trackedTasks.get(deviceId)
     if (running !== undefined || this.activeTurns.has(key)) {
       if (tracked) tracked.add(taskId)
@@ -286,7 +286,7 @@ export class RuntimeTaskLifecycleProjection {
       else this.runningOverrides.set(deviceId, new Set([key]))
     } else if (active?.delete(key) && !active.size) this.runningOverrides.delete(deviceId)
     this.deviceVersions.set(deviceId, ++this.runningVersion)
-    for (const listener of this.runningListeners) listener(key, running)
+    for (const listener of this.runningListeners) listener(key, running, address)
     return true
   }
 
@@ -383,6 +383,11 @@ export class RuntimeTaskLifecycleProjection {
     return this.activeTurns.get(key)
   }
 
+  observeTurnGoal(key: string, goal: ReminderGoal) {
+    const turn = this.activeTurns.get(key)
+    if (turn) this.activeTurns.set(key, { ...turn, goal })
+  }
+
   activeSubtaskId(address: RuntimeTaskAddress) {
     return this.activeTurn(runtimeTaskKey(address))?.id
   }
@@ -416,9 +421,11 @@ export class RuntimeTaskLifecycleProjection {
     if (turn) {
       const previous = this.activeTurns.get(key)
       const id = turn.id ?? previous?.id
-      const persistent = turn.persistent ?? (previous?.id === id ? previous?.persistent : undefined)
-      if (!previous || previous.id !== id || previous.persistent !== persistent)
-        this.activeTurns.set(key, { id, persistent })
+      const same = previous?.id === id ? previous : undefined
+      const persistent = turn.persistent ?? same?.persistent
+      const reminderCategory = turn.reminderCategory ?? same?.reminderCategory
+      if (!same || same.persistent !== persistent || same.reminderCategory !== reminderCategory)
+        this.activeTurns.set(key, { id, persistent, reminderCategory, goal: same?.goal })
     }
     this.advanceRevision(key)
     return this.setRunning(address, key, true)

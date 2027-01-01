@@ -6,13 +6,29 @@ import {
 } from '../../../packages/chat-core/src/runtime-user-input'
 import type { RuntimeTaskAddress, RuntimeTaskSummary } from '@/types/runtime'
 import type { RuntimeStreamEvent } from './chatReducer'
-import { record } from './mobileMessageFields'
+import { finiteNumber, idValue, record, transcriptEventIdentity } from './mobileMessageFields'
 import { normalizeBlock } from './mobileProcessingBlocks'
-import { interactionId } from './pendingRuntime'
+import { interactionId, isIssueTaskOrigin } from './pendingRuntime'
 
-export type TaskReminder = { kind: 'completed' | 'failed' } | { kind: 'question'; id: string }
+type ResultKind = 'completed' | 'failed'
+type DeferredResult = {
+  kind: ResultKind
+  goal: boolean
+  goalUpdatedAt?: number
+  supervisor: boolean
+  revision?: bigint
+  threadId?: string
+  turnId?: string
+  subtaskId?: string
+}
 
-// Stand-in reports and project grants have their own owners and notification categories.
+export type TaskReminder =
+  | { kind: ResultKind; deferred?: DeferredResult }
+  | { kind: 'question'; id: string }
+  | { kind: 'cancelled' }
+  | { kind: 'update'; event: RuntimeStreamEvent }
+
+// Stand-in reports and project questions have their own notification categories.
 const otherOrigins = new Set([
   'stand_in_identity',
   'stand_in_task',
@@ -22,48 +38,241 @@ const otherOrigins = new Set([
   'dingtalk_work',
 ])
 
-function otherOwner(handle: unknown) {
+export type ReminderCategory = 'stand_in' | 'project'
+export type ReminderGoal = {
+  active: boolean
+  updatedAt?: number
+  turnId?: string
+  threadId?: string
+}
+
+const inactiveGoals = new Set(['complete', 'blocked', 'paused', 'usageLimited', 'budgetLimited'])
+
+export function reminderGoal(
+  event: RuntimeStreamEvent,
+  previous?: number
+): ReminderGoal | undefined {
+  const data = eventResult(event.payload)
+  const goal = record(data.goal)
+  const updatedAt = finiteNumber(goal.updatedAt)
+  if (previous != null && updatedAt != null && updatedAt < previous) return
+  const turnId = idValue(data.turn_id)
+  const threadId = idValue(data.thread_id)
+  if (event.name === 'runtime.goal.cleared' || data.goal === null)
+    return { active: false, turnId, threadId }
+  if (
+    typeof goal.status !== 'string' ||
+    (goal.status !== 'active' && !inactiveGoals.has(goal.status))
+  )
+    return
+  if (threadId && goal.threadId && goal.threadId !== threadId) return
+  return {
+    active: goal.status === 'active',
+    updatedAt,
+    turnId,
+    threadId: threadId ?? idValue(goal.threadId),
+  }
+}
+
+export function reminderCategory(handle: unknown): ReminderCategory | undefined {
   const { origin, executionRequest } = record(handle)
-  return (
+  if (
     otherOrigins.has(String(record(origin).type)) ||
     record(origin).initiatedBy === 'stand_in' ||
     typeof record(record(executionRequest).standInReportTo).taskId === 'string'
+  )
+    return 'stand_in'
+  if (isIssueTaskOrigin(record(origin).type)) return 'project'
+}
+
+function revision(value: unknown) {
+  return typeof value === 'string' && /^\d+$/.test(value) ? BigInt(value) : undefined
+}
+
+function queued(task: Record<string, unknown>) {
+  return (
+    record(task.executionState).phase === 'queued' ||
+    (typeof task.status === 'string' && isRuntimeTaskQueued({ status: task.status }))
   )
 }
 
 export function liveTaskReminder(
   address: RuntimeTaskAddress,
   event: RuntimeStreamEvent,
-  listed?: RuntimeTaskSummary
+  listed?: RuntimeTaskSummary,
+  admitted?: { reminderCategory?: ReminderCategory; goal?: ReminderGoal }
 ): TaskReminder | undefined {
+  const data = eventResult(event.payload)
+  const task = record(data.task)
+  const question = event.name === 'response.block.created'
+  const excluded = (category?: ReminderCategory) =>
+    category === 'stand_in' || (question && category === 'project')
   if (
     address.projectSession ||
     address.issueExecution ||
-    otherOwner(address.runtimeHandle) ||
-    otherOwner(listed?.runtimeHandle) ||
-    listed?.status === 'archived'
+    excluded(admitted?.reminderCategory) ||
+    excluded(reminderCategory(address.runtimeHandle)) ||
+    excluded(reminderCategory(listed?.runtimeHandle)) ||
+    excluded(reminderCategory(task.runtimeHandle)) ||
+    listed?.status === 'archived' ||
+    task.status === 'archived'
   )
     return
-  const data = eventResult(event.payload)
-  const task = record(data.task)
-  if (otherOwner(task.runtimeHandle) || task.status === 'archived') return
-  if (event.name === 'response.block.created') {
+  if (question) {
     const block = normalizeBlock('', data.block, Date.now())
     if (block?.type !== 'tool' || !isPendingRequestUserInputBlock(block)) return
     const key = requestUserInputPayloadKey(block.renderPayload)
     if (key) return { kind: 'question', id: interactionId(address, key) }
     return
   }
-  const snapshot = data.task == null ? listed : task
+  const snapshot = data.task == null ? record(listed) : task
+  if (data.silent_exit === true || snapshot.interactionStatus || queued(snapshot)) return
+  const kind = event.name.endsWith('.completed')
+    ? 'completed'
+    : event.name.endsWith('.failed') || event.name === 'error'
+      ? 'failed'
+      : undefined
+  if (!kind) return
+  const latest = admitted?.goal
+  const turnId = idValue(data.turnId) ?? idValue(record(task.executionState).latestTurnId)
+  const threadId = idValue(snapshot.threadId) ?? idValue(data.thread_id)
+  const observed =
+    latest &&
+    (!latest.turnId || !turnId || latest.turnId === turnId) &&
+    (!latest.threadId || !threadId || latest.threadId === threadId)
+      ? latest
+      : undefined
+  // Claude and ACP can publish the final Goal before the result without a new task snapshot.
+  const goal =
+    'goalStatus' in task
+      ? task.goalStatus === 'active'
+      : (observed?.active ?? snapshot.goalStatus === 'active')
+  const supervisor = snapshot.supervisorCompletionPending === true
+  if (!goal && !supervisor) return { kind }
+  const identity = transcriptEventIdentity(event.payload, data)
+  return {
+    kind,
+    deferred: {
+      kind,
+      goal,
+      goalUpdatedAt: observed?.updatedAt,
+      supervisor,
+      revision: revision(snapshot.snapshotRevision),
+      threadId: identity?.threadId ?? threadId ?? observed?.threadId,
+      turnId: turnId ?? observed?.turnId,
+      subtaskId: identity?.subtaskId,
+    },
+  }
+}
+
+// A supervisor event uses its own synthetic subtask ID. Match the executor snapshot instead.
+function updateResult(pending: DeferredResult, event: RuntimeStreamEvent) {
+  const data = eventResult(event.payload)
+  const identity = transcriptEventIdentity(event.payload, data)
   if (
-    data.silent_exit === true ||
-    snapshot?.interactionStatus ||
-    snapshot?.goalStatus === 'active' ||
-    snapshot?.supervisorCompletionPending === true ||
-    record(snapshot?.executionState).phase === 'queued' ||
-    (typeof snapshot?.status === 'string' && isRuntimeTaskQueued({ status: snapshot.status }))
+    !identity ||
+    (pending.threadId && identity.threadId && identity.threadId !== pending.threadId)
   )
     return
-  if (event.name.endsWith('.completed')) return { kind: 'completed' }
-  if (event.name.endsWith('.failed') || event.name === 'error') return { kind: 'failed' }
+  if (event.name === 'runtime.supervisor.updated') {
+    const task = record(data.task)
+    const state = record(task.executionState)
+    const next = revision(task.snapshotRevision)
+    if (
+      (pending.revision != null && (next == null || next <= pending.revision)) ||
+      (pending.turnId && state.latestTurnId && state.latestTurnId !== pending.turnId) ||
+      typeof task.supervisorCompletionPending !== 'boolean'
+    )
+      return
+    if (
+      task.status === 'archived' ||
+      task.running === true ||
+      task.interactionStatus ||
+      (state.phase && state.phase !== 'idle') ||
+      state.outcome === 'cancelled' ||
+      queued(task) ||
+      reminderCategory(task.runtimeHandle) === 'stand_in'
+    )
+      return 'cancelled'
+    pending.revision = next
+    pending.supervisor = task.supervisorCompletionPending
+    if ('goalStatus' in task) pending.goal = task.goalStatus === 'active'
+  } else {
+    if (pending.subtaskId && identity.subtaskId && identity.subtaskId !== pending.subtaskId) return
+    const goal = reminderGoal(event, pending.goalUpdatedAt)
+    if (
+      !goal ||
+      (pending.turnId && goal.turnId && goal.turnId !== pending.turnId) ||
+      (pending.threadId && goal.threadId && goal.threadId !== pending.threadId)
+    )
+      return
+    pending.goal = goal.active
+    pending.goalUpdatedAt = goal.updatedAt
+  }
+  if (!pending.goal && !pending.supervisor) return pending.kind
+}
+
+type QuestionTurn = { cancelled: boolean; entries: Map<string, { answered: boolean }> }
+type Delivery = { kind: ResultKind | 'question'; valid?: () => boolean; failed?: () => void }
+
+// Per account and device. Only live questions and results awaiting a final event need storage.
+export class TaskReminderReceipts {
+  private readonly questions = new Map<string, QuestionTurn>()
+  private readonly deferred = new Map<string, DeferredResult>()
+
+  runningChanged(key: string, running: boolean) {
+    if (running) this.deferred.delete(key)
+    else this.questions.delete(key)
+  }
+
+  terminal(key: string, cancelled: boolean) {
+    const turn = this.questions.get(key)
+    if (turn && cancelled) turn.cancelled = true
+    this.questions.delete(key)
+    if (cancelled) this.deferred.delete(key)
+  }
+
+  private turn(key: string) {
+    let turn = this.questions.get(key)
+    if (!turn) {
+      turn = { cancelled: false, entries: new Map() }
+      this.questions.set(key, turn)
+    }
+    return turn
+  }
+
+  answered(key: string, id: string) {
+    const { entries } = this.turn(key)
+    const receipt = entries.get(id)
+    if (receipt) receipt.answered = true
+    else entries.set(id, { answered: true })
+  }
+
+  receive(key: string, reminder: TaskReminder): Delivery | undefined {
+    if (reminder.kind === 'cancelled') return
+    if (reminder.kind === 'update') {
+      const pending = this.deferred.get(key)
+      if (!pending) return
+      const kind = updateResult(pending, reminder.event)
+      if (!kind) return
+      this.deferred.delete(key)
+      if (kind !== 'cancelled') return { kind }
+      return
+    }
+    if (reminder.kind === 'question') {
+      const turn = this.turn(key)
+      if (turn.entries.has(reminder.id)) return
+      const receipt = { answered: false }
+      turn.entries.set(reminder.id, receipt)
+      return {
+        kind: reminder.kind,
+        valid: () => !receipt.answered && !turn.cancelled,
+        failed: () => {
+          if (!receipt.answered) turn.entries.delete(reminder.id)
+        },
+      }
+    }
+    if (reminder.deferred) this.deferred.set(key, reminder.deferred)
+    else return { kind: reminder.kind }
+  }
 }

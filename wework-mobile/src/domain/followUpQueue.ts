@@ -158,6 +158,9 @@ export class FollowUpQueue {
     }
   }
   readonly getSnapshot = this.pending.getSnapshot
+  get hasQueuedMessage() {
+    return !this.suspended && this.pending.hasQueuedMessage
+  }
   private revision = 0
   private editing?: string
   private busy = true

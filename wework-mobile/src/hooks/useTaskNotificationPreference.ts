@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { RuntimeApi } from '@/services/runtimeApi'
+import type { TaskReminderReceipts } from '@/domain/taskReminder'
 import { notificationScope, taskSystemPreference } from '@/services/taskNotifications'
 
 type State = { enabled?: boolean; busy?: boolean; error?: unknown }
@@ -14,11 +15,14 @@ export function useTaskNotificationPreference(
     return {
       scope: notificationScope(api ? 'backend' : 'phone', identity),
       transport: api?.collaborationTransport(),
-      questions: new Map<string, Map<string, { answered: boolean }>>(),
+      devices: new Map<string, TaskReminderReceipts>(),
     }
   }, [identity, api])
   const [snapshot, setSnapshot] = useState<State & { owner?: typeof owner }>({})
   const state: State = snapshot.owner === owner ? snapshot : {}
+  useLayoutEffect(() => {
+    if (!state.enabled) owner?.devices.clear()
+  }, [owner, state.enabled])
   const pending = useRef<AbortController | null>(null)
   const current = useRef(owner)
   useLayoutEffect(() => {

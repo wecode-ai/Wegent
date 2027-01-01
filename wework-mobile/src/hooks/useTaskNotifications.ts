@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { AppState, Linking } from 'react-native'
+import { TaskReminderReceipts } from '@/domain/taskReminder'
 import { runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
 import { isPhoneLocalDeviceId } from '@/domain/phoneDeviceId'
 import { runtimeDeviceIndex } from '@/domain/deviceOrdering'
@@ -63,7 +64,7 @@ export function useTaskNotifications(options: Options) {
 
   useEffect(() => {
     if (enabled && !permission) void check(false)
-    if (!enabled && !permission) return
+    if (!enabled && permission !== 'blocked') return
     const listener = AppState.addEventListener('change', state => {
       if (state === 'active') void check(false)
     })
@@ -74,38 +75,46 @@ export function useTaskNotifications(options: Options) {
     let active = true
     const preference = (deviceId: string) =>
       isPhoneLocalDeviceId(deviceId) ? current.current.phone : current.current.remote
-    const stop = runtime.pendingSignals.subscribe((address, event, answered, reminder) => {
+    const signals = runtime.pendingSignals
+    const stopRunning = signals.subscribeRunning((key, running, address) => {
+      const receipts = preference(address.deviceId)?.owner.devices.get(address.deviceId)
+      // Clearing an override can also confirm a still-running task in the list.
+      receipts?.runningChanged(key, running ?? signals.isRunning(address))
+    })
+    const stopRevocations = runtime.subscribeRevocations(ids => {
+      for (const id of ids) preference(id)?.owner.devices.delete(id)
+    })
+    const stop = signals.subscribe((address, event, answered, reminder) => {
       if (!reminder && !answered && event !== 'terminal') return
       const { deviceId, taskId } = address
-      const owner = preference(deviceId)?.owner
-      if (!owner) return
-      // Keep receipts only for live turns. An answer may precede the matching block.
+      const setting = preference(deviceId)
+      if (!setting?.enabled) return
+      const { owner } = setting
       const key = runtimeTaskKey(address)
-      if (event === 'terminal') owner.questions.delete(key)
-      let receipt: { answered: boolean } | undefined
-      if (answered || reminder?.kind === 'question') {
-        const questions = owner.questions.get(key) ?? new Map<string, { answered: boolean }>()
-        owner.questions.set(key, questions)
-        if (answered) {
-          const entry = questions.get(answered)
-          if (entry) entry.answered = true
-          else questions.set(answered, { answered: true })
-          return
-        }
-        if (reminder?.kind !== 'question' || questions.has(reminder.id)) return
-        receipt = { answered: false }
-        questions.set(reminder.id, receipt)
+      let receipts = owner.devices.get(deviceId)
+      if (event === 'terminal' || reminder?.kind === 'cancelled')
+        receipts?.terminal(key, reminder?.kind === 'cancelled' || reminder?.kind === 'failed')
+      if (reminder?.kind === 'cancelled' || (!answered && !reminder)) return
+      if (answered && !signals.isRunning(address)) return
+      if (!receipts) {
+        if (event === 'continuation') return
+        receipts = new TaskReminderReceipts()
+        owner.devices.set(deviceId, receipts)
       }
+      if (answered) return receipts.answered(key, answered)
       if (!reminder) return
+      const delivery = receipts.receive(key, reminder)
+      if (!delivery) return
       const eligible = () => {
-        const setting = preference(deviceId)
+        const latest = preference(deviceId)
         return (
           active &&
-          !receipt?.answered &&
+          delivery.valid?.() !== false &&
           AppState.currentState === 'background' &&
-          setting?.owner === owner &&
-          setting.enabled === true &&
-          !setting.busy &&
+          latest?.owner === owner &&
+          owner.devices.get(deviceId) === receipts &&
+          latest.enabled === true &&
+          !latest.busy &&
           current.current.permission === 'granted' &&
           runtimeDeviceIndex(current.current.runtime.devices).onlineById.has(deviceId)
         )
@@ -113,24 +122,21 @@ export function useTaskNotifications(options: Options) {
       if (!eligible()) return
       void deliverTaskReminder(
         { scope: owner.scope, deviceId, taskId },
-        reminder.kind,
+        delivery.kind,
         eligible
       ).catch(cause => {
-        if (
-          reminder.kind === 'question' &&
-          !receipt?.answered &&
-          owner.questions.get(key)?.get(reminder.id) === receipt
-        )
-          owner.questions.get(key)?.delete(reminder.id)
+        delivery.failed?.()
         recordMobileDiagnosticFailure('[TaskNotifications] Delivery failed', cause)
         if (active && preference(deviceId)?.owner === owner) setError(cause)
       })
     })
     return () => {
       active = false
+      stopRevocations()
+      stopRunning()
       stop()
     }
-  }, [runtime.pendingSignals])
+  }, [runtime.pendingSignals, runtime.subscribeRevocations])
 
   const navigation = useTaskTap(options, phone?.owner.scope, remote?.owner.scope)
   return {

@@ -1,9 +1,9 @@
 import type { RuntimeTaskAddress, RequestUserInputResponse } from '@/types/runtime'
-import type { RuntimeTaskLifecycleProjection } from './runtimeTaskLifecycle'
+import { runtimeTaskKey, type RuntimeTaskLifecycleProjection } from './runtimeTaskLifecycle'
 import type { TaskReminder } from './taskReminder'
 import { requestUserInputResponseKey } from '../../../packages/chat-core/src/runtime-user-input'
 
-export type PendingEvent = 'terminal' | 'changed' | 'question' | 'answered'
+export type PendingEvent = 'terminal' | 'changed' | 'question' | 'answered' | 'continuation'
 type Listener = (
   address: RuntimeTaskAddress,
   event: PendingEvent,
@@ -20,6 +20,8 @@ export function createPendingSignals(lifecycle: RuntimeTaskLifecycleProjection) 
   const hiddenStops = new Set<StopListener>()
   return {
     subscribeRunning: lifecycle.subscribeRunning,
+    isRunning: (address: RuntimeTaskAddress) =>
+      lifecycle.isRunning(runtimeTaskKey(address), undefined, address),
     subscribeHiddenStop(listener: StopListener) {
       hiddenStops.add(listener)
       return () => {
