@@ -21,8 +21,9 @@ not available. Closing the preview preserves the original conversation and unsen
 
 When you send multiple images, your message text appears below them. Tap an image to open it full
 screen, then swipe left or right to switch images in that message. The header shows the current
-image number and the total. When zoomed in,
-drag to see details. Tap **Done (完成)** to return to the conversation with the last image on top.
+image number and the total. Zoom in and drag to see details. You can also swipe past an image
+that is still loading or failed to load. Tap **Done (完成)** to return with the displayed image on top.
+If the current image is still loading or failed to display, the stack keeps its original order.
 
 Interactive prototypes and charts fit the reply width. As content expands or collapses, the text below
 moves with it. Interact directly in the reply or tap **Full screen (全屏)** below the content on the

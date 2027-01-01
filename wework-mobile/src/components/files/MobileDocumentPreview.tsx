@@ -28,6 +28,7 @@ interface MobileDocumentPreviewProps {
   onPositionChange: (position: number) => void
   onModeChange: (mode: 'preview' | 'source') => void
   onImageStep?: (step: -1 | 1) => void
+  onImageReady?: () => void
   onOpenLink: (href: string) => void
   onError: (message: string) => void
   onResolveResource?: (href: string) => Promise<{ uri: string; name: string; release?: () => void }>
@@ -57,6 +58,7 @@ export function MobileDocumentPreview(props: MobileDocumentPreviewProps) {
           key={document.uri}
           document={document}
           onStep={onImageStep}
+          onReady={props.onImageReady}
           onError={props.onError}
         />
       </Suspense>
@@ -213,7 +215,10 @@ function WebDocumentPreview(props: MobileDocumentPreviewProps) {
           const message = parsePreviewEvent(event.nativeEvent.data, session.bridgeToken)
           if (!message) return
           if (message.type === 'ready') setReady(value => value + 1)
-          else if (message.type === 'image-step') {
+          else if (message.type === 'image-ready') {
+            if (ready && imageNavigation && latest.current.mode === 'preview')
+              latest.current.onImageReady?.()
+          } else if (message.type === 'image-step') {
             if (imageNavigation) latest.current.onImageStep?.(message.step)
           } else if (message.type === 'mode') {
             if (canSwitchPreviewMode(latest.current.document))

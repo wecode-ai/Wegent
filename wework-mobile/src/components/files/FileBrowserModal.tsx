@@ -2,7 +2,7 @@ import { InlineBack } from '../InlineBack'
 import { resolveMarkdownResource } from '@/services/markdownImages'
 import { showErrorAlert } from '@/services/errorAlerts'
 import * as Clipboard from 'expo-clipboard'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   type GestureResponderEvent,
   Modal,
@@ -200,6 +200,7 @@ function FilePreviewContent({
   const theme = useTheme()
   const statusSwipe = useImageStatusSwipe(gallery)
   const [document, setDocument] = useState<LoadedMobileFile | null>(null)
+  const [displayed, setDisplayed] = useState<LoadedMobileFile | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [rendererError, setRendererError] = useState<string | null>(null)
@@ -218,6 +219,11 @@ function FilePreviewContent({
   )
   const sharingAbort = useRef<AbortController | null>(null)
   const resourcesAbort = useRef(new AbortController())
+  // A completed download can still be waiting for native decode or the WebView renderer.
+  const imageReady = !!document && displayed === document && !rendererError && mode === 'preview'
+  useLayoutEffect(() => {
+    gallery?.onDisplayChange(imageReady)
+  }, [gallery, imageReady])
   useEffect(() => () => sharingAbort.current?.abort(), [])
   useEffect(() => () => resourcesAbort.current.abort(), [])
   useEffect(() => {
@@ -227,6 +233,7 @@ function FilePreviewContent({
     setError(null)
     setRendererError(null)
     setDocument(null)
+    setDisplayed(null)
     void store
       .acquire(request, {
         signal: controller.signal,
@@ -256,7 +263,7 @@ function FilePreviewContent({
   }, [store, request, revision, onLoaded])
 
   const refresh = () => {
-    gallery?.onUnavailable()
+    setDisplayed(null)
     store.invalidate(request)
     setRevision(value => value + 1)
   }
@@ -317,6 +324,7 @@ function FilePreviewContent({
     onNavigate({ kind: 'file', request: { kind: 'workspace', target, path } })
   }
   const changeMode = (value: 'preview' | 'source') => {
+    if (value !== mode) setDisplayed(null)
     setRendererError(null)
     setMode(value)
   }
@@ -522,29 +530,36 @@ function FilePreviewContent({
         </ScrollView>
       ) : null}
       {document && !rendererError ? (
-        <MobileDocumentPreview
-          document={document}
-          mode={mode}
-          search={search}
-          wrap={wrap}
-          initialPosition={initialPosition.current}
-          onModeChange={changeMode}
-          onImageStep={gallery?.onStep}
-          onPositionChange={value => onPositionChange(request, value)}
-          onOpenLink={href => onLink(href, owner)}
-          onResolveResource={async href => {
-            const resource = resolveMarkdownResource(href, owner, apiBaseUrl)
-            const lease = await store.acquire(resource, {
-              signal: resourcesAbort.current.signal,
-              complete: true,
-            })
-            return { uri: lease.document.uri, name: lease.document.name, release: lease.release }
-          }}
-          onError={message => {
-            gallery?.onUnavailable()
-            setRendererError(message)
-          }}
-        />
+        <View style={styles.screen}>
+          <MobileDocumentPreview
+            document={document}
+            mode={mode}
+            search={search}
+            wrap={wrap}
+            initialPosition={initialPosition.current}
+            onModeChange={changeMode}
+            onImageStep={gallery?.onStep}
+            onImageReady={gallery ? () => setDisplayed(document) : undefined}
+            onPositionChange={value => onPositionChange(request, value)}
+            onOpenLink={href => onLink(href, owner)}
+            onResolveResource={async href => {
+              const resource = resolveMarkdownResource(href, owner, apiBaseUrl)
+              const lease = await store.acquire(resource, {
+                signal: resourcesAbort.current.signal,
+                complete: true,
+              })
+              return { uri: lease.document.uri, name: lease.document.name, release: lease.release }
+            }}
+            onError={setRendererError}
+          />
+          {gallery && mode === 'preview' ? (
+            <View
+              {...statusSwipe}
+              style={StyleSheet.absoluteFill}
+              pointerEvents={imageReady ? 'none' : 'auto'}
+            />
+          ) : null}
+        </View>
       ) : null}
       {!gallery && (
         <View pointerEvents="box-none" style={styles.floatingActions}>

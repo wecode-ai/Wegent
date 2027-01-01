@@ -108,6 +108,7 @@ describe('FilePreviewProvider', () => {
   })
   afterEach(async () => {
     await act(() => renderer.unmount())
+    store.acquire.mockReset()
   })
 
   it('keeps workspace actions stable across equivalent work-list snapshots and file loads', async () => {
@@ -181,6 +182,74 @@ describe('FilePreviewProvider', () => {
     expect(store.acquire).toHaveBeenCalledOnce()
   })
 
+  it.each(['revocation', 'account switch', 'account round trip'])(
+    'rejects queued images before acquiring files after %s and admits fresh reads',
+    async change => {
+      const local = { ...target, deviceId: 'mobile-local:phone:stable' }
+      await act(() => renderer.update(tree(local)))
+      const image = {
+        id: 42,
+        filename: 'photo.png',
+        file_size: 3,
+        mime_type: 'image/png',
+        file_extension: 'png',
+        status: 'ready' as const,
+        created_at: '',
+        ...(change === 'revocation' && {
+          workspace_file: { device_id: 'storage', workspace_path: '/repo', path: 'photo.png' },
+        }),
+      }
+      const gate = Promise.withResolvers<void>()
+      const release = vi.fn()
+      const lease = { document: { mimeType: 'image/png', size: 3 }, release }
+      const blocked = gate.promise.then(() => lease)
+      store.acquire
+        .mockResolvedValue(lease)
+        .mockReturnValueOnce(blocked)
+        .mockReturnValueOnce(blocked)
+      const signal = new AbortController().signal
+      const inFlight = actions.acquireImage(
+        image.workspace_file
+          ? { ...image, workspace_file: { ...image.workspace_file, path: 'active.png' } }
+          : '/api/attachments/7/download',
+        signal
+      )
+      const second = actions.acquireImage('second.png', signal)
+      const old = actions.forGallery!({ id: 'old' }, true)!
+      const stale = old.acquireAttachmentImage!(image, signal)
+      const duplicate = actions.acquireImage(
+        image.workspace_file ? image : '/api/attachments/42/download',
+        signal
+      )
+      const unaffected = actions.acquireImage('third.png', signal)
+      expect(store.acquire).toHaveBeenCalledTimes(2)
+      if (change === 'revocation') {
+        await act(() => revoke(new Set(['storage'])))
+      } else {
+        await act(() => renderer.update(tree(local, 'account-b')))
+        await act(() => renderer.update(tree(local)))
+        if (change === 'account switch') await act(() => renderer.update(tree(local, 'account-b')))
+      }
+      const next = actions.forGallery!({ id: 'fresh' }, true)!
+      const fresh = next.acquireAttachmentImage!(image, signal)
+      gate.resolve()
+      const error = change === 'revocation' ? '访问权限已失效' : '账号已变化'
+      const valid = Promise.all([second, unaffected, fresh])
+      await Promise.all([
+        expect(inFlight).rejects.toThrow(error),
+        expect(stale).rejects.toThrow(error),
+        expect(duplicate).rejects.toThrow(error),
+        valid.then(leases => leases.forEach(item => item.release())),
+      ])
+      expect(store.acquire).toHaveBeenCalledTimes(4)
+      expect(store.acquire.mock.calls[2]![0]).toMatchObject({
+        target: local,
+        path: '/repo/third.png',
+      })
+      expect(release).toHaveBeenCalledTimes(4)
+    }
+  )
+
   it('isolates the gallery from revoked siblings, stale callbacks and task changes', async () => {
     const images = ['a', 'b', 'c'].map((name, index) => ({
       id: index + 1,
@@ -219,6 +288,7 @@ describe('FilePreviewProvider', () => {
     await act(() => modal().props.gallery.onStep(-1))
     expect(modal().props.location.request.target.deviceId).toBe('device-c')
     await act(() => modal().props.onLoaded(modal().props.location.request, document))
+    await act(() => modal().props.gallery.onDisplayChange(true))
     api.resolveFileDeviceId.mockImplementation((id: string) => id)
     expect(group.isAttachmentPreviewable!(images[1])).toBe(false)
     expect(refreshedGroup.isAttachmentPreviewable!(refreshed[1])).toBe(false)

@@ -49,7 +49,7 @@ type OpenLocation = FileLocation & {
   gallery?: AttachmentGallery & {
     messageId?: string
     owner: (image: Attachment) => MobileFileRequest
-    backendSession: string | null
+    backendSession: symbol
     requestImage: (image: Attachment) => MobileFileRequest
   }
 }
@@ -59,7 +59,7 @@ export function FilePreviewProvider({
   apiBaseUrl,
   target: targetSnapshot,
   taskAddress,
-  backendSession = apiBaseUrl,
+  backendSession: backendIdentity = apiBaseUrl,
   subscribeRevocations,
   children,
 }: {
@@ -96,9 +96,24 @@ export function FilePreviewProvider({
   )
   const store = useMemo(() => new MobileFileStore(api), [api])
   const enqueue = useMemo(createMarkdownReadQueue, [])
+  const revision = useRef(0)
+  const revokedAt = useRef(new Map<string, number>())
+  // Returning to an account must not reauthorize reads from its previous session.
+  const backendSession = useMemo(() => Symbol(), [backendIdentity])
+  const currentBackend = useRef(backendSession)
+  currentBackend.current = backendSession
+  const imageAccessRevision = useCallback(
+    (request: MobileFileRequest) => {
+      if (backendSession !== currentBackend.current && !isPhoneLocalFile(request))
+        throw new Error('账号已变化，请重新打开图片')
+      const id = mobileFileDevice(request)
+      return id === undefined ? 0 : (revokedAt.current.get(id) ?? 0)
+    },
+    [backendSession]
+  )
   const loadImageRequest = useMemo(
-    () => createBoundedImageLoader(store, enqueue),
-    [store, enqueue, backendSession]
+    () => createBoundedImageLoader(store, enqueue, imageAccessRevision),
+    [store, enqueue, imageAccessRevision]
   )
   const loadImage = useMemo(
     () => createMarkdownImageLoader(store, loadImageRequest),
@@ -107,8 +122,6 @@ export function FilePreviewProvider({
   const [locations, setLocations] = useState<OpenLocation[]>([])
   const [recent, setRecent] = useState<RecentMobileFile[]>([])
   const opening = useRef(0)
-  const revision = useRef(0)
-  const revokedAt = useRef(new Map<string, number>())
   useLayoutEffect(
     () =>
       subscribeRevocations?.(ids => {
@@ -128,8 +141,6 @@ export function FilePreviewProvider({
       }),
     [subscribeRevocations, store]
   )
-  const currentBackend = useRef(backendSession)
-  currentBackend.current = backendSession
   const remoteSession = isPhoneLocalDeviceId(deviceId) ? undefined : backendSession
   const visualizationResource = useMemo(
     () =>
@@ -291,13 +302,10 @@ export function FilePreviewProvider({
       const openedAt = revision.current
       return (image: Attachment) => {
         const request = routeAttachment(image)
-        if (backendSession !== currentBackend.current && !isPhoneLocalFile(request))
-          throw new Error('账号已变化，请重新打开图片')
-        const id = mobileFileDevice(request)
         const ref = image.workspace_file
         if (
-          (ref && resolve(ref.device_id, target?.deviceId) !== id) ||
-          (id && (revokedAt.current.get(id) ?? 0) > openedAt)
+          imageAccessRevision(request) > openedAt ||
+          (ref && resolve(ref.device_id, target?.deviceId) !== mobileFileDevice(request))
         )
           throw new Error('此设备的文件访问权限已失效')
         return request
@@ -391,6 +399,7 @@ export function FilePreviewProvider({
     api,
     backendSession,
     groups,
+    imageAccessRevision,
     loadImageRequest,
     openFile,
     routeAttachment,
@@ -525,7 +534,6 @@ export function FilePreviewProvider({
   }
   const previewDevice = location?.kind === 'file' ? mobileFileDevice(location.request) : undefined
   const previewRevision = previewDevice && revokedAt.current.get(previewDevice)
-  const page = location?.gallery
   const previewBackend =
     location?.kind === 'file' && isPhoneLocalFile(location.request) ? undefined : backendSession
   const remember = useCallback(
@@ -533,7 +541,6 @@ export function FilePreviewProvider({
       if (previewBackend !== currentBackend.current && !isPhoneLocalFile(request)) return
       const id = mobileFileDevice(request)
       if (id !== previewDevice || (id && revokedAt.current.get(id) !== previewRevision)) return
-      if (page && page === activeGallery.current) loadedGallery.current = page
       const key = mobileFileKey(request)
       setRecent(previous =>
         [
@@ -548,7 +555,7 @@ export function FilePreviewProvider({
         ].slice(0, 30)
       )
     },
-    [previewBackend, previewDevice, previewRevision, page]
+    [previewBackend, previewDevice, previewRevision]
   )
   const position = useCallback(
     (request: MobileFileRequest, value: number) => {
@@ -577,8 +584,9 @@ export function FilePreviewProvider({
                   index: gallery.index,
                   count: gallery.images.length,
                   onStep: stepImage,
-                  onUnavailable: () => {
-                    if (loadedGallery.current === gallery) loadedGallery.current = undefined
+                  onDisplayChange: displayed => {
+                    if (activeGallery.current === gallery)
+                      loadedGallery.current = displayed ? gallery : undefined
                   },
                 }
               }

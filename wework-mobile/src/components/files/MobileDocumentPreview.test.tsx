@@ -137,7 +137,8 @@ describe('native document WebView boundary', () => {
       mimeType: 'image/png',
     }
     const other = { ...photo, uri: 'file:///cache/b.jpg', name: 'b.jpg', mimeType: 'image/jpeg' }
-    props = { ...props, document: photo, onImageStep }
+    const onImageReady = vi.fn()
+    props = { ...props, document: photo, onImageStep, onImageReady }
     await render()
     await act(() => vi.dynamicImportSettled())
     const stage = () => renderer.root.findByProps({ testID: 'file-preview-gallery-photo' }).props
@@ -151,7 +152,9 @@ describe('native document WebView boundary', () => {
     const transform = () =>
       renderer.root.findByType('AnimatedView' as never).props.style[1]().transform
     stage().onLayout({ nativeEvent: { layout: { width: 300, height: 450 } } })
+    expect(onImageReady).not.toHaveBeenCalled()
     image().onLoad({ nativeEvent: { source: { width: 600, height: 900 } } })
+    expect(onImageReady).toHaveBeenCalledOnce()
     stage().onResponderStart(at(100, 225, 200))
     stage().onResponderMove(at(50, 225, 250))
     stage().onResponderRelease(at(50, 225))
@@ -191,6 +194,7 @@ describe('native document WebView boundary', () => {
   })
   it('accepts authenticated adjacent steps only for a gallery in preview mode', async () => {
     const onImageStep = vi.fn()
+    const onImageReady = vi.fn()
     const name = 'drawing.svg'
     const mimeType = 'image/svg+xml'
     const kind = workspaceFilePreviewKind(name, mimeType)
@@ -205,11 +209,15 @@ describe('native document WebView boundary', () => {
     await message({ type: 'ready', token: 'bridge-secret' })
     expect(mocks.inject.mock.lastCall?.[0]).toContain('"kind":"text"')
     await step(1)
-    props = { ...props, onImageStep }
+    props = { ...props, onImageStep, onImageReady }
     await act(() => renderer.update(<MobileDocumentPreview {...props} />))
     await message({ type: 'ready', token: 'bridge-secret' })
     expect(mocks.inject.mock.lastCall?.[0]).toContain('"kind":"binary"')
     expect(mocks.inject.mock.lastCall?.[0]).toContain('"imageNavigation":true')
+    await message({ type: 'image-ready', token: 'stale' })
+    expect(onImageReady).not.toHaveBeenCalled()
+    await message({ type: 'image-ready', token: 'bridge-secret' })
+    expect(onImageReady).toHaveBeenCalledOnce()
     await step(1, 'stale')
     await step('1')
     await step(2)
@@ -219,6 +227,8 @@ describe('native document WebView boundary', () => {
     props = { ...props, mode: 'source' }
     await act(() => renderer.update(<MobileDocumentPreview {...props} />))
     await step(-1)
+    await message({ type: 'image-ready', token: 'bridge-secret' })
+    expect(onImageReady).toHaveBeenCalledOnce()
     expect(onImageStep.mock.calls).toEqual([[-1], [1]])
   })
   it('gates every top-level navigation and disables native file access', async () => {

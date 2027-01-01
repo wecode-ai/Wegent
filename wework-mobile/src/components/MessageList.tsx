@@ -380,6 +380,24 @@ function MessageSeparator() {
   return <View style={styles.messageSeparator} />
 }
 
+// LegendList recycles cells, but the same transcript snapshot can return many times.
+type AttachmentGroups = { images: Attachment[]; files: Attachment[] }
+const emptyGroups: AttachmentGroups = { images: [], files: [] }
+const groupsByAttachments = new WeakMap<readonly Attachment[], AttachmentGroups>()
+
+function groupAttachments(attachments?: readonly Attachment[]) {
+  if (!attachments?.length) return emptyGroups
+  const cached = groupsByAttachments.get(attachments)
+  if (cached) return cached
+  const groups: AttachmentGroups = { images: [], files: [] }
+  for (const attachment of attachments) {
+    if (isImageAttachment(attachment)) groups.images.push(attachment)
+    else groups.files.push(attachment)
+  }
+  groupsByAttachments.set(attachments, groups)
+  return groups
+}
+
 const Message = memo(
   function Message({
     message,
@@ -394,15 +412,7 @@ const Message = memo(
   } & RequestUserInputHandlers) {
     const recordOutputCopy = useContext(OutputCopyContext)
 
-    const { images, files } = useMemo(() => {
-      const images: Attachment[] = []
-      const files: Attachment[] = []
-      for (const attachment of message.attachments ?? []) {
-        if (isImageAttachment(attachment)) images.push(attachment)
-        else files.push(attachment)
-      }
-      return { images, files }
-    }, [message.attachments])
+    const { images, files } = groupAttachments(message.attachments)
 
     if (message.role === 'user') {
       const hasAttachments = Boolean(message.attachments?.length)

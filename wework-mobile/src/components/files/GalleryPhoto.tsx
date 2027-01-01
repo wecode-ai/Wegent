@@ -26,10 +26,12 @@ function clamp(value: number, overflow: number) {
 export function GalleryPhoto({
   document,
   onStep,
+  onReady,
   onError,
 }: {
   document: LoadedMobileFile
   onStep: (delta: -1 | 1) => void
+  onReady?: () => void
   onError: (message: string) => void
 }) {
   const viewport = useRef({ width: 0, height: 0, aspect: 0 })
@@ -137,6 +139,7 @@ export function GalleryPhoto({
           style={StyleSheet.absoluteFill}
           onLoad={({ nativeEvent: { source } }) => {
             viewport.current.aspect = source.width / source.height
+            onReady?.()
           }}
           onError={({ nativeEvent }) => onError(nativeEvent.error)}
         />

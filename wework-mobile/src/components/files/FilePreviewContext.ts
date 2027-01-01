@@ -16,7 +16,7 @@ export interface ImageNavigation {
   index: number
   count: number
   onStep: (delta: -1 | 1) => void
-  onUnavailable: () => void
+  onDisplayChange: (displayed: boolean) => void
 }
 
 export interface AttachmentPreviewActions {

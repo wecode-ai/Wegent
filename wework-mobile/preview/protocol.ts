@@ -74,6 +74,7 @@ export function canSearchPreview(
 
 export type PreviewEvent =
   | { type: 'ready' }
+  | { type: 'image-ready' }
   | { type: 'image-step'; step: -1 | 1 }
   | { type: 'mode'; mode: 'preview' | 'source' }
   | { type: 'position'; value: number }
@@ -99,6 +100,7 @@ export function parsePreviewEvent(raw: string, token: string): PreviewEvent | nu
   const event = value as Record<string, unknown>
   if (event.token !== token || !token) return null
   if (event.type === 'ready') return { type: 'ready' }
+  if (event.type === 'image-ready') return { type: 'image-ready' }
   if (event.type === 'image-step' && (event.step === 1 || event.step === -1))
     return { type: 'image-step', step: event.step }
   if (event.type === 'mode' && (event.mode === 'preview' || event.mode === 'source'))

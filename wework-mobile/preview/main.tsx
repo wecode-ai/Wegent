@@ -274,6 +274,11 @@ function BinaryPreview({ state }: { state: PreviewState }) {
     return () => controller.abort()
   }, [state.url, state.name, state.mimeType])
 
+  // The viewer can emit multiple completion events for a single image.
+  useEffect(() => {
+    if (ready && state.imageNavigation) post({ type: 'image-ready' })
+  }, [ready, state.imageNavigation])
+
   useEffect(() => {
     if (!ready) return
     const api = viewer.current?.getApi()
@@ -341,7 +346,7 @@ function BinaryPreview({ state }: { state: PreviewState }) {
           className="file-viewer wework-diagram-preview"
           onStateChange={value => {
             if (value.error) reportError(value.error)
-            if (value.ready) reportReady()
+            else if (value.ready) reportReady()
           }}
         />
       )}

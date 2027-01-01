@@ -5,6 +5,7 @@ import { expect, it, vi } from 'vitest'
 import { chatReducer } from '@/domain/chatReducer'
 import { composerAttachment } from '@/domain/composerAttachment'
 import { submittedAttachment } from '@/domain/mobileUploadPreview'
+import { attachmentFallbackMessage } from '@/domain/runtimeUserMessage'
 import type { HistoryFixture } from './messageListHistoryCases'
 import type { MobileFilePreviewActions } from './files/FilePreviewContext'
 
@@ -44,6 +45,50 @@ export async function swipeStack(renderer: ReactTestRenderer, dx: number, cancel
 
 export function messageImageStackCases(fixture: HistoryFixture) {
   const { preview, user, render, button } = fixture
+  it.each(['user', 'assistant'] as const)(
+    'reuses %s attachment groups after recycling and reclassifies replacement arrays',
+    async role => {
+      let offscreenReads = 0
+      const attachments = Array.from({ length: 128 }, (_, id) => ({
+        id,
+        get filename() {
+          if (id >= 3) offscreenReads++
+          return id + '.png'
+        },
+        get mime_type() {
+          if (id >= 3) offscreenReads++
+          return 'image/png'
+        },
+        file_size: 5,
+        file_extension: '.png',
+        status: 'ready' as const,
+        created_at: '',
+      }))
+      const content = role === 'user' ? attachmentFallbackMessage(attachments) : 'Reply'
+      const message = { ...fixture[role], content, attachments }
+      await render([message])
+      const initialReads = offscreenReads
+      for (const text of [content, 'Updated', content]) {
+        await render([])
+        await render([{ ...message, content: text }])
+        expect(offscreenReads).toBe(initialReads)
+        expect(button(`message-attachment-${message.id}-0`)).toBeDefined()
+        if (role === 'user') expect(Boolean(button('message-user'))).toBe(text !== content)
+      }
+      const document = {
+        ...attachments.at(-1)!,
+        filename: 'notes.txt',
+        file_extension: '.txt',
+        mime_type: 'text/plain',
+      }
+      await render([{ ...message, attachments: [...attachments.slice(0, -1), document] }])
+      expect(
+        button(`message-attachment-${message.id}-${document.id}`).props.accessibilityLabel
+      ).toBe('notes.txt')
+      if (role === 'user') expect(button('message-user')).toBeDefined()
+    }
+  )
+
   it('keeps files out of image navigation, text below the deck and the last viewed image on top', async () => {
     const openAttachment = vi.fn()
     preview.current = { target: null, openAttachment } as unknown as MobileFilePreviewActions
