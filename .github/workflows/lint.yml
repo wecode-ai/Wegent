@@ -63,6 +63,7 @@ jobs:
             while IFS= read -r path; do
               case "$path" in
                 wework-mobile/* | wework/src/* | wework/electron/* | wework/dsh/* | packages/* | \
+                  shared/data/collaboration-templates*.json | shared/assets/codex-models/* | \
                   package.json | pnpm-lock.yaml | pnpm-workspace.yaml | wework/package.json | \
                   .github/workflows/lint.yml | .github/actions/setup-node-workspace/* | .github/scripts/classify-ci-changes.sh)
                   mobile=true
