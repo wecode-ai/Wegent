@@ -33,6 +33,8 @@ COPY --exclude=be-server/src --exclude=be-server/examples --exclude=be-server/te
     --exclude=config --exclude=docs --exclude=init_data --exclude=migrations/reference --exclude=scripts backend-rs/ ./
 
 FROM dependency-sources AS dependencies
+# Match the final build: wegent-identity reads this flag at compile time.
+ENV WEGENT_DESKTOP_E2E_BUILD=1
 RUN mkdir -p be-server/src be-server/examples \
     && printf 'pub fn placeholder() {}\n' > be-server/src/lib.rs \
     && printf 'fn main() {}\n' > be-server/src/main.rs \

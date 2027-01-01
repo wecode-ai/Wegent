@@ -5,6 +5,7 @@ require "tmpdir"
 require "fileutils"
 require "open3"
 require "json"
+require "digest"
 
 root = File.expand_path("../..", __dir__)
 workflows = File.join(root, ".github/workflows")
@@ -212,6 +213,32 @@ Dir.mktmpdir("backend-rs-runtime-contract") do |directory|
     output.strip
   end
   raise "Exact seed was not selected" unless seed_selection.call == seed
+  # Exercise the real selection path with only an immutable, reviewed seed available.
+  inputs = %w[.github/runtime-images/backend-rs-builder.Dockerfile .github/ci/rust-toolchain backend-rs/Cargo.lock]
+  key = Digest::SHA256.hexdigest(inputs.map do |path|
+    "#{Digest::SHA256.file(File.join(directory, path)).hexdigest}  #{path}\n"
+  end.join)
+  repository = seed.split(":").first
+  pinned = "#{repository}@sha256:#{'a' * 64}"
+  reference = "#{repository}:cargo-#{key}"
+  environment["TEST_SEED"] = reference
+  raise "Unpinned dependency tag was accepted" unless seed_selection.call.empty?
+  File.write(File.join(directory, ".github/ci/prebuilt-images.json"), JSON.generate({
+    version: 1, images: {reference => {
+      image: pinned, platform: "linux/amd64", source_commit: environment.fetch("BASE_SHA"),
+      provenance: "https://github.com/example/project/actions/runs/1/job/2"
+    }}
+  }))
+  environment["TEST_SEED"] = pinned
+  raise "Reviewed dependency image was not reused" unless seed_selection.call == pinned
+  inputs.each do |input|
+    path = File.join(directory, input)
+    original = File.read(path)
+    File.write(path, original + "\n")
+    raise "Reused pinned seed after changing #{input}" unless seed_selection.call.empty?
+    File.write(path, original)
+  end
+  environment["TEST_SEED"] = seed
   File.write(File.join(directory, "backend-rs/backend-config/src/cache-test.rs"), "// changed source")
   File.open(File.join(directory, ".github/runtime-images/backend-rs-builder.Dockerfile"), "a") do |file|
     file.puts "# Updated final build stage"
