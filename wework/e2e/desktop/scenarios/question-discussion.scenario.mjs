@@ -116,22 +116,30 @@ function createAwayModeStory() {
     async verify(control, captureScreenshot) {
       async function setAwayOptions(preventSleep, pauseQuestions, screenshot) {
         await control.command('clickWhenEnabled', AWAY_TOGGLE)
-        for (const [option, checked] of Object.entries({ preventSleep, pauseQuestions })) {
-          const selector = '[data-testid="workbench-away-mode-' + option + '"]'
-          await control.command('waitFor', selector, { visible: true })
-          const current = await control.command('getAttribute', selector, { value: 'aria-checked' })
-          if (current !== String(checked)) {
-            await control.command('clickWhenEnabled', selector)
+        try {
+          for (const [option, checked] of Object.entries({ preventSleep, pauseQuestions })) {
+            const selector = '[data-testid="workbench-away-mode-' + option + '"]'
+            await control.command('waitFor', selector, { visible: true })
+            const current = await control.command('getAttribute', selector, {
+              value: 'aria-checked',
+            })
+            if (current !== String(checked)) {
+              await control.command('clickWhenEnabled', selector)
+            }
+            await control.command('waitFor', selector + '[aria-checked="' + checked + '"]', {
+              visible: true,
+            })
           }
-          await control.command('waitFor', selector + '[aria-checked="' + checked + '"]', {
-            visible: true,
+          if (screenshot) {
+            await waitForIdleSleepPolicy(control, preventSleep)
+            await captureScreenshot(control, screenshot, 'body')
+          }
+        } finally {
+          const expanded = await control.command('getAttribute', AWAY_TOGGLE, {
+            value: 'aria-expanded',
           })
+          if (expanded === 'true') await control.command('clickWhenEnabled', AWAY_TOGGLE)
         }
-        if (screenshot) {
-          await waitForIdleSleepPolicy(control, preventSleep)
-          await captureScreenshot(control, screenshot, 'body')
-        }
-        await control.command('clickWhenEnabled', AWAY_TOGGLE)
       }
       await waitForIdleSleepPolicy(control, false)
       await setAwayOptions(true, false, 'away-01-sleep.png')
