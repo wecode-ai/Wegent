@@ -32,6 +32,13 @@ fn context_enrichers() -> &'static Mutex<Vec<GenerationContextEnricher>> {
     ENRICHERS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+pub(super) fn has_context_enrichers() -> bool {
+    !context_enrichers()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_empty()
+}
+
 fn skill_injectors() -> &'static Mutex<Vec<SkillGenerationInjector>> {
     static INJECTORS: OnceLock<Mutex<Vec<SkillGenerationInjector>>> = OnceLock::new();
     INJECTORS.get_or_init(|| Mutex::new(Vec::new()))
