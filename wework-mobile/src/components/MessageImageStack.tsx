@@ -33,6 +33,10 @@ interface StackProps {
 
 export const MessageImageStack = memo(function MessageImageStack(props: StackProps) {
   const preview = useMobileFilePreview()
+  const prepareGallery = preview?.prepareGallery
+  useLayoutEffect(() => {
+    if (props.images.length > 1) prepareGallery?.(props.images)
+  }, [props.images, prepareGallery])
   const scope =
     preview?.attachmentScopeKey ??
     JSON.stringify([preview?.target?.deviceId, preview?.target?.taskId])

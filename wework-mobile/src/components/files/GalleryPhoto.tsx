@@ -37,6 +37,7 @@ export function GalleryPhoto({
     point: ReturnType<typeof focalPoint>
     origin: typeof fit
     pan: boolean
+    moved: boolean
   } | null>(null)
   const motion = useSharedValue(fit)
   const style = useAnimatedStyle(() => ({
@@ -59,7 +60,9 @@ export function GalleryPhoto({
   function begin(event: GestureResponderEvent) {
     const point = focalPoint(event)
     const origin = position.current
-    start.current = { point, origin, pan: origin.scale > 1 || event.nativeEvent.touches.length > 1 }
+    const multi = event.nativeEvent.touches.length > 1
+    if (multi) motion.value = origin
+    start.current = { point, origin, pan: origin.scale > 1 || multi, moved: multi }
   }
   function move(event: GestureResponderEvent) {
     if (!start.current) return
@@ -67,6 +70,7 @@ export function GalleryPhoto({
     const current = focalPoint(event)
     const dx = current.x - point.x
     const dy = current.y - point.y
+    if (Math.hypot(dx, dy) >= 6) start.current.moved = true
     if (!pan) {
       if (Math.abs(dy) > Math.max(8, Math.abs(dx))) return cancel()
       motion.value = { ...fit, x: dx }
@@ -95,12 +99,12 @@ export function GalleryPhoto({
   }
   function finish({ nativeEvent }: GestureResponderEvent) {
     if (!start.current) return
-    const { point, pan } = start.current
+    const { point, pan, moved } = start.current
     const dx = nativeEvent.locationX - point.x
     const dy = nativeEvent.locationY - point.y
     start.current = null
     if (point.span) return
-    if (Math.hypot(dx, dy) < 6) return zoom()
+    if (!moved && Math.hypot(dx, dy) < 6) return zoom()
     cancel()
     if (!pan && Math.abs(dx) > Math.max(40, Math.abs(dy) * 1.5)) onStep(dx < 0 ? 1 : -1)
   }

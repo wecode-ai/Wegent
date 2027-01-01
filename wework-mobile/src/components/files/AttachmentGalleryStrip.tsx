@@ -92,7 +92,11 @@ function Thumbnail({ image, selected }: { image: Attachment; selected: boolean }
   const preview = useMobileFilePreview()
   const { colors } = useTheme()
   // The full preview already owns the selected file's read and retry policy.
-  const { uri, loading, onError } = useAttachmentThumbnail(image, preview, !selected)
+  const { uri, loading, onError } = useAttachmentThumbnail(
+    image,
+    preview,
+    selected ? 'retain' : true
+  )
   if (uri)
     return (
       <Image

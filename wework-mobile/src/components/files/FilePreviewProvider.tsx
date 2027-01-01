@@ -42,6 +42,7 @@ import {
   type MobileFilePreviewActions,
 } from './FilePreviewContext'
 import { FilePreviewPresentation } from './FilePreviewPresentation'
+import { attachmentKey } from './useAttachmentThumbnail'
 import { FileBrowserModal, type FileLocation } from './FileBrowserModal'
 
 type OpenLocation = FileLocation & {
@@ -278,7 +279,7 @@ export function FilePreviewProvider({
   // Pin the resolved file for both the preview and its original transcript cards.
   const routes = useMemo(
     () => ({
-      images: new WeakMap<Attachment, { key: string | null; revision: number }>(),
+      images: new Map<string, { owner: string | null; revision: number }>(),
       localGroups: new WeakMap<readonly Attachment[], boolean>(),
     }),
     [routeAttachment, backendSession]
@@ -286,13 +287,10 @@ export function FilePreviewProvider({
   const buildAttachmentRequest = useCallback(
     (image: Attachment) => {
       const request = routeAttachment(image)
-      const original = routes.images.get(image)
+      const id = mobileFileDevice(request)
+      const original = id && routes.images.get(attachmentKey(image))
       if (original) {
-        const id = mobileFileDevice(request)
-        if (
-          original.key !== mobileFileKey(request) ||
-          (id && (revokedAt.current.get(id) ?? 0) > original.revision)
-        )
+        if (original.owner !== id || (revokedAt.current.get(id) ?? 0) > original.revision)
           throw new Error('此设备的文件访问权限已失效')
       }
       return request
@@ -328,13 +326,21 @@ export function FilePreviewProvider({
       if (known !== undefined) return known
       let localOnly = true
       for (const image of images) {
-        const request = previewRequest(image)
-        if (!request || !isPhoneLocalFile(request)) localOnly = false
-        if (!routes.images.has(image))
-          routes.images.set(image, {
-            key: request && mobileFileKey(request),
+        if (!image.workspace_file && Number.isSafeInteger(image.id) && image.id > 0) {
+          localOnly = false
+          continue
+        }
+        const key = attachmentKey(image)
+        let original = routes.images.get(key)
+        if (!original) {
+          const request = previewRequest(image)
+          original = {
+            owner: request && (mobileFileDevice(request) ?? null),
             revision: revision.current,
-          })
+          }
+          routes.images.set(key, original)
+        }
+        if (!isPhoneLocalDeviceId(original.owner ?? undefined)) localOnly = false
       }
       routes.localGroups.set(images, localOnly)
       return localOnly
@@ -455,6 +461,7 @@ export function FilePreviewProvider({
           showError(cause)
         }
       },
+      prepareGallery: pinGallery,
       attachmentScopeKey,
       isAttachmentPreviewable,
       cachedAttachmentUri,

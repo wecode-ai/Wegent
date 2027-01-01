@@ -195,6 +195,12 @@ describe('FilePreviewProvider', () => {
       id === 'device-b' ? 'replacement' : id
     )
     expect(modal().props.gallery.canLoadThumbnail(images[1])).toBe(false)
+    const refreshed = images.map(image => ({
+      ...image,
+      workspace_file: { ...image.workspace_file },
+    }))
+    actions.prepareGallery!(refreshed)
+    expect(actions.isAttachmentPreviewable!(refreshed[1])).toBe(false)
     await act(() => revoke(new Set(['device-b'])))
     expect(modal().props.gallery.canLoadThumbnail(images[1])).toBe(false)
     expect(modal().props.gallery.canLoadThumbnail(images[2])).toBe(true)
@@ -205,8 +211,9 @@ describe('FilePreviewProvider', () => {
     expect(modal().props.location.request.target.deviceId).toBe('device-c')
     api.resolveFileDeviceId.mockImplementation((id: string) => id)
     expect(actions.isAttachmentPreviewable!(images[1])).toBe(false)
+    expect(actions.isAttachmentPreviewable!(refreshed[1])).toBe(false)
     await expect(
-      actions.acquireAttachmentImage!(images[1], new AbortController().signal)
+      actions.acquireAttachmentImage!(refreshed[1], new AbortController().signal)
     ).rejects.toThrow()
     expect(store.acquire).not.toHaveBeenCalled()
     const last = modal().props.gallery

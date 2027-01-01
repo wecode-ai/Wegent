@@ -704,7 +704,7 @@ describe('FileBrowserModal', () => {
     )
     const reads = () => downloadAttachment.mock.calls.filter(([id]) => id === 3)
     expect(reads()).toHaveLength(1)
-    await menuAction('file-preview-image-2')
+    for (const index of [2, 0, 2, 0, 2]) await menuAction('file-preview-image-' + index)
     const interrupted = reads()[0]![2].signal.aborted
     await act(() => pending.resolve())
     expect(interrupted).toBe(false)

@@ -138,6 +138,7 @@ describe('native document WebView boundary', () => {
     const other = { ...photo, uri: 'file:///cache/b.jpg', name: 'b.jpg', mimeType: 'image/jpeg' }
     props = { ...props, document: photo, onImageStep }
     await render()
+    await act(() => vi.dynamicImportSettled())
     const stage = () => renderer.root.findByProps({ testID: 'file-preview-gallery-photo' }).props
     const image = () => renderer.root.findByType('Image' as never).props
     const at = (x: number, y: number, second?: number) => {
@@ -165,6 +166,15 @@ describe('native document WebView boundary', () => {
     stage().onResponderMove(at(80, 150))
     stage().onResponderTerminate()
     expect(transform()[0]).toEqual({ translateX: 0 })
+    stage().onResponderStart(at(180, 150))
+    stage().onResponderMove(at(85, 150))
+    stage().onResponderStart(at(85, 150, 185))
+    stage().onResponderRelease(at(85, 150))
+    expect(transform()[0]).toEqual({ translateX: 0 })
+    stage().onResponderStart(at(180, 150))
+    stage().onResponderMove(at(85, 150))
+    stage().onResponderRelease(at(180, 150))
+    expect(transform()[2]).toEqual({ scale: 1 })
     expect(onImageStep).not.toHaveBeenCalled()
     for (const file of [photo, other, photo, other]) {
       await act(() => renderer.update(<MobileDocumentPreview {...props} document={file} />))

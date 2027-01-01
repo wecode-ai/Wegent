@@ -1,5 +1,5 @@
 import { recordMobileDiagnosticFailure } from '@/services/mobileDiagnostics'
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { StyleSheet, View } from 'react-native'
 import { ActivityIndicator, useTheme } from 'react-native-paper'
 import type { WebView } from 'react-native-webview'
@@ -13,7 +13,8 @@ import {
 import { openMobilePreview, type MobilePreviewSession } from '@/services/mobilePreviewRuntime'
 import type { LoadedMobileFile } from '@/types/files'
 import { isMarkdownFile } from '../../../../packages/chat-core/src/workspace-file-types'
-import { GalleryPhoto } from './GalleryPhoto'
+
+const GalleryPhoto = lazy(async () => ({ default: (await import('./GalleryPhoto')).GalleryPhoto }))
 
 interface MobileDocumentPreviewProps {
   document: LoadedMobileFile
@@ -38,12 +39,14 @@ export function MobileDocumentPreview(props: MobileDocumentPreviewProps) {
     (document.mimeType === 'image/jpeg' || document.mimeType === 'image/png')
   ) {
     return (
-      <GalleryPhoto
-        key={document.uri}
-        document={document}
-        onStep={onImageStep}
-        onError={props.onError}
-      />
+      <Suspense fallback={<ActivityIndicator style={styles.loading} />}>
+        <GalleryPhoto
+          key={document.uri}
+          document={document}
+          onStep={onImageStep}
+          onError={props.onError}
+        />
+      </Suspense>
     )
   }
   return <WebDocumentPreview {...props} />

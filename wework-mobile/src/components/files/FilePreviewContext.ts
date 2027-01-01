@@ -29,6 +29,7 @@ export interface MobileFilePreviewActions {
   openLink: (href: string) => void
   openWorkspaceFile: (path: string, lineStart?: number, lineEnd?: number) => void
   openAttachment: (attachment: Attachment, gallery?: AttachmentGallery) => void
+  prepareGallery?: (images: readonly Attachment[]) => void
   isAttachmentPreviewable?: (attachment: Attachment) => boolean
   cachedAttachmentUri?: (attachment: Attachment) => string | null
   subscribeAttachmentCache?: (attachment: Attachment, listener: () => void) => () => void
