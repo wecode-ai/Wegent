@@ -204,11 +204,15 @@ program => {
             browser?.role !== 'AXBrowser' || !list) return
         // Type-select can be ignored while the folder, not its child column,
         // owns the selection. Enter the column before moving to the next row.
-        const folderSelected = parent && rows.some(r => r.parent_index === parent.element_index &&
-          r.role === 'AXTextField' && r.value === folder && r.label === folder && r.selected === true)
+        let folderSelected = false
         let first, second, file, unique = /^[a-z0-9]$/.test(initial)
         for (const r of rows) {
-          if (r.parent_index !== list.element_index) continue
+          if (r.parent_index !== list.element_index) {
+            if (!entered && !ok.enabled && parent && r.parent_index === parent.element_index &&
+                r.selected === true && r.role === 'AXTextField' && r.value === folder && r.label === folder)
+              folderSelected = true
+            continue
+          }
           if (!first) first = r
           else second ??= r
           if (r.label === name) {

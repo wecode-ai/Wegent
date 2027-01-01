@@ -211,7 +211,12 @@ async function runTool(
     const access = targets?.prepare(name, prepared.args, request.approvalScope)
     // Only accelerate a fully matched plan. Unmatched batches retain whole-batch preflight.
     const snapshot = targets?.candidates
-    const plan = access?.risk && snapshot?.plan(name, access.args, request.approvalScope)
+    // The accelerated batch pins its final diff to the input window's snapshot.
+    // A separate observation window must keep its own native baseline.
+    const plan =
+      access?.risk &&
+      (name !== 'run_steps' || prepared.target) &&
+      snapshot?.plan(name, access.args, request.approvalScope)
     if (targets && !plan && !(name === 'click' && !access?.risk)) targets.candidates = undefined
     if (access?.pids) {
       await askHost(request.id, name, access.pids, signal, plan ? undefined : access.risk)

@@ -836,13 +836,13 @@ test('rechecks text and checkbox tokens before every background form step', asyn
     }
   }
   const rpc = await startTargetWorker(native, target, 'form', prompts)
-  const batch = async (value: string, pin = false) => {
+  const batch = async (value: string, pin = false, observe = {}) => {
     await rpc('get_window_state')
     const token = (i: number) => ({
       element_token: 's' + revision.toString(16).padStart(8, '0') + ':' + i,
     })
     return rpc('run_steps', {
-      observe: {},
+      observe,
       steps: [
         { set_value: { ...token(0), value, ...(pin ? { ui_tree_revision: revision } : {}) } },
         { set_value: { ...token(1), value: 'Details' } },
@@ -862,6 +862,15 @@ test('rechecks text and checkbox tokens before every background form step', asyn
   expect(writes).toHaveLength(6)
   expect(await batch('line\nbreak')).toMatchObject({ ok: false })
   expect(prompts).toHaveLength(1)
+  expect(
+    await batch('Cross-window', false, {
+      ...target,
+      window_id: target.window_id + 1,
+      since: 'latest',
+    })
+  ).toMatchObject({ ok: false })
+  expect(writes).toHaveLength(6)
+  expect(prompts).toHaveLength(2)
   change = true
   expect(await batch('Next')).toMatchObject({
     ok: false,
@@ -869,7 +878,7 @@ test('rechecks text and checkbox tokens before every background form step', asyn
   })
   expect(writes.slice(6)).toEqual(['Next', 'Details'])
   expect(await batch('Blocked')).toMatchObject({ ok: false })
-  expect(prompts).toHaveLength(2)
+  expect(prompts).toHaveLength(3)
   expect(writes).toHaveLength(8)
 })
 
