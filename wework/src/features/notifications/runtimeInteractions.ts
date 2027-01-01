@@ -76,6 +76,7 @@ export interface RuntimeInteraction {
   running?: boolean
   cached?: boolean
   replyUnavailable?: boolean
+  replyLookupFailed?: true
   standInOwner?: { userId: number; roleId: string }
   issueClosure?: { status: TerminalIssueStatus; at: number }
   originalUrl?: string
@@ -190,6 +191,16 @@ export function interactionReplyTarget(
     return item.standInOwner && !isImplementationPlanRequestUserInput(item.payload) ? 'owner' : null
   }
   return item.task.address.issueExecution || item.task.address.projectSession ? null : 'task'
+}
+
+/** A failed lookup can be retried by delivery, never treated as permission to send. */
+export function canRetryOwnerReply(item: RuntimeInteraction) {
+  return Boolean(
+    item.replyLookupFailed &&
+    item.standInOwner &&
+    !item.sharedRequest &&
+    interactionReplyTarget({ ...item, replyUnavailable: undefined }) === 'owner'
+  )
 }
 
 export function canReplyToInteraction(item: RuntimeInteraction): boolean {

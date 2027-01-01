@@ -1,13 +1,30 @@
 import { useContext, useMemo } from 'react'
-import { useWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
+import {
+  useWorkspaceTabs,
+  type WorkspaceTabsContextValue,
+} from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { workspaceTabForId } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { useStableEvent } from '@/features/workbench/useStableEvent'
 import { useTranslation } from '@/hooks/useTranslation'
-import { INTERACTIONS_PATH, PendingQueueContext } from './RuntimeInteractionsContext'
+import {
+  INTERACTIONS_PATH,
+  pendingDetailOrigin,
+  PendingQueueContext,
+} from './RuntimeInteractionsContext'
 import { openRuntimeInteractionsTab } from './runtimeInteractionsNavigation'
 
 export function usePendingSummary() {
   return useContext(PendingQueueContext)
+}
+
+function openPendingDetail(
+  tabs: WorkspaceTabsContextValue,
+  returnTo: string,
+  interaction: string,
+  title: string
+) {
+  const params = new URLSearchParams({ returnTo, interaction, detail: '1' })
+  tabs.openTab('auxiliary', { title, contentRoute: INTERACTIONS_PATH + '?' + params })
 }
 
 /** The sidebar starts a queue session. One-off notification links retain their own destination. */
@@ -16,9 +33,11 @@ export function useOpenPendingQueue() {
   const { t } = useTranslation('common')
   return (id?: string) => {
     const { activeTab } = tabs
+    if (pendingDetailOrigin(activeTab.contentRoute)) return
     const route = new URL(activeTab.contentRoute, window.location.origin)
     const origin =
       route.pathname === INTERACTIONS_PATH ? route.searchParams.get('returnTo') : activeTab.id
+    if (origin && id) return openPendingDetail(tabs, origin, id, t('interactions.title'))
     const params = new URLSearchParams()
     if (origin) params.set('returnTo', origin)
     if (id) params.set('interaction', id)
@@ -30,10 +49,11 @@ export function usePendingReturn(active: boolean, previousTabId?: string) {
   const tabs = useWorkspaceTabs()
   const { t } = useTranslation('common')
   const route = tabs.activeTab.contentRoute
-  const originId = useMemo(
-    () => (active ? new URLSearchParams(route.split('?')[1]).get('returnTo') : null),
+  const params = useMemo(
+    () => (active ? new URLSearchParams(route.split('?')[1]) : null),
     [active, route]
   )
+  const originId = params?.get('returnTo') ?? null
   const lookup = (id?: string | null) =>
     id && id !== tabs.activeTabId ? workspaceTabForId(tabs.tabs, id) : undefined
   const firstOther = tabs.tabs[0]?.id === tabs.activeTabId ? tabs.tabs[1] : tabs.tabs[0]
@@ -43,12 +63,20 @@ export function usePendingReturn(active: boolean, previousTabId?: string) {
     destination?.contentRoute.split('?')[0] === '/stand-in'
       ? t('interactions.sources.stand_in')
       : destination?.title
+  const detail = Boolean(originId && params?.get('detail') === '1')
+  const openDetail = useStableEvent((id: string) => {
+    if (!active || !previous) return
+    openPendingDetail(tabs, previous.id, id, t('interactions.title'))
+  })
   const returnToWork = useStableEvent(() => {
+    if (active && detail) return tabs.closeTab(tabs.activeTabId)
     if (active && destination) tabs.selectTab(destination.id)
   })
   return {
     originId,
-    onComplete: previous ? returnToWork : undefined,
+    detail,
+    openDetail,
+    onComplete: previous || detail ? returnToWork : undefined,
     returnName,
     returnToWork,
     focusedWindow: tabs.focusedWindow,

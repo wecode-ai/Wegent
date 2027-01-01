@@ -177,6 +177,8 @@ interface VerifiedPageUpdate {
 }
 
 export interface ProjectChatSubscribeOptions {
+  previewMessageIds?: string[]
+  latestLimit?: number
   onVerifiedPage?: (updates: VerifiedPageUpdate[]) => void
   onVerifiedMessage?: (message: ProjectChatMessage, kind: ProjectChatVerifiedMessageKind) => void
   waitForSourceRootId?: string
@@ -377,6 +379,7 @@ export function bindProjectChatClient(
     },
     async subscribe(projectId, taskId, afterSequence, onMessage, onChunk, options) {
       await client.ensureConnected()
+      const pageOptions = options?.latestLimit ? { limit: options.latestLimit } : {}
       const releaseSubscriptionLease = acquireSubscriptionLease(
         projectId,
         taskId,
@@ -645,6 +648,7 @@ export function bindProjectChatClient(
           projectId,
           taskId,
           afterSequence: 0,
+          ...pageOptions,
         })
           .then((snapshot) => {
             if (!active) {
@@ -679,6 +683,7 @@ export function bindProjectChatClient(
             projectId,
             taskId,
             afterSequence,
+            ...pageOptions,
           },
         )
         subscribed = true

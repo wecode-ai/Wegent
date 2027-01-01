@@ -1,20 +1,23 @@
+import { comesFirst, requestPriority } from './pendingPriority'
+import { createProjectSubmissions } from './projectSubmissions'
 import { createQuestionReceipts } from './questionReceipts'
 import { dequal } from 'dequal'
-import {
-  createQuestionIssueIndex,
-  EMPTY_ISSUE_KEYS,
-  issueKey,
-  type ProjectIssueKeys,
-} from './projectIssueMembership'
+import { createQuestionIssueIndex, EMPTY_ISSUE_KEYS, issueKey } from './projectIssueMembership'
 import { createRuntimeInteractionSettlements } from './runtimeInteractionSettlements'
 import { createNativeInteractionReplies } from './nativeInteractionReplies'
-import { selectPendingRuntimeInteractions } from './runtimeInteractionsProjection'
+import {
+  selectPendingRuntimeInteractions,
+  requestData,
+  sameRequests,
+  type InteractionSnapshot,
+  type InteractionSourceOptions,
+  type RuntimeInteractionSourceSnapshot,
+  type RuntimeInteractionObservation,
+} from './runtimeInteractionsProjection'
 import { createRuntimeInteractionInboxState } from './runtimeInteractionInboxState'
-import type { TFunction } from 'i18next'
 import { requestUserInputResponseAttachments } from '@wegent/chat-core/runtime-user-input'
 import { isMainWindowFocused, subscribeMainWindowFocus } from '@/desktop/windowFocus'
 import { getDesktopWindowLabel, isElectronRuntime } from '@/lib/runtime-environment'
-import type { WorkspaceTabsContextValue } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import type { TaskSource } from './NotificationTaskSourceContext'
 import {
   isResolvedIssueQuestion,
@@ -29,6 +32,7 @@ import {
   interactionId,
   interactionSource,
   canReplyToInteraction,
+  canRetryOwnerReply,
   interactionAllowsNativeReply,
   readRuntimeInteractions,
   type RuntimeInteraction,
@@ -52,7 +56,6 @@ import {
   interactionHistoryEntry,
   persistInteractionArchive,
 } from './interactionArchive'
-import type { useInteractionDrafts } from './useInteractionDrafts'
 import type { RuntimeTaskReminderItem } from '@/features/workbench/runtimeTaskReminders'
 import { isRuntimeConversationArchived } from '@/features/workbench/runtimeConversationCacheStore'
 import {
@@ -61,30 +64,6 @@ import {
   saveInteractionState,
   pendingInteractionCache,
 } from './interactionStorage'
-
-type InteractionSnapshot = Omit<
-  RuntimeInteractionsValue,
-  'drafts' | 'replyDrafts' | 'setDraft' | 'discardDraft'
->
-interface InteractionSourceOptions {
-  source: TaskSource | null
-  tabs: WorkspaceTabsContextValue
-  t: TFunction
-  setDraft: RuntimeInteractionsValue['setDraft']
-  retainDraft: ReturnType<typeof useInteractionDrafts>['retainDraft']
-  retainedReply: ReturnType<typeof useInteractionDrafts>['retainedReply']
-}
-
-// Keep reply authority and workspace metadata without retaining sibling tasks across refreshes.
-function requestData(item: RuntimeInteraction): RuntimeInteraction {
-  const { task } = item
-  if (!task.workspace.tasks.length) return item
-  return { ...item, task: { ...task, workspace: { ...task.workspace, tasks: [] } } }
-}
-
-const sameRequests = (previous: RuntimeInteraction[] | undefined, next: RuntimeInteraction[]) =>
-  previous?.length === next.length &&
-  next.every((item, index) => dequal(requestData(item), requestData(previous[index])))
 
 /** One account owns discovery, acceptance locks, cached questions and notification delivery. */
 export function createRuntimeInteractionsSource(
@@ -108,6 +87,7 @@ export function createRuntimeInteractionsSource(
   let errors: Record<string, string> = {}
   let busy = new Set<string>()
   const inFlight = new Set<string>()
+  const projectSubmissions = createProjectSubmissions(inFlight)
   const deliver = createInteractionDelivery()
   const successfulReads = new Map<string, { signature: string; readAt: number }>()
   let successfulReadApi = context.source?.services?.runtimeWorkApi
@@ -490,7 +470,7 @@ export function createRuntimeInteractionsSource(
 
   const dismiss = async (item: RuntimeInteraction | InteractionHistory) => {
     if (!active()) return
-    if (inFlight.has(item.id)) return
+    if (inFlight.has(item.id) || projectSubmissions.has(item.id)) return
     inFlight.add(item.id)
     setBusy(new Set(inFlight))
     try {
@@ -545,7 +525,7 @@ export function createRuntimeInteractionsSource(
       (!api && !item.sharedRequest) ||
       (!answer.trim() &&
         (!options?.response || !requestUserInputResponseAttachments(options.response).length)) ||
-      !canReplyToInteraction(item) ||
+      (!canReplyToInteraction(item) && !canRetryOwnerReply(item)) ||
       inFlight.has(item.id)
     )
       return false
@@ -569,13 +549,13 @@ export function createRuntimeInteractionsSource(
         inbox: () => issueDiscovery.items,
         active: () => {
           if (!active() || context.source?.services?.runtimeWorkApi !== api) return false
-          if (interactionReplyTarget(item) !== 'owner') return true
+          if (interactionReplyTarget(item) !== 'owner' && !canRetryOwnerReply(item)) return true
           const pending = pendingById.get(item.id)
           return Boolean(
             context.source?.services === source.services &&
             context.source?.userId === source.userId &&
             pending &&
-            interactionReplyTarget(pending) === 'owner'
+            (interactionReplyTarget(pending) === 'owner' || canRetryOwnerReply(pending))
           )
         },
       }
@@ -639,7 +619,10 @@ export function createRuntimeInteractionsSource(
           [item.id]:
             error instanceof Error && error.message === context.t('interactions.expired')
               ? context.t('interactions.expired')
-              : context.t('interactions.failed'),
+              : error instanceof Error &&
+                  error.message === context.t('interactions.lookup_retry_failed')
+                ? error.message
+                : context.t('interactions.failed'),
         }))
       return false
     } finally {
@@ -742,6 +725,7 @@ export function createRuntimeInteractionsSource(
   const collectQuestionIssues = createQuestionIssueIndex()
   let questionIssues = EMPTY_ISSUE_KEYS
   let pending: RuntimeInteraction[] = []
+  let topRequest: RuntimeInteraction | undefined
   let pendingById = new Map<string, RuntimeInteraction>()
   let pendingCommandApprovals = new Map<string, RuntimeInteraction>()
   const findCommandApproval: NonNullable<RuntimeInteractionsValue['pendingCommandApproval']> = (
@@ -797,7 +781,14 @@ export function createRuntimeInteractionsSource(
       const questionIndex = collectQuestionIssues()
       const approvals = new Map<string, RuntimeInteraction>()
       const byId = new Map<string, RuntimeInteraction>()
+      let first: RuntimeInteraction | undefined
+      let firstRank = Infinity
       const next = computePending(item => {
+        const rank = requestPriority(item)
+        if (!first || comesFirst(rank, item.createdAt, firstRank, first.createdAt)) {
+          first = item
+          firstRank = rank
+        }
         byId.set(item.id, item)
         const project = item.project
         if (project) questionIndex.add(issueKey(project.store, project.projectId, project.issueId))
@@ -812,12 +803,14 @@ export function createRuntimeInteractionsSource(
         )
           return
         const key = commandApprovalKey(item.task.address, item.project)
-        const first = approvals.get(key)
-        if (!first || item.createdAt > first.createdAt) approvals.set(key, item)
+        const previousApproval = approvals.get(key)
+        if (!previousApproval || item.createdAt > previousApproval.createdAt)
+          approvals.set(key, item)
       })
       questionIssues = questionIndex.finish()
       if (!sameRequests(pending, next)) {
         pending = next
+        topRequest = first
         pendingById = byId
         if (approvals.size !== pendingCommandApprovals.size || commandApprovalsChanged(approvals)) {
           pendingCommandApprovals = approvals
@@ -841,6 +834,7 @@ export function createRuntimeInteractionsSource(
         errors: { ...errors, ...issueDiscovery.errors },
         busy,
         loading,
+        projectSubmissions,
         respond,
         dismiss,
         isDismissed,
@@ -851,7 +845,7 @@ export function createRuntimeInteractionsSource(
         registerView,
       }
     }
-    return { value, replyNotice, nativeItems, questionIssues, pendingById }
+    return { value, replyNotice, nativeItems, questionIssues, pendingById, topRequest }
   }
   let snapshot = buildSnapshot()
   const nativeReplies = createNativeInteractionReplies(accountKey, {
@@ -982,16 +976,4 @@ export function createRuntimeInteractionsSource(
     refreshPreferences: () => setPreferences(readActiveNotificationPreferences()),
     clearReplyNotice: () => setReplyNotice(null),
   }
-}
-
-interface RuntimeInteractionSourceSnapshot {
-  pendingById: ReadonlyMap<string, RuntimeInteraction>
-  questionIssues: ProjectIssueKeys
-  value: InteractionSnapshot
-  replyNotice: string | null
-  nativeItems: RuntimeInteraction[]
-}
-interface RuntimeInteractionObservation {
-  getSnapshot(): RuntimeInteractionSourceSnapshot
-  subscribe(listener: () => void): () => void
 }

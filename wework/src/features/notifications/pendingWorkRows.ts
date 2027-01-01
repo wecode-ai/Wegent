@@ -1,3 +1,4 @@
+import { comesFirst, projectPriority, requestPriority } from './pendingPriority'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { hasPendingIssueInput } from '@wegent/collaboration'
 import { useMemo } from 'react'
@@ -8,7 +9,7 @@ import {
   type InteractionSource,
   type RuntimeInteraction,
 } from './runtimeInteractions'
-import { weworkIssueScheme } from './scheme'
+import { weworkTaskScheme, weworkIssueScheme } from './scheme'
 import {
   projectDismissalId,
   projectItemId,
@@ -25,6 +26,8 @@ export interface PendingWorkRow {
   originalUrl?: string
   sourceMessageIds?: string[]
   waitingSince?: string | null
+  conversation?: boolean
+  project?: PendingProjectIssueWithAge
   projectAction?: 'reply' | 'review' | 'handle'
   followUp?: PendingProjectIssueWithAge['followUp']
   dismissalId?: string
@@ -33,34 +36,44 @@ export interface PendingWorkRow {
   request?: RuntimeInteraction
 }
 
-export function groupWorkRows(rows: PendingWorkRow[], issues: PendingWorkRow[] = []) {
-  const bySource = new Map<InteractionSource, PendingWorkRow[]>()
-  const byId = new Map<string, PendingWorkRow>()
-  // Both inputs are newest first. Prefer a question on a tie.
-  let nextIssue = 0
-  let nextRow = 0
-  while (nextRow < rows.length || nextIssue < issues.length) {
-    const row =
-      nextRow === rows.length ||
-      (nextIssue < issues.length && issues[nextIssue].timestamp > rows[nextRow].timestamp)
-        ? issues[nextIssue++]
-        : rows[nextRow++]
-    const group = bySource.get(row.source)
-    if (group) group.push(row)
-    else bySource.set(row.source, [row])
-    byId.set(row.id, row)
-  }
-  const groups = Array.from(bySource, ([source, entries]) => ({
-    source,
-    entries,
-  }))
-  const ordered = groups.flatMap(group => group.entries)
-  const successor = new Map<string, string>()
-  ordered.forEach((row, index) => successor.set(row.id, (ordered[index + 1] ?? ordered[0]).id))
-  return { groups, rows: ordered, byId, successor }
+function issueRank(row?: PendingWorkRow) {
+  return row?.project ? projectPriority(row.project) : 0
 }
 
-export type PendingWorkQueue = ReturnType<typeof groupWorkRows>
+export function orderWorkRows(rows: PendingWorkRow[], issues: PendingWorkRow[] = []) {
+  // Stable partition of the newest-first request stream. The project index
+  // already provides priority order, so the merge never re-sorts the queue.
+  const buckets: PendingWorkRow[][] = []
+  for (const row of rows) {
+    const rank = row.request ? requestPriority(row.request) : 0
+    ;(buckets[rank] ??= []).push(row)
+  }
+  const ordered: PendingWorkRow[] = []
+  let i = 0
+  let currentRank = issueRank(issues[i])
+  buckets.forEach((bucket, rank) => {
+    for (const row of bucket) {
+      while (
+        i < issues.length &&
+        comesFirst(currentRank, issues[i].timestamp, rank, row.timestamp)
+      ) {
+        ordered.push(issues[i++])
+        currentRank = issueRank(issues[i])
+      }
+      ordered.push(row)
+    }
+  })
+  while (i < issues.length) ordered.push(issues[i++])
+  const byId = new Map<string, PendingWorkRow>()
+  const successor = new Map<string, string>()
+  ordered.forEach((row, index) => {
+    byId.set(row.id, row)
+    successor.set(row.id, (ordered[index + 1] ?? ordered[0]).id)
+  })
+  return { rows: ordered, byId, successor }
+}
+
+export type PendingWorkQueue = ReturnType<typeof orderWorkRows>
 
 /** A draft outlives the bounded history. Use its saved question only if the original aged out. */
 export function useHandledWork(
@@ -96,21 +109,37 @@ export function useHandledWork(
   }, [archived, history, orderedDrafts, busy, pending])
 }
 
+const queueSnapshots = new WeakMap<
+  RuntimeInteraction[],
+  { projects: PendingProjectIssueWithAge[] | undefined; queue: PendingWorkQueue }
+>()
+
 /** Merge requests and ordinary Issues before deriving the display and advance order. */
 export function usePendingWorkRows(interactions: RuntimeInteractionsValue | null) {
   const pending = interactions?.pending
   const projects = interactions?.projectIssues?.items
   return useMemo(() => {
+    const cached = pending && queueSnapshots.get(pending)
+    if (cached && cached.projects === projects) return cached.queue
     const rows: PendingWorkRow[] = []
     for (const request of pending ?? []) {
+      const source = interactionSource(request)
+      const conversation =
+        source === 'stand_in' &&
+        !request.sharedRequest &&
+        !request.project?.rootCommentId &&
+        !request.cached
       rows.push({
         id: request.id,
-        source: interactionSource(request),
+        source,
+        conversation,
         timestamp: request.createdAt,
         title: request.task.task.title,
         question: request.question,
         address: request.task.address,
-        originalUrl: interactionOriginalScheme(request),
+        originalUrl: conversation
+          ? weworkTaskScheme(request.task.address)
+          : interactionOriginalScheme(request),
         sourceMessageIds: request.sourceMessageIds,
         waitingSince:
           request.sharedRequest?.waiting_since ??
@@ -120,26 +149,46 @@ export function usePendingWorkRows(interactions: RuntimeInteractionsValue | null
         request,
       })
     }
-    const issues: PendingWorkRow[] = []
-    for (const project of projects ?? []) {
-      const { item, store, waitingSince } = project
-      issues.push({
-        id: projectItemId(project),
-        dismissalId: projectDismissalId(project),
-        source: 'project',
-        timestamp: project.timestamp,
-        title: item.project_name,
-        question: item.title,
-        originalUrl: weworkIssueScheme(String(item.cloud_project_id), item.id, store),
-        waitingSince,
-        followUp: project.followUp,
-        projectAction: hasPendingIssueInput(item)
-          ? 'reply'
-          : item.status === 'in_review'
-            ? 'review'
-            : 'handle',
-      })
-    }
-    return groupWorkRows(rows, issues)
+    const issues = projects?.map(pendingProjectRow) ?? []
+    const queue = orderWorkRows(rows, issues)
+    if (pending) queueSnapshots.set(pending, { projects, queue })
+    return queue
   }, [pending, projects])
+}
+
+export function pendingProjectRow(project: PendingProjectIssueWithAge): PendingWorkRow {
+  const { item, store, waitingSince } = project
+  return {
+    project,
+    id: projectItemId(project),
+    dismissalId: projectDismissalId(project),
+    source: 'project',
+    timestamp: project.timestamp,
+    title:
+      item.sequence_number > 0
+        ? `#${item.sequence_number} · ${item.project_name}`
+        : item.project_name,
+    question: item.title,
+    originalUrl: weworkIssueScheme(String(item.cloud_project_id), item.id, store),
+    waitingSince,
+    followUp: project.followUp,
+    projectAction: hasPendingIssueInput(item)
+      ? 'reply'
+      : item.status === 'in_review'
+        ? 'review'
+        : 'handle',
+  }
+}
+
+export function pendingDismissal(entry: PendingWorkRow) {
+  return (
+    entry.request ?? {
+      id: entry.dismissalId ?? entry.id,
+      source: entry.source,
+      title: entry.title,
+      question: entry.question,
+      originalUrl: entry.originalUrl,
+      answeredAt: Date.now(),
+    }
+  )
 }

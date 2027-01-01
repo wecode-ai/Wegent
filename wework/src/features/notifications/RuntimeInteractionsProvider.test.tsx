@@ -17,6 +17,8 @@ import {
   ConversationTranslationProvider,
   RequestUserInputCard,
 } from '@wegent/collaboration/conversation'
+import { usePendingWorkRows } from './pendingWorkRows'
+import { weworkTaskScheme } from './scheme'
 import { canReplyToInteraction, interactionReplyTarget } from './runtimeInteractions'
 
 import {
@@ -60,6 +62,44 @@ describe('unified human response', () => {
     } finally {
       stop()
     }
+  })
+
+  it('previews the clicked row and opens a linked tab only on full context', async ({
+    onTestFinished,
+  }) => {
+    harness.desktop = true
+    const origin = harness.tabs.activeTab.contentRoute
+    onTestFinished(() => {
+      harness.tabs.activeTab.contentRoute = origin
+    })
+    harness.tabs.activeTab.contentRoute = '/pending-interactions?returnTo=board'
+    view(undefined, undefined, true, undefined, true, false, 'board')
+    const button = await screen.findByTestId('interaction-list-item')
+    fireEvent.click(button)
+    expect(harness.tabs.openTab).not.toHaveBeenCalled()
+    fireEvent.click(await screen.findByTestId('interaction-show-context'))
+    const params = new URL(
+      harness.tabs.openTab.mock.lastCall![1].contentRoute,
+      'https://example.org'
+    ).searchParams
+    expect(params.get('interaction')).toBe(button.getAttribute('data-interaction-id'))
+    expect(params.get('detail')).toBe('1')
+    expect(params.get('returnTo')).toBe('board')
+  })
+
+  it('prevents dismissal and duplicate submission while a project reply is in flight', async () => {
+    view()
+    await waitFor(() => expect(context!.pending).toHaveLength(1))
+    const submissions = context!.projectSubmissions!
+    const id = 'project-issue:backend:project:issue'
+    const dismissal = { id: id + ':now', title: 'Issue', question: 'Reply', answeredAt: 0 }
+    const finish = submissions.begin(id, dismissal.id)!
+    expect(submissions.begin(id, dismissal.id)).toBeUndefined()
+    await act(() => context!.dismiss(dismissal))
+    expect(context!.history).toHaveLength(0)
+    finish()
+    await act(() => context!.dismiss(dismissal))
+    expect(context!.history[0]?.id).toBe(dismissal.id)
   })
 
   it('waits for a refresh queued behind a poll before leaving an empty inbox', async ({
@@ -239,6 +279,7 @@ describe('unified human response', () => {
   it('only republishes filtered Issues when the visible work changes', async () => {
     const { taskSource, rerenderSource } = view(undefined, undefined, true, undefined, false)
     let questionIds: string[] = []
+    let urgentId: string | undefined
     const services = {
       localIssueHumanRequestsApi: {
         inbox: async () => ({
@@ -262,6 +303,7 @@ describe('unified human response', () => {
           listMyWork: async () => ({
             items: ['one', 'two'].map(id => ({
               id,
+              priority: id === urgentId ? 'urgent' : 'none',
               title: id,
               project_name: 'Project',
               cloud_project_id: 'project',
@@ -347,12 +389,27 @@ describe('unified human response', () => {
     await act(() => context!.refresh())
     update()
     expect(context!.pending.map(item => item.question)).toEqual(['second'])
-    // Newer ordinary Issues precede older questions from the same source.
+    // A direct question outranks a newer progress update until the latter becomes urgent.
+    expect(screen.getAllByTestId('interaction-list-item')[0]).toHaveTextContent('second')
+    urgentId = 'one'
+    await act(() => context!.refresh())
     expect(screen.getAllByTestId('interaction-list-item')[0]).toHaveTextContent('one')
     expect(context!.projectIssues!.items.map(row => row.item.id)).toEqual(['one'])
     questionIds = []
+    urgentId = undefined
     await act(() => context!.refresh())
     expect(context!.projectIssues!.items.map(row => row.item.id)).toEqual(['one', 'two'])
+    urgentId = 'two'
+    await act(() => context!.refresh())
+    expect(context!.projectIssues!.items.map(row => row.item.id)).toEqual(['two', 'one'])
+    expect(context!.projectIssues!.first?.item.id).toBe('two')
+    expect(context!.projectIssues!.newest).toBe(Date.parse('2026-10-31T00:00:00Z'))
+    expect(screen.getAllByTestId('interaction-list-item')[0]).toHaveTextContent('two')
+
+    fireEvent.click(screen.getByTestId('interactions-dismiss-all'))
+    await waitFor(() => expect(context!.pendingProjectCount).toBe(0))
+    expect(context!.history.filter(item => item.dismissed)).toHaveLength(2)
+    expect(harness.send).not.toHaveBeenCalled()
   })
 
   it('keeps the shared inbox snapshot stable across empty polls', async () => {
@@ -816,6 +873,8 @@ describe('unified human response', () => {
     expect(context!.history).toHaveLength(0)
     await act(() => vi.advanceTimersByTimeAsync(30_000))
     expect(list).toHaveBeenCalledTimes(2)
+    const blocked = context!.pending[0]
+    expect(canReplyToInteraction(blocked)).toBe(false)
     list.mockResolvedValue({ items: [] })
     await act(() => context!.refresh())
     expect(canReplyToInteraction(context!.pending[0])).toBe(true)
@@ -823,8 +882,30 @@ describe('unified human response', () => {
     expect(list).toHaveBeenCalledTimes(4)
   })
 
+  it('rechecks a failed lookup on send and only delivers a verified private reply', async () => {
+    const { list } = await openStandInQuestion()
+    list.mockRejectedValue(new ApiError('Issue not found', 404))
+    await act(() => context!.refresh())
+    const blocked = context!.pending[0]
+    await act(async () => {
+      context!.setDraft(blocked.id, 'keep')
+      expect(await context!.respond(blocked, 'keep')).toBe(false)
+    })
+    expect(harness.send).not.toHaveBeenCalled()
+    expect(context!.drafts[blocked.id]).toBe('keep')
+    list.mockResolvedValue({ items: [] })
+    await act(async () => {
+      expect(await context!.respond(blocked, 'keep')).toBe(true)
+    })
+    expect(harness.send).toHaveBeenCalledWith(
+      expect.objectContaining({ conversationContext: 'private_discussion' })
+    )
+  })
+
   it('rechecks the owner and shared handoff before answering a private Issue question', async () => {
     const { item, list, transcript, origin } = await openStandInQuestion()
+    const { result: queue } = renderHook(() => usePendingWorkRows(context!))
+    expect(queue.current.byId.get(item.id)?.originalUrl).toBe(weworkTaskScheme(item.task.address))
     expect(item.createdAt).toBe(Date.parse('2026-10-29T00:00:00Z'))
     expect(item.createdAtInferred).toBe(true)
     const postComment = vi.fn(async () => true)

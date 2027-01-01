@@ -18,6 +18,8 @@ import { createPendingQuestionSelector } from '@/components/layout/requestUserIn
 import { projectRuntimePaneTranscript } from '@/features/workbench/runtimeTaskLifecycle/projection'
 import { canReplyToInteraction, interactionId } from './runtimeInteractions'
 import { useSidebarReadTime } from './sidebarReadTime'
+import { createRuntimeInteractionsPageState } from './runtimeInteractionsPageState'
+import { orderWorkRows } from './pendingWorkRows'
 import { weworkInteractionScheme } from './scheme'
 
 const remoteTask = {
@@ -261,4 +263,68 @@ describe('cross-device human input', () => {
       expect.objectContaining({ id: remote.id, address: remote.task.address }),
     ])
   })
+})
+
+it('starts at the highest priority across sources and retains explicit selections', async () => {
+  view()
+  await waitFor(() => expect(context?.pending).toHaveLength(1))
+  const page = createRuntimeInteractionsPageState(null, true)
+  const assistant = {
+    id: 'a',
+    title: 'A',
+    question: 'First response',
+    timestamp: 1,
+    source: 'stand_in' as const,
+  }
+  const issue = { ...assistant, id: 'p', timestamp: 3, source: 'project' as const }
+  const second = { ...issue, id: 'q', timestamp: 2 }
+  const request = context!.pending[0]
+  const urgent = {
+    ...issue,
+    id: 'urgent',
+    timestamp: 0,
+    project: {
+      item: { priority: 'urgent' } as import('@/api/deliveries').CloudMyWorkItem,
+      store: 'local' as const,
+      userId: 1,
+      timestamp: 0,
+      waitingSince: null,
+    },
+  }
+  const mixed = orderWorkRows(
+    [
+      { ...issue, request },
+      { ...assistant, request },
+    ],
+    [urgent]
+  )
+  expect(mixed.rows.map(row => row.id)).toEqual(['urgent', 'p', 'a'])
+  expect(mixed.successor.get('urgent')).toBe('p')
+  expect(mixed.successor.get('p')).toBe('a')
+  const interactions = { ...context!, refresh: async () => {}, registerView: () => {} }
+  function show(queue: ReturnType<typeof orderWorkRows>, loading = false) {
+    const observation = page.observe({
+      owner: 'main',
+      active: true,
+      originId: 'board',
+      selectedId: null,
+      twoPanes: true,
+      queue,
+      hasHandledWork: false,
+      interactions: { ...interactions, loading },
+    })
+    const stop = observation.subscribe(() => {})
+    const selected = observation.getSnapshot().selected
+    stop()
+    return selected
+  }
+  expect(show(orderWorkRows([assistant]), true)).toBe('a')
+  expect(show(orderWorkRows([assistant], [issue, second]))).toBe('p')
+  expect(show(orderWorkRows([assistant], [second]))).toBe('q')
+  expect(show(orderWorkRows([assistant]))).toBe('a')
+  await Promise.resolve()
+  expect(show(orderWorkRows([assistant], [issue, second]), true)).toBe('p')
+  expect(show(mixed)).toBe('urgent')
+  page.setSelected('a')
+  expect(show(orderWorkRows([assistant], [issue, second]))).toBe('a')
 })

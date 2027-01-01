@@ -182,7 +182,38 @@ impl LocalTaskStore {
         after_sequence: i64,
     ) -> Result<Vec<LocalComment>, TaskRuntimeError> {
         let connection = self.connection()?;
-        read_comment_rows(&connection, project_id, task_id, after_sequence, -1, false)
+        read_comment_rows(
+            &connection,
+            project_id,
+            task_id,
+            after_sequence,
+            -1,
+            false,
+            None,
+        )
+    }
+
+    /// Resolve selected discussion messages even if they predate the latest page.
+    pub fn list_comments_by_id(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        after_sequence: i64,
+        message_ids: &[String],
+    ) -> Result<Vec<LocalComment>, TaskRuntimeError> {
+        if message_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let connection = self.connection()?;
+        read_comment_rows(
+            &connection,
+            project_id,
+            task_id,
+            after_sequence,
+            -1,
+            false,
+            Some(message_ids),
+        )
     }
 
     /// Return ascending comments with exact earlier/later flags from one bounded snapshot.
@@ -208,6 +239,7 @@ impl LocalTaskStore {
             after_sequence,
             (limit + 1) as i64,
             latest,
+            None,
         )?;
         let has_later = !latest && comments.len() > limit;
         comments.truncate(limit);
@@ -510,7 +542,14 @@ fn read_comment_rows(
     after_sequence: i64,
     limit: i64,
     latest: bool,
+    message_ids: Option<&[String]>,
 ) -> Result<Vec<LocalComment>, TaskRuntimeError> {
+    // Drive targeted lookups from the requested IDs and the unique message_id index.
+    let source = if message_ids.is_some() {
+        "(SELECT DISTINCT value FROM json_each(?5)) ids CROSS JOIN loop_item_comments c ON c.message_id = ids.value"
+    } else {
+        "loop_item_comments c"
+    };
     let direction = if latest { "DESC" } else { "ASC" };
     let mut statement = connection.prepare(&format!(
         "SELECT c.id, c.message_id, c.client_message_id, c.project_id, c.task_id,
@@ -518,7 +557,7 @@ fn read_comment_rows(
                 c.metadata, c.trigger_message_id, c.reply_to_message_id,
                 c.thread_root_message_id, c.status, c.sequence_number, c.created_at, c.updated_at,
                 e.status, e.observed_state, e.sync_state
-         FROM loop_item_comments c
+         FROM {source}
          LEFT JOIN loop_item_executions e
            ON e.id = json_extract(c.metadata, '$.execution_id')
           AND e.cloud_project_id = c.project_id AND e.loop_item_id = c.task_id
@@ -527,7 +566,17 @@ fn read_comment_rows(
            AND c.sequence_number > ?3
          ORDER BY c.sequence_number {direction} LIMIT ?4"
     ))?;
-    let rows = statement.query_map(params![project_id, task_id, after_sequence, limit], |row| {
+    let rows = match message_ids {
+        Some(ids) => statement.query(params![
+            project_id,
+            task_id,
+            after_sequence,
+            limit,
+            json!(ids).to_string()
+        ])?,
+        None => statement.query(params![project_id, task_id, after_sequence, limit])?,
+    };
+    let rows = rows.mapped(|row| {
         let mut comment = map_comment(row)?;
         if let Some(status) = row.get::<_, Option<String>>(18)? {
             let observed: String = row.get(19)?;
@@ -536,7 +585,7 @@ fn read_comment_rows(
                 json!(local_execution_display_state(&status, &observed, &sync));
         }
         Ok(comment)
-    })?;
+    });
     let mut comments = rows.collect::<Result<Vec<_>, _>>()?;
     for comment in &mut comments {
         enrich_comment_actor(connection, comment)?;
@@ -764,6 +813,21 @@ mod stand_in_reply_tests {
             )
             .unwrap();
         drop(connection);
+        let ids = [3, 0, 1, 1].map(|index| comments[index].message_id.clone());
+        let selected = store
+            .list_comments_by_id(&project.id, &issue.id, 0, &ids)
+            .unwrap();
+        assert_eq!(selected.len(), 2);
+        assert_eq!(selected[0].message_id, comments[1].message_id);
+        assert_eq!(selected[1].message_id, comments[3].message_id);
+        assert!(store
+            .list_comments_by_id("another-project", &issue.id, 0, &ids)
+            .unwrap()
+            .is_empty());
+        assert!(store
+            .list_comments_by_id(&project.id, "another-issue", 0, &ids)
+            .unwrap()
+            .is_empty());
         let (first, earlier, later) = store
             .list_comment_page(&project.id, &issue.id, 0, 2, false)
             .unwrap();

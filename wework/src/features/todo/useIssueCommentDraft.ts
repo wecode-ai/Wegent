@@ -3,6 +3,8 @@ import type { TaskReplyCard } from '@wegent/collaboration/execution/taskCardRepl
 
 interface IssueCommentDraft {
   text: string
+  delivery?: { id: string; body: string }
+  choices?: Record<string, number[]>
   replyTarget: TaskReplyCard | null
   replyFocusRequest: { rootId: string; scope: string } | null
 }
@@ -20,17 +22,34 @@ export function updateIssueCommentDraft(scope: string, patch: Partial<IssueComme
   const current = drafts.get(scope) ?? empty
   const next = { ...current, ...patch }
   if (
+    current.delivery === next.delivery &&
     current.text === next.text &&
+    current.choices === next.choices &&
     current.replyTarget === next.replyTarget &&
     current.replyFocusRequest === next.replyFocusRequest
   )
     return
-  if (next.text || next.replyTarget) drafts.set(scope, next)
+  if (current.text !== next.text || current.choices !== next.choices) delete next.delivery
+  if (next.text || next.replyTarget || next.choices || next.delivery) drafts.set(scope, next)
   else drafts.delete(scope)
   listeners.get(scope)?.forEach(listener => listener())
 }
 
 export const getIssueCommentDraft = (scope: string) => drafts.get(scope) ?? empty
+
+/** Retry an unacknowledged delivery with the same client ID for this draft revision. */
+export function prepareCommentDelivery(scope: string, body: string) {
+  const previous = getIssueCommentDraft(scope).delivery
+  const delivery = previous?.body === body ? previous : { id: crypto.randomUUID(), body }
+  updateIssueCommentDraft(scope, { delivery })
+  return {
+    id: delivery.id,
+    acknowledge() {
+      if (getIssueCommentDraft(scope).delivery === delivery)
+        updateIssueCommentDraft(scope, { text: '', choices: undefined, delivery: undefined })
+    },
+  }
+}
 
 export interface NotificationReplySelection {
   id: string

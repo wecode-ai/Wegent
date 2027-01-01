@@ -41,6 +41,7 @@ import { SidebarTools } from './SidebarTools'
 
 interface Props {
   view: SidebarView | null
+  titleAction?: ReactNode
   action?: ReactNode
   searchAction?: ReactNode
   menuActions?: (close: () => void) => ReactNode
@@ -217,7 +218,13 @@ function fitNavigationCounts(strip: HTMLElement) {
 const viewClass =
   'workspace-view-tab relative flex min-h-11 min-w-0 items-center justify-center gap-0.5 px-0.5 text-base font-medium md:min-h-10'
 
-export function DesktopViewNavigation({ view, action, searchAction, menuActions }: Props) {
+export function DesktopViewNavigation({
+  view,
+  titleAction,
+  action,
+  searchAction,
+  menuActions,
+}: Props) {
   const { t } = useTranslation('common')
   const workspace = useWorkspaceTabs()
   const launcherRef = usePortalTargetRef(
@@ -279,12 +286,14 @@ export function DesktopViewNavigation({ view, action, searchAction, menuActions 
       data-testid="desktop-view-navigation"
     >
       <div className="mx-1 flex min-h-8 items-center gap-1 pl-2 pr-0.5 [container-type:inline-size]">
-        <span
-          data-testid="workspace-rail-brand"
-          className="truncate text-heading-sm font-semibold text-text-primary [@container(width<232px)]:text-base"
-        >
-          {t('workbench.brand')}
-        </span>
+        {titleAction ?? (
+          <span
+            data-testid="workspace-rail-brand"
+            className="truncate text-heading-sm font-semibold text-text-primary [@container(width<232px)]:text-base"
+          >
+            {t('workbench.brand')}
+          </span>
+        )}
         <span ref={launcherRef} className="contents" />
         <div
           className="ml-auto flex shrink-0 items-center gap-1"

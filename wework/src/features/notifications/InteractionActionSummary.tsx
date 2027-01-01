@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import { InteractionTime } from './InteractionTime'
-import { RuntimeInteractionReply } from './RuntimeInteractionReply'
+import { PendingAnswer } from './PendingAnswer'
 import type { interactionReplyTarget, RuntimeInteraction } from './runtimeInteractions'
 import { openWeworkScheme } from './schemeEvents'
 import { weworkTaskScheme } from './scheme'
@@ -75,7 +75,7 @@ export function InteractionActionSummary({
           <InteractionTime timestamp={item.createdAt} testId="interaction-detail-time" />
         </InteractionPrompt>
         <InteractionQuestion ref={headingRef}>{item.question}</InteractionQuestion>
-        {quickReply && <RuntimeInteractionReply item={item} detail />}
+        {quickReply && <PendingAnswer key={item.id} item={item} />}
         <InteractionActions
           context={contextButton}
           discuss={discuss}
@@ -95,19 +95,7 @@ export function InteractionActionSummary({
             </Button>
           }
         >
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            data-testid="interaction-move-to-handled"
-            className="ml-auto gap-1.5 px-2 font-normal text-text-secondary"
-            tooltip={t('interactions.move_to_handled_hint')}
-            disabled={disabled}
-            onClick={() => onDismiss(item.id)}
-          >
-            <CircleCheck aria-hidden="true" />
-            {t('interactions.move_to_handled')}
-          </Button>
+          <MoveToHandledButton disabled={disabled} onClick={() => onDismiss(item.id)} />
         </InteractionActions>
       </div>
     </Surface>
@@ -141,8 +129,41 @@ export function InteractionContextButton({
           ? 'interactions.hide_context'
           : privateReply
             ? 'interactions.view_issue'
-            : 'interactions.context'
+            : 'interactions.view_context'
       )}
+    </Button>
+  )
+}
+
+export function MoveToHandledButton({
+  compact = false,
+  disabled,
+  onClick,
+}: {
+  compact?: boolean
+  disabled: boolean
+  onClick: () => void
+}) {
+  const { t } = useTranslation('common')
+  const label = t('interactions.move_to_handled')
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      data-testid="interaction-move-to-handled"
+      className={
+        compact
+          ? 'px-2 text-xs font-normal text-text-secondary'
+          : 'ml-auto gap-1.5 px-2 font-normal text-text-secondary'
+      }
+      aria-label={label}
+      tooltip={label + ' · ' + t('interactions.move_to_handled_hint')}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {!compact && <CircleCheck aria-hidden="true" />}
+      {label}
     </Button>
   )
 }

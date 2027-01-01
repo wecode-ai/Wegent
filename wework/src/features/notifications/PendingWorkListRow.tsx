@@ -1,5 +1,6 @@
+import { useProjectSubmitting, type ProjectSubmissions } from './projectSubmissions'
 import { memo, type MouseEvent, type Ref } from 'react'
-import { CircleCheck, CircleMinus, X } from 'lucide-react'
+import { CircleCheck, CircleMinus } from 'lucide-react'
 import {
   CollapsiblePanel,
   CollapsibleRoot,
@@ -88,6 +89,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
   ref,
   id,
   source,
+  number,
   timestamp,
   title,
   question,
@@ -102,6 +104,7 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
   expanded,
   dismissLabel,
   dismissDisabled,
+  submissions,
   onSelect,
   onDismiss,
 }: Pick<
@@ -120,21 +123,25 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
   historyLabel: string | null
   draftLabel?: string
   selected: boolean
+  number?: number
   anchorId?: string
   expanded?: boolean
   dismissLabel: string
+  submissions?: ProjectSubmissions
   dismissDisabled: boolean
   onSelect: (id: string, event: MouseEvent) => void
   onDismiss: (id: string) => void
 }) {
+  const submitting = useProjectSubmitting(submissions, projectAction ? id : undefined)
   const history = historyLabel !== null
   const heading = question || title
+  const projectMeta = !history && source === 'project' && (projectAction || waitingSince)
   const showSummary = title && title !== heading
   return (
     <div
       data-testid="interaction-list-row"
       className={cn(
-        'group relative rounded-[10px]',
+        'group relative mb-0.5 rounded-lg',
         selected ? 'bg-[rgb(var(--color-sidebar-active))]' : 'hover:bg-sidebar-hover'
       )}
     >
@@ -150,63 +157,72 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
         data-interaction-id={id}
         aria-pressed={selected}
         className={cn(
-          'flex min-h-12 w-full items-start rounded-[10px] px-2 py-1.5 text-left text-text-primary keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-inset',
-          !history && 'pr-12 md:pr-9'
+          'flex min-h-11 md:min-h-10 w-full items-center rounded-lg px-3 py-2 text-left text-text-primary keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-inset',
+          !history && 'pr-12 md:pr-8'
         )}
         onClick={event => onSelect(id, event)}
         onContextMenu={event => onSelect(id, event)}
       >
-        <span className="min-w-0 flex-1">
-          <span className="flex min-w-0 items-start justify-between gap-2">
-            <Tooltip label={heading} onlyWhenTruncated="not-full">
+        <span data-testid={`interaction-source-group-${source}`} className="min-w-0 flex-1">
+          <span className="flex min-w-0 items-center gap-2">
+            {number != null && number > 0 && (
+              <span className="shrink-0 text-xs tabular-nums text-text-secondary">#{number}</span>
+            )}
+            <Tooltip label={showSummary ? heading + '\n' + title : heading}>
               <span
                 data-testid="interaction-list-title"
-                className="min-w-0 truncate text-base leading-5"
+                className={cn(
+                  'min-w-0 truncate text-base leading-5',
+                  selected ? 'font-medium' : 'font-normal'
+                )}
               >
                 {heading}
               </span>
             </Tooltip>
-            <span className="mt-0.5 shrink-0 font-normal tabular-nums">
-              <InteractionTime timestamp={timestamp} testId="interaction-list-time" />
-            </span>
+            {draftLabel && (
+              <span
+                data-testid="interaction-draft-label"
+                className="ml-auto text-xs text-text-secondary"
+              >
+                {draftLabel}
+              </span>
+            )}
           </span>
-          {(history || showSummary) && (
-            <span className="mt-0.5 flex items-center gap-1.5 text-xs font-normal text-text-secondary">
-              {history && <HistoryStatus dismissed={dismissed} label={historyLabel} />}
-              {draftLabel && (
-                <span
-                  data-testid="interaction-draft-label"
-                  className="shrink-0 font-medium text-text-primary"
-                >
-                  <span aria-hidden="true" className="mr-1.5 text-text-secondary">
-                    ·
-                  </span>
-                  {draftLabel}
-                </span>
-              )}
-              {history && showSummary && <span aria-hidden="true">·</span>}
-              {showSummary && (
-                <Tooltip label={title} onlyWhenTruncated="not-full">
-                  <span data-testid="interaction-list-summary" className="min-w-0 truncate">
-                    {title}
-                  </span>
-                </Tooltip>
-              )}
-            </span>
-          )}
-          {!history && source === 'project' && (projectAction || waitingSince) && (
-            <span className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs">
-              {projectAction && (
-                <span className="font-medium">
+          <span
+            className={
+              selected
+                ? 'mt-1 flex items-center gap-2 text-xs font-normal leading-4 text-text-secondary'
+                : 'sr-only'
+            }
+          >
+            {history && <HistoryStatus dismissed={dismissed} label={historyLabel} />}
+            {showSummary && !number && (
+              <span data-testid="interaction-list-summary" className="min-w-0 truncate">
+                {title}
+              </span>
+            )}
+            {projectMeta ? (
+              <span className="ml-auto flex shrink-0 items-center gap-1.5 tabular-nums">
+                {projectAction && (
                   <ProjectActionLabel
+                    compact
                     action={followUp?.kind ?? projectAction}
                     since={followUp?.since}
                   />
-                </span>
-              )}
-              {!followUp && waitingSince && <IssueWaitingTime since={waitingSince} />}
-            </span>
-          )}
+                )}
+                {!followUp && waitingSince && (
+                  <>
+                    {projectAction && <span aria-hidden="true">·</span>}
+                    <IssueWaitingTime compact since={waitingSince} />
+                  </>
+                )}
+              </span>
+            ) : (
+              <span className="ml-auto shrink-0 tabular-nums">
+                <InteractionTime timestamp={timestamp} testId="interaction-list-time" />
+              </span>
+            )}
+          </span>
         </span>
       </ControlButton>
       {!history && (
@@ -215,11 +231,12 @@ export const PendingWorkListRow = memo(function PendingWorkListRow({
           type="button"
           data-testid="interaction-dismiss"
           aria-label={dismissLabel}
-          disabled={dismissDisabled}
-          className="absolute right-0.5 top-0.5 flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-text-primary/10 hover:text-text-primary disabled:opacity-50 md:h-7 md:w-7 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
+          title={dismissLabel}
+          disabled={dismissDisabled || submitting}
+          className="absolute right-1 top-1/2 -translate-y-1/2 flex h-11 w-11 items-center justify-center rounded-md text-text-secondary hover:bg-text-primary/10 hover:text-text-primary disabled:opacity-50 md:h-7 md:w-7 md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 [@media(hover:none)]:opacity-100 keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
           onClick={() => onDismiss(id)}
         >
-          <X className="h-4 w-4" aria-hidden="true" />
+          <CircleCheck className="h-4 w-4" aria-hidden="true" />
         </ControlButton>
       )}
     </div>

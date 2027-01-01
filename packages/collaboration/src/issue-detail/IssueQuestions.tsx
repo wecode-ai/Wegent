@@ -1,9 +1,10 @@
+import { IssueActivityMarkdown } from './IssueActivityMarkdown'
 import { Checkbox } from '../controls/Checkbox'
 import { Radio, RadioGroup } from '../controls/RadioGroup'
 import { Textarea } from '../controls/Textarea'
 import { CollapsibleRoot, CollapsibleTrigger, CollapsiblePanel } from '../controls/Collapsible'
 import { ChevronDown, ChevronUp } from 'lucide-react'
-import { useId, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
+import { memo, useId, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import { normalizeQuestions } from '../conversation/requestUserInputQuestions'
 import type { IssueHumanRequest } from '../issueParticipation'
 import { Button } from '../markdown/Button'
@@ -29,7 +30,10 @@ export type IssueQuestion =
 
 type Draft = Record<string, string>
 
+type Choices = Record<string, number[]>
+
 interface Props {
+  compact?: boolean
   requests: readonly IssueQuestion[]
   viewerId?: string | number
   locale: string
@@ -38,6 +42,8 @@ interface Props {
   renderAssignment?(request: IssueQuestion): ReactNode
   getDraft?(request: IssueQuestion): Draft | undefined
   onDraftChange?(request: IssueQuestion, answers: Draft): void
+  getChoices?(request: IssueQuestion): Choices | undefined
+  onChoicesChange?(request: IssueQuestion, choices: Choices): void
   focusedId?: string
   focusedRef?: Ref<HTMLDivElement>
   disabled?: boolean
@@ -45,6 +51,9 @@ interface Props {
 
 const messages = {
   zh: {
+    replyTo: '回复',
+    sendReply: '发送回复',
+    reply: '回复讨论…',
     mine: '待我处理',
     others: '其他人处理中',
     unassigned: '待分派',
@@ -63,6 +72,9 @@ const messages = {
     failed: '回答提交失败',
   },
   en: {
+    replyTo: 'Reply to',
+    sendReply: 'Send reply',
+    reply: 'Reply to discussion…',
     mine: 'Needs my input',
     others: 'Assigned to others',
     unassigned: 'Needs assignment',
@@ -111,12 +123,19 @@ export function IssueQuestions(props: Props) {
     }
     return lists
   }, [requests, viewerId])
-  const [selection, setSelection] = useState<{ focus?: string; id: string | null }>()
+  const [selection, setSelection] = useState<{
+    focus?: string
+    id: string | null
+  }>()
   const chosen = selection && selection.focus === focusedId ? selection.id : focusedId
   const active =
     chosen === null || Object.values(groups).some(list => list.some(r => r.id === chosen))
       ? chosen
       : (groups.mine[0] ?? groups.unassigned[0] ?? groups.others[0])?.id
+  if (props.compact && requests.length === 1 && groups.mine.length === 1) {
+    const request = groups.mine[0]!
+    return <QuestionBody key={request.id} {...props} open request={request} t={t} />
+  }
   return (
     <>
       {(['mine', 'unassigned', 'others'] as const).flatMap(key =>
@@ -142,7 +161,10 @@ export function IssueQuestions(props: Props) {
                       aria-expanded={open}
                       data-testid={`issue-question-toggle-${request.id}`}
                       onClick={() =>
-                        setSelection({ focus: focusedId, id: open ? null : request.id })
+                        setSelection({
+                          focus: focusedId,
+                          id: open ? null : request.id,
+                        })
                       }
                       className="flex w-full shrink-0 items-center gap-2 bg-muted/50 px-4 py-3 text-left hover:bg-muted"
                     >
@@ -186,12 +208,25 @@ function optionText(label: string, description: string) {
   )
 }
 
+const QuestionMessage = memo(function QuestionMessage({
+  context,
+  question,
+}: {
+  context?: string | null
+  question: string
+}) {
+  return <IssueActivityMarkdown content={context ? context + '\n\n' + question : question} />
+})
+
 function QuestionBody({
+  compact,
   open,
   request,
   t,
   getDraft,
   onDraftChange,
+  getChoices,
+  onChoicesChange,
   onAnswer,
   onLocate,
   disabled,
@@ -207,7 +242,11 @@ function QuestionBody({
     [request]
   )
   const [notes, setNotes] = useState<Draft>({})
-  const [choices, setChoices] = useState<Record<string, number[]>>({})
+  const [choices, saveChoices] = useState<Choices>(() => getChoices?.(request) ?? {})
+  function setChoices(next: Choices) {
+    saveChoices(next)
+    onChoicesChange?.(request, next)
+  }
   const [sending, setSending] = useState(false)
   const [sentVersion, setSentVersion] = useState<number>()
   const [error, setError] = useState('')
@@ -249,8 +288,9 @@ function QuestionBody({
     }
   }
 
+  const inline = compact && questions.length === 1
   const fields = (
-    <div className="min-h-16 space-y-3 overflow-y-auto p-4">
+    <div className={compact ? 'min-h-16 space-y-3' : 'min-h-16 space-y-3 overflow-y-auto p-4'}>
       {questions.map(({ id, question, options }, i) => {
         const selected = new Set(choices[id])
         const raw = request.questions?.[i]
@@ -262,93 +302,137 @@ function QuestionBody({
             className="min-w-0 space-y-2"
             data-testid={`request-user-input-question-${id}`}
           >
-            <legend className="mb-2 w-full whitespace-pre-wrap font-medium">
+            <legend className={compact ? 'sr-only' : 'mb-2 w-full whitespace-pre-wrap font-medium'}>
               {question}{' '}
               {multiple && <span className="text-xs text-text-secondary">{t.multiple}</span>}
             </legend>
-            {multiple
-              ? options.map(({ label, description }, index) => (
-                  <label key={index} className={rowClass}>
-                    <Checkbox
-                      checked={selected.has(index)}
-                      disabled={locked}
-                      aria-label={label}
-                      data-testid={`request-user-input-option-${id}-${index}`}
-                      onCheckedChange={checked =>
-                        setChoices({
-                          ...choices,
-                          [id]:
-                            checked === true
-                              ? [...selected, index]
-                              : [...selected].filter(x => x !== index),
-                        })
-                      }
-                    />
-                    {optionText(label, description)}
-                  </label>
-                ))
-              : options.length > 0 && (
-                  <RadioGroup
-                    name={inputGroup + '-' + id}
-                    aria-label={question}
-                    className="space-y-2"
-                    value={String(choices[id]?.[0] ?? '')}
-                    onValueChange={value => {
-                      if (!locked && value != null && value !== '')
-                        setChoices({ ...choices, [id]: [Number(value)] })
-                    }}
-                  >
-                    {options.map(({ label, description }, index) => (
-                      <label key={index} className={rowClass}>
-                        <Radio
-                          value={String(index)}
-                          disabled={locked}
-                          aria-label={label}
-                          data-testid={`request-user-input-option-${id}-${index}`}
-                        />
-                        {optionText(label, description)}
-                      </label>
-                    ))}
-                  </RadioGroup>
-                )}
-            {selected.size > 0 && (
-              <Button
-                type="button"
-                variant="link"
-                size="sm"
-                data-testid={`issue-question-clear-${id}`}
-                onClick={() => setChoices({ ...choices, [id]: [] })}
-              >
-                {t.clear}
-              </Button>
+            {inline && raw?.header && (
+              <p className="truncate text-xs font-normal text-text-secondary">
+                {t.replyTo} {raw.header}
+              </p>
             )}
-            {raw?.question_context && (
-              <CollapsibleRoot className="text-sm text-text-secondary">
-                <CollapsibleTrigger
-                  className="cursor-pointer py-1"
-                  data-testid={`issue-question-context-${id}`}
+            <div
+              className={
+                compact
+                  ? 'max-h-[var(--pending-body,8rem)] space-y-2 overflow-y-auto overscroll-contain pr-2'
+                  : 'space-y-2'
+              }
+            >
+              {compact && (
+                <div className="pending-message font-normal leading-relaxed">
+                  <QuestionMessage context={raw?.question_context} question={question} />
+                  {multiple && <span className="text-xs text-text-secondary">{t.multiple}</span>}
+                </div>
+              )}
+              {multiple
+                ? options.map(({ label, description }, index) => (
+                    <label key={index} className={rowClass}>
+                      <Checkbox
+                        checked={selected.has(index)}
+                        disabled={locked}
+                        aria-label={label}
+                        data-testid={`request-user-input-option-${id}-${index}`}
+                        onCheckedChange={checked =>
+                          setChoices({
+                            ...choices,
+                            [id]:
+                              checked === true
+                                ? [...selected, index]
+                                : [...selected].filter(x => x !== index),
+                          })
+                        }
+                      />
+                      {optionText(label, description)}
+                    </label>
+                  ))
+                : options.length > 0 && (
+                    <RadioGroup
+                      name={inputGroup + '-' + id}
+                      aria-label={question}
+                      className="space-y-2"
+                      value={String(choices[id]?.[0] ?? '')}
+                      onValueChange={value => {
+                        if (!locked && value != null && value !== '')
+                          setChoices({ ...choices, [id]: [Number(value)] })
+                      }}
+                    >
+                      {options.map(({ label, description }, index) => (
+                        <label key={index} className={rowClass}>
+                          <Radio
+                            value={String(index)}
+                            disabled={locked}
+                            aria-label={label}
+                            data-testid={`request-user-input-option-${id}-${index}`}
+                          />
+                          {optionText(label, description)}
+                        </label>
+                      ))}
+                    </RadioGroup>
+                  )}
+              {selected.size > 0 && (
+                <Button
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  data-testid={`issue-question-clear-${id}`}
+                  onClick={() => setChoices({ ...choices, [id]: [] })}
                 >
-                  {t.context}
-                </CollapsibleTrigger>
-                <CollapsiblePanel className="whitespace-pre-wrap py-2">
-                  {raw.question_context}
-                </CollapsiblePanel>
-              </CollapsibleRoot>
-            )}
-            <Textarea
-              disabled={locked}
-              rows={2}
-              aria-label={question}
-              value={draft[id] ?? ''}
-              placeholder={t.custom}
-              className="block min-h-0 md:min-h-0 w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm focus:border-focus"
-              data-testid={`request-user-input-custom-${id}`}
-              onChange={event => {
-                const next = { ...draft, [id]: event.target.value }
-                setNotes(next)
-                onDraftChange?.(request, next)
-              }}
-            />
+                  {t.clear}
+                </Button>
+              )}
+              {!compact && raw?.question_context && (
+                <CollapsibleRoot className="text-sm text-text-secondary">
+                  <CollapsibleTrigger
+                    className="cursor-pointer py-1"
+                    data-testid={`issue-question-context-${id}`}
+                  >
+                    {t.context}
+                  </CollapsibleTrigger>
+                  <CollapsiblePanel className="whitespace-pre-wrap py-2">
+                    {raw.question_context}
+                  </CollapsiblePanel>
+                </CollapsibleRoot>
+              )}
+            </div>
+            <div
+              className={
+                inline
+                  ? 'flex items-end gap-2 rounded-xl border border-border bg-muted/40 p-1.5 focus-within:border-focus'
+                  : 'contents'
+              }
+            >
+              <Textarea
+                disabled={locked}
+                rows={2}
+                aria-label={question}
+                value={draft[id] ?? ''}
+                placeholder={inline && !options.length ? t.reply : t.custom}
+                className={
+                  inline
+                    ? 'min-h-0 min-w-0 flex-1 resize-none border-0 bg-transparent p-1.5 font-normal shadow-none focus-visible:ring-0 md:min-h-0'
+                    : 'block min-h-0 md:min-h-0 w-full resize-y rounded-lg border border-border bg-background px-3 py-2 text-sm focus:border-focus'
+                }
+                data-testid={`request-user-input-custom-${id}`}
+                onChange={event => {
+                  const next = { ...draft, [id]: event.target.value }
+                  setNotes(next)
+                  onDraftChange?.(request, next)
+                }}
+              />
+              {inline && (
+                <Button
+                  type="button"
+                  size="sm"
+                  className="shrink-0 px-2.5 text-xs"
+                  aria-label={sending ? t.sending : t.sendReply}
+                  disabled={locked || !answers[0]}
+                  data-testid="request-user-input-submit-button"
+                  onClick={() => void submit()}
+                >
+                  {sending ? t.sending : t.sendReply}
+                </Button>
+              )}
+            </div>
           </fieldset>
         )
       })}
@@ -368,26 +452,36 @@ function QuestionBody({
       <p role="status" className="shrink-0 px-4 pb-3 text-xs text-text-secondary empty:pb-0">
         {request.delivery_error ? t[request.delivery_error] : waiting ? t.waiting : null}
       </p>
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 pb-4">
-        <Button
-          type="button"
-          size="sm"
-          variant="link"
-          onClick={() => onLocate(request)}
-          data-testid={`issue-question-locate-${request.id}`}
+      {!inline && (
+        <div
+          className={
+            compact
+              ? 'flex shrink-0 justify-end'
+              : 'flex shrink-0 flex-wrap items-center justify-between gap-2 px-4 pb-4'
+          }
         >
-          {t.locate}
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          disabled={locked || answers.some(answer => !answer)}
-          data-testid="request-user-input-submit-button"
-          onClick={() => void submit()}
-        >
-          {sending ? t.sending : t.send}
-        </Button>
-      </div>
+          {!compact && (
+            <Button
+              type="button"
+              size="sm"
+              variant="link"
+              onClick={() => onLocate(request)}
+              data-testid={`issue-question-locate-${request.id}`}
+            >
+              {t.locate}
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            disabled={locked || answers.some(answer => !answer)}
+            data-testid="request-user-input-submit-button"
+            onClick={() => void submit()}
+          >
+            {sending ? t.sending : t.send}
+          </Button>
+        </div>
+      )}
     </div>
   )
 }

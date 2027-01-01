@@ -1,3 +1,4 @@
+import type { RequestUserInputOption } from '@wegent/chat-core/runtime'
 import { useMemo, useSyncExternalStore } from 'react'
 import { flushDesktopLocalStoragePersistence } from '@/desktop/localStoragePersistence'
 import type { InteractionHistory, InteractionReplyDraft } from './RuntimeInteractionsContext'
@@ -6,6 +7,11 @@ import {
   saveInteractionState,
   type InteractionDraftState,
 } from './interactionStorage'
+
+interface AnswerChoice {
+  index: number
+  option: RequestUserInputOption
+}
 
 interface DraftMutation {
   state: InteractionDraftState
@@ -69,6 +75,14 @@ export function createInteractionDraftStore(accountKey: string) {
   let writes = Promise.resolve()
   const pendingText = new Map<string, string>()
   const listeners = new Set<() => void>()
+  // Choices belong to this account and window. Never serialize one as free-form reply text.
+  const choices = new Map<string, AnswerChoice>()
+  const select = (id: string, choice?: AnswerChoice) => {
+    if (!active) return
+    if (choice) choices.set(id, choice)
+    else if (!choices.delete(id)) return
+    listeners.forEach(listener => listener())
+  }
   const publish = (next: InteractionDraftState, editedId?: string) => {
     const { values, replyDrafts } = snapshot
     // A local edit changes just one key. Keep the recovery index stable while typing.
@@ -152,6 +166,8 @@ export function createInteractionDraftStore(accountKey: string) {
         }
       }
     },
+    select,
+    choice: (id: string) => choices.get(id),
     setDraft(id: string, text: string) {
       if (!active) return
       pendingText.set(id, text)
@@ -198,6 +214,7 @@ export function createInteractionDraftStore(accountKey: string) {
           publish: 'before',
         }
       })
+      for (const { id } of entries) select(id)
       for (const [id, text] of applied) {
         if (pendingText.get(id) === text) pendingText.delete(id)
       }
@@ -212,6 +229,7 @@ export function createInteractionDraftStore(accountKey: string) {
           return { state: next, save: exists, flush: true, publish: 'after' }
         })
         pendingText.delete(id)
+        select(id)
         refresh()
         return true
       } catch (error) {
@@ -227,6 +245,14 @@ export function createInteractionDraftStore(accountKey: string) {
 /** Account-owned drafts publish input edits synchronously and expose explicit durable transfers. */
 export function useInteractionDrafts(accountKey: string) {
   const store = useMemo(() => createInteractionDraftStore(accountKey), [accountKey])
+  const answerChoices = useMemo(
+    () => ({
+      subscribe: store.subscribe,
+      read: store.choice,
+      select: store.select,
+    }),
+    [store]
+  )
   const { values, replyDrafts } = useSyncExternalStore(store.subscribe, store.getViewSnapshot)
   return useMemo(
     () => ({
@@ -237,11 +263,12 @@ export function useInteractionDrafts(accountKey: string) {
         ])
       ),
       replyDrafts,
+      answerChoices,
       setDraft: store.setDraft,
       discardDraft: store.discardDraft,
       retainDraft: store.retainDraft,
       retainedReply: store.retainedReply,
     }),
-    [store, values, replyDrafts]
+    [store, values, replyDrafts, answerChoices]
   )
 }

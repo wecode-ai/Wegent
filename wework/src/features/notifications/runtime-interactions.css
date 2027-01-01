@@ -73,3 +73,17 @@
 .workspace-route-host:not(:has([data-interaction-overlay])) [data-workspace-backdrop] {
   display: none;
 }
+
+.pending-message .assistant-markdown {
+  font-size: inherit;
+  line-height: 1.65;
+}
+
+.pending-message .assistant-markdown :is(p, ul, ol, blockquote, pre) {
+  margin-block: 0 0.75em;
+  line-height: inherit;
+}
+
+.pending-message .assistant-markdown :is(p, ul, ol, blockquote, pre):last-child {
+  margin-bottom: 0;
+}

@@ -2,14 +2,13 @@ import { useState, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { HoverCard } from '@/components/ui/hover-card'
 import { useTranslation } from '@/hooks/useTranslation'
-import { ArrowRight, Bot, Folder, MessagesSquare } from 'lucide-react'
-import { ProjectActionLabel } from './IssueWaitingTime'
-import { RuntimeInteractionReply } from './RuntimeInteractionReply'
-import { interactionReplyTarget, interactionSource } from './runtimeInteractions'
+import { Bot, Folder, MessagesSquare } from 'lucide-react'
+import { interactionSource } from './runtimeInteractions'
 import { useOpenPendingQueue, usePendingSummary } from './usePendingQueue'
-import { projectItemId } from './usePendingProjectIssues'
+import { issueKey } from './projectIssueMembership'
+import { pendingProjectRow } from './pendingWorkRows'
 import { usePreviewTextScroll } from './usePreviewTextScroll'
-import { InteractionActions, InteractionPrompt, InteractionQuestion } from './InteractionContent'
+import { PendingPreviewContent } from './PendingPreviewContent'
 
 const sourceIcons = { task: MessagesSquare, project: Folder, stand_in: Bot }
 
@@ -20,16 +19,17 @@ export function PendingPreview({ children }: { children?: ReactNode }) {
   // A newer question must not replace the editor while its request is still pending.
   const [pinnedId, setPinnedId] = useState<string>()
   const pinned = pinnedId ? queue?.pendingById.get(pinnedId) : undefined
-  if (pinnedId && !pinned) setPinnedId(undefined)
-  const request = pinned ?? queue?.request
-  const target = request && interactionReplyTarget(request)
-  const project = queue?.project
-  const id = request?.id ?? (project && projectItemId(project))
+  const pinnedProject = pinnedId && !pinned ? queue?.findProject(pinnedId) : undefined
+  if (pinnedId && !pinned && !pinnedProject) setPinnedId(undefined)
+  const request = pinnedProject ? undefined : (pinned ?? queue?.request)
+  const issue = pinnedProject ?? queue?.project
+  const project = !request && issue ? pendingProjectRow(issue) : undefined
+  const id = request?.id ?? project?.id
   const handleOpen = () => open(id)
   const { handlers, setText } = usePreviewTextScroll(handleOpen)
   if (!request && !project) return children ?? null
-  const title = request ? request.task.task.title : project!.item.project_name
-  const question = request ? request.question || title : project!.item.title
+  const title = request ? request.task.task.title : project!.title
+  const question = request ? request.question || title : project!.question
   const source = request ? interactionSource(request) : 'project'
   const Icon = sourceIcons[source]
   const label = t(`interactions.sources.${source}`)
@@ -41,36 +41,27 @@ export function PendingPreview({ children }: { children?: ReactNode }) {
         interactive
         openOnFocus
         pinOnInteraction
-        onPinnedChange={next => setPinnedId(next ? request?.id : undefined)}
-        pinOnInteractionSelector="input"
+        onPinnedChange={next =>
+          setPinnedId(
+            next
+              ? (request?.id ??
+                  (issue && issueKey(issue.store, issue.item.cloud_project_id, issue.item.id)))
+              : undefined
+          )
+        }
+        pinOnInteractionSelector="[data-pending-editor]"
         closeLabel={t('interactions.close_preview')}
+        cardClassName="pr-3"
         estimatedWidth={360}
         content={
-          <div className="flex min-w-0 flex-col gap-3">
-            <p className="text-sm font-normal text-text-secondary [overflow-wrap:anywhere]">
-              {label}
-              {title && title !== question && ' · ' + title}
-            </p>
-            {!request && project?.followUp && (
-              <p className="text-sm text-text-secondary">
-                <ProjectActionLabel action={project.followUp.kind} since={project.followUp.since} />
-              </p>
-            )}
-            {request && target && <InteractionPrompt item={request} target={target} />}
-            <InteractionQuestion testId="pending-preview-question">{question}</InteractionQuestion>
-            {request && target && <RuntimeInteractionReply item={request} detail />}
-            <InteractionActions>
-              <Button
-                variant="ghost"
-                size="sm"
-                data-testid="pending-preview-open"
-                onClick={handleOpen}
-                className="gap-1.5 px-2 font-normal text-text-secondary"
-              >
-                {t('interactions.view_context')} <ArrowRight aria-hidden="true" />
-              </Button>
-            </InteractionActions>
-          </div>
+          <PendingPreviewContent
+            label={label}
+            title={title}
+            question={question}
+            request={request}
+            project={project}
+            onOpen={handleOpen}
+          />
         }
       >
         <Button

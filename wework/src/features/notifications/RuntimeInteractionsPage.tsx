@@ -1,3 +1,4 @@
+import { PendingSearchAction } from './PendingSearchAction'
 import { WorkbenchErrorBoundary } from '@/components/common/WorkbenchErrorBoundary'
 import { DesktopWorkbenchSplitLayout } from '@/components/layout/DesktopWorkbenchSplitLayout'
 import { useIsDesktop } from '@/hooks/useIsDesktop'
@@ -7,13 +8,12 @@ import { cn } from '@/lib/utils'
 import { useOpenSidebarPage } from '@/features/workspace-tabs/useOpenSidebarPage'
 import { DesktopViewNavigation } from '@/components/layout/DesktopViewNavigation'
 import { DesktopSidebarNavItem } from '@/components/layout/DesktopSidebarPrimitives'
-import { SidebarSearchButton } from '@/components/layout/SidebarSearchButton'
-import { WorkbenchSearchDialog } from '@/components/layout/WorkbenchSearchDialog'
-import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import { useUnifiedWorkspace } from '@/features/workspace-tabs/useUnifiedWorkspace'
+import { PendingPreviewContent } from './PendingPreviewContent'
 import { usePendingReturn } from './usePendingQueue'
 import {
-  groupWorkRows,
+  pendingDismissal,
+  orderWorkRows,
   useHandledWork,
   usePendingWorkRows,
   type PendingWorkRow,
@@ -46,9 +46,14 @@ import {
 } from 'react'
 import { InteractionDraftRecovery } from './InteractionDraftRecovery'
 import { INTERACTION_HISTORY_LIMIT } from './interactionStorage'
-import { InteractionActions, InteractionPrompt, InteractionQuestion } from './InteractionContent'
+import {
+  InteractionActions,
+  InteractionPrompt,
+  InteractionQuestion,
+  PendingMessage,
+} from './InteractionContent'
 import { InteractionTime } from './InteractionTime'
-import { RuntimeInteractionReply } from './RuntimeInteractionReply'
+import { PendingAnswer } from './PendingAnswer'
 import { InteractionActionSummary, InteractionContextButton } from './InteractionActionSummary'
 import { HistoryStatus, PendingWorkErrors, PendingWorkListRow } from './PendingWorkListRow'
 import { InteractionPopover } from './InteractionPopover'
@@ -117,30 +122,6 @@ function InteractionSource({ row, heading }: { row: PendingWorkRow; heading?: bo
   )
 }
 
-function PendingSearchDialog({ onClose }: { onClose: () => void }) {
-  const { searchRuntimeWork } = useWorkbenchPaneContext()
-  return (
-    <WorkbenchSearchDialog
-      open
-      onClose={onClose}
-      onSearchRuntimeWork={searchRuntimeWork}
-      onOpenRuntimeTask={address => {
-        openWeworkScheme(weworkTaskScheme(address))
-      }}
-    />
-  )
-}
-
-function PendingSearchAction() {
-  const [open, setOpen] = useState(false)
-  return (
-    <>
-      <SidebarSearchButton testId="pending-search-button" onClick={() => setOpen(true)} />
-      {open && <PendingSearchDialog onClose={() => setOpen(false)} />}
-    </>
-  )
-}
-
 export function RuntimeInteractionsPage({
   selectedId,
   previousTabId,
@@ -155,10 +136,8 @@ export function RuntimeInteractionsPage({
   const pendingQueue = usePendingWorkRows(interactions)
   const { archived, unsent, entries: handled } = useHandledWork(interactions, pendingQueue.byId)
   const { t } = useTranslation('common')
-  const { originId, onComplete, returnName, returnToWork, focusedWindow } = usePendingReturn(
-    active,
-    previousTabId
-  )
+  const { originId, detail, openDetail, onComplete, returnName, returnToWork, focusedWindow } =
+    usePendingReturn(active, previousTabId)
   const discussion = useQuestionDiscussion()
   const twoPanes = useIsDesktop()
   const unified = useUnifiedWorkspace() && !focusedWindow
@@ -201,14 +180,10 @@ export function RuntimeInteractionsPage({
   const historyPage = Math.max(0, Math.min(requestedPage, pages - 1))
   const start = historyPage * INTERACTION_HISTORY_LIMIT
   const loading = interactions?.loading || projectIssues?.loading
-  const {
-    rows,
-    groups: rowGroups,
-    byId,
-  } = useMemo(
+  const { rows, byId } = useMemo(
     () =>
       history
-        ? groupWorkRows(
+        ? orderWorkRows(
             handled.slice(start, start + INTERACTION_HISTORY_LIMIT).map(item => ({
               ...item,
               source: interactionSource(item),
@@ -222,9 +197,10 @@ export function RuntimeInteractionsPage({
   const showList = listRequested || (unified && !row)
   // Keep a single detail mounted across resizes. Only its anchor and available space change.
   const detailVisible = twoPanes || !showList
-  const overlay = unified && detailVisible
-  const retainWorkspace = overlay && active && Boolean(previousTabId)
+  const overlay = unified && !detail && detailVisible
   const anchorToRow = twoPanes && !sidebarCollapsed
+  const queuePreview = overlay && originId && onComplete && !history
+  const retainWorkspace = overlay && active && Boolean(previousTabId)
   const onOriginalUrlChange = useCallback(
     (id: string, url: string) => page.setOriginalNavigation(id, url),
     [page]
@@ -248,19 +224,10 @@ export function RuntimeInteractionsPage({
     try {
       for (const entry of entries) {
         if (!isCurrent()) return
-        if (interactions.busy.has(entry.id)) continue
-        const request = entry.request
+        if (interactions.busy.has(entry.id) || interactions.projectSubmissions?.has(entry.id))
+          continue
         try {
-          await interactions.dismiss(
-            request ?? {
-              id: entry.dismissalId ?? entry.id,
-              source: entry.source,
-              title: entry.title,
-              question: entry.question,
-              originalUrl: entry.originalUrl,
-              answeredAt: Date.now(),
-            }
-          )
+          await interactions.dismiss(pendingDismissal(entry))
         } catch {
           if (isCurrent()) page.failDismiss()
         }
@@ -292,7 +259,7 @@ export function RuntimeInteractionsPage({
     const entry = byId.get(id)
     if (entry) void dismissRows([entry])
   })
-  const dismissLabel = t('interactions.skip')
+  const dismissLabel = t('interactions.move_to_handled')
   const draft = history && row ? unsent.get(row.id) : undefined
   const pendingQuestion = row?.request
   const liveQuestion = pendingQuestion?.cached ? undefined : pendingQuestion
@@ -301,11 +268,13 @@ export function RuntimeInteractionsPage({
   const approval =
     (liveQuestion?.payload.interactionKind ?? liveQuestion?.payload.interaction_kind) === 'approval'
   const actionItem =
-    row?.source === 'stand_in' || pendingQuestion?.project ? pendingQuestion : undefined
+    (row?.source === 'stand_in' || pendingQuestion?.project) && !(detail && row?.conversation)
+      ? pendingQuestion
+      : undefined
   // The owning conversation and public discussion must never share a composer.
   const rowId = row?.id
   useScrollRequest(selectedButton, null, rowId, {
-    enabled: Boolean(active && overlay && anchorToRow && rowId && closedId !== rowId),
+    enabled: Boolean(active && (overlay || detail) && anchorToRow && rowId && closedId !== rowId),
     container: 'nearest',
   })
   const privateReply = replyTarget === 'owner'
@@ -320,14 +289,16 @@ export function RuntimeInteractionsPage({
         : null,
     [privateReply, rowId, showPrivateReply]
   )
-  const showProcessing = Boolean(
-    !originId && pendingQuestion && !actionItem && !pendingQuestion.project && !approval
+  const previewCard = Boolean(
+    queuePreview && (row?.projectAction || (pendingQuestion && !approval))
   )
-  const expandable = privateReply || (history && row?.source === 'stand_in')
+  const showProcessing = !originId && !!pendingQuestion && !actionItem && !approval
+  const expandable = privateReply || history
   const showContext = Boolean(
     row &&
     !(actionItem && replyTarget === 'task') &&
-    (contextRowId === row.id || (!expandable && !showProcessing))
+    !previewCard &&
+    (detail || contextRowId === row.id || (!expandable && !showProcessing))
   )
   const closePreview = useStableEvent(() => {
     if (!rowId) return
@@ -338,7 +309,7 @@ export function RuntimeInteractionsPage({
   const projectPreview = Boolean(row?.projectAction && showContext)
   const compareContext = showProcessing && showContext
   const compact = overlay && !showContext
-  const taskHeading = !history && !actionItem && !projectPreview
+  const taskHeading = !previewCard && !history && !actionItem && !projectPreview
   const iconActions = overlay && !history && !actionItem && showContext
   const rowUrl = row ? originalUrl(row) || null : null
   const navigatedUrl = originalNavigation?.id === row?.id ? originalNavigation?.url : undefined
@@ -435,31 +406,38 @@ export function RuntimeInteractionsPage({
       <span className={iconActions ? 'sr-only' : undefined}>{t('question_discussion.open')}</span>
     </ControlButton>
   )
-  const contextButton = row && (expandable || (showProcessing && !showContext)) && (
+  const contextButton = !detail && row && (expandable || (showProcessing && !showContext)) && (
     <InteractionContextButton
       showContext={showContext}
       privateReply={privateReply}
       primary={showProcessing && !quickReply}
-      onToggle={() => setContextRowId(showContext ? null : row.id)}
+      onToggle={() =>
+        overlay && originId && onComplete && !history && !showContext
+          ? openDetail(row.id)
+          : setContextRowId(showContext ? null : row.id)
+      }
     />
   )
-  const actionSummary = row && actionItem && (!privateReply || showPrivateReply) && (
-    <InteractionActionSummary
-      key={actionItem.id}
-      item={actionItem}
-      target={replyTarget}
-      contextButton={contextButton}
-      presentation={compact ? 'popover' : privateReply && !showContext ? 'standalone' : 'inline'}
-      discuss={discuss}
-      approval={approval}
-      originalUrl={originalUrl(row)}
-      headingRef={element => {
-        detailFocus.current = element
-      }}
-      disabled={dismissing || interactions.busy.has(actionItem.id)}
-      onDismiss={dismissRow}
-    />
-  )
+  const actionSummary = !previewCard &&
+    row &&
+    actionItem &&
+    (!privateReply || showPrivateReply) && (
+      <InteractionActionSummary
+        key={actionItem.id}
+        item={actionItem}
+        target={replyTarget}
+        contextButton={contextButton}
+        presentation={compact ? 'popover' : privateReply && !showContext ? 'standalone' : 'inline'}
+        discuss={discuss}
+        approval={approval}
+        originalUrl={originalUrl(row)}
+        headingRef={element => {
+          detailFocus.current = element
+        }}
+        disabled={dismissing || interactions.busy.has(actionItem.id)}
+        onDismiss={dismissRow}
+      />
+    )
   const backToQuestion = compareContext && (
     <ControlButton
       variant="ghost"
@@ -487,10 +465,13 @@ export function RuntimeInteractionsPage({
       )}
     </>
   )
+  const returnLabel = returnName
+    ? t('interactions.return_to', { name: returnName })
+    : t('interactions.return_previous')
   const filters = (
     <div
       className={cn(
-        'flex items-center gap-1 border-b border-border [container-type:inline-size]',
+        'flex items-center gap-1 [container-type:inline-size]',
         unified ? 'ml-2 min-w-0 flex-1' : 'mx-3 my-2 shrink-0'
       )}
     >
@@ -507,32 +488,27 @@ export function RuntimeInteractionsPage({
       >
         <TabsList
           aria-label={t('interactions.title')}
-          className="min-w-0 flex-1 gap-3 border-0 [@container(width<270px)]:gap-1"
+          appearance="surface"
+          className="min-w-0 flex-1 rounded-lg bg-sidebar-hover p-0.5"
         >
           {(
             [
-              ['pending', Inbox, t('interactions.pending'), pendingQueue.rows.length],
-              ['history', CircleCheck, handledLabel, handled.length],
+              ['pending', t('interactions.pending'), pendingQueue.rows.length],
+              ['history', handledLabel, handled.length],
             ] as const
-          ).map(([value, Icon, label, count]) => {
+          ).map(([value, label, count]) => {
             const current = history === (value === 'history')
             return (
               <TabsTab
                 key={value}
                 value={value}
                 data-testid={current ? 'interactions-current' : 'interactions-history'}
-                className={cn(
-                  '-mb-px flex min-w-0 shrink items-center gap-1 px-1 text-base',
-                  unified && 'md:min-h-8'
-                )}
+                appearance="surface"
+                className="flex min-h-11 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg px-1 text-sm aria-selected:bg-popover aria-selected:shadow-sm md:min-h-7"
               >
-                <Icon
-                  className="size-4 shrink-0 [@container(width<270px)]:hidden"
-                  aria-hidden="true"
-                />
                 <span className="truncate">{label}</span>
                 <span
-                  className="text-xs font-normal tabular-nums text-text-secondary"
+                  className="text-xs font-normal tabular-nums text-text-secondary [@container(width<246px)]:hidden"
                   data-testid={current ? 'interactions-' + value + '-count' : undefined}
                 >
                   {count}
@@ -542,21 +518,21 @@ export function RuntimeInteractionsPage({
           })}
         </TabsList>
       </TabsRoot>
-      {unified
-        ? refresh
-        : canDismissAll && (
-            <ControlButton
-              variant="ghost"
-              type="button"
-              data-testid="interactions-dismiss-all"
-              disabled={dismissDisabled}
-              size="sm"
-              className="shrink-0 px-1 text-xs font-normal text-text-secondary"
-              onClick={() => void dismissRows(rows)}
-            >
-              {t('interactions.dismiss_all')}
-            </ControlButton>
-          )}
+      {canDismissAll && (
+        <ControlButton
+          variant="ghost"
+          type="button"
+          data-testid={unified ? 'pending-dismiss-all' : 'interactions-dismiss-all'}
+          title={t('interactions.dismiss_all_hint')}
+          disabled={dismissDisabled}
+          size="sm"
+          className="shrink-0 px-1 text-xs font-normal text-text-secondary"
+          onClick={() => void dismissRows(rows)}
+        >
+          {t('interactions.dismiss_all')}
+        </ControlButton>
+      )}
+      {unified && refresh}
     </div>
   )
   return (
@@ -593,6 +569,23 @@ export function RuntimeInteractionsPage({
               <h1 className="sr-only">{t('interactions.title')}</h1>
               <DesktopViewNavigation
                 view="pending"
+                titleAction={
+                  onComplete && (
+                    <ControlButton
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      data-testid="interactions-return-previous"
+                      aria-label={returnLabel}
+                      tooltip={returnLabel}
+                      className="-ml-2 min-h-11 shrink-0 gap-1 px-2 font-semibold md:min-h-8"
+                      onClick={returnToWork}
+                    >
+                      <ArrowLeft aria-hidden="true" />
+                      {t('workbench.tool_back')}
+                    </ControlButton>
+                  )
+                }
                 action={filters}
                 searchAction={active && <PendingSearchAction />}
                 menuActions={close =>
@@ -630,50 +623,32 @@ export function RuntimeInteractionsPage({
                 {t('interactions.dismiss_failed')}
               </p>
             )}
-            {rowGroups.map(({ source, entries }) => {
-              if (!entries.length) return null
-              return (
-                <div
-                  role="group"
-                  className="mb-6 last:mb-0"
-                  key={source}
-                  data-testid={`interaction-source-group-${source}`}
-                  aria-label={t(`interactions.sources.${source}`)}
-                >
-                  <h2 className="sidebar-section-heading gap-2">
-                    {sourceIcons[source]}
-                    {t(`interactions.sources.${source}`)}
-                    <span data-testid={`interaction-source-count-${source}`}>{entries.length}</span>
-                  </h2>
-                  {entries.map(entry => (
-                    <PendingWorkListRow
-                      key={entry.id}
-                      ref={row?.id === entry.id ? selectedButton : undefined}
-                      id={entry.id}
-                      source={entry.source}
-                      timestamp={entry.timestamp}
-                      title={entry.title}
-                      question={entry.question}
-                      waitingSince={entry.waitingSince}
-                      projectAction={entry.projectAction}
-                      followUp={entry.followUp}
-                      dismissed={entry.dismissed}
-                      historyLabel={history ? historyStatus(entry) : null}
-                      draftLabel={
-                        history && unsent.has(entry.id) ? t('interactions.draft') : undefined
-                      }
-                      selected={row?.id === entry.id}
-                      anchorId={overlay && row?.id === entry.id ? anchorId : undefined}
-                      expanded={overlay && row?.id === entry.id ? closedId !== row.id : undefined}
-                      dismissLabel={dismissLabel}
-                      dismissDisabled={dismissing || interactions.busy.has(entry.id)}
-                      onSelect={selectRow}
-                      onDismiss={dismissRow}
-                    />
-                  ))}
-                </div>
-              )
-            })}
+            {rows.map(entry => (
+              <PendingWorkListRow
+                key={entry.id}
+                ref={row?.id === entry.id ? selectedButton : undefined}
+                id={entry.id}
+                source={entry.source}
+                number={entry.project?.item.sequence_number}
+                timestamp={entry.timestamp}
+                title={entry.title}
+                question={entry.question}
+                waitingSince={entry.waitingSince}
+                projectAction={entry.projectAction}
+                followUp={entry.followUp}
+                dismissed={entry.dismissed}
+                historyLabel={history ? historyStatus(entry) : null}
+                draftLabel={history && unsent.has(entry.id) ? t('interactions.draft') : undefined}
+                selected={row?.id === entry.id}
+                anchorId={overlay && row?.id === entry.id ? anchorId : undefined}
+                expanded={overlay && row?.id === entry.id ? closedId !== row.id : undefined}
+                dismissLabel={dismissLabel}
+                submissions={interactions.projectSubmissions}
+                dismissDisabled={dismissing || interactions.busy.has(entry.id)}
+                onSelect={selectRow}
+                onDismiss={dismissRow}
+              />
+            ))}
             {(!rows.length || (unified && !row)) && (
               <p
                 data-testid={listLoading ? 'interactions-loading' : 'interactions-empty'}
@@ -715,7 +690,7 @@ export function RuntimeInteractionsPage({
             !twoPanes && showList && 'hidden'
           )}
         >
-          {!twoPanes && !unified && (
+          {!twoPanes && (!unified || detail) && (
             <ControlButton
               ref={
                 projectPreview
@@ -745,7 +720,7 @@ export function RuntimeInteractionsPage({
               showTooltip={false}
               type="button"
               data-testid="interaction-return-to-workspace"
-              aria-label={t('interactions.return_to', { name: returnName })}
+              aria-label={returnLabel}
               className={cn(
                 'absolute inset-0 cursor-default',
                 row && closedId !== rowId && 'bg-background/35 backdrop-blur-[1px]'
@@ -760,9 +735,9 @@ export function RuntimeInteractionsPage({
               expanded={showContext}
               narrow={!twoPanes}
               anchorId={anchorToRow ? anchorId : edgeId}
-              heading={detailHeading}
+              heading={previewCard ? null : detailHeading}
               label={row.question || row.title}
-              closed={closedId === row.id || (overlay && !active)}
+              closed={dismissing || closedId === row.id || (overlay && !active)}
               onClose={closePreview}
             >
               <div
@@ -772,6 +747,34 @@ export function RuntimeInteractionsPage({
                   compareContext ? 'interaction-comparison-layout' : 'flex-col'
                 )}
               >
+                {previewCard && (
+                  <div
+                    onPointerDownCapture={page.pinSelection}
+                    onKeyDownCapture={page.pinSelection}
+                    className="min-h-0 overflow-y-auto overscroll-contain p-4 pb-2"
+                  >
+                    <PendingPreviewContent
+                      inQueue
+                      label={t(`interactions.sources.${row.source}`)}
+                      request={pendingQuestion}
+                      actions={discuss}
+                      title={row.title}
+                      question={row.question}
+                      project={row.projectAction ? row : undefined}
+                      disabled={dismissing || interactions.busy.has(row.id)}
+                      onDismiss={() => dismissRow(row.id)}
+                      onNext={
+                        rows.length > 1
+                          ? () => {
+                              const next = pendingQueue.successor.get(row.id)
+                              if (next) setSelected(next)
+                            }
+                          : undefined
+                      }
+                      onOpen={() => openDetail(row.id)}
+                    />
+                  </div>
+                )}
                 {history && (
                   <header
                     key={row.id}
@@ -792,16 +795,6 @@ export function RuntimeInteractionsPage({
                           'rounded-2xl border border-border bg-background p-4 shadow-sm'
                       )}
                     >
-                      <InteractionQuestion
-                        ref={element => {
-                          detailFocus.current = element
-                        }}
-                        className={
-                          compact ? undefined : 'max-h-[22vh] overflow-y-auto overscroll-contain'
-                        }
-                      >
-                        {row.question || row.title}
-                      </InteractionQuestion>
                       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-text-secondary">
                         <HistoryStatus
                           dismissed={row.dismissed}
@@ -818,6 +811,10 @@ export function RuntimeInteractionsPage({
                           </span>
                         )}
                       </div>
+                      <div className="mb-1 mt-4 text-xs text-text-secondary">
+                        {t('interactions.original_question')}
+                      </div>
+                      <PendingMessage content={row.question || row.title} />
                       {draft && <InteractionDraftRecovery id={row.id} text={draft} />}
                       <div className="mt-3">
                         <InteractionActions context={contextButton} original={openOriginal} />
@@ -870,7 +867,7 @@ export function RuntimeInteractionsPage({
                       )}
                       {!showContext && (
                         <>
-                          {quickReply && <RuntimeInteractionReply item={quickReply} detail />}
+                          {quickReply && <PendingAnswer key={quickReply.id} item={quickReply} />}
                           {pendingQuestion?.cached && (
                             <p className="text-sm text-text-secondary">
                               {t('interactions.cached')}

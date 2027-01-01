@@ -1,3 +1,5 @@
+import type { useInteractionDrafts } from './useInteractionDrafts'
+import type { ProjectSubmissions } from './projectSubmissions'
 import type { createQuestionReceipts } from './questionReceipts'
 import type { usePendingProjectIssues } from './usePendingProjectIssues'
 import { createContext, useContext } from 'react'
@@ -32,12 +34,14 @@ export interface RuntimeInteractionsValue {
   ) => RuntimeInteraction | undefined
   history: InteractionHistory[]
   errors: Record<string, string>
+  answerChoices?: ReturnType<typeof useInteractionDrafts>['answerChoices']
   drafts: Record<string, string>
   replyDrafts: InteractionReplyDraft[]
   busy: ReadonlySet<string>
   loading: boolean
   setDraft: (id: string, text: string) => void
   discardDraft: (id: string) => Promise<boolean>
+  projectSubmissions?: ProjectSubmissions
   respond: (
     item: RuntimeInteraction,
     answer: string,
@@ -77,6 +81,7 @@ export const PendingQueueContext = createContext<{
   projectsSupported: boolean
   pendingById: ReadonlyMap<string, RuntimeInteraction>
   request?: RuntimeInteraction
+  findProject: ReturnType<typeof usePendingProjectIssues>['findProject']
   project?: ReturnType<typeof usePendingProjectIssues>['first']
 } | null>(null)
 export const QuestionReceiptContext = createContext<
@@ -91,4 +96,10 @@ export function useRuntimeInteractions() {
 }
 
 export const INTERACTIONS_PATH = '/pending-interactions'
+export function pendingDetailOrigin(route: string) {
+  if (!route.startsWith(INTERACTIONS_PATH + '?')) return null
+  const params = new URLSearchParams(route.split('?')[1])
+  return params.get('detail') === '1' ? params.get('returnTo') : null
+}
+
 export const INTERACTIONS_TAB_ID = 'pending-interactions'
