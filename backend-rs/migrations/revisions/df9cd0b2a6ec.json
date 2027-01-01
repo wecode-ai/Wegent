@@ -1,0 +1,47 @@
+{
+  "revision": "df9cd0b2a6ec",
+  "parents": [
+    "ab581e36f7c2"
+  ],
+  "source": "20270101_df9cd0b2a6ec_code_wiki_schedule_page",
+  "upgrade": [
+    {
+      "sql": [
+        "ALTER TABLE kinds ADD COLUMN has_code_wiki_ref_id TINYINT GENERATED ALWAYS AS (JSON_CONTAINS_PATH(`json`, _utf8mb4'one', _utf8mb4'$.spec.codeWikiRef.id')) VIRTUAL /*!80023 INVISIBLE */ COMMENT 'df9cd0b2a6ec:added', ALGORITHM=INPLACE, LOCK=NONE"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME='has_code_wiki_ref_id' HAVING n=0 OR (n=1 AND SUM(CAST(COLUMN_COMMENT AS BINARY)='df9cd0b2a6ec:added' AND DATA_TYPE='tinyint' AND EXTRA LIKE 'VIRTUAL GENERATED%' AND CAST(REPLACE(GENERATION_EXPRESSION,CHAR(92),'') AS BINARY)='json_contains_path(`json`,_utf8mb4''one'',_utf8mb4''$.spec.codeWikiRef.id'')')=1)",
+        "nonzero": false
+      }
+    },
+    {
+      "sql": [
+        "ALTER TABLE kinds ADD INDEX ix_kinds_wiki_ref_page (has_code_wiki_ref_id, is_active, id) COMMENT 'df9cd0b2a6ec:added', ALGORITHM=INPLACE, LOCK=NONE"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND INDEX_NAME='ix_kinds_wiki_ref_page' HAVING n=0 OR (n=3 AND SUM(CAST(INDEX_COMMENT AS BINARY)='df9cd0b2a6ec:added' AND COLUMN_NAME=ELT(SEQ_IN_INDEX,'has_code_wiki_ref_id','is_active','id') AND NON_UNIQUE=1 AND INDEX_TYPE='BTREE' AND IS_VISIBLE='YES' AND COLLATION='A' AND SUB_PART IS NULL)=3)",
+        "nonzero": false
+      }
+    }
+  ],
+  "downgrade": [
+    {
+      "sql": [
+        "ALTER TABLE kinds DROP INDEX ix_kinds_wiki_ref_page, ALGORITHM=INPLACE, LOCK=NONE"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND INDEX_NAME='ix_kinds_wiki_ref_page' HAVING n=0 OR (n=3 AND SUM(CAST(INDEX_COMMENT AS BINARY)='df9cd0b2a6ec:added' AND COLUMN_NAME=ELT(SEQ_IN_INDEX,'has_code_wiki_ref_id','is_active','id') AND NON_UNIQUE=1 AND INDEX_TYPE='BTREE' AND IS_VISIBLE='YES' AND COLLATION='A' AND SUB_PART IS NULL)=3)",
+        "nonzero": true
+      }
+    },
+    {
+      "sql": [
+        "ALTER TABLE kinds DROP COLUMN has_code_wiki_ref_id, ALGORITHM=INPLACE, LOCK=NONE"
+      ],
+      "when": {
+        "query": "SELECT COUNT(*) AS n FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='kinds' AND COLUMN_NAME='has_code_wiki_ref_id' HAVING n=0 OR (n=1 AND SUM(CAST(COLUMN_COMMENT AS BINARY)='df9cd0b2a6ec:added' AND DATA_TYPE='tinyint' AND EXTRA LIKE 'VIRTUAL GENERATED%' AND CAST(REPLACE(GENERATION_EXPRESSION,CHAR(92),'') AS BINARY)='json_contains_path(`json`,_utf8mb4''one'',_utf8mb4''$.spec.codeWikiRef.id'')')=1)",
+        "nonzero": true
+      }
+    }
+  ]
+}

@@ -114,16 +114,28 @@ def _wiki_execution(execution):
     )
 
 
-def _active_wiki_query(db: Session) -> Query:
+def _active_wiki_query(db: Session, *, discovery: bool = False) -> Query:
+    from sqlalchemy import func, literal_column
+
     from app.models.kind import Kind
 
     # Scalar projections survive the commits made by IPC claims without ORM reloads.
-    return db.query(
+    query = db.query(
         Kind.id,
         Kind.name,
         Kind.json["_internal"].label("internal"),
         Kind.json[("spec", "trigger")].label("trigger"),
     ).filter(Kind.kind == "Subscription", Kind.is_active == True, _wiki_subscription())
+    if discovery and db.get_bind().dialect.name == "mysql":
+        # Match the indexed virtual column even when connection charsets differ.
+        # The path alone is only a candidate filter; keep the signed ID check.
+        has_ref_id = func.json_contains_path(
+            Kind.json,
+            literal_column("_utf8mb4'one'"),
+            literal_column("_utf8mb4'$.spec.codeWikiRef.id'"),
+        )
+        query = query.filter(has_ref_id == 1)
+    return query
 
 
 def _expired(internal: dict, now_utc: datetime) -> bool:
@@ -173,7 +185,7 @@ def _iter_active_wiki_batches(
     while True:
         with scan_session(db) as reader:
             page = (
-                _active_wiki_query(reader)
+                _active_wiki_query(reader, discovery=True)
                 .filter(Kind.id > cursor)
                 .order_by(Kind.id)
                 .limit(batch_size)
