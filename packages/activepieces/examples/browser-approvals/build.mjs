@@ -6,7 +6,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
-import { compileReview, createCatalog, inspectBundle } from '../../../piece-runtime/import.mjs'
+import { compileReview, createCatalog, inspectBundle } from '../../runtime/import.mjs'
 import { outputKeys } from './src/schema.mjs'
 
 const piece = 'browser-approvals'
