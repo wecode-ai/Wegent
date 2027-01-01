@@ -44,12 +44,14 @@ export function PendingAnswer({ item }: { item: RuntimeInteraction }) {
         const selected = chosen === option
         const Icon = selected ? Check : Circle
         return (
-          <button
+          <Button
+            variant="outline"
+            size="sm"
             type="button"
             key={i}
             data-testid={`interaction-answer-${i}`}
             aria-pressed={selected}
-            className="flex w-full items-start gap-2 rounded-lg border border-border px-3 py-2 text-left text-sm leading-5 hover:bg-muted aria-pressed:border-text-primary aria-pressed:bg-muted"
+            className="w-full items-start justify-start whitespace-normal py-2 text-left font-normal leading-5 aria-pressed:border-text-primary aria-pressed:bg-muted"
             disabled={busy}
             onClick={() => answerChoices?.select(id, selected ? undefined : { index: i, option })}
           >
@@ -60,7 +62,7 @@ export function PendingAnswer({ item }: { item: RuntimeInteraction }) {
                 <span className="block text-xs text-text-secondary">{option.description}</span>
               )}
             </span>
-          </button>
+          </Button>
         )
       }),
     [options, chosen, busy, answerChoices, id]
