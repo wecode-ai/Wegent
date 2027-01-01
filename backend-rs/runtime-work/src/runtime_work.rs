@@ -686,7 +686,10 @@ async fn call_socketio_event_with(
         crate::runtime_rpc::RUNTIME_TASK_CREATE_METHOD | crate::runtime_rpc::CREATE_FROM_INTENT
     );
     // Reuse the generated correlation ID already sent to the executor.
-    let request_id = if create && let Some(Value::String(id)) = args[0].get_mut("request_id") {
+    let reconcile = method == "runtime.tasks.reconcile";
+    let request_id = if (create || reconcile)
+        && let Some(Value::String(id)) = args[0].get_mut("request_id")
+    {
         Some(std::mem::take(id))
     } else {
         None
@@ -707,7 +710,18 @@ async fn call_socketio_event_with(
         ));
     }
     let published = publishing.map(|_| std::time::Instant::now());
+    let callback_id = call.id();
     let outcome = call.wait(wait).await;
+    if reconcile && matches!(outcome, Err(RpcError::Timeout)) {
+        tracing::warn!(
+            user_id,
+            socket_id,
+            callback_id,
+            rpc_request_id = request_id.as_deref(),
+            ack_timeout_ms = wait.as_millis() as u64,
+            "runtime.tasks.reconcile acknowledgement timed out"
+        );
+    }
     if let (Some(start), Some(sent)) = (publishing, published) {
         let _ = RPC_WAIT.try_with(|wait| {
             wait.set(Some(RpcWait {

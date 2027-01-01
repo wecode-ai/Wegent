@@ -71,7 +71,15 @@ pub(super) async fn read_snapshots(
         {
             Ok(response) => response,
             Err(error) => {
-                tracing::error!(%error, user_id, device_id, "scoped execution reconcile RPC failed");
+                tracing::error!(
+                    %error,
+                    user_id,
+                    device_id,
+                    socket_id,
+                    batch_size = batch.len(),
+                    include_outcomes,
+                    "scoped execution reconcile RPC failed"
+                );
                 return None;
             }
         };
