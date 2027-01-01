@@ -400,23 +400,10 @@ export interface WorkspaceBinaryAccess {
   expiresInSeconds: number;
 }
 
-export interface WorkspaceAutomationRule {
+export interface WorkspaceAutomationRule extends WorkspaceAutomationInput {
   id: string;
   projectId: string;
-  name: string;
-  prompt: string;
-  triggerType: "manual" | "schedule" | "event" | "workflow";
-  eventType: import("../automation/types").AutomationEventType | null;
-  eventConfig: Record<string, unknown>;
-  cronExpression: string | null;
-  workdayOnly?: boolean;
-  timezone: string;
-  runnerSelection?: import("../agent-form/runnerRouting").RunnerSelection;
-  executionDeviceId: string | null;
-  targetKind: import("../automation/types").AutomationTargetKind;
-  targetId: string;
   targetName: string;
-  enabled: boolean;
   nextRunAt: string | null;
   lastRunAt: string | null;
   lastRunStatus: import("../automation/types").AutomationRunStatus | null;
@@ -883,7 +870,13 @@ export interface CollaborationAgentAccess {
 
 export interface SharedCollaborationResourcesApi {
   agentAccess?: CollaborationAgentAccess
-  list(options?: { market?: boolean; discovery?: boolean; projectId?: string }): Promise<CollaborationPlatformResources>;
+  list(options?: {
+    market?: boolean
+    discovery?: boolean
+    projectId?: string
+    /** List existing definitions without provisioning a default agent. */
+    existingDefinitions?: boolean
+  }): Promise<CollaborationPlatformResources>
   listIssueGroups?(projectId?: string, groupId?: number): Promise<
     Pick<import('../types').CollaborationGroup, 'id' | 'workspace_id' | 'name' | 'leader' | 'members'>[]
   >;

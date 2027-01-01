@@ -549,6 +549,9 @@ impl RuntimeWorkRpcHandler {
             "runtime.automation_runs.list" => {
                 boxed_rpc(move || async move { self.list_automation_runs(payload).await })
             }
+            "runtime.automation_runs.missed" => {
+                boxed_rpc(move || async move { self.list_missed_schedules(payload).await })
+            }
             "runtime.tasks.sequence.get"
             | "runtime.tasks.sequence.append"
             | "runtime.tasks.sequence.change" => {
@@ -635,9 +638,12 @@ impl RuntimeWorkRpcHandler {
                     }));
                 }
                 if payload["runtimesOnly"] == true {
-                    return Ok(self.runner_catalog_available_runtimes().await);
+                    return self.runner_catalog_available_runtimes().await;
                 }
                 if payload["inventoryOnly"] == true {
+                    if payload["installationsOnly"] == true {
+                        return self.runner_installations().await;
+                    }
                     if payload["billingOnly"] == true {
                         return super::acp_providers::app_key::billing_snapshot().await;
                     }
@@ -667,7 +673,7 @@ impl RuntimeWorkRpcHandler {
                 boxed_rpc(move || async move { self.provider_account_rpc(method, payload).await })
             }
             "runtime.runner.acp_provider.list" => {
-                boxed_rpc(move || async move { self.list_acp_providers().await })
+                boxed_rpc(move || async move { self.list_acp_providers(payload).await })
             }
             "runtime.runner.acp_provider.save" => {
                 boxed_rpc(move || async move { self.write_acp_provider(payload).await })

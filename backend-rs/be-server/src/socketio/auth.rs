@@ -18,7 +18,7 @@ use crate::config::AuthConfig;
 use brz_mysql::MysqlService;
 use sha2::{Digest, Sha256};
 
-use crate::auth::USER_BY_NAME_QUERY;
+use crate::auth::{decode_session_claims, session_identity_by_claims};
 
 use crate::user_reader::USER_BY_ID_QUERY;
 
@@ -132,7 +132,7 @@ pub fn token_expiry(token: &str) -> Option<i64> {
     })
 }
 
-/// Verifies one `auth.token` value.
+/// Verifies one `auth.token` value and retains the signed delegating actor, if any.
 ///
 /// # Errors
 ///
@@ -142,12 +142,14 @@ pub async fn verify(
     mysql: &MysqlService,
     auth_config: &AuthConfig,
     token: &str,
-) -> Result<Identity, AuthError> {
+) -> Result<(Identity, Option<i32>), AuthError> {
     if token.starts_with(RUNNER_TOKEN_PREFIX) {
-        return verify_runner(mysql, token).await;
+        return verify_runner(mysql, token).await.map(|user| (user, None));
     }
     if token.starts_with(API_KEY_PREFIX) {
-        return verify_personal_api_key(mysql, token).await;
+        return verify_personal_api_key(mysql, token)
+            .await
+            .map(|user| (user, None));
     }
     verify_jwt(mysql, auth_config, token).await
 }
@@ -192,11 +194,10 @@ pub(super) async fn verify_jwt(
     mysql: &MysqlService,
     auth_config: &AuthConfig,
     token: &str,
-) -> Result<Identity, AuthError> {
-    let user_name = crate::auth::verify_token(auth_config, token)
-        .map_err(|_| AuthError::Refused("Invalid or expired token"))?;
-    let user: Option<SocketUser> = mysql
-        .fetch_optional(USER_BY_NAME_QUERY, (user_name.as_str(),))
+) -> Result<(Identity, Option<i32>), AuthError> {
+    let denied = AuthError::Refused("Invalid or expired token");
+    let claims = decode_session_claims(auth_config, token).ok_or_else(|| denied.clone())?;
+    let user = session_identity_by_claims(mysql, &claims)
         .await
         .map_err(|error| {
             tracing::error!(%error, "Socket.IO JWT user lookup failed");
@@ -205,13 +206,14 @@ pub(super) async fn verify_jwt(
     let Some(user) = user.filter(|user| user.is_active != 0) else {
         return Err(AuthError::Refused("Invalid or expired token"));
     };
-    Ok(Identity {
-        user_id: user.id,
+    let identity = Identity {
+        user_id: i64::from(user.id),
         user_name: user.user_name,
         auth_type: "jwt",
         personal_key_id: None,
         email: user.email,
-    })
+    };
+    Ok((identity, claims.act.map(|actor| actor.user_id)))
 }
 
 async fn verify_runner(mysql: &MysqlService, token: &str) -> Result<Identity, AuthError> {

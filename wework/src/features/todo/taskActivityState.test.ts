@@ -1,9 +1,40 @@
 import type { ProjectChatMessage } from '@/api/backend/projectChatSocket'
+import { createAsyncResource } from '@wegent/chat-core/async-resource'
+import { ApiError } from '@/api/http'
+import { createIssueHumanRequestPolling } from '@/api/issueHumanRequests'
 import { TaskActivityMessages } from './taskActivityMessages'
 import { expect, test, vi } from 'vitest'
 import { createTaskActivityState, type TaskActivityInput } from './taskActivityState'
 
 const REFRESH_FAILED = 'workbench.project_chat_execution_refresh_failed'
+
+test('Issue detail defers cloud 404 polls but allows reload and resumes after recovery', async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers()
+  onTestFinished(() => vi.useRealTimers())
+  const missing = new ApiError('Issue not found', 404)
+  const load = vi.fn().mockRejectedValue(missing)
+  const resource = createAsyncResource('issue', load, createIssueHumanRequestPolling('backend'))
+  const stop = resource.subscribe(() => {})
+  onTestFinished(stop)
+  await vi.advanceTimersByTimeAsync(295_000)
+  expect(resource.getSnapshot()).toMatchObject({ status: 'error', error: missing })
+  expect(load).toHaveBeenCalledOnce()
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(load).toHaveBeenCalledTimes(2)
+  load.mockResolvedValue({ items: [] })
+  await resource.reload()
+  expect(resource.getSnapshot().status).toBe('ready')
+  load.mockRejectedValueOnce(new ApiError('Unavailable', 503))
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(resource.getSnapshot().status).toBe('error')
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(resource.getSnapshot().status).toBe('ready')
+  const local = createIssueHumanRequestPolling('local')
+  local.failure(missing)
+  expect(local.refreshEnabled()).toBe(true)
+})
 
 function terminalMessage(issueId: string, sequenceNumber: number): ProjectChatMessage {
   return {

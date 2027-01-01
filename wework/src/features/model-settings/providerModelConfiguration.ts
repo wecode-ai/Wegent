@@ -7,7 +7,7 @@ import { getRuntimeConfig } from '@/config/runtime'
 import { isElectronRuntime } from '@/lib/runtime-environment'
 import {
   defaultLocalModelRequestPath,
-  LOCAL_MODEL_SETTINGS_CHANGED_EVENT,
+  notifyLocalCatalogChanged,
   listLegacyLocalModelConfigs,
   removeMigratedLocalModelConfigs,
   type LocalModelConfig,
@@ -201,7 +201,7 @@ async function loadProviderConfiguration(sequence: number): Promise<void> {
       )
     }
     publish(snapshot, snapshot.error ?? null)
-    if (changed) window.dispatchEvent(new CustomEvent(LOCAL_MODEL_SETTINGS_CHANGED_EVENT))
+    if (changed) notifyLocalCatalogChanged()
   } catch (error) {
     if (sequence === reloadSequence)
       publish(

@@ -28,6 +28,14 @@ export function marketPermissions(agent: CollaborationOwnedAgent, currentUserId?
   return {
     shared,
     manage: owner || (shared && cloudTeam && agent.canMaintain === true),
+    // A grant to maintain a shared profile does not grant access to its source.
+    assistantSource:
+      owner && (agent.location === 'local' ? selectable : cloudTeam)
+        ? {
+            id: agent.location === 'local' ? agent.id : String(agent.team_id),
+            local: agent.location === 'local',
+          }
+        : undefined,
     delegate: selectable && cloudTeam && (shared ? agent.canDelegate === true : personal),
     invite:
       selectable &&

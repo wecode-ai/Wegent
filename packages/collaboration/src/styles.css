@@ -24,6 +24,7 @@
 @import './issue-detail/desktop-issue-detail.css';
 @import './issue-detail/desktop-issue-controls.css';
 @import './issue-detail/desktop-issue-properties.css';
+@import './issue-detail/issue-discussion.css';
 @import './platform/base.css';
 @import './platform/platform.css';
 @import './project-board/board-cursor.css';
@@ -32,10 +33,6 @@
 @import './templates/styles.css';
 @import './issue-detail/issueConversationDrawers.css';
 @import './workbench-layout.css';
-
-.collaboration-project-location input {
-  width: auto;
-}
 
 .project-work-bar {
   container-type: inline-size;
@@ -101,65 +98,6 @@
   }
 }
 
-.collaboration-issue-detail {
-  --collaboration-panel: rgb(var(--color-bg-surface));
-  --collaboration-border: rgb(var(--color-border));
-  --collaboration-muted: rgb(var(--color-text-muted));
-}
-
-.collaboration-issue-detail-header-spacer {
-  flex: 1;
-}
-
-.collaboration-issue-detail .shared-issue-detail-header button {
-  width: 36px;
-  height: 36px;
-  border: 0;
-  border-radius: 8px;
-  color: inherit;
-  background: rgb(var(--color-bg-muted));
-}
-
-.collaboration-comment {
-  display: grid;
-  gap: 8px;
-  border-top: 1px solid rgb(var(--color-border));
-  padding-top: 16px;
-}
-
-.collaboration-comment-list {
-  display: grid;
-  gap: 8px;
-}
-
-.collaboration-comment-list article {
-  border-radius: 8px;
-  padding: 10px 12px;
-  background: rgb(var(--color-bg-muted));
-}
-
-.collaboration-comment-list p {
-  margin: 4px 0 0;
-  white-space: pre-wrap;
-}
-
-.collaboration-comment button {
-  width: fit-content;
-  min-height: 36px;
-  border: 1px solid rgb(var(--color-border));
-  border-radius: 8px;
-  padding: 8px 12px;
-  color: inherit;
-  background: rgb(var(--color-bg-muted));
-}
-
-.collaboration-panel {
-  border: 1px solid rgb(var(--color-border));
-  border-radius: 12px;
-  padding: 18px;
-  background: rgb(var(--color-bg-surface));
-}
-
 .collaboration-app-project {
   display: flex;
   height: 100%;
@@ -186,20 +124,6 @@
   color: rgb(var(--color-text-muted));
   font-size: 10px;
   font-weight: 400;
-}
-
-.collaboration-project-manager-link {
-  border: 0;
-  padding: 0;
-  color: inherit;
-  text-decoration: underline;
-  text-decoration-color: transparent;
-  text-underline-offset: 2px;
-}
-
-.collaboration-project-manager-link:hover {
-  color: rgb(var(--color-text-secondary));
-  text-decoration-color: currentcolor;
 }
 
 .collaboration-empty-project {
@@ -288,18 +212,6 @@
   flex: 1;
   overflow: auto;
   padding: 24px;
-}
-
-.collaboration-panel table {
-  width: 100%;
-  border-collapse: collapse;
-}
-
-.collaboration-panel th,
-.collaboration-panel td {
-  border-bottom: 1px solid rgb(var(--color-border));
-  padding: 10px;
-  text-align: left;
 }
 
 @media (max-width: 767px) {

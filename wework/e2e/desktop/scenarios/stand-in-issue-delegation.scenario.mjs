@@ -26,7 +26,10 @@ import {
 import { issueCommentFormSelector } from '../modules/issue-comment-selectors.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { storyUntil } from '../modules/stand-in-source-story-evidence.mjs'
-import { createIssueDelegationModel } from '../modules/issue-delegation-model.mjs'
+import {
+  assertPrivateCommentary,
+  createIssueDelegationModel,
+} from '../modules/issue-delegation-model.mjs'
 
 const MARKER = `ISSUE_DELEGATION_${process.pid}`
 const ROLE = 'issue-delegation-worker'
@@ -298,8 +301,8 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, wor
       assert.ok(model.state.spawned && model.state.childRan && model.state.completed)
       assert.deepEqual(
         rows.map(row => row.body),
-        [ACK, RESULT],
-        'Only acceptance and verified result become comments; worker evidence stays private'
+        [RESULT],
+        'Only the verified result is public. The acknowledgment and worker evidence stay private.'
       )
       const bindings = await request(`/v1/loop-items/${issue.id}/tasks`)
       assert.equal(bindings.length, 1, 'Native delegation must retain one Issue conversation')
@@ -311,6 +314,8 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, wor
           'Issue conversation must finish'
         )
       const first = await settled()
+      const transcript = await rpc('runtime.tasks.transcript', { taskId, limit: 20 })
+      assertPrivateCommentary(transcript, ACK, rows)
       const activity = `[data-workspace-tab-content][aria-hidden="false"] [data-testid="cloud-task-activity-${issue.id}"]`
       await control.command('openWeworkScheme', 'body', {
         value: `wework://boards/${project.id}/issues/${issue.id}`,
@@ -334,7 +339,7 @@ export function createDesktopScenario({ uiTimeoutMs, modelResponseTimeoutMs, wor
       assert.equal((await settled()).task.threadId, first.task.threadId)
       assert.deepEqual(
         final.map(row => row.body),
-        [ACK, RESULT, SIMPLE, ANSWER]
+        [RESULT, SIMPLE, ANSWER]
       )
       await control.command('waitFor', activity, { text: ANSWER })
       quoteIssue = await request(`/v1/cloud-projects/${project.id}/loop-items`, {

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { setupTestRoot } from '../test/setupTestRoot'
+import { setupTestRoot, queryByTestId } from '../test/setupTestRoot'
 import { expect, it, vi } from 'vitest'
 import { sdkSelectValue } from '../test/selectControl'
 import { AgentStudioContext } from '../agent-form/AgentManagementPage'
@@ -55,13 +55,6 @@ const group: CollaborationGroup = {
 }
 const members = (name: string) =>
   [{ user_id: 7, user_name: name }] as CollaborationWorkspaceMember[]
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>(done => {
-    resolve = done
-  })
-  return { promise, resolve }
-}
 function catalog(
   api: SharedWorkspaceApi,
   kind: ResourceCatalogKind = 'teams',
@@ -94,7 +87,7 @@ function catalog(
 const view = setupTestRoot()
 
 function teamControl(id: string) {
-  const control = document.querySelector<HTMLElement>(`[data-testid="agent-team-${id}"]`)
+  const control = queryByTestId(`agent-team-${id}`)
   if (!control) throw new Error(`Missing team control: ${id}`)
   return control
 }
@@ -129,21 +122,19 @@ it('waits for agent creation, then saves the assigned role under the authorized 
     },
   } as unknown as SharedWorkspaceApi
   const render = (agent?: CollaborationOwnedAgent) =>
-    act(async () =>
-      view.root.render(
-        <AgentTeamPanel
-          api={api}
-          locale="en"
-          host={{ currentUser: { id: 7 } } as CollaborationPlatformHostAdapter}
-          key={agent?.id ?? 'draft'}
-          startAdding={!!agent}
-          workspaces={workspaces}
-          agent={agent}
-          draftName={lead.name}
-          onCreateAgent={onCreateAgent}
-          onSaved={reloadCatalog}
-        />
-      )
+    view.render(
+      <AgentTeamPanel
+        api={api}
+        locale="en"
+        host={{ currentUser: { id: 7 } } as CollaborationPlatformHostAdapter}
+        key={agent?.id ?? 'draft'}
+        startAdding={!!agent}
+        workspaces={workspaces}
+        agent={agent}
+        draftName={lead.name}
+        onCreateAgent={onCreateAgent}
+        onSaved={reloadCatalog}
+      />
     )
   await render()
   expect(teamControl('lead').textContent).toContain(lead.name)
@@ -243,17 +234,15 @@ it('locates the lead with one directory read and preserves existing workflow sta
       updateCollaborationGroup,
     },
   } as unknown as SharedWorkspaceApi
-  await act(async () =>
-    view.root.render(
-      <AgentTeamPanel
-        api={api}
-        locale="en"
-        host={{ currentUser: { id: 7 } } as CollaborationPlatformHostAdapter}
-        workspaces={[{ ...workspace, id: 'other' }, workspace]}
-        agent={lead}
-        onSaved={reloadCatalog}
-      />
-    )
+  await view.render(
+    <AgentTeamPanel
+      api={api}
+      locale="en"
+      host={{ currentUser: { id: 7 } } as CollaborationPlatformHostAdapter}
+      workspaces={[{ ...workspace, id: 'other' }, workspace]}
+      agent={lead}
+      onSaved={reloadCatalog}
+    />
   )
   expect(listIssueGroups).toHaveBeenCalledOnce()
   expect(listCollaborationGroups).toHaveBeenCalledExactlyOnceWith(workspace.id)
@@ -278,26 +267,20 @@ it('locates the lead with one directory read and preserves existing workflow sta
   })
   await act(async () => teamControl('lead').click())
   await act(async () => teamControl('settings').click())
-  expect(document.querySelector('[data-testid="collaboration-group-detail-team"]')).toBeTruthy()
+  expect(queryByTestId('collaboration-group-detail-team')).toBeTruthy()
   expect(listCollaborationGroups).toHaveBeenCalledOnce()
-  const pending = deferred<typeof current>()
+  const pending = Promise.withResolvers<typeof current>()
   updateCollaborationGroup.mockReturnValueOnce(pending.promise)
   await act(async () =>
-    document
-      .querySelector<HTMLButtonElement>('[data-testid="collaboration-group-detail-save"]')!
-      .click()
+    queryByTestId<HTMLButtonElement>('collaboration-group-detail-save')!.click()
   )
   await act(async () =>
-    document
-      .querySelector<HTMLButtonElement>('[data-testid="collaboration-team-settings-close"]')!
-      .click()
+    queryByTestId<HTMLButtonElement>('collaboration-team-settings-close')!.click()
   )
   await act(async () => teamControl('create').click())
   // A late save from the previous dialog must not dismiss the new one.
   await act(async () => pending.resolve(current))
-  expect(
-    document.querySelector('[data-testid="collaboration-group-leader"]')?.textContent
-  ).toContain(lead.name)
+  expect(queryByTestId('collaboration-group-leader')?.textContent).toContain(lead.name)
   expect(listMembers).toHaveBeenCalledExactlyOnceWith(workspace.id)
   expect(listAgents).toHaveBeenCalledExactlyOnceWith(workspace.id)
   expect(listCollaborationGroups).toHaveBeenCalledTimes(2)
@@ -337,17 +320,20 @@ it('uses scoped project IDs and never grants access to a workspace with the same
       addAgent,
     },
   } as unknown as SharedWorkspaceApi
-  await act(async () =>
-    view.root.render(
-      <AgentTeamPanel
-        api={api}
-        locale="en"
-        host={{ currentUser: { id: 7 }, projectAgentConfiguration: {} } as CollaborationPlatformHostAdapter}
-        workspaces={workspaces}
-        agent={{ ...lead, workspaceIds: [workspace.id] }}
-        onSaved={vi.fn()}
-      />
-    )
+  await view.render(
+    <AgentTeamPanel
+      api={api}
+      locale="en"
+      host={
+        {
+          currentUser: { id: 7 },
+          projectAgentConfiguration: {},
+        } as CollaborationPlatformHostAdapter
+      }
+      workspaces={workspaces}
+      agent={{ ...lead, workspaceIds: [workspace.id] }}
+      onSaved={vi.fn()}
+    />
   )
   await act(async () => teamControl('add-role').click())
   await editRole('role-name', 'Design')
@@ -355,7 +341,7 @@ it('uses scoped project IDs and never grants access to a workspace with the same
   await act(async () => teamControl('assignee').click())
   await act(async () => teamControl('assign-agent-bound-helper').click())
   expect(document.body.textContent).toContain('shared-model')
-  expect(document.querySelector('[data-testid="agent-team-model"]')).toBeNull()
+  expect(queryByTestId('agent-team-model')).toBeNull()
   await act(async () => teamControl('save-role').click())
   expect(createCollaborationGroup).toHaveBeenCalledExactlyOnceWith(
     workspace.id,
@@ -368,7 +354,7 @@ it('uses scoped project IDs and never grants access to a workspace with the same
   )
   await sdkSelectValue(teamControl('workspace'), 'workspace:' + workspace.id)
   expect(teamControl('add-role')).toHaveProperty('disabled', true)
-  expect(document.querySelector('[data-testid="agent-team-bind"]')).toBeNull()
+  expect(queryByTestId('agent-team-bind')).toBeNull()
   expect(addAgent).not.toHaveBeenCalled()
 })
 
@@ -401,17 +387,22 @@ it('edits only the chosen project binding and resolves a historic Team ID for a 
       ],
     },
   } as unknown as SharedWorkspaceApi
-  await act(async () => view.root.render(
+  await view.render(
     <AgentTeamPanel
       api={api}
       locale="en"
-      host={{ currentUser: { id: 7 }, projectAgentConfiguration: {} } as CollaborationPlatformHostAdapter}
+      host={
+        {
+          currentUser: { id: 7 },
+          projectAgentConfiguration: {},
+        } as CollaborationPlatformHostAdapter
+      }
       workspaces={[]}
       agent={lead}
       onSaved={vi.fn()}
     />
-  ))
-  expect(view.container.querySelector('[data-testid="agent-team-add-role"]')).toBeNull()
+  )
+  expect(view.queryByTestId('agent-team-add-role')).toBeNull()
   await sdkSelectValue(teamControl('binding'), '107')
   expect(teamControl('model').textContent).toContain('pinned')
   await sdkSelectValue(teamControl('model'), 'inherit')
@@ -436,8 +427,8 @@ it.each(['backend', 'local'] as const)(
     let saved: CollaborationGroup = { ...group, owner_type: 'project', owner_id: 'first' }
     const listCollaborationGroups = vi.fn(async (): Promise<CollaborationGroup[]> => [])
     const projectChanged = vi.fn()
-    const refresh = deferred<{ id: string }>()
-    const update = deferred<void>()
+    const refresh = Promise.withResolvers<{ id: string }>()
+    const update = Promise.withResolvers<void>()
     const updateCollaborationGroup = vi.fn(
       async (_id: string, _team: string, input: Partial<CollaborationGroup>) => {
         await update.promise
@@ -459,53 +450,49 @@ it.each(['backend', 'local'] as const)(
       members: { list: async () => [] },
     } as unknown as SharedWorkspaceApi
     const render = (id: string, groups: CollaborationGroup[] = []) =>
-      act(async () =>
-        view.root.render(
-          <ProjectAgentPages
+      view.render(
+        <ProjectAgentPages
+          api={api}
+          host={{} as CollaborationPlatformHostAdapter}
+          locale="en"
+          workspaces={workspaces}
+          isCurrent={() => true}
+        >
+          <ProjectAgentConfiguration
             api={api}
-            host={{} as CollaborationPlatformHostAdapter}
-            locale="en"
-            workspaces={workspaces}
-            isCurrent={() => true}
-          >
-            <ProjectAgentConfiguration
-              api={api}
-              project={{
-                id,
-                workspace_id: workspace.id,
-                workspace_access_role: 'Owner',
-                project_store: projectStore,
-                collaboration_groups: projectStore === 'local' ? groups : undefined,
-              }}
-              host={{
-                renderDialog: () => null,
-                renderProjectAgentEditor: ({ onClose }) => (
-                  <AgentStudioContext.Consumer>
-                    {studio => (
-                      <>
-                        {studio?.team?.('Lead')}
-                        <button data-testid="agent-team-close" onClick={onClose}>
-                          Close
-                        </button>
-                      </>
-                    )}
-                  </AgentStudioContext.Consumer>
-                ),
-              }}
-              onError={vi.fn()}
-              onProjectChanged={projectChanged}
-              translate={(_key, fallback) => fallback ?? ''}
-            />
-          </ProjectAgentPages>
-        )
+            project={{
+              id,
+              workspace_id: workspace.id,
+              workspace_access_role: 'Owner',
+              project_store: projectStore,
+              collaboration_groups: projectStore === 'local' ? groups : undefined,
+            }}
+            host={{
+              renderDialog: () => null,
+              renderProjectAgentEditor: ({ onClose }) => (
+                <AgentStudioContext.Consumer>
+                  {studio => (
+                    <>
+                      {studio?.team?.('Lead')}
+                      <button data-testid="agent-team-close" onClick={onClose}>
+                        Close
+                      </button>
+                    </>
+                  )}
+                </AgentStudioContext.Consumer>
+              ),
+            }}
+            onError={vi.fn()}
+            onProjectChanged={projectChanged}
+            translate={(_key, fallback) => fallback ?? ''}
+          />
+        </ProjectAgentPages>
       )
-    const row = (id: string) =>
-      view.container.querySelector<HTMLElement>(`[data-testid="project-agent-row-${id}"]`)!
+    const row = (id: string) => view.queryByTestId(`project-agent-row-${id}`)!
     const edit = async () => {
       for (const action of ['profile', 'profile-edit'])
         await act(async () =>
-          view.container
-            .querySelector<HTMLElement>(`[data-testid="project-agent-${action}-lead"]`)!
+          view.queryByTestId(`project-agent-${action}-lead`)!
             .click()
         )
     }
@@ -540,7 +527,7 @@ it.each(['backend', 'local'] as const)(
     else expect(listCollaborationGroups).not.toHaveBeenCalled()
 
     await edit()
-    const late = deferred<CollaborationGroup>()
+    const late = Promise.withResolvers<CollaborationGroup>()
     updateCollaborationGroup.mockReturnValueOnce(late.promise)
     await editRole('role-duty', 'Updated delivery')
     await act(async () => teamControl('save-role').click())
@@ -578,19 +565,17 @@ it('keeps the newly created project lead when multiple local agents lack a team 
     ],
     refresh: vi.fn(async () => {}),
   }
-  await act(async () =>
-    view.root.render(
-      <AgentTeamPanel
-        api={api}
-        locale="en"
-        host={{} as CollaborationPlatformHostAdapter}
-        workspaces={workspaces}
-        project={project}
-        draftName="Lead"
-        startAdding
-        onSaved={vi.fn()}
-      />
-    )
+  await view.render(
+    <AgentTeamPanel
+      api={api}
+      locale="en"
+      host={{} as CollaborationPlatformHostAdapter}
+      workspaces={workspaces}
+      project={project}
+      draftName="Lead"
+      startAdding
+      onSaved={vi.fn()}
+    />
   )
   await editRole('role-name', 'Design')
   await editRole('role-duty', 'Provide a mockup')
@@ -619,40 +604,32 @@ it('uses the authorized lead once and never substitutes the signed-in member for
     },
   } as unknown as SharedWorkspaceApi
   const renderEditor = (key: string) =>
-    act(async () =>
-      view.root.render(
-        <RootTeamEditor
-          key={key}
-          api={api}
-          host={{ currentUser: { id: 7 } } as CollaborationPlatformHostAdapter}
-          workspace={{ ...workspace, access_role: 'Owner' }}
-          groups={[]}
-          teamLeader={lead}
-          locale="en"
-          onClose={() => {}}
-          onCreated={async () => {}}
-        />
-      )
+    view.render(
+      <RootTeamEditor
+        key={key}
+        api={api}
+        host={{ currentUser: { id: 7 } } as CollaborationPlatformHostAdapter}
+        workspace={{ ...workspace, access_role: 'Owner' }}
+        groups={[]}
+        teamLeader={lead}
+        locale="en"
+        onClose={() => {}}
+        onCreated={async () => {}}
+      />
     )
   await renderEditor('unavailable')
   expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(lead.name)
-  expect(view.container.querySelector('[data-testid="collaboration-group-form"]')).toBeNull()
+  expect(view.queryByTestId('collaboration-group-form')).toBeNull()
   expect(addAgent).not.toHaveBeenCalled()
   await renderEditor('available')
-  expect(
-    view.container.querySelector('[data-testid="collaboration-group-leader"]')?.textContent
-  ).toContain(lead.name)
-  const name = view.container.querySelector<HTMLInputElement>(
-    '[data-testid="collaboration-group-name"]'
-  )!
+  expect(view.queryByTestId('collaboration-group-leader')?.textContent).toContain(lead.name)
+  const name = view.queryByTestId<HTMLInputElement>('collaboration-group-name')!
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(name, 'Design')
     name.dispatchEvent(new Event('input', { bubbles: true }))
   })
   await act(async () =>
-    view.container
-      .querySelector<HTMLButtonElement>('[data-testid="collaboration-group-create"]')!
-      .click()
+    view.queryByTestId<HTMLButtonElement>('collaboration-group-create')!.click()
   )
   const leader = { kind: 'agent', id: '7', name: lead.name, responsibility: '' }
   expect(createCollaborationGroup).toHaveBeenCalledExactlyOnceWith(
@@ -662,32 +639,32 @@ it('uses the authorized lead once and never substitutes the signed-in member for
 })
 
 it('does not show names from the previous API owner while the new roster is pending', async () => {
-  const pending = deferred<CollaborationWorkspaceMember[]>()
+  const pending = Promise.withResolvers<CollaborationWorkspaceMember[]>()
   const first = {
     workspaces: { listMembers: vi.fn(async () => members('Previous owner')) },
   } as unknown as SharedWorkspaceApi
   const second = {
     workspaces: { listMembers: vi.fn(() => pending.promise) },
   } as unknown as SharedWorkspaceApi
-  await act(async () => view.root.render(catalog(first)))
+  await view.render(catalog(first))
   expect(view.container.textContent).toContain('Previous owner')
-  await act(async () => view.root.render(catalog(second)))
+  await view.render(catalog(second))
   expect(view.container.textContent).not.toContain('Previous owner')
   await act(async () => pending.resolve(members('Current owner')))
   expect(view.container.textContent).toContain('Current owner')
 })
 
 it('only reads rosters for teams and ignores a response after changing the workspace list', async () => {
-  const pending = deferred<CollaborationWorkspaceMember[]>()
+  const pending = Promise.withResolvers<CollaborationWorkspaceMember[]>()
   const listMembers = vi
     .fn()
     .mockReturnValueOnce(pending.promise)
     .mockResolvedValueOnce(members('Current roster'))
   const api = { projects: {}, workspaces: { listMembers } } as unknown as SharedWorkspaceApi
-  await act(async () => view.root.render(catalog(api, 'agents')))
+  await view.render(catalog(api, 'agents'))
   expect(listMembers).not.toHaveBeenCalled()
-  await act(async () => view.root.render(catalog(api)))
-  await act(async () => view.root.render(catalog(api, 'teams', [...workspaces])))
+  await view.render(catalog(api))
+  await view.render(catalog(api, 'teams', [...workspaces]))
   await act(async () => pending.resolve(members('Detached roster')))
   expect(listMembers).toHaveBeenCalledTimes(2)
   expect(view.container.textContent).toContain('Current roster')
@@ -700,7 +677,7 @@ it('keeps the team available when its roster fails to load', async () => {
       listMembers: vi.fn().mockRejectedValue(new Error('offline')),
     },
   } as unknown as SharedWorkspaceApi
-  await act(async () => view.root.render(catalog(api)))
+  await view.render(catalog(api))
   expect(view.container.textContent).toContain('Team')
   expect(view.container.textContent).toContain(platformMessages.en.human)
 })
@@ -710,10 +687,8 @@ it('resets the search when changing the resource kind', async () => {
     projects: {},
     workspaces: { listMembers: vi.fn(async () => members('Leader')) },
   } as unknown as SharedWorkspaceApi
-  await act(async () => view.root.render(catalog(api)))
-  const input = view.container.querySelector<HTMLInputElement>(
-    '[data-testid="collaboration-teams-search"]'
-  )!
+  await view.render(catalog(api))
+  const input = view.queryByTestId<HTMLInputElement>('collaboration-teams-search')!
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
       input,
@@ -722,13 +697,9 @@ it('resets the search when changing the resource kind', async () => {
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
   expect(input.value).toBe('No match')
-  await act(async () => view.root.render(catalog(api, 'agents')))
-  expect(
-    view.container.querySelector<HTMLInputElement>('[data-testid="collaboration-agents-search"]')?.value
-  ).toBe('')
-  await act(async () => view.root.render(catalog(api)))
-  expect(
-    view.container.querySelector<HTMLInputElement>('[data-testid="collaboration-teams-search"]')?.value
-  ).toBe('')
+  await view.render(catalog(api, 'agents'))
+  expect(view.queryByTestId<HTMLInputElement>('collaboration-agents-search')?.value).toBe('')
+  await view.render(catalog(api))
+  expect(view.queryByTestId<HTMLInputElement>('collaboration-teams-search')?.value).toBe('')
   expect(view.container.textContent).toContain('Leader')
 })

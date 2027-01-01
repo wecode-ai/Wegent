@@ -265,6 +265,10 @@ wegent-workspaces = { path = "workspaces" }
 [profile.dev.package.num-bigint-dig]
 opt-level = 3
 
+# Keep bcrypt account creation and login within the HTTP deadline at the default cost.
+[profile.dev.package.blowfish]
+opt-level = 3
+
 # Cargo can compile independent dependencies in parallel. A single unit per
 # dependency avoids repeating LLVM work across units in each small crate.
 [profile.release]

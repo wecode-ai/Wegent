@@ -374,7 +374,7 @@ const PINNED_MODEL_QUERY: &str = "
     ORDER BY model.ordinal LIMIT 1
 ";
 
-struct PinnedModel {
+pub(super) struct PinnedModel {
     label: String,
     provider_label: String,
 }
@@ -406,7 +406,7 @@ fn read_pinned_model(provider: &str, model_id: &str) -> Result<Option<PinnedMode
     pinned_model_from(&snapshot, provider, model_id)
 }
 
-fn pinned_model_from(
+pub(super) fn pinned_model_from(
     db: &Connection,
     provider: &str,
     model_id: &str,

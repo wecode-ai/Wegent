@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { defaultKb as baseKb, mockPage, resetPage } from './knowledgePageMocks'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { KnowledgeDocumentPageDesktop } from '@/features/knowledge/document/components/KnowledgeDocumentPageDesktop'
@@ -9,35 +10,8 @@ import { knowledgeBaseApi } from '@/apis/knowledge-base'
 import { createKnowledgeBase, getKnowledgeBase } from '@/apis/knowledge'
 import { knowledgePermissionApi } from '@/apis/knowledge-permission'
 import { codeWikiApi } from '@/apis/code-wiki'
-import type {
-  AllGroupedKnowledgeResponse,
-  KnowledgeBase,
-  KnowledgeBaseWithGroupInfo,
-} from '@/types/knowledge'
+import type { AllGroupedKnowledgeResponse, KnowledgeBaseWithGroupInfo } from '@/types/knowledge'
 
-const mockPush = jest.fn(),
-  mockReplace = jest.fn()
-let mockParams = new URLSearchParams(),
-  mockPathname = '/knowledge'
-let mockUser = { id: 1 },
-  mockScope = 'backend:session-1'
-const mockT = (key: string, options?: { count?: number }) =>
-  options?.count === undefined ? key : `${key}: ${options.count}`
-jest.mock('next/navigation', () => ({
-  useRouter: () => ({ push: mockPush, replace: mockReplace }),
-  useSearchParams: () => mockParams,
-  usePathname: () => mockPathname,
-}))
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: mockT, i18n: { language: 'en' } }),
-}))
-jest.mock('@/features/common/UserContext', () => ({ useUser: () => ({ user: mockUser }) }))
-jest.mock('@/apis/client', () => ({
-  __esModule: true,
-  ApiError: class extends Error {},
-  default: { getCacheScope: () => mockScope },
-}))
-jest.mock('@/apis/knowledge-base', () => ({ knowledgeBaseApi: { getAllGrouped: jest.fn() } }))
 jest.mock('@/apis/knowledge', () => ({
   getKnowledgeBase: jest.fn(),
   getKnowledgeBaseRetrievalProfile: jest.fn(async () => ({ health: { status: 'unconfigured' } })),
@@ -45,55 +19,16 @@ jest.mock('@/apis/knowledge', () => ({
   createKnowledgeBase: jest.fn(),
   migrateKnowledgeBaseToGroup: jest.fn(),
 }))
+
 jest.mock('@/apis/models', () => ({
   modelApis: { getUnifiedModels: jest.fn(async () => ({ data: [] })) },
 }))
-jest.mock('@/apis/groups', () => ({
-  searchGroups: jest.fn(async () => ({ items: [] })),
-  listGroups: jest.fn(async () => ({
-    items: [
-      { name: 'team', my_role: 'Owner' },
-      { name: 'company', my_role: 'Owner' },
-    ],
-  })),
-}))
+
 jest.mock('@/apis/user', () => ({
   getToken: () => null,
   userApis: { getDefaultTeams: () => new Promise(() => {}) },
 }))
-jest.mock('@/features/tasks/service/teamService', () => ({
-  teamService: { getTeams: () => new Promise(() => {}) },
-}))
-jest.mock('@/lib/runtime-config', () => ({
-  getRuntimeConfigSync: () => ({ enableCodeWiki: true }),
-}))
-jest.mock('@/features/knowledge/document/hooks/useAdvancedKnowledgeMode', () => ({
-  ...jest.requireActual('@/features/knowledge/document/hooks/useAdvancedKnowledgeMode'),
-  useAdvancedKnowledgeMode: () => ({
-    showAdvancedKnowledge: true,
-    setShowAdvancedKnowledge: jest.fn(),
-  }),
-}))
-jest.mock('@/features/knowledge/code-wiki/CodeWikiReader', () => ({
-  CodeWikiReader: ({
-    wiki,
-    canConfigure,
-    onConfigure,
-  }: {
-    wiki: KnowledgeBase
-    canConfigure: boolean
-    onConfigure: () => void
-  }) => (
-    <div data-testid="mock-code-wiki-reader">
-      {wiki.name}
-      {canConfigure && (
-        <button data-testid="open-code-wiki-config" onClick={onConfigure}>
-          Configure
-        </button>
-      )}
-    </div>
-  ),
-}))
+
 jest.mock('@/apis/knowledge-permission', () => ({
   knowledgePermissionApi: {
     batchAddPermission: jest.fn(),
@@ -116,29 +51,12 @@ jest.mock('@/apis/knowledge-permission', () => ({
     })),
   },
 }))
+
 jest.mock('@/features/knowledge/document/components/EditKnowledgeBaseDialog', () => ({
   EditKnowledgeBaseDialog: ({ open }: { open: boolean }) =>
     open ? <div data-testid="mock-edit-knowledge-base-dialog" /> : null,
 }))
-jest.mock('@/apis/code-wiki', () => ({
-  codeWikiApi: { create: jest.fn(), configureScheduledUpdate: jest.fn() },
-}))
 
-const baseKb: KnowledgeBase = {
-  id: 7,
-  name: 'Docs',
-  description: null,
-  user_id: 1,
-  namespace: 'default',
-  document_count: 0,
-  is_active: true,
-  summary_enabled: false,
-  kb_type: 'classic',
-  max_calls_per_conversation: 10,
-  exempt_calls_before_check: 5,
-  created_at: '2026-11-04T00:00:00Z',
-  updated_at: '2026-11-04T00:00:00Z',
-}
 function row(kb = baseKb, level = 'personal'): KnowledgeBaseWithGroupInfo {
   return {
     ...kb,
@@ -152,23 +70,7 @@ function row(kb = baseKb, level = 'personal'): KnowledgeBaseWithGroupInfo {
 }
 let data: AllGroupedKnowledgeResponse
 beforeEach(() => {
-  localStorage.clear()
-  jest.clearAllMocks()
-  mockParams = new URLSearchParams()
-  mockPathname = '/knowledge'
-  mockUser = { id: 1 }
-  mockScope = 'backend:session-1'
-  data = {
-    personal: { created_by_me: [row()], shared_with_me: [] },
-    groups: [],
-    organization: {
-      namespace: 'company',
-      display_name: 'Company',
-      kb_count: 0,
-      knowledge_bases: [],
-    },
-    summary: { total_count: 1, personal_count: 1, group_count: 0, organization_count: 0 },
-  }
+  data = resetPage(row())
   jest
     .mocked(knowledgeBaseApi.getAllGrouped)
     .mockImplementation(async () => JSON.parse(JSON.stringify(data)))
@@ -223,7 +125,7 @@ it.each([KnowledgeDocumentPageDesktop, KnowledgeDocumentPageMobile])(
         </button>
       ),
     })
-    mockPathname = '/knowledge/default/Docs'
+    mockPage.pathname = '/knowledge/default/Docs'
     jest.mocked(knowledgePermissionApi.batchAddPermission).mockResolvedValueOnce({
       succeeded: [{ entity_type: 'test-document-target', entity_id: '7', role: 'Reporter' }],
       failed: [],
@@ -270,7 +172,7 @@ it('keeps approvals independent of the authorization table and displays register
       ],
     },
   } as never)
-  mockPathname = '/knowledge/default/Docs'
+  mockPage.pathname = '/knowledge/default/Docs'
   render(<KnowledgeDocumentPageMobile initialKbNamespace="default" initialKbName="Docs" />)
   const user = userEvent.setup()
   await user.click(await screen.findByTestId('knowledge-detail-permissions-tab'))
@@ -302,7 +204,7 @@ it.each(['document', 'after-create'])(
           </button>
         ),
       })
-    if (entry === 'document') mockPathname = '/knowledge/default/Docs'
+    if (entry === 'document') mockPage.pathname = '/knowledge/default/Docs'
     jest
       .mocked(knowledgePermissionApi.batchAddPermission)
       .mockResolvedValueOnce({
@@ -356,7 +258,7 @@ it.each(['document', 'after-create'])(
 it('recovers a failed team search and prevents selecting an existing team binding', async () => {
   const { searchGroups } = await import('@/apis/groups')
   jest.mocked(searchGroups).mockRejectedValue(new Error('Search offline'))
-  mockPathname = '/knowledge/default/Docs'
+  mockPage.pathname = '/knowledge/default/Docs'
   jest.mocked(knowledgePermissionApi.listPermissions).mockResolvedValueOnce({
     pending: [],
     approved: {

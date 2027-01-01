@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { issueFixture } from '../test/issueFixture'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
@@ -100,37 +101,17 @@ const projectB: CollaborationProject = {
 }
 
 function createIssue(id: string, project: CollaborationProject): CollaborationIssue {
-  return {
+  return issueFixture({
     id,
     cloud_project_id: project.id,
-    sequence_number: 1,
-    parent_id: null,
-    created_by_user_id: 1,
-    assignee_user_id: null,
     title: id,
-    description: '',
-    status: 'pending',
-    priority: 'none',
-    due_at: null,
-    tags: [],
-    sort_order: 0,
-    version: 1,
     created_at: '2026-09-10T00:00:00Z',
     updated_at: '2026-09-10T00:00:00Z',
-    completed_at: null,
-  }
+  })
 }
 
 const issueA = createIssue('issue-a', projectA)
 const issueB = createIssue('issue-b', projectB)
-
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>(resolvePromise => {
-    resolve = resolvePromise
-  })
-  return { promise, resolve }
-}
 
 function createApi(): SharedWorkspaceApi {
   return {
@@ -264,7 +245,7 @@ describe('useCollaborationWorkspaceController location effects', () => {
       expect(controller.state.loading).toBe(false)
     })
     const snapshot = await api.issues.getBoardSnapshot(projectA.id)
-    const refresh = deferred<typeof snapshot>()
+    const refresh = Promise.withResolvers<typeof snapshot>()
     const refreshedApi = api
     vi.mocked(refreshedApi.issues.getBoardSnapshot)
       .mockReset()
@@ -463,8 +444,8 @@ describe('useCollaborationWorkspaceController location effects', () => {
   })
 
   it('does not return to project A when its detail resolves after navigation to B', async () => {
-    const detailA = deferred<CollaborationProject>()
-    const detailB = deferred<CollaborationProject>()
+    const detailA = Promise.withResolvers<CollaborationProject>()
+    const detailB = Promise.withResolvers<CollaborationProject>()
     const api = createApi()
     vi.mocked(api.projects.get)
       .mockImplementationOnce(() => detailA.promise)
@@ -551,7 +532,7 @@ describe('useCollaborationWorkspaceController location effects', () => {
   })
 
   it('clears the old issue immediately and rejects its response after switching issue IDs', async () => {
-    const issueBResponse = deferred<CollaborationIssue>()
+    const issueBResponse = Promise.withResolvers<CollaborationIssue>()
     const api = createApi()
     vi.mocked(api.issues.get).mockImplementation((issueId: string) =>
       issueId === issueB.id ? issueBResponse.promise : Promise.resolve(issueA)
@@ -606,7 +587,7 @@ describe('useCollaborationWorkspaceController location effects', () => {
     const localApi = createApi()
     const cloudApi = createApi()
     const oldSnapshot =
-      deferred<Awaited<ReturnType<SharedWorkspaceApi['issues']['getBoardSnapshot']>>>()
+      Promise.withResolvers<Awaited<ReturnType<SharedWorkspaceApi['issues']['getBoardSnapshot']>>>()
     vi.mocked(localApi.issues.getBoardSnapshot).mockReturnValue(oldSnapshot.promise)
     RenderControllerFixture(localApi, {
       projectId: projectA.id,
@@ -695,7 +676,7 @@ describe('useCollaborationWorkspaceController location effects', () => {
     async destination => {
       const accountA = createApi()
       const accountB = destination === 'another API' ? createApi() : accountA
-      const pendingRead = deferred<CollaborationIssue>()
+      const pendingRead = Promise.withResolvers<CollaborationIssue>()
       const unread = {
         ...issueA,
         content_revision: 3,

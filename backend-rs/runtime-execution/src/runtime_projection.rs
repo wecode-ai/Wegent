@@ -158,41 +158,10 @@ pub fn error_text(value: &Value) -> String {
     text.chars().take(ERROR_LIMIT).collect()
 }
 
-/// `_project_chat_final_text`.
-fn final_text(payload: &Value) -> Option<String> {
-    let data = event_data(payload);
-    for source in [data, payload.as_object()].into_iter().flatten() {
-        for key in ["value", "text", "content", "output_text"] {
-            if let Some(value) = source.get(key).and_then(Value::as_str)
-                && !value.is_empty()
-            {
-                return Some(value.to_owned());
-            }
-        }
-        if let Some(result) = source.get("result").and_then(Value::as_object) {
-            for key in ["value", "text", "content", "output_text"] {
-                if let Some(value) = result.get(key).and_then(Value::as_str)
-                    && !value.is_empty()
-                {
-                    return Some(value.to_owned());
-                }
-            }
-        }
-    }
-    let output = data?.get("response")?.get("output")?.as_array()?;
-    let mut parts = output
-        .iter()
-        .filter(|item| item["type"] == "message" && item["role"] == "assistant")
-        .filter_map(|item| item["content"].as_array())
-        .flatten()
-        .filter(|part| part["type"] == "output_text")
-        .filter_map(|part| part["text"].as_str());
-    let mut text = parts.next()?.to_owned();
-    for part in parts {
-        text.push_str(part);
-    }
-    Some(text)
-}
+mod public_output;
+use public_output::IssueEvent;
+#[cfg(test)]
+use public_output::final_text;
 
 /// `payload.get("eventSeq", payload.get("event_seq"))` coerced like `int()`.
 fn event_seq(payload: &Value) -> Option<i64> {
@@ -519,10 +488,17 @@ async fn project_runtime_event<T: MysqlTransaction>(
     transaction: &mut T,
     activities: &impl ProjectionActivities<T>,
     lookup: ChatLookup<'_>,
-    identity: &RuntimeIdentity<'_>,
+    identity: &IssueEvent<'_>,
     accepted_terminal: bool,
     messages: &mut Vec<Message>,
 ) -> MysqlResult<Option<Projected>> {
+    if matches!(
+        identity.event_name,
+        "response.output_text.delta" | "response.refusal.delta" | "response.output_text.done"
+    ) && public_output::private_event(identity.payload)
+    {
+        return Ok(None);
+    }
     let deferred = matches!(lookup, ChatLookup::Deferred(..));
     let (mut devices, mut candidate_id) = match lookup {
         ChatLookup::Unavailable => return Ok(None),
@@ -713,7 +689,7 @@ async fn project_runtime_event<T: MysqlTransaction>(
         }
         _ => match terminal {
             Some("completed") => (
-                final_text(identity.payload).unwrap_or_else(|| message.content.clone()),
+                identity.final_text().unwrap_or(&message.content).to_owned(),
                 "completed".to_owned(),
                 "text".to_owned(),
             ),
@@ -884,6 +860,7 @@ async fn project_in_transaction<T: MysqlTransaction>(
         .await?
     };
     let mut messages = Vec::new();
+    let identity = &identity.for_issue();
     let matched = match execution.as_ref() {
         Some(row) => {
             execution_event::accept_runtime_event(

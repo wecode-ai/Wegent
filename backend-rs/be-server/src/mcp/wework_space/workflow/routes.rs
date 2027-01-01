@@ -28,6 +28,27 @@ pub(super) struct Command {
     shared: Option<crate::background_jobs::project::runtime_rpc::SharedTask>,
 }
 
+fn signed_manager_dispatch(signed: Option<&crate::issue_assignment::Manager>, id: i64) -> bool {
+    signed.is_some_and(|s| s.execution == id && s.task == Some(0) && s.batch == Some(0))
+}
+
+#[test]
+fn only_the_bound_device_manager_can_use_the_dispatch_actor() {
+    let mut signed = crate::issue_assignment::Manager {
+        execution: 17,
+        task: Some(0),
+        batch: Some(0),
+    };
+    assert!(signed_manager_dispatch(Some(&signed), 17));
+    assert!(!signed_manager_dispatch(None, 17));
+    assert!(!signed_manager_dispatch(Some(&signed), 18));
+    signed.task = Some(1);
+    assert!(!signed_manager_dispatch(Some(&signed), 17));
+    signed.task = Some(0);
+    signed.batch = Some(1);
+    assert!(!signed_manager_dispatch(Some(&signed), 17));
+}
+
 fn normalize(body: &mut Value) -> Result<(), Error> {
     let map = body
         .as_object_mut()
@@ -248,9 +269,7 @@ pub(super) async fn authorize_http(
         .execution
         .as_ref()
         .filter(|signed| signed.execution != row.id);
-    let signed_dispatch = cmd.execution.as_ref().is_some_and(|signed| {
-        signed.execution == row.id && signed.task == Some(0) && signed.batch == Some(0)
-    });
+    let signed_dispatch = signed_manager_dispatch(cmd.execution.as_ref(), row.id);
     let principal_matches = match &cmd.shared {
         Some(binding) => {
             signed_dispatch
@@ -259,7 +278,14 @@ pub(super) async fn authorize_http(
                 && binding.current(&row, &intent, user.id)
                 && lease_current
         }
-        None => row.executor_owner_user_id == i64::from(user.id),
+        None => {
+            let owner = row.executor_owner_user_id;
+            owner == i64::from(user.id)
+                && (!signed_dispatch
+                    || crate::background_jobs::project::runtime_rpc::dispatch_actor(
+                        &row, &intent, owner,
+                    ) == owner)
+        }
     };
     if row.agent_id != *agent
         || (reply.is_none() && !principal_matches)

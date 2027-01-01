@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
+import { ActionMenu } from '../controls/ActionMenu'
 import { canRequestAgreement } from '../project-agent-config/agentInvitation'
 import { AgentInstancePanel } from './AgentInstancePanel'
 import { AgentAvatar } from '../agent-form/AgentAvatar'
@@ -21,6 +22,7 @@ import styles from './AgentMarket.module.css'
 import { Tooltip } from '../controls/Tooltip'
 
 export interface MarketActions {
+  copyToAssistant?: import('../project-agent-config/types').ProjectAgentConfigurationHost['copyToAssistant']
   agentInstances?: import('./agentInstance').AgentInstances
   onDelegateAgent?(agent: CollaborationOwnedAgent, instanceId?: string): void
   onInviteAgent?(agent: CollaborationOwnedAgent): void
@@ -161,6 +163,7 @@ export function AgentMarketCard(props: AgentProps & { showCategory: boolean; onO
     .filter(Boolean)
     .join(' · ')
   const manage = scope === 'mine' && permissions.manage
+  const source = permissions.assistantSource
   const action = manage ? copy.manage : copy.details
   const version = scope === 'mine' && agent.version != null ? `V${agent.version} · ` : ''
   return (
@@ -212,6 +215,21 @@ export function AgentMarketCard(props: AgentProps & { showCategory: boolean; onO
           {action}
         </span>
       </Button>
+      {manage && source && props.actions.copyToAssistant ? (
+        <ActionMenu
+          placement="bottom-end"
+          density="compact"
+          testId={'market-agent-more-' + agent.id}
+          ariaLabel={copy.more + ' · ' + name}
+          items={[
+            {
+              testId: 'market-agent-copy-assistant-' + agent.id,
+              label: copy.copyAssistant,
+              onSelect: () => props.actions.copyToAssistant?.(source),
+            },
+          ]}
+        />
+      ) : null}
     </article>
   )
 }

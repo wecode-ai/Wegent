@@ -5,7 +5,6 @@ import type { DesktopSidebarProps } from './desktopSidebarTypes'
 type SidebarServices = Pick<
   DesktopSidebarProps,
   | 'activeItem'
-  | 'devices'
   | 'cloudWorkStatus'
   | 'onOpenSettings'
   | 'onSelectStandaloneDevice'
@@ -13,13 +12,15 @@ type SidebarServices = Pick<
   | 'onLogout'
 > & {
   sidebarNavigation: ReturnType<typeof useWorkspaceTools>
-  onAddRemoteDevice: () => void
+  devices?: DesktopSidebarProps['devices']
+  onAddRemoteDevice?: () => void
   setToolDialog: (dialog: ReactNode) => void
 }
 
 // Views can handle a registered tool locally without changing its global route.
 export const SidebarToolActionsContext = createContext<ReadonlyMap<string, () => void> | null>(null)
 
+export const StatusBarVisibleContext = createContext(false)
 export const SidebarToolContext = createContext<SidebarServices | null>(null)
 
 export function useSidebarServices() {

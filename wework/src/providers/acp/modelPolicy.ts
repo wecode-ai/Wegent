@@ -2,6 +2,7 @@ import { isCloudModelType } from '@wegent/chat-core/local-runtime-model'
 import {
   hasProviderKeyPrefix,
   providerExecutionToolId,
+  unqualifiedExecutionToolId,
 } from '@wegent/chat-core/runtime-model-selection'
 import { modelInterfaceProviderId } from '../../../electron/src/host/model-interface-runtime'
 import type { RuntimeTaskAddress, RuntimeTaskSummary, UnifiedModel } from '@/types/api'
@@ -15,6 +16,7 @@ import type {
   RuntimeTextGenerationInput,
 } from '../contracts'
 import { resolveProtectedAcpTaskModelName, usesReadOnlyAcpModelBinding } from './rolePolicy'
+import { findInstalledAcpPreset } from './adapters/registry'
 
 function harnessInstanceId(model: UnifiedModel | null | undefined): string | null {
   const provider = model?.config?.providerInstanceId
@@ -49,7 +51,10 @@ export const acpModelPolicy: RuntimeProviderModelPolicy = {
     return {
       id: providerExecutionToolId(instance),
       runtime: 'acp',
-      label: typeof label === 'string' && label.trim() ? label : 'ACP',
+      label:
+        typeof label === 'string' && label.trim()
+          ? label
+          : (findInstalledAcpPreset(instance)?.label ?? 'ACP'),
     }
   },
 
@@ -71,7 +76,8 @@ export const acpModelPolicy: RuntimeProviderModelPolicy = {
   },
 
   formatToolLabel(toolId: string): string | undefined {
-    return hasProviderKeyPrefix(toolId) ? 'ACP' : undefined
+    if (!hasProviderKeyPrefix(toolId)) return undefined
+    return findInstalledAcpPreset(unqualifiedExecutionToolId(toolId))?.label ?? 'ACP'
   },
 
   toolOptionTestId(toolId: string): string {

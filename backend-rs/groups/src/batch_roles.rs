@@ -27,7 +27,7 @@ const OWNER_ROLE_CHANGE_CODE: &str = "GROUP_OWNER_ROLE_CHANGE_REQUIRES_TRANSFER"
 const OWNER_ROLE_CHANGE_ERROR: &str =
     "Cannot change role of the current group owner. Transfer ownership first.";
 /// `GroupRole` / `BaseRole` values accepted by the request schema.
-const GROUP_ROLES: [&str; 6] = [
+pub(super) const GROUP_ROLES: [&str; 6] = [
     "Owner",
     "Maintainer",
     "Developer",

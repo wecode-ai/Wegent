@@ -194,8 +194,13 @@ fn take_case(pool: &mut Vec<(usize, Value)>, selected: &[Value], kinds: &[&str])
 }
 
 fn remove_incident(pool: &mut Vec<(usize, Value)>, index: usize) -> Value {
-    let (incident, chosen) = pool.remove(index);
-    pool.retain(|(other, _)| *other != incident);
+    let (incident, mut chosen) = pool.remove(index);
+    pool.retain(|(other, case)| {
+        if *other == incident && case["historical"] == true {
+            chosen["historical"] = json!(true);
+        }
+        *other != incident
+    });
     chosen
 }
 

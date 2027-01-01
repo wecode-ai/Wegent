@@ -11,13 +11,14 @@ import type {
 import { createNotificationsApi } from '@/api/notifications'
 import { createRuntimeWorkApi } from '@/api/runtimeWork'
 import { RefreshButton } from '@/components/common/RefreshButton'
-import { PANE_HEADER_BUTTON_CLASS } from '@/components/layout/paneHeaderStyles'
+import { STATUS_BAR_BUTTON_CLASS } from '@/components/layout/paneHeaderStyles'
 import { SettingsSwitch } from '@/components/settings/settings-ui'
 import { Tooltip } from '@/components/ui/tooltip'
 import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
 import { AnchorPopover } from '@/features/todo/AnchorPopover'
 import type { RuntimeTaskReminderItem } from '@/features/workbench/runtimeTaskReminders'
 import { useTranslation } from '@/hooks/useTranslation'
+import { navigateTo } from '@/lib/navigation'
 import { cn } from '@/lib/utils'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
@@ -32,6 +33,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { requestIssueDispatch } from './issueDispatch'
+import { createMissedSchedulesSource, missedSchedulesCopy } from './missedSchedules'
 import { createNotificationCenterFeed } from './notificationCenterFeed'
 import {
   createNotificationCenterSummary,
@@ -260,7 +262,7 @@ function ConnectedNotificationCenter({
   token: string | null
   userId: number | null
 }) {
-  const { t } = useTranslation('common')
+  const { t, i18n } = useTranslation('common')
   const taskSource = useNotificationTaskSource()
   const pendingInteractionCount = useContext(PendingInteractionCountContext)
   const api = useMemo(
@@ -335,6 +337,9 @@ function ConnectedNotificationCenter({
   const cloudUnreadCount =
     (inboxes.collaboration?.unread_count ?? 0) + (inboxes.general?.unread_count ?? 0)
   const { items, unreadTaskKeys, unreadMessageCounts } = taskSource ?? {}
+  const [missed] = useState(createMissedSchedulesSource)
+  const missedNotice = useSyncExternalStore(missed.subscribe, missed.getSnapshot)
+  const missedSchedules = preferences.tasks.in_app ? missedNotice : null
   const [summary] = useState(createNotificationCenterSummary)
   const subscribeSummary = useCallback(
     (listener: () => void) =>
@@ -343,9 +348,18 @@ function ConnectedNotificationCenter({
         unreadTaskKeys,
         unreadMessageCounts,
         alerts: collaboration.alerts,
+        missedSchedules,
         cloudUnreadCount,
       }),
-    [summary, items, unreadTaskKeys, unreadMessageCounts, collaboration.alerts, cloudUnreadCount]
+    [
+      summary,
+      items,
+      unreadTaskKeys,
+      unreadMessageCounts,
+      collaboration.alerts,
+      missedSchedules,
+      cloudUnreadCount,
+    ]
   )
   const { local, unreadCount } = useSyncExternalStore(subscribeSummary, summary.getSnapshot)
 
@@ -460,8 +474,14 @@ function ConnectedNotificationCenter({
     openWeworkScheme(weworkTaskScheme(item.address))
     close()
   }
+  const openMissedSchedules = () => {
+    missed.markRead()
+    navigateTo('/automations')
+    close()
+  }
   const readAll = () =>
     void mutate(async () => {
+      missed.markRead()
       collaboration.markRead(collaboration.items)
       if (api && cloudUnreadCount) {
         await api.readAll()
@@ -539,7 +559,11 @@ function ConnectedNotificationCenter({
             unread,
             preview:
               latest &&
-              ('task' in latest ? latest.task.title : latest.payload.taskTitle || latest.title),
+              ('task' in latest
+                ? latest.task.title
+                : 'schedules' in latest
+                  ? missedSchedulesCopy(t, latest, i18n.language).title
+                  : latest.payload.taskTitle || latest.title),
             timestamp: latest ? notificationTimestamp(latest) : 0,
           }
         }
@@ -563,14 +587,14 @@ function ConnectedNotificationCenter({
 
   return (
     <>
-      <Tooltip label={t('notifications.title')} side="bottom">
+      <Tooltip label={t('notifications.title')} side="top">
         <ControlButton
           variant="unstyled"
           ref={buttonRef}
           type="button"
           data-testid="wework-notifications-button"
           className={cn(
-            PANE_HEADER_BUTTON_CLASS,
+            STATUS_BAR_BUTTON_CLASS,
             'relative',
             unreadCount > 0 && 'w-auto min-w-11 gap-1 px-1 md:w-auto'
           )}
@@ -788,6 +812,20 @@ function ConnectedNotificationCenter({
                       unreadLabel={t('notifications.unread')}
                       busy={busy}
                       onClick={() => openTask(item)}
+                    />
+                  )
+                }
+                if ('schedules' in row) {
+                  return (
+                    <NotificationFeedRow
+                      key="missed-schedules"
+                      testId="wework-notification-missed-schedules"
+                      {...missedSchedulesCopy(t, row, i18n.language)}
+                      timestamp={notificationTimestamp(row)}
+                      unread
+                      unreadLabel={t('notifications.unread')}
+                      busy={busy}
+                      onClick={openMissedSchedules}
                     />
                   )
                 }

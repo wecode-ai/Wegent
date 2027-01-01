@@ -24,8 +24,8 @@ use crate::project_chat_message::Message;
 use crate::sql_support::StatementArg;
 
 use super::{
-    ExecutionRow, Projected, RuntimeIdentity, UNSET_DELETED_AT, event_seq,
-    execution_runtime_task_id, final_text, projected_view,
+    ExecutionRow, IssueEvent, Projected, RuntimeIdentity, UNSET_DELETED_AT, event_seq,
+    execution_runtime_task_id, projected_view,
 };
 
 #[path = "activity_accepted.rs"]
@@ -410,7 +410,7 @@ pub async fn restore_reconciled_completion<T: MysqlTransaction>(
     user_id: i64,
     device_id: &str,
     execution: &ExecutionRow,
-    identity: &RuntimeIdentity<'_>,
+    identity: &IssueEvent<'_>,
 ) -> MysqlResult<Option<Projected>> {
     let Some(sequence) = event_seq(identity.payload) else {
         return Ok(None);
@@ -528,7 +528,7 @@ pub(super) async fn project_completed<T: MysqlTransaction>(
     transaction: &mut T,
     devices: &mut super::ChatProjectionDevices<'_>,
     task_id: &str,
-    identity: &RuntimeIdentity<'_>,
+    identity: &IssueEvent<'_>,
     accepted_terminal: bool,
 ) -> MysqlResult<Discovery> {
     let mut activity = completed_activity_for_turn(
@@ -844,7 +844,7 @@ pub async fn finish_runtime_activity<T: MysqlTransaction>(
     activities: &impl crate::ProjectionActivities<T>,
     execution: &ExecutionRow,
     status: &str,
-    detail: &str,
+    detail: Option<&str>,
     sequence: Option<i64>,
     reconciled_at: Option<NaiveDateTime>,
 ) -> MysqlResult<Vec<Message>> {
@@ -857,11 +857,13 @@ pub async fn finish_runtime_activity<T: MysqlTransaction>(
     if !matches!(parent.status.as_str(), "pending" | "streaming") {
         return Ok(vec![]);
     }
-    if execution.authorization_revoked() {
+    if execution.authorization_revoked() || (status == "completed" && detail == Some("")) {
         parent.content.clear();
     }
     record_runtime_sequence(&mut parent, sequence);
-    activities.finish(tx, &mut parent, status, detail).await?;
+    activities
+        .finish(tx, &mut parent, status, detail.unwrap_or_default())
+        .await?;
     if let Some(at) = reconciled_at {
         parent
             .metadata

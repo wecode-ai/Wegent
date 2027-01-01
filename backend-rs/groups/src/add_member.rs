@@ -4,10 +4,10 @@
 
 //! Add an approved user membership by username.
 use super::{
-    EntityResolvers, FastApiError, MEMBER_COLUMNS, MysqlService, RedisService, SessionUser,
+    EntityResolvers, FastApiError, MysqlService, RedisService, SessionUser,
+    batch_roles::GROUP_ROLES,
     internal,
-    members::{Action, Member, RefreshedMember, approved_member, require_group},
-    namespace_by_name,
+    members::{Action, Member, RefreshedMember, approved_member_by_id, require_group},
 };
 use brz_mysql::{FromMysqlRow, MysqlTransaction};
 use serde::Serialize;
@@ -47,10 +47,7 @@ fn validate_query<'a>(
             "type":"missing", "loc":["query","username"], "msg":"Field required", "input":null
         }));
     }
-    if !matches!(
-        role,
-        "Owner" | "Maintainer" | "Developer" | "Reporter" | "Viewer" | "RestrictedAnalyst"
-    ) {
+    if !GROUP_ROLES.contains(&role) {
         let expected =
             "'Owner', 'Maintainer', 'Developer', 'Reporter', 'Viewer' or 'RestrictedAnalyst'";
         errors.push(serde_json::json!({
@@ -117,7 +114,7 @@ async fn add_member_by_username(
     )
 }
 
-async fn add_member(
+pub(super) async fn add_member(
     mysql: &MysqlService,
     redis: Option<&RedisService>,
     resolvers: &EntityResolvers,
@@ -127,7 +124,7 @@ async fn add_member(
     role: &str,
 ) -> Result<Member, FastApiError> {
     let inviter = i64::from(user.id);
-    require_group(
+    let group = require_group(
         mysql,
         redis,
         resolvers,
@@ -137,42 +134,40 @@ async fn add_member(
         Action::Add(user_id),
     )
     .await?;
-    if approved_member(mysql, group_name, user_id).await?.is_some() {
+    if approved_member_by_id(mysql, group.namespace_id, user_id)
+        .await?
+        .is_some()
+    {
         return Err(FastApiError::detail(
             brz_http_server::StatusCode::BAD_REQUEST,
             "User is already a member of this group",
         ));
     }
-    let namespace = namespace_by_name(mysql, group_name)
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| FastApiError::not_found("Group not found"))?;
     let now = chrono::Local::now();
     let sql = insert_sql(
-        namespace.namespace_id,
+        group.namespace_id,
         user_id,
         role,
         inviter,
         now.naive_local(),
     );
-    let result = mysql
-        .with_transaction(async |tx| tx.execute(sql, ()).await)
+    // Read server-generated timestamps on the same writer before commit.
+    let row: RefreshedMember = mysql
+        .with_transaction(async |tx| {
+            let result = tx.execute(sql, ()).await?;
+            tx.fetch_one(
+                "SELECT id, user_id, `role`, status, invited_by_user_id, created_at, updated_at \
+                FROM resource_members WHERE resource_members.id = ?",
+                (result.last_insert_id,),
+            )
+            .await
+        })
         .await
         .map_err(internal)?;
-    let columns = MEMBER_COLUMNS
-        .split(", ")
-        .map(|column| column.split(" AS ").next().unwrap_or(column))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let refresh = format!(
-        "SELECT {columns} FROM resource_members WHERE resource_members.id = {}",
-        result.last_insert_id
-    );
-    let row: RefreshedMember = mysql.fetch_one(refresh, ()).await.map_err(internal)?;
     Ok(row.render(group_name))
 }
 
-fn insert_sql(
+pub(super) fn insert_sql(
     namespace: i64,
     user: i64,
     role: &str,

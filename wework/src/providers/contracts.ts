@@ -235,8 +235,6 @@ export interface RuntimeProviderRoutingPolicy {
 
 export interface HarnessTerminalLaunchInput {
   args: string[]
-  prompt: string
-  persisted: boolean
   persistedNativeSessionId?: string | null
 }
 
@@ -291,6 +289,7 @@ export interface RuntimeProviderAuthStatus {
   runtime: RuntimeProviderId
   targetPath: string
   exists: boolean
+  quota: RuntimeUsageAvailability
   updatedAt: string | null
   sha256: string | null
   catalogScope: string | null
@@ -303,7 +302,10 @@ export interface RuntimeProviderAuthService {
   listAccounts(request?: LocalExecutorRequest): Promise<RuntimeProviderAccounts>
   switchAccount(accountId: string, request?: LocalExecutorRequest): Promise<RuntimeProviderAccounts>
   cancelLogin(loginId: string, request?: LocalExecutorRequest): Promise<void>
-  getAuthStatus(options?: { startRuntime?: boolean }): Promise<RuntimeProviderAuthStatus>
+  getAuthStatus(options?: {
+    startRuntime?: boolean
+    request?: LocalExecutorRequest
+  }): Promise<RuntimeProviderAuthStatus>
   notifyCatalogScopeChanged(): void
 }
 
@@ -405,8 +407,10 @@ export interface RuntimeUsageAvailability {
 }
 
 export interface RuntimeProviderUsageService {
+  /** Explicit refresh can join a passive read to apply provider-side changes. */
+  readonly promotePendingRead?: boolean
   getUsageAvailability?(): Promise<RuntimeUsageAvailability>
-  getUsageDisplay(): Promise<RuntimeUsageDisplay>
+  getUsageDisplay(options: { readOnly: boolean }): Promise<RuntimeUsageDisplay>
   getEmptyUsageDisplay(): RuntimeUsageDisplay
   formatUsageResetTime(resetsAt: number | null, now?: Date, locale?: string): string | null
 }
@@ -512,10 +516,18 @@ export interface RuntimeProviderLifecycleService {
 
 export type ManagedProviderKind = string
 
+export interface ManagedProviderPreset {
+  readonly kind: ManagedProviderKind
+  readonly label: string
+  readonly toolId: string
+}
+
 export interface ManagedProviderInstance extends ConversationToolInstance {
   connection_generation?: string
   kind: ManagedProviderKind
+  installed?: boolean
   executable?: string
+  resolved_executable?: string | null
   args?: string[]
   available: boolean
   quota_available?: boolean
@@ -541,9 +553,7 @@ export interface ManagedProviderCapabilities {
   readonly account?: ManagedProviderAccountCapabilities
   readonly connectedStatus?: string
   readonly disconnectedStatus?: string
-  readonly missingExecutableKey?: string
   readonly connectLabel?: string
-  readonly connectTestId?: string
 }
 
 export interface ManagedProviderSaveInput {
@@ -558,7 +568,10 @@ export interface ManagedProviderSaveInput {
 
 export interface RuntimeProviderInstanceManagementService {
   readonly customKind: ManagedProviderKind
-  listInstances(): Promise<{ device_id?: string; provider_instances?: ManagedProviderInstance[] }>
+  readonly installedPresets: readonly ManagedProviderPreset[]
+  listInstances(
+    connectKind?: ManagedProviderKind
+  ): Promise<{ device_id?: string; provider_instances?: ManagedProviderInstance[] }>
   saveInstance(input: ManagedProviderSaveInput): Promise<ManagedProviderInstance>
   setAntigravityBilling(
     useAppKey: boolean
@@ -566,7 +579,6 @@ export interface RuntimeProviderInstanceManagementService {
   removeInstance(id: string, expectedGeneration?: string): Promise<void>
   capabilities(kind: ManagedProviderKind | undefined): ManagedProviderCapabilities
   connectedStatus(kind: ManagedProviderKind): string
-  missingExecutableKey(kind: ManagedProviderKind | undefined): string
   providerLabel(kind: ManagedProviderKind | undefined): string
 }
 

@@ -26,7 +26,13 @@ import {
   type AuthenticatedSocketClient,
   type SocketClientSocket,
 } from '@wegent/chat-core'
-import { getToken, removeToken } from '@/apis/user'
+import {
+  exitImpersonation,
+  getSessionTokenSnapshot,
+  getToken,
+  isImpersonationChange,
+  removeToken,
+} from '@/apis/user'
 import {
   ClientEvents,
   ServerEvents,
@@ -280,7 +286,13 @@ export function SocketProvider({ children }: { children: ReactNode }) {
   // Track current joined tasks
   const joinedTasksRef = useRef<Set<number>>(new Set())
   const latestChatStatusRef = useRef<Record<number, ChatStatusUpdatedPayload>>({})
+  const sessionToken = useRef<string | null>(null)
   const handleAuthError = useCallback((_error: unknown) => {
+    if (
+      sessionToken.current !== getSessionTokenSnapshot() ||
+      exitImpersonation(sessionToken.current)
+    )
+      return
     removeToken()
 
     const loginPath = paths.auth.login.getHref()
@@ -323,6 +335,7 @@ export function SocketProvider({ children }: { children: ReactNode }) {
 
   const connect = useCallback(
     (token: string, notifyReconnectOnConnect = false) => {
+      sessionToken.current = token
       void socketClient.connect(token, notifyReconnectOnConnect)
     },
     [socketClient]
@@ -770,7 +783,7 @@ export function SocketProvider({ children }: { children: ReactNode }) {
     // Handle cross-tab storage changes
     const handleStorageChange = (e: StorageEvent) => {
       if (e.key === 'auth_token') {
-        if (e.newValue) {
+        if (e.newValue && !isImpersonationChange(e.oldValue, e.newValue)) {
           // Token was set (login from another tab)
           connect(e.newValue)
         } else {
@@ -833,21 +846,4 @@ export function useSocket(): SocketContextType {
     throw new Error('useSocket must be used within a SocketProvider')
   }
   return context
-}
-
-/**
- * Hook to auto-connect socket when token is available
- * @deprecated Socket now auto-connects in SocketProvider
- */
-export function useSocketAutoConnect(token: string | null) {
-  const { connect, disconnect: _disconnect, isConnected } = useSocket()
-
-  useEffect(() => {
-    if (token && !isConnected) {
-      connect(token)
-    }
-    return () => {
-      // Don't disconnect on cleanup - let the provider manage lifecycle
-    }
-  }, [token, connect, isConnected])
 }

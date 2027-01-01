@@ -9,7 +9,7 @@
 use std::{future::Future, sync::Arc};
 use wegent_backend_config as config;
 use wegent_http_compat::{self as http_compat, LogRequestId, log_safe_request_id};
-use wegent_identity::{auth, jwt_compat, sensitive_data, task_token};
+use wegent_identity::{auth, sensitive_data, task_token};
 use wegent_python_compat::json_compat;
 
 #[cfg(test)]

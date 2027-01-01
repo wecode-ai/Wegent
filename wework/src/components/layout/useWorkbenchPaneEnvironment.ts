@@ -198,7 +198,8 @@ export function useWorkbenchPaneEnvironment({
     selectedProjectDeviceWorkspace?.deviceId ??
     currentRuntimeTask?.deviceId
   const ownerDevice = findWorkbenchDevice(state.devices, ownerDeviceId)
-  const deviceSource = ownerDevice ? getLocalRuntimeSourceIdentity(ownerDevice) : undefined
+  const owner = ownerDevice ?? ownerTarget
+  const ownerSource = owner ? getLocalRuntimeSourceIdentity(owner) : undefined
   const ownerKey = [
     state.user?.id,
     connection?.isConnected,
@@ -218,8 +219,8 @@ export function useWorkbenchPaneEnvironment({
     ownerDeviceId,
     ownerDevice?.runtime_instance_id,
     ownerDevice?.execution_target_id,
-    deviceSource?.deviceId,
-    deviceSource?.runtimeInstanceId,
+    ownerSource?.deviceId,
+    ownerSource?.runtimeInstanceId,
   ]
   const sourceInput = useMemo(
     () => ({

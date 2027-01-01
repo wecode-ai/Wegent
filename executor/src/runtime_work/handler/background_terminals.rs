@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
-use crate::runtime_work::events::push_limited_tool_output;
+use crate::runtime_work::events::{
+    ceil_char_boundary, push_limited_tool_output, MAX_TOOL_OUTPUT_BUFFER_BYTES,
+};
 use crate::runtime_work::store::PENDING_TERMINAL_CLEANUP;
 use crate::runtime_work::transcript::tool_update_from_notification;
 
@@ -139,7 +141,7 @@ impl RuntimeWorkRpcHandler {
         self.store
             .update_completed_codex_command(task_id, &update.0, |block| {
                 if let Some(delta) = delta {
-                    append_command_block_output(block, delta);
+                    append_command_block_output(block, delta)
                 } else if let Some(updates) = update.1.as_object() {
                     if updates["status"] == "pending"
                         && matches!(
@@ -147,9 +149,20 @@ impl RuntimeWorkRpcHandler {
                             Some("done" | "error")
                         )
                     {
-                        return;
+                        return 0;
                     }
-                    block.extend(updates.clone());
+                    let mut byte_delta = 0isize;
+                    for (key, value) in updates {
+                        let new_len = crate::json_size::encoded_len(value) as isize;
+                        let old_len = block
+                            .get(key)
+                            .map_or(0, |old| crate::json_size::encoded_len(old) as isize);
+                        byte_delta = byte_delta.saturating_add(new_len.saturating_sub(old_len));
+                        block.insert(key.clone(), value.clone());
+                    }
+                    byte_delta
+                } else {
+                    0
                 }
             });
         drop(active_items);
@@ -416,19 +429,51 @@ fn pending_terminal_cleanup(link: &RuntimeTaskLink, thread_id: &str) -> bool {
 }
 
 fn append_command_output(value: &mut Value, field: &str, delta: &str) {
-    let mut output = raw_string_field(value, field).unwrap_or_default();
+    if let Some(Value::String(output)) = value.get_mut(field) {
+        push_limited_tool_output(output, delta);
+        return;
+    }
+    let mut output = String::new();
     push_limited_tool_output(&mut output, delta);
     value[field] = Value::String(output);
 }
 
-fn append_command_block_output(block: &mut serde_json::Map<String, Value>, delta: &str) {
-    let mut output = block
+fn json_string_content_len(text: &str) -> usize {
+    // JSON string escaping is character-local; subtracting the 2 surrounding quotes
+    // yields the exact escaped byte count contributed by `text`.
+    crate::json_size::encoded_len(text).saturating_sub(2)
+}
+
+fn append_command_block_output(block: &mut serde_json::Map<String, Value>, delta: &str) -> isize {
+    if let Some(Value::String(output)) = block.get_mut("tool_output") {
+        if output.len().saturating_add(delta.len()) <= MAX_TOOL_OUTPUT_BUFFER_BYTES {
+            output.push_str(delta);
+            return json_string_content_len(delta) as isize;
+        }
+        if delta.len() < MAX_TOOL_OUTPUT_BUFFER_BYTES {
+            // Once capped at MAX_TOOL_OUTPUT_BUFFER_BYTES, only the dropped prefix
+            // (<= delta.len() + 3 bytes) and `delta` change the encoded length.
+            let overflow = output.len() + delta.len() - MAX_TOOL_OUTPUT_BUFFER_BYTES;
+            let boundary = ceil_char_boundary(output, overflow);
+            let removed = json_string_content_len(&output[..boundary]) as isize;
+            let added = json_string_content_len(delta) as isize;
+            output.drain(..boundary);
+            output.push_str(delta);
+            return added.saturating_sub(removed);
+        }
+        let before = crate::json_size::encoded_len(output.as_str()) as isize;
+        push_limited_tool_output(output, delta);
+        let after = crate::json_size::encoded_len(output.as_str()) as isize;
+        return after.saturating_sub(before);
+    }
+    let before = block
         .get("tool_output")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
+        .map_or(0, |value| crate::json_size::encoded_len(value) as isize);
+    let mut output = String::new();
     push_limited_tool_output(&mut output, delta);
+    let after = crate::json_size::encoded_len(output.as_str()) as isize;
     block.insert("tool_output".into(), Value::String(output));
+    after.saturating_sub(before)
 }
 
 #[cfg(test)]
@@ -538,5 +583,48 @@ mod tests {
             messages[0]["runtimeItems"][0]["block"]["render_payload"]["exitCode"],
             0
         );
+    }
+
+    #[test]
+    fn append_command_block_output_tracks_exact_encoded_delta() {
+        let mut block = serde_json::Map::new();
+        let mut tracked = 0isize;
+        for chunk in ["hello\n", "\"quoted\"\\path\t\u{0007}", "tail"] {
+            tracked += append_command_block_output(&mut block, chunk);
+            assert_eq!(
+                tracked as usize,
+                crate::json_size::encoded_len(&block["tool_output"])
+            );
+        }
+        let overflow = "x".repeat(MAX_TOOL_OUTPUT_BUFFER_BYTES + 128);
+        tracked += append_command_block_output(&mut block, &overflow);
+        assert_eq!(
+            tracked as usize,
+            crate::json_size::encoded_len(&block["tool_output"])
+        );
+        // Steady-state small appends at the 512 KiB cap crossing multi-byte UTF-8
+        // and escaped characters must keep exact encoded length without full re-encoding.
+        let mut steady_block = serde_json::Map::new();
+        let mut steady_tracked = append_command_block_output(
+            &mut steady_block,
+            &format!(
+                "中文\"\\\n{}",
+                "a".repeat(MAX_TOOL_OUTPUT_BUFFER_BYTES - 12)
+            ),
+        );
+        assert_eq!(
+            steady_tracked as usize,
+            crate::json_size::encoded_len(&steady_block["tool_output"])
+        );
+        for chunk in ["\"escape\n", "边界测试\\t", "\u{0007}end"] {
+            steady_tracked += append_command_block_output(&mut steady_block, chunk);
+            assert!(
+                steady_block["tool_output"].as_str().unwrap().len() <= MAX_TOOL_OUTPUT_BUFFER_BYTES
+            );
+            assert_eq!(
+                steady_tracked as usize,
+                crate::json_size::encoded_len(&steady_block["tool_output"])
+            );
+        }
     }
 }

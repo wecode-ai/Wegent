@@ -43,6 +43,7 @@ pub const CODEX_RUNTIME: &str = "codex";
 /// The source's raw heartbeat ACK.
 #[derive(Serialize)]
 struct HeartbeatAck {
+    server_time_ms: i64,
     success: bool,
 }
 
@@ -314,8 +315,11 @@ pub async fn heartbeat(
     // needs_confirmation_only=True))` runs after the handler returns; the
     // heartbeat call site keeps that flag distinguishable from registration.
     Ok(Reply::payload(
-        serde_json::to_value(HeartbeatAck { success: true })
-            .expect("a heartbeat acknowledgement serializes"),
+        serde_json::to_value(HeartbeatAck {
+            success: true,
+            server_time_ms: chrono::Utc::now().timestamp_millis(),
+        })
+        .expect("a heartbeat acknowledgement serializes"),
     )
     .after_reply(move || effects.heartbeat_completed(user_id, route_id, runtime_auth_missing)))
 }

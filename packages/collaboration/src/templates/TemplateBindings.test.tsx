@@ -4,8 +4,8 @@ import { sdkSelectValue as selectValue } from '../test/selectControl'
 // SPDX-License-Identifier: Apache-2.0
 
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { setupTestRoot, queryByTestId } from '../test/setupTestRoot'
+import { beforeEach, expect, it, vi } from 'vitest'
 import { TemplateBindings } from './TemplateBindings'
 import { builtinCollaborationTemplates } from './builtins'
 import { validateTemplate } from './document'
@@ -14,14 +14,8 @@ import { TemplateCreateSection } from './TemplateCreateSection'
 import { CollaborationTemplateContext } from './context'
 import { CollaborationTemplateStore } from './store'
 
-let root: Root
-let container: HTMLDivElement
-
+const view = setupTestRoot()
 beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
   HTMLDialogElement.prototype.showModal = function () {
     this.open = true
   }
@@ -30,50 +24,41 @@ beforeEach(() => {
   }
 })
 
-afterEach(async () => {
-  await act(async () => root.unmount())
-  container.remove()
-})
-
 it('preconfigures a new Agent coordinator instead of requiring an existing Agent', async () => {
   const document = builtinCollaborationTemplates()[0].document
-  await act(async () =>
-    root.render(
-      <TemplateBindings
-        document={document}
-        locale="zh-CN"
-        currentUserId={7}
-        candidates={[
-          { kind: 'human', id: '7', label: '我', responsibility: '' },
-          {
-            kind: 'agent',
-            id: 'coordinator',
-            label: '负责人智能体',
-            responsibility: '',
-          },
-          {
-            kind: 'agent',
-            id: 'executor',
-            label: '执行智能体',
-            responsibility: '',
-          },
-        ]}
-        onChange={vi.fn()}
-      />
-    )
+  await view.render(
+    <TemplateBindings
+      document={document}
+      locale="zh-CN"
+      currentUserId={7}
+      candidates={[
+        { kind: 'human', id: '7', label: '我', responsibility: '' },
+        {
+          kind: 'agent',
+          id: 'coordinator',
+          label: '负责人智能体',
+          responsibility: '',
+        },
+        {
+          kind: 'agent',
+          id: 'executor',
+          label: '执行智能体',
+          responsibility: '',
+        },
+      ]}
+      onChange={vi.fn()}
+    />
   )
-  expect(
-    container.ownerDocument.querySelector('[data-testid="template-role-main-role-0"]')
-  ).toBeNull()
-  const customize = container.ownerDocument.querySelector<HTMLElement>(
+  expect(queryByTestId('template-role-main-role-0', view.container.ownerDocument)).toBeNull()
+  const customize = view.container.ownerDocument.querySelector<HTMLElement>(
     '[data-slot="collapsible-trigger"]'
   )!
   await act(async () => customize.click())
-  expect(container.ownerDocument.querySelector('[data-testid="template-roster-main"]')).toBeNull()
+  expect(queryByTestId('template-roster-main', view.container.ownerDocument)).toBeNull()
   expect(
-    container.ownerDocument
-      .querySelector('[data-testid="template-role-main-role-0"]')!
-      .getAttribute('data-value')
+    queryByTestId('template-role-main-role-0', view.container.ownerDocument)!.getAttribute(
+      'data-value'
+    )
   ).toBe('agent:template-agent:main-role-0')
 })
 
@@ -86,28 +71,22 @@ it.each([
     const template = builtinCollaborationTemplates()[0].document
     const group = template.spec.resources.collaboration.groups[0]
     const onChange = vi.fn()
-    await act(async () =>
-      root.render(
-        <TemplateBindings document={template} locale={locale} candidates={[]} onChange={onChange} />
-      )
+    await view.render(
+      <TemplateBindings document={template} locale={locale} candidates={[]} onChange={onChange} />
     )
-    const disclosure = container.querySelector<HTMLButtonElement>(
-      `[data-testid="template-customize-${group.key}"]`
-    )!
+    const disclosure = view.queryByTestId<HTMLButtonElement>(`template-customize-${group.key}`)!
     expect(disclosure.getAttribute('aria-expanded')).toBe('false')
-    expect(container.querySelector('.collaboration-template-agent-roster')).not.toBeNull()
-    expect(container.querySelectorAll('.collaboration-template-binding')).toHaveLength(0)
+    expect(view.container.querySelector('.collaboration-template-agent-roster')).not.toBeNull()
+    expect(view.container.querySelectorAll('.collaboration-template-binding')).toHaveLength(0)
     await act(async () => {
       disclosure.click()
     })
-    const select = container.querySelector<HTMLElement>(
-      `[data-testid="template-role-${group.key}-${group.leaderRole}"]`
-    )!
+    const select = view.queryByTestId(`template-role-${group.key}-${group.leaderRole}`)!
     const original = await selectValue(select)
-    expect(container.querySelectorAll('.collaboration-template-binding')).toHaveLength(
+    expect(view.container.querySelectorAll('.collaboration-template-binding')).toHaveLength(
       group.roles.length
     )
-    expect(container.querySelector('.collaboration-template-agent-roster')).toBeNull()
+    expect(view.container.querySelector('.collaboration-template-agent-roster')).toBeNull()
     const details = select.closest('[data-slot="collapsible"]')!
     expect(details.hasAttribute('data-open')).toBe(true)
     expect(onChange.mock.lastCall![0]).not.toBeNull()
@@ -118,12 +97,12 @@ it.each([
     const description = document.getElementById(select.getAttribute('aria-describedby')!)!
     expect(description.textContent).toBe(message)
     expect(description.getAttribute('role')).toBe('alert')
-    expect(container.querySelectorAll('[aria-invalid="true"]')).toHaveLength(1)
+    expect(view.container.querySelectorAll('[aria-invalid="true"]')).toHaveLength(1)
     await selectValue(select, original)
     expect(onChange.mock.lastCall![0]).not.toBeNull()
     expect(select.hasAttribute('aria-invalid')).toBe(false)
     expect(select.hasAttribute('aria-describedby')).toBe(false)
-    expect(container.querySelector('[role="alert"]')).toBeNull()
+    expect(view.container.querySelector('[role="alert"]')).toBeNull()
     expect(details.hasAttribute('data-open')).toBe(true)
   }
 )
@@ -141,23 +120,19 @@ it('identifies a previously selected member that disappears from the available c
   }
   const onChange = vi.fn()
   const render = (candidates: (typeof candidate)[]) =>
-    act(async () =>
-      root.render(
-        <TemplateBindings
-          document={template}
-          locale="en"
-          candidates={candidates}
-          onChange={onChange}
-        />
-      )
+    view.render(
+      <TemplateBindings
+        document={template}
+        locale="en"
+        candidates={candidates}
+        onChange={onChange}
+      />
     )
   await render([candidate])
   expect(onChange.mock.lastCall![0]).not.toBeNull()
   await render([])
   expect(onChange.mock.lastCall![0]).toBeNull()
-  const select = container.querySelector<HTMLElement>(
-    `[data-testid="template-role-${group.key}-${group.leaderRole}"]`
-  )!
+  const select = view.queryByTestId(`template-role-${group.key}-${group.leaderRole}`)!
   expect(select.getAttribute('aria-invalid')).toBe('true')
   expect(document.getElementById(select.getAttribute('aria-describedby')!)?.textContent).toBe(
     'Choose a member for every role.'
@@ -177,13 +152,11 @@ it.each([true, false])(
     })
     if (!embedded) delete removedRole.agentKey
     const onChange = vi.fn()
-    await act(async () =>
-      root.render(
-        <TemplateBindings document={template} locale="zh-CN" candidates={[]} onChange={onChange} />
-      )
+    await view.render(
+      <TemplateBindings document={template} locale="zh-CN" candidates={[]} onChange={onChange} />
     )
-    const button = container.querySelector<HTMLButtonElement>(
-      `[data-testid="template-remove-role-${group.key}-${removedRole.key}"]`
+    const button = view.queryByTestId<HTMLButtonElement>(
+      `template-remove-role-${group.key}-${removedRole.key}`
     )!
     expect(button.getAttribute('aria-label')).toContain(removedRole.name)
     await act(async () => button.click())
@@ -195,7 +168,7 @@ it.each([true, false])(
       group.roles.length - 1
     )
     expect(
-      container.querySelector(`[data-testid="template-role-${group.key}-${removedRole.key}"]`)
+      view.queryByTestId(`template-role-${group.key}-${removedRole.key}`)
     ).toBeNull()
     const references = templateAgentReferences(drafts)
     expect(references.has(`template-agent:${group.roles[1].key}`)).toBe(false)
@@ -213,19 +186,17 @@ it('keeps the coordinator and blocks removal while disabled', async () => {
   const group = template.spec.resources.collaboration.groups[0]
   const onChange = vi.fn()
   const render = (disabled: boolean) =>
-    act(async () =>
-      root.render(
-        <TemplateBindings
-          document={template}
-          locale="en"
-          candidates={[]}
-          disabled={disabled}
-          onChange={onChange}
-        />
-      )
+    view.render(
+      <TemplateBindings
+        document={template}
+        locale="en"
+        candidates={[]}
+        disabled={disabled}
+        onChange={onChange}
+      />
     )
   await render(true)
-  for (const button of container.querySelectorAll<HTMLButtonElement>(
+  for (const button of view.container.querySelectorAll<HTMLButtonElement>(
     '[data-testid^="template-remove-role-"]'
   )) {
     expect(button.disabled).toBe(true)
@@ -234,16 +205,11 @@ it('keeps the coordinator and blocks removal while disabled', async () => {
   expect(onChange.mock.lastCall![1].spec.resources.collaboration.groups[0].roles).toHaveLength(6)
   await render(false)
   expect(
-    container.querySelector<HTMLButtonElement>(
-      `[data-testid="template-remove-role-${group.key}-${group.leaderRole}"]`
-    )!.disabled
+    view.queryByTestId<HTMLButtonElement>(`template-remove-role-${group.key}-${group.leaderRole}`)!.disabled
   ).toBe(true)
   for (const role of group.roles.filter(role => role.key !== group.leaderRole)) {
     await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>(
-          `[data-testid="template-remove-role-${group.key}-${role.key}"]`
-        )!
+      view.queryByTestId<HTMLButtonElement>(`template-remove-role-${group.key}-${role.key}`)!
         .click()
     )
   }
@@ -264,30 +230,26 @@ it('passes the reduced template and drafts to project creation without changing 
     persistence: { read: async () => [], write: async () => {} },
   })
   const onChange = vi.fn()
-  await act(async () =>
-    root.render(
-      <CollaborationTemplateContext value={store}>
-        <TemplateCreateSection
-          setup={{
-            location: 'local',
-            currentUser: { id: 7, name: 'Owner' },
-            members: [],
-            agents: [],
-            groups: [],
-            configure: async () => {},
-          }}
-          locale="en"
-          initialTemplate={template}
-          onSelect={vi.fn()}
-          onChange={onChange}
-        />
-      </CollaborationTemplateContext>
-    )
+  await view.render(
+    <CollaborationTemplateContext value={store}>
+      <TemplateCreateSection
+        setup={{
+          location: 'local',
+          currentUser: { id: 7, name: 'Owner' },
+          members: [],
+          agents: [],
+          groups: [],
+          configure: async () => {},
+        }}
+        locale="en"
+        initialTemplate={template}
+        onSelect={vi.fn()}
+        onChange={onChange}
+      />
+    </CollaborationTemplateContext>
   )
   await act(async () =>
-    container
-      .querySelector<HTMLButtonElement>('[data-testid="template-remove-role-main-role-1"]')!
-      .click()
+    view.queryByTestId<HTMLButtonElement>('template-remove-role-main-role-1')!.click()
   )
   const [drafts, selected, configured] = onChange.mock.lastCall!
   expect(selected).toBe(true)
@@ -310,25 +272,23 @@ it('resets removed roles when selecting a template with the same name and versio
     persistence: { read: async () => [], write: async () => {} },
   })
   const onChange = vi.fn()
-  await act(async () =>
-    root.render(
-      <CollaborationTemplateContext value={store}>
-        <TemplateCreateSection
-          setup={{
-            location: 'local',
-            currentUser: { id: 7, name: 'Owner' },
-            members: [],
-            agents: [],
-            groups: [],
-            configure: async () => {},
-          }}
-          locale="en"
-          initialTemplate={template}
-          onSelect={vi.fn()}
-          onChange={onChange}
-        />
-      </CollaborationTemplateContext>
-    )
+  await view.render(
+    <CollaborationTemplateContext value={store}>
+      <TemplateCreateSection
+        setup={{
+          location: 'local',
+          currentUser: { id: 7, name: 'Owner' },
+          members: [],
+          agents: [],
+          groups: [],
+          configure: async () => {},
+        }}
+        locale="en"
+        initialTemplate={template}
+        onSelect={vi.fn()}
+        onChange={onChange}
+      />
+    </CollaborationTemplateContext>
   )
   for (const testId of [
     'template-remove-role-main-role-1',
@@ -336,13 +296,11 @@ it('resets removed roles when selecting a template with the same name and versio
     'template-details-product-lifecycle',
     'template-use',
   ]) {
-    await act(async () =>
-      container.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!.click()
-    )
+    await act(async () => view.queryByTestId<HTMLButtonElement>(testId)!.click())
   }
   const [drafts, , configured] = onChange.mock.lastCall!
   expect(configured.metadata.namespace).toBe('system')
   expect(drafts[0].members).toHaveLength(6)
   expect(configured.spec.resources.collaboration.groups[0].roles).toHaveLength(6)
-  expect(container.querySelector('[data-testid="template-remove-role-main-role-1"]')).not.toBeNull()
+  expect(view.queryByTestId('template-remove-role-main-role-1')).not.toBeNull()
 })

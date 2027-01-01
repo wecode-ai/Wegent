@@ -7,8 +7,7 @@ import { KnowledgeGrantForm } from '@/features/knowledge/permission/components/K
 import { knowledgePermissionApi } from '@/apis/knowledge-permission'
 import { userApis } from '@/apis/user'
 import { searchGroups } from '@/apis/groups'
-const mockT = (key: string) => key
-jest.mock('@/hooks/useTranslation', () => ({ useTranslation: () => ({ t: mockT }) }))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').stableKeys)
 jest.mock('@/features/common/UserContext', () => ({ useUser: () => ({ user: { id: 1 } }) }))
 jest.mock('@/apis/client', () => ({
   __esModule: true,

@@ -39,7 +39,7 @@ async fn patch_item(
     let (user, caller) = match principal {
         TransactionFlexibleUser::Session(name) => (
             FlexibleUser(
-                wegent_identity::auth::active_user_by_name(&scan.queue.mysql, &name)
+                name.load(&scan.queue.mysql)
                     .await
                     .map_err(session_auth_error)?,
             ),

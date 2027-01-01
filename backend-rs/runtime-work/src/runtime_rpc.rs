@@ -76,8 +76,8 @@ const COMPRESSION_THRESHOLD_BYTES: usize = 512 * 1024;
 /// `RUNTIME_RPC_MAX_ENCODED_BYTES`.
 const MAX_ENCODED_BYTES: usize = 980_000;
 /// `RUNTIME_MODEL_CONFIG_METHODS`' task-create member.
-const CREATE_FROM_INTENT: &str = "runtime.tasks.create_from_intent";
-const RUNTIME_TASK_CREATE_METHOD: &str = "runtime.tasks.create";
+pub(crate) const CREATE_FROM_INTENT: &str = "runtime.tasks.create_from_intent";
+pub(crate) const RUNTIME_TASK_CREATE_METHOD: &str = "runtime.tasks.create";
 /// `__runtimeRpcEncoding`'s browser-visible proxy path.
 const MODEL_GATEWAY_PATH: &str = "/api/runtime-work/llm-responses-proxy";
 
@@ -428,20 +428,11 @@ pub(super) async fn call_routed(
             })
         })?;
 
-    let personal_runtime_token = if let Some((user_name, expires_at)) = authenticated_login
-        && !user_name.is_empty()
-        && can_issue_personal_runtime_token(route.device_type, method, &payload)
-        && expires_at > chrono::Utc::now().timestamp()
-    {
-        Some(
-            wegent_identity::task_token::create_personal_runtime_token(
-                app.auth, user_id, user_name, expires_at,
-            )
-            .map_err(|_| CallFailure::Internal)?,
-        )
-    } else {
-        None
-    };
+    let personal_identity = authenticated_login.filter(|(name, expires)| {
+        !name.is_empty()
+            && *expires > chrono::Utc::now().timestamp()
+            && can_issue_personal_runtime_token(route.device_type, method, &payload, user_id)
+    });
     let mut payload = payload;
     if method == "runtime.stand_in.personal.save"
         && let Some(settings) = payload.get_mut("settings").and_then(Value::as_object_mut)
@@ -452,7 +443,10 @@ pub(super) async fn call_routed(
             route.response_device_id(),
         );
     }
-    if personal_runtime_token.is_some() && method == RUNTIME_TASK_CREATE_METHOD {
+    if personal_identity.is_some() && method == RUNTIME_TASK_CREATE_METHOD {
+        let task = runtime_task_id(&payload)
+            .unwrap_or_else(|| format!("remote-task-{}", super::runtime_request::uuid4()));
+        payload["taskId"] = json!(task);
         bind_personal_create_command(&mut payload, user_id);
     }
     let accepts_null_result = accepts_null_result(method, &payload);
@@ -486,8 +480,28 @@ pub(super) async fn call_routed(
         }
         request["connectionApprovalOwnerId"] = json!(user_id);
     }
-    if let Some(token) = personal_runtime_token {
+    if let Some((name, expires)) = personal_identity {
+        let payload = &request["payload"];
+        let task = if method == "runtime.stand_in.conversation" {
+            match payload["roleId"].as_str() {
+                Some(role) => format!("stand-in-chat-{user_id}-role-{role}"),
+                None => format!("stand-in-chat-{user_id}-primary"),
+            }
+        } else {
+            runtime_task_id(payload).unwrap_or_default()
+        };
+        let identity = wegent_identity::task_token::RuntimeIdentity::personal(
+            user_id,
+            &route.runtime_device_id,
+            task,
+            method == "runtime.stand_in.conversation",
+        );
+        let token = identity
+            .issue(app.auth, name, expires)
+            .map_err(|_| CallFailure::Internal)?;
+
         request["personalRuntimeToken"] = Value::String(token);
+        request["personalRuntimeUserId"] = json!(identity.actor);
     }
     if let Some(owner) = personal_device_read {
         let guarded_method = match method {
@@ -677,7 +691,28 @@ fn can_issue_personal_runtime_token(
     device_type: DeviceType,
     method: &str,
     payload: &Value,
+    user_id: i64,
 ) -> bool {
+    if method == "runtime.stand_in.conversation" {
+        return REMOTE_RUNTIME_DEVICE_TYPES.contains(&device_type)
+            && user_id > 0
+            && payload["resolveOnly"] != true
+            && stand_in_owner_payload(method, user_id, payload);
+    }
+    let execution = payload
+        .get("executionRequest")
+        .unwrap_or(&payload["execution_request"]);
+    let origin = &execution["origin"];
+    let group = execution["task_data"]["project_group_execution"] == true
+        || origin["dispatch_kind"] == "collaboration_group"
+        || origin["collaboration_dispatch_execution_id"]
+            .as_i64()
+            .is_some_and(|id| id > 0)
+        || origin
+            .get("dispatchId")
+            .or_else(|| origin.get("dispatch_id"))
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.starts_with("collaboration-group:"));
     REMOTE_RUNTIME_DEVICE_TYPES.contains(&device_type)
         && matches!(
             method,
@@ -686,24 +721,34 @@ fn can_issue_personal_runtime_token(
                 | "runtime.tasks.interrupt_and_send"
                 | "runtime.tasks.rollback"
         )
-        && payload
-            .get("executionRequest")
-            .or_else(|| payload.get("execution_request"))
-            .is_some_and(|execution| {
-                execution.is_object()
-                    && ["origin", "cloudProjectId", "cloud_project_id"]
-                        .iter()
-                        .all(|key| execution[*key].is_null())
-            })
-        && [
-            "origin",
-            "cloudProjectId",
-            "cloud_project_id",
-            "wegentTeamId",
-            "wegent_team_id",
-        ]
-        .iter()
-        .all(|key| payload[*key].is_null())
+        && execution.is_object()
+        && if group {
+            execution["user_id"].as_i64() == Some(user_id)
+        } else {
+            let allowed_origin = |value: &Value| {
+                value.is_null()
+                    || (method != RUNTIME_TASK_CREATE_METHOD
+                        && user_id > 0
+                        && value["type"] == "stand_in_identity"
+                        && value["userId"] == user_id
+                        && value["conversationScope"].is_null()
+                        && runtime_task_id(payload)
+                            .is_some_and(|id| id.starts_with(&format!("stand-in-chat-{user_id}-"))))
+            };
+            allowed_origin(origin)
+                && allowed_origin(&payload["origin"])
+                && ["cloudProjectId", "cloud_project_id"]
+                    .iter()
+                    .all(|key| execution[*key].is_null())
+                && [
+                    "cloudProjectId",
+                    "cloud_project_id",
+                    "wegentTeamId",
+                    "wegent_team_id",
+                ]
+                .iter()
+                .all(|key| payload[*key].is_null())
+        }
 }
 
 fn bind_personal_create_command(payload: &mut Value, user_id: i64) {
@@ -742,6 +787,19 @@ fn bind_personal_create_command(payload: &mut Value, user_id: i64) {
     payload["commandId"] = json!(command_id);
 }
 
+fn runtime_task_id(payload: &Value) -> Option<String> {
+    let read = |object: &Value| {
+        ["taskId", "task_id"]
+            .into_iter()
+            .find_map(|key| match &object[key] {
+                Value::String(value) if !value.trim().is_empty() => Some(value.clone()),
+                Value::Number(value) => Some(value.to_string()),
+                _ => None,
+            })
+    };
+    read(payload).or_else(|| read(&payload["address"]))
+}
+
 fn runtime_request_envelope(
     method: &str,
     mut payload: Value,
@@ -778,19 +836,14 @@ fn runtime_request_envelope(
             .filter(|value| !value.is_empty())
             .map(str::to_owned)
     };
-    let mut task_id = identifier(&payload, "taskId").or_else(|| identifier(&payload, "task_id"));
-    if task_id.is_none() {
-        if let Some(address) = payload.get("address") {
-            if !address.is_object() {
-                return Err("address must be an object");
-            }
-            task_id = identifier(address, "taskId").or_else(|| identifier(address, "task_id"));
-        }
-        if task_id.is_none() && method == "runtime.tasks.create" {
-            let id = format!("remote-task-{}", super::runtime_request::uuid4());
-            payload["taskId"] = json!(id);
-            task_id = Some(id);
-        }
+    let mut task_id = runtime_task_id(&payload);
+    if task_id.is_none() && payload.get("address").is_some_and(|v| !v.is_object()) {
+        return Err("address must be an object");
+    }
+    if task_id.is_none() && method == RUNTIME_TASK_CREATE_METHOD {
+        let id = format!("remote-task-{}", super::runtime_request::uuid4());
+        payload["taskId"] = json!(id);
+        task_id = Some(id);
     }
     let client_command = identifier(&payload, "commandId");
     let generated_command = client_command.is_none();

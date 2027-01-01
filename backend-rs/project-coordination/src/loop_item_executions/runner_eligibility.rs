@@ -259,12 +259,12 @@ pub(super) enum IssueSource<'a> {
     Sweep(
         &'a dyn super::SweepAuthority,
         &'a mut super::revocation::SweepRows<IssueMeta>,
-        &'a mut super::revocation::SweepRows<ChatAgentRow>,
+        &'a mut super::revocation::SweepAgents,
     ),
 }
 
-#[derive(Clone, Copy)]
 pub(super) struct AgentReads<'a> {
+    pub(super) grants: Option<&'a mut super::revocation::SweepGrants>,
     pub retained: Option<&'a ChatAgentRow>,
     pub(super) sweep: Option<&'a dyn super::SweepAuthority>,
 }
@@ -408,6 +408,7 @@ pub(super) async fn check_execution<M: Mysql>(
     };
     let agents = AgentReads {
         retained: retained_agent,
+        grants: None,
         sweep,
     };
     if !super::runner_group_authority::require_current_group(
@@ -427,10 +428,12 @@ pub(super) async fn check_execution<M: Mysql>(
     }
     // Queue and sweep reads stay behind current dispatch and group validation.
     let fresh_agent;
+    let mut grants = None;
     let agent = if retained.is_some() || id.is_empty() || writer.is_some() {
         retained
     } else if let Some(rows) = sweep_agents {
-        rows.resolve(id, chat_agent_by_id(mysql, id)).await?
+        grants = Some(&mut rows.grants);
+        rows.rows.resolve(id, chat_agent_by_id(mysql, id)).await?
     } else {
         fresh_agent = chat_agent_by_id(mysql, id).await?;
         fresh_agent.as_ref()
@@ -444,7 +447,8 @@ pub(super) async fn check_execution<M: Mysql>(
         execution.team_id,
         AgentReads {
             retained: agent,
-            ..agents
+            sweep,
+            grants,
         },
     )
     .await?
@@ -503,12 +507,13 @@ pub(super) async fn require_agent_use<M: Mysql>(
     reads: AgentReads<'_>,
 ) -> MysqlResult<bool> {
     let team = if let Some(agent) = reads.retained {
-        let Some(authorized) = require_project_agent(
+        let Some(authorized) = authorize_project_agent(
             mysql,
             &execution.cloud_project_id,
             workspace_id,
             agent,
             execution.assigner_user_id,
+            reads.grants,
         )
         .await?
         else {
@@ -622,6 +627,17 @@ pub(crate) async fn require_project_agent(
     agent: &ChatAgentRow,
     user_id: i32,
 ) -> MysqlResult<Option<AuthorizedAgent>> {
+    authorize_project_agent(mysql, project_id, workspace_id, agent, user_id, None).await
+}
+
+pub(super) async fn authorize_project_agent(
+    mysql: &impl Mysql,
+    project_id: &str,
+    workspace_id: impl Into<WorkspaceRef>,
+    agent: &ChatAgentRow,
+    user_id: i32,
+    grants: Option<&mut super::revocation::SweepGrants>,
+) -> MysqlResult<Option<AuthorizedAgent>> {
     if agent.cloud_project_id != project_id
         || agent.status != ACTIVE_AGENT_STATUS
         || !datetime_is_unset(agent.deleted_at)
@@ -644,8 +660,14 @@ pub(crate) async fn require_project_agent(
         let Some((workspace, _)) = workspace_id.into().active(&mut &*mysql).await? else {
             return Ok(None);
         };
-        let grant = project_agent_grant(mysql, workspace, &agent.id).await?;
-        let allowed = grant.as_ref().map_or_else(
+        let fresh;
+        let grant = if let Some(grants) = grants {
+            grants.lookup(mysql, workspace, &agent.id).await?
+        } else {
+            fresh = project_agent_grant(mysql, workspace, &agent.id).await?;
+            fresh.as_ref()
+        };
+        let allowed = grant.map_or_else(
             || !truthy(&metadata["authorization_version"]),
             |grant| {
                 grant.status == "approved"

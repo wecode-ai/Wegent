@@ -1,24 +1,18 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import { setupTestRoot, queryByTestId } from '../test/setupTestRoot'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { CodeCommentPreview } from './CodeCommentPreview'
 import { CollaborationTheme } from '../theme'
 
-let root: Root
-let container: HTMLDivElement
 beforeEach(() => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   vi.useFakeTimers()
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
 })
 afterEach(() => {
-  act(() => root.unmount())
-  container.remove()
   vi.useRealTimers()
 })
+
+const view = setupTestRoot('sync')
 function pointer(element: Element, type: 'pointerenter' | 'pointerleave', clientX = 0) {
   act(() =>
     element.dispatchEvent(
@@ -27,20 +21,18 @@ function pointer(element: Element, type: 'pointerenter' | 'pointerleave', client
   )
 }
 function preview() {
-  return document.querySelector('[data-testid="comment-preview"]')
+  return queryByTestId('comment-preview')
 }
 
 test('keeps the hover preview open across the trigger gap and cancels pending close on unmount', async () => {
-  act(() =>
-    root.render(
-      <CollaborationTheme mode="light">
-        <CodeCommentPreview comments={[]} testId="comment-preview">
-          <button data-testid="comment-trigger">Comment</button>
-        </CodeCommentPreview>
-      </CollaborationTheme>
-    )
+  view.renderSync(
+    <CollaborationTheme mode="light">
+      <CodeCommentPreview comments={[]} testId="comment-preview">
+        <button data-testid="comment-trigger">Comment</button>
+      </CodeCommentPreview>
+    </CollaborationTheme>
   )
-  const trigger = container.querySelector('[data-testid="comment-trigger"]')!.parentElement!
+  const trigger = view.queryByTestId('comment-trigger')!.parentElement!
   pointer(trigger, 'pointerenter')
   expect(preview()).not.toBeNull()
   pointer(trigger, 'pointerleave')
@@ -60,7 +52,7 @@ test('keeps the hover preview open across the trigger gap and cancels pending cl
     const index = schedule.mock.calls.findIndex(([, timeout]) => timeout === 120)
     expect(index).toBeGreaterThanOrEqual(0)
     const timer = schedule.mock.results[index]?.value
-    await act(async () => root.render(null))
+    await view.render(null)
     expect(cancel.mock.calls.some(([cancelled]) => cancelled === timer)).toBe(true)
     expect(preview()).toBeNull()
   } finally {

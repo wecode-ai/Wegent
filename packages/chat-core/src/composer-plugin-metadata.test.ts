@@ -94,8 +94,35 @@ describe('composer plugin authorization boundary', () => {
     const authorized = project([{ ...unlinked, isAccessible: true }])[0]
     expect(composerAppNeedsAuthorization(pending)).toBe(true)
     expect(composerAppNeedsAuthorization(authorized)).toBe(false)
-    expect(authorized).toMatchObject({ id: 'github-app', source: 'codex-app', isAccessible: true })
+    expect(authorized).toMatchObject({
+      id: 'github-app',
+      source: 'codex-app',
+      isAccessible: true,
+      pluginUri: 'plugin://github@openai-curated-remote',
+    })
     expect(isComposerAppSelectable(authorized)).toBe(true)
     expect(composerAppNeedsAuthorization(project([unlinked])[0])).toBe(true)
+  })
+
+  it('does not bind an unrelated app to the plugin by display name alone', () => {
+    const [app] = project([{ id: 'other', name: 'GitHub', isAccessible: true }])
+    expect(app.id).toBe('other')
+    expect(app.pluginUri).toBeUndefined()
+  })
+
+  it('prioritizes declared apps and resolves equal scores in installation order', () => {
+    const issues = {
+      ...github,
+      spec: {
+        ...github.spec,
+        displayName: 'Issues',
+        source: { pluginKey: 'issues' },
+        components: { apps: [{ name: 'Issues', path: 'issues-app' }] },
+      },
+    }
+    const app = { id: 'issues-app', name: 'GitHub', pluginDisplayNames: ['Issues', 'GitHub'] }
+    expect(project([app], [github, issues])[0].pluginKey).toBe('github')
+    expect(project([app], [issues, github])[0].pluginKey).toBe('issues')
+    expect(project([{ ...app, id: 'other' }], [issues, github])[0].pluginKey).toBe('github')
   })
 })

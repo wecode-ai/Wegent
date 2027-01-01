@@ -27,7 +27,7 @@ export interface UserPreferences {
 
 // User Types
 export type UserRole = 'admin' | 'user'
-export type AuthSource = 'password' | 'oidc' | 'unknown'
+export type AuthSource = 'password' | 'oidc' | 'bot' | 'unknown'
 
 /** User type for search results (used in member search dropdowns) */
 export interface SearchUser {
@@ -174,18 +174,6 @@ export interface LocalizedInputPlaceholder {
 export interface TeamInputPlaceholder extends LocalizedInputPlaceholder {
   mobile?: LocalizedInputPlaceholder | null
   desktop?: LocalizedInputPlaceholder | null
-}
-
-// Shell Types
-export interface Shell {
-  id: number
-  name: string
-  runtime: string
-  shell_type?: 'local_engine' | 'external_api'
-  support_model?: string[]
-  is_active: boolean
-  created_at: string
-  updated_at: string
 }
 
 export interface Team {
@@ -824,7 +812,6 @@ export interface DefaultTeamsResponse {
 export type {
   KnowledgeBase,
   KnowledgeBaseListResponse as KnowledgeBasesResponse,
-  PersonalKnowledgeBaseGroup,
 } from './knowledge'
 
 // Project Types

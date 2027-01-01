@@ -3,6 +3,7 @@ import type {
   ProjectChatMessage,
   ProjectChatMention,
 } from '@wegent/chat-core/project-chat'
+import { withRequestDeadline } from '@wegent/chat-core/request-cache'
 
 type Agent = { id: string; name: string }
 
@@ -45,20 +46,36 @@ export function projectReplyTarget(root: ProjectChatMessage, latest?: ProjectCha
   return { rootMessageId: external?.messageId ?? root.messageId, externalAgent: external?.sender }
 }
 
-export async function refreshTaskAfterComment<Task>({
-  projectId,
-  taskId,
-  getTask,
-  onTaskUpdated,
-}: {
+type CommentRefresh<Task> = {
   projectId: string | number
   taskId: string
-  getTask?: (taskId: string) => Promise<Task>
+  getTask?: (taskId: string, signal: AbortSignal) => Promise<Task>
   onTaskUpdated?: (task: Task) => void
-}): Promise<void> {
+}
+
+type PendingRefresh = { next?: () => void }
+const commentRefreshes = new WeakMap<object, Map<string, PendingRefresh>>()
+
+/** A save supersedes any older detail read. Keep one follow-up per Issue and API. */
+export async function refreshTaskAfterComment<Task>(input: CommentRefresh<Task>): Promise<void> {
+  const { projectId, taskId, getTask, onTaskUpdated } = input
   if (!getTask || !onTaskUpdated) return
+  let requests = commentRefreshes.get(getTask)
+  if (!requests) {
+    requests = new Map()
+    commentRefreshes.set(getTask, requests)
+  }
+  const key = JSON.stringify([projectId, taskId])
+  const pending = requests.get(key)
+  if (pending) {
+    pending.next = () => void refreshTaskAfterComment(input)
+    return
+  }
+  const request: PendingRefresh = {}
+  requests.set(key, request)
   try {
-    onTaskUpdated(await getTask(taskId))
+    const updated = await withRequestDeadline(signal => getTask(taskId, signal))
+    if (!request.next) onTaskUpdated(updated)
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') return
     console.warn('[collaboration] Failed to refresh Issue after saving comment', {
@@ -66,6 +83,9 @@ export async function refreshTaskAfterComment<Task>({
       issueId: taskId,
       error,
     })
+  } finally {
+    requests.delete(key)
+    request.next?.()
   }
 }
 

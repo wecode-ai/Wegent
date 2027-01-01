@@ -128,28 +128,37 @@ async fn pull_execution(
     issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
     command: &PullCommand<'_>,
 ) -> anyhow::Result<Value> {
-    if let Some(catalog) = command.runner_catalog {
+    let catalog_runner = if let Some(catalog) = command.runner_catalog {
         let Some(normalized) = runner_catalog::normalize(catalog) else {
             return Ok(json!({"success": false, "error": "Invalid runner capability report"}));
         };
         match save_catalog(lookup.mysql, command, &normalized).await? {
-            CatalogOutcome::Saved => {}
+            CatalogOutcome::Unchanged(runner) => Some(runner),
+            CatalogOutcome::Saved => None,
             CatalogOutcome::NotAuthorized => {
                 return Ok(json!({"success": false, "error": "Runner is no longer authorized"}));
             }
         }
-    }
+    } else {
+        None
+    };
 
     let key = lock_key(command.owner_user_id, command.runtime_instance_id);
     let mut ack = match acquire_lock(lookup.redis, &key).await {
         PullLock::Busy => Ok(json!({"success": true, "task": null})),
-        PullLock::Unavailable => {
-            claim_execution(lookup, auth_config, erp, issue_im_recipient, command).await
-        }
-        PullLock::Owned(token) => {
-            let result =
-                claim_execution(lookup, auth_config, erp, issue_im_recipient, command).await;
-            release_lock(lookup.redis, &key, &token).await;
+        lock => {
+            let result = claim_execution(
+                lookup,
+                auth_config,
+                erp,
+                issue_im_recipient,
+                command,
+                catalog_runner,
+            )
+            .await;
+            if let PullLock::Owned(token) = lock {
+                release_lock(lookup.redis, &key, &token).await;
+            }
             result
         }
     }?;
@@ -179,6 +188,7 @@ async fn claim_execution(
     erp: &dyn ErpProvider,
     issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
     command: &PullCommand<'_>,
+    catalog_runner: Option<(DeviceKindRow, bool)>,
 ) -> anyhow::Result<Value> {
     if let Some(reserved) = unconfirmed_claim(lookup.mysql, command).await?
         && supports_dispatch(command, &reserved.intent())
@@ -226,7 +236,12 @@ async fn claim_execution(
     } else {
         None
     };
-    let runner = session_runner(&mut lookup.mysql, command).await?;
+    // Reuse this pull's unchanged primary snapshot for selection only.
+    // Reservation still checks authority inside its own transaction.
+    let runner = match catalog_runner {
+        Some(runner) => Some(runner),
+        None => session_runner(&mut lookup.mysql, command).await?,
+    };
     let Some((runner, group)) = runner.as_ref() else {
         tracing::debug!("Runtime pull has no authorized runner");
         return Ok(json!({"success": true, "task": null}));
@@ -445,6 +460,7 @@ async fn session_runner(
 }
 
 enum CatalogOutcome {
+    Unchanged((DeviceKindRow, bool)),
     Saved,
     NotAuthorized,
 }
@@ -465,11 +481,11 @@ async fn save_catalog(
     mysql
         .with_transaction(async |transaction| {
             let mut transaction = transaction;
-            let Some((device, _)) = session_runner(&mut transaction, command).await? else {
+            let Some((device, group)) = session_runner(&mut transaction, command).await? else {
                 return Ok(CatalogOutcome::NotAuthorized);
             };
             if device.json["spec"].get("runnerCatalog") == Some(normalized) {
-                return Ok(CatalogOutcome::Saved);
+                return Ok(CatalogOutcome::Unchanged((device, group)));
             }
             // Merge only into the locked current row to preserve concurrent heartbeats.
             let refreshed: Option<KindsJsonRow> = transaction
@@ -688,7 +704,11 @@ mod tests {
                 )
                 .await
                 .expect("unchanged report waited for the heartbeat lock")?;
-                assert!(matches!(result, CatalogOutcome::Saved));
+                let CatalogOutcome::Unchanged((runner, false)) = result else {
+                    panic!("expected the unchanged personal runner for this pull");
+                };
+                assert_eq!(runner.id, 271206);
+                assert_eq!(runner.json["spec"]["runnerCatalog"], catalog);
                 Ok(())
             })
             .await
@@ -921,6 +941,6 @@ pub(crate) async fn resume_profiles(
         "Manager profile unavailable"
     );
     Ok(
-        json!({"manager_callback_token":request["auth_token"],"manager_model_config":request["model_config"],"manager_model_selection":manager["modelSelection"],"member_runtime_profiles":payload["memberRuntimeProfiles"]}),
+        json!({"manager_callback_token":request["auth_token"],"manager_runtime_auth_token":request["runtime_auth_token"],"manager_model_config":request["model_config"],"manager_model_selection":manager["modelSelection"],"member_runtime_profiles":payload["memberRuntimeProfiles"]}),
     )
 }

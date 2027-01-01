@@ -27,6 +27,7 @@ const OFFICIAL_CATALOG: &str = "wework-official";
 
 pub(super) mod history_cache;
 mod legacy;
+pub(super) use legacy::kind_name as legacy_kind_name;
 pub(super) use legacy::manual_installations_on as legacy_manual_installations_on;
 
 /// The desktop package manifest is the sole registry of default bundled names.

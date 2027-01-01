@@ -13,7 +13,7 @@ import { conversationTerminals } from './backgroundTerminals'
 import type { BackgroundTerminal } from './backgroundTerminals'
 import { isWorkspaceFileTab } from './workspace-panels/workspaceFileTabs'
 import { type MouseEvent as ReactMouseEvent, useCallback, useMemo } from 'react'
-import type { AssistantPlanOpenRequest } from '@/components/chat/AssistantPlanCard'
+import type { AssistantPlanOpenRequest } from '@wegent/collaboration/conversation'
 import type { WorkspaceFileOpenRequest, WorkspaceTarget } from '@/types/workspace-files'
 import { track } from '@/telemetry/client'
 import {

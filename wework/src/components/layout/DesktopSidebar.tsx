@@ -1,6 +1,4 @@
 import { recordComponentRenderDiagnostic } from '@wegent/collaboration/conversation/conversationDiagnostics'
-import { OpenWorkspacePageAction } from '@/features/workspace-tabs/OpenWorkspacePageAction'
-import { buildRuntimeTaskRoute } from '@/lib/navigation'
 import { AssistantNavigationBadge, DesktopViewNavigation } from './DesktopViewNavigation'
 import { SidebarSearchButton } from './SidebarSearchButton'
 import { SidebarTools } from './SidebarTools'
@@ -241,10 +239,10 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
       icon={Plus}
       label={t('workbench.new_task')}
       testId="new-chat-button"
+      page="/"
       onClick={onNewChat}
     />
   )
-
   const deviceIndex = getSidebarDeviceIndex(devices)
   const hasLocalSessions = standaloneLocalHarnessSessions.length > 0
   const taskTargets = standaloneTaskTargets(devices)
@@ -367,20 +365,6 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
                 !collapsed && (
                   <DesktopViewNavigation
                     view={activeItem === 'chat' ? 'task' : null}
-                    menuActions={
-                      activeItem === 'chat'
-                        ? close => (
-                            <OpenWorkspacePageAction
-                              close={close}
-                              contentRoute={() =>
-                                currentRuntimeTask
-                                  ? buildRuntimeTaskRoute(currentRuntimeTask)
-                                  : undefined
-                              }
-                            />
-                          )
-                        : undefined
-                    }
                     searchAction={search}
                     action={
                       <>
@@ -415,6 +399,7 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
                         icon={UserRound}
                         label={t('standIn.title')}
                         testId="personal-stand-in-button"
+                        page="/stand-in"
                         badge={<AssistantNavigationBadge />}
                         selected={activeItem === 'stand-in'}
                         onClick={onOpenStandIn ?? (() => navigateTo('/stand-in'))}
@@ -979,7 +964,6 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
           )}
 
           <DesktopSidebarAccount
-            showTools={unified}
             user={user}
             onOpenSettings={onOpenSettings}
             onLogout={onLogout}

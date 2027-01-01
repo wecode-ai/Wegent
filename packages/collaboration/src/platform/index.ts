@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 export * from "./CollaborationPlatformApp";
+export * from './CollaborationPageNavigation'
 export * from "./CollaborationSidebarControl";
 export * from "./CollaborationGroupRoster";
 export * from "./model";
@@ -16,6 +17,7 @@ export {
 } from "./IssueHomeComposer";
 
 export { usePanelData } from './usePanelData'
+export { agentMarketMessages, marketPermissions } from './agentMarketModel'
 export * from './personalIssuesApi'
 export * from './usePersonalIssueSources'
 export * from './independentIssueDialogState'

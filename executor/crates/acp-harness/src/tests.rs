@@ -26,6 +26,22 @@ elif [ "$1" = "resume" ]; then
     expect '"method":"session/resume"'
 elif [ "$1" = "live" ]; then
     echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":false,"mcpCapabilities":{"http":true}}}}'
+elif [ "$1" = "close" ] || [ "$1" = "stuck-close" ]; then
+    echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{},"close":{}}}}}'
+    expect '"method":"session/new"'
+    echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"saved"}}'
+    expect '"method":"session/prompt"'
+    echo '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}'
+    echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"other","update":{"sessionUpdate":"usage_update","used":99}}}'
+    expect '"method":"session/close"'
+    case "$line" in *'"sessionId":"saved"'*) ;; *) exit 15 ;; esac
+    if [ "$1" = "stuck-close" ]; then
+        IFS= read -r line
+        exit 0
+    fi
+    echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"saved","update":{"sessionUpdate":"usage_update","used":35}}}'
+    echo '{"jsonrpc":"2.0","id":3,"result":{}}'
+    exit 0
 else
     echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}}'
     if [ "$1" = "load" ]; then
@@ -89,6 +105,120 @@ fn launch(action: &str) -> Launch {
         .env
         .insert("WEGENT_ACP_TEST_EXPLICIT".to_owned(), "enabled".to_owned());
     launch
+}
+
+#[tokio::test]
+async fn close_receipt_drains_trailing_usage_for_the_resumable_session_only() {
+    let mut session = AcpSession::launch(&launch("close"), None).await.unwrap();
+    let (_tx, rx) = mpsc::channel(1);
+    session.prompt(vec![], rx, |_| {}).await.unwrap();
+    let mut usage = Vec::new();
+    session
+        .close_for_resume(Instant::now() + Duration::from_secs(2), |update| {
+            usage.push(update["used"].as_u64().unwrap())
+        })
+        .await
+        .unwrap();
+    assert_eq!(usage, [35]);
+    assert!(!session.ready);
+}
+
+#[tokio::test]
+async fn close_honors_the_remaining_cancellation_budget() {
+    let mut session = AcpSession::launch(&launch("stuck-close"), None)
+        .await
+        .unwrap();
+    let (_tx, rx) = mpsc::channel(1);
+    session.prompt(vec![], rx, |_| {}).await.unwrap();
+    tokio::time::pause();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    tokio::time::advance(Duration::from_millis(1950)).await;
+    assert!(matches!(
+        session.close_for_resume(deadline, |_| {}).await,
+        Err(AcpError::Timeout("session/close"))
+    ));
+    assert!(Instant::now() <= deadline + Duration::from_millis(2));
+    assert!(!session.ready);
+}
+
+#[tokio::test]
+async fn catalog_selection_uses_the_session_selector_and_reasserts_a_restored_model() {
+    const AGENT: &str = r#"
+read_request() {
+    IFS= read -r line || exit 10
+    case "$line" in *"\"method\":\"$1\""*) ;; *) exit 11 ;; esac
+}
+read_request initialize
+if [ "$1" = "resume" ]; then
+    echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true},"_meta":{"modelState":{"currentModelId":"b","availableModels":[{"modelId":"b","name":"B"}]}}}}'
+    read_request session/load
+    echo '{"jsonrpc":"2.0","id":1,"result":{}}'
+    read_request session/set_model
+    case "$line" in *'"modelId":"b"'*) ;; *) exit 12 ;; esac
+    echo '{"jsonrpc":"2.0","id":2,"result":{}}'
+else
+    echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}'
+    read_request session/new
+    if [ "$1" = "config" ] || [ "$1" = "turn" ]; then
+        echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","configOptions":[{"id":"choice","category":"model","type":"select","currentValue":"a","options":[]}]}}'
+        if [ "$1" = "config" ]; then
+            read_request cursor/list_available_models
+            echo '{"jsonrpc":"2.0","id":2,"result":{"models":[{"value":"b","name":"B"}]}}'
+        fi
+        read_request session/set_config_option
+        case "$line" in *'"configId":"choice"'*'"value":"b"'*) ;; *) exit 13 ;; esac
+    else
+        echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s"}}'
+        read_request _x.ai/models/list
+        echo '{"jsonrpc":"2.0","id":2,"result":{"result":{"currentModelId":"a","availableModels":[{"modelId":"b","name":"B"}]}}}'
+        read_request session/set_model
+        case "$line" in *'"modelId":"b"'*) ;; *) exit 14 ;; esac
+    fi
+    if [ "$1" = "turn" ]; then
+        echo '{"jsonrpc":"2.0","id":2,"result":{}}'
+    else
+        echo '{"jsonrpc":"2.0","id":3,"result":{}}'
+    fi
+fi
+"#;
+    for (scenario, method) in [
+        ("config", "cursor/list_available_models"),
+        ("turn", "cursor/list_available_models"),
+        ("resume", "_x.ai/models/list"),
+        ("legacy", "_x.ai/models/list"),
+    ] {
+        let mut launch = Launch::stdio(
+            "/bin/sh".into(),
+            vec!["-c".into(), AGENT.into(), "agent".into(), scenario.into()],
+            std::env::current_dir().unwrap(),
+        );
+        launch.model_list_method = Some(method);
+        if matches!(scenario, "turn" | "resume") {
+            let mut session = AcpSession::launch(&launch, (scenario == "resume").then_some("s"))
+                .await
+                .unwrap();
+            assert!(session.models().is_empty());
+            if scenario == "turn" {
+                session.select_pinned_model("a").await.unwrap();
+            }
+            session.select_pinned_model("b").await.unwrap();
+            session.select_pinned_model("b").await.unwrap();
+            continue;
+        }
+        let mut session = AcpSession::discover(&launch).await.unwrap();
+        assert_eq!(session.models()[0].name, "B");
+        assert!(!session.models()[0].is_default);
+        assert!(matches!(
+            session.select_model("unlisted").await,
+            Err(AcpError::ModelUnavailable)
+        ));
+        assert!(matches!(
+            session.select_pinned_model("unlisted").await,
+            Err(AcpError::ModelUnavailable)
+        ));
+        session.select_model("b").await.unwrap();
+        assert!(session.models()[0].is_default);
+    }
 }
 
 #[test]

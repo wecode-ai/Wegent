@@ -10,6 +10,7 @@ use serde_json::Value;
 use std::sync::Arc;
 use wegent_execution_preparation::model_config::{extract_model_config, process_user_model_config};
 use wegent_models::{aggregation::list_available_model_resources_for_user, models::UnifiedQuery};
+use wegent_responses_streaming::sse_protocol::Failure;
 
 #[derive(Deserialize)]
 struct ModelList {
@@ -138,12 +139,7 @@ async fn summary(
         },
     )
     .await
-    .map_err(|_| {
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "summary execution failed",
-        )
-    })?;
+    .map_err(summary_error)?;
     Ok(SummaryResponse {
         task_id: result.task_id,
         subtask_id: result.subtask_id,
@@ -151,9 +147,37 @@ async fn summary(
         parsed_content: result.parsed,
     })
 }
+
+fn summary_error(error: anyhow::Error) -> ApiError {
+    match error
+        .downcast_ref::<Failure>()
+        .and_then(|failure| failure.error_code)
+    {
+        Some("timeout_error") => {
+            ApiError::new(StatusCode::GATEWAY_TIMEOUT, "summary stream timed out")
+        }
+        _ => ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "summary execution failed",
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn summary_timeout_uses_transport_classification_only() {
+        use brz_http_server::{EphemeralBytesArena, IntoHttpError};
+        let arena = EphemeralBytesArena::new(128);
+        let timeout = Failure::classified("private detail".into(), "timeout_error");
+        let response = summary_error(timeout.into()).into_http_error(&arena);
+        assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+        let network = Failure::network("timeout_error".into());
+        let response = summary_error(network.into()).into_http_error(&arena);
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
     #[test]
     fn user_only_placeholders_and_custom_headers() {
         let request = ConfigRequest {

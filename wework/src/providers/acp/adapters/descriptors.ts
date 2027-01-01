@@ -1,11 +1,18 @@
-import type { RuntimeSubProvider } from '../../contracts'
+import presets from '../../../../../executor/crates/config/src/acp-presets.json'
+import { OPENCODE_ACP_PROVIDER_ID, type RuntimeSubProvider } from '../../contracts'
 import { openCodeHarnessLaunchPolicy } from './opencode/harnessLaunch'
+import { usesReadOnlyOpenCodeModelBinding } from './opencode/rolePolicy'
 
-export const openCodeAcpDescriptor: RuntimeSubProvider = {
-  id: 'opencode',
-  label: 'OpenCode',
-  harnessLaunch: openCodeHarnessLaunchPolicy,
-}
+// These instances use a fixed command owned by the executor, never a user-supplied launch spec.
+export const installedAcpPresets = presets.map(({ id, kind, label }) => ({
+  id: kind,
+  instanceId: id,
+  label,
+  ...(id === OPENCODE_ACP_PROVIDER_ID && {
+    harnessLaunch: openCodeHarnessLaunchPolicy,
+    usesReadOnlyModelBinding: usesReadOnlyOpenCodeModelBinding,
+  }),
+}))
 
 export const antigravityAcpDescriptor: RuntimeSubProvider = {
   id: 'antigravity',
@@ -23,7 +30,7 @@ export const customAcpDescriptor: RuntimeSubProvider = {
 }
 
 export const ACP_SUB_ADAPTER_DESCRIPTORS: readonly RuntimeSubProvider[] = [
-  openCodeAcpDescriptor,
+  ...installedAcpPresets,
   antigravityAcpDescriptor,
   antigravityAppDescriptor,
   customAcpDescriptor,

@@ -199,7 +199,11 @@ async fn finish_scan(
         }
         discard = objects.created;
     }
-    discard.extend(staging_keys(row));
+    discard.extend(staging_keys(
+        row.owner_user_id,
+        &row.staging_storage_key,
+        &row.metadata_json.0,
+    ));
     if storage.delete_batch(discard).await.is_err() {
         tracing::warn!(
             submission_id = row.id,
@@ -207,32 +211,6 @@ async fn finish_scan(
         );
     }
     result
-}
-
-fn staging_keys(row: &Submission) -> Vec<String> {
-    let key = &row.staging_storage_key;
-    let Some((prefix, _)) = key.rsplit_once('/') else {
-        return vec![];
-    };
-    if !prefix.starts_with(&format!("smart-apps/staging/{}/", row.owner_user_id))
-        || key.split('/').any(|part| matches!(part, "." | ".."))
-    {
-        return vec![];
-    }
-    let meta = &row.metadata_json.0;
-    let mut keys = vec![key.clone()];
-    for asset in meta
-        .get("icon")
-        .into_iter()
-        .chain(meta["screenshots"].as_array().into_iter().flatten())
-    {
-        if let Some(key) = asset["key"].as_str().filter(|k| {
-            !k.contains("..") && k.rsplit_once('/').is_some_and(|(dir, _)| dir == prefix)
-        }) {
-            keys.push(key.to_owned());
-        }
-    }
-    keys
 }
 
 async fn checked_app(

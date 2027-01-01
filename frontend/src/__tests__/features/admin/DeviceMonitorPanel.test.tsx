@@ -80,12 +80,7 @@ jest.mock('@extensions/admin-device-monitor', () => ({
   }),
 }))
 
-jest.mock('@/components/ui/tooltip', () => ({
-  TooltipProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  TooltipTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-  TooltipContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}))
+jest.mock('@/components/ui/tooltip')
 
 jest.mock('@/components/ui/alert-dialog', () => ({
   AlertDialog: ({ open, children }: { open?: boolean; children: React.ReactNode }) =>

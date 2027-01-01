@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { queryByTestId } from '../test/setupTestRoot'
 import { act, createRef } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
@@ -161,11 +162,7 @@ describe("Issue creation through the task composer port", () => {
       );
       await act(async () => owner.click());
       await act(async () =>
-        document
-          .querySelector<HTMLButtonElement>(
-            '[data-testid="collaboration-issue-owner-7"]',
-          )!
-          .click(),
+        queryByTestId<HTMLButtonElement>('collaboration-issue-owner-7')!.click()
       );
       await act(async () => port!.onDraftChange!(draft));
       expect(owner.textContent).toBe("李明");
@@ -179,11 +176,7 @@ describe("Issue creation through the task composer port", () => {
       );
       await act(async () => owner.click());
       await act(async () =>
-        document
-          .querySelector<HTMLButtonElement>(
-            '[data-testid="collaboration-issue-owner-none"]',
-          )!
-          .click(),
+        queryByTestId<HTMLButtonElement>('collaboration-issue-owner-none')!.click()
       );
       expect(owner.textContent).toBe("分配给");
       await act(async () => {
@@ -206,10 +199,7 @@ describe("Issue creation through the task composer port", () => {
         );
         await act(async () => owner.click());
         await act(async () =>
-          document
-            .querySelector<HTMLButtonElement>(
-              `[data-testid="collaboration-issue-owner-${kind}:${id}"]`,
-            )!
+          queryByTestId<HTMLButtonElement>(`collaboration-issue-owner-${kind}:${id}`)!
             .click(),
         );
         expect(owner.textContent).toBe(title);

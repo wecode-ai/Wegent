@@ -982,6 +982,7 @@ const sharedMessages: Record<
     "todo.current_user": "我自己",
     "todo.assignment_source": "分配来源",
     "todo.agent_executor_from_definition": "执行器由智能体定义",
+    "todo.copy_to_assistant": "复制为我的助理",
     "todo.shared_agent": "共享智能体",
     "todo.shared_agent_execution_hint":
       "所选智能体保留自身执行器与能力配置，具体运行环境在任务开始时解析。",
@@ -1759,6 +1760,7 @@ const sharedMessages: Record<
     "todo.current_user": "Me",
     "todo.assignment_source": "Assignment source",
     "todo.agent_executor_from_definition": "Agent-defined executor",
+    "todo.copy_to_assistant": "Copy to my assistants",
     "todo.shared_agent": "Shared agent",
     "todo.shared_agent_execution_hint":
       "The selected agent keeps its own executor and capabilities. The execution environment is resolved when the task starts.",

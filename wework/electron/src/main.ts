@@ -4,6 +4,7 @@ import {
   serveWorkspacePreview,
 } from './host/workspace-preview.js'
 import { installDevicePermissions } from './host/browser-device-permissions.js'
+import { TEMPORARY_WEGENT_PREFIX } from './shared/browser-open-target.js'
 import { ModelConfigurationStore } from './host/model-configuration-store.js'
 import { ModelRuntimeRequest } from './host/model-runtime-request.js'
 import { CloudModelRuntime } from './host/cloud-model-runtime.js'
@@ -252,6 +253,7 @@ import {
   applyWorkbenchBackgroundPolicy,
   workbenchBackgroundThrottling,
 } from './host/window-background-policy.js'
+import { sandboxedWebPreferences, workbenchWebPreferences } from './host/window-web-preferences.js'
 import { redactLog, runtimeLogFlushIntervalMs } from './runtime/rotating-log.js'
 import { GlobalShortcutController } from './host/global-shortcut-controller.js'
 import {
@@ -331,23 +333,6 @@ isolateDevelopmentEnvironment(process.env, {
   homeDirectory: process.env.HOME?.trim() || app.getPath('home'),
 })
 const dshPreloadPath = resolve(packageRoot, 'dist/dsh-preload.cjs')
-
-function workbenchWebPreferences(): Electron.WebPreferences {
-  return {
-    backgroundThrottling: workbenchBackgroundThrottling(process.platform),
-    preload: dshPreloadPath,
-    nodeIntegration: false,
-    contextIsolation: true,
-    sandbox: true,
-    webviewTag: true,
-    // The loaded workbench already uses about 60 MiB. Start near that size
-    // and let V8 adapt as conversations grow, with one marking worker.
-    // One proactive pass still reclaims discarded conversations.
-    additionalArguments: [
-      '--js-flags=--initial-old-space-size=64 --memory-reducer-gc-count=1 --concurrent-marking-max-worker-num=1',
-    ],
-  }
-}
 
 const startupSplashPreloadPath = resolve(packageRoot, 'dist/startup-splash-preload.cjs')
 const browserAnnotationPreloadPath = resolve(packageRoot, 'dist/browser-annotation-preload.cjs')
@@ -665,7 +650,7 @@ const pendingWorkspaceOpenRequests: LocalWorkspaceOpenRequest[] = startupWorkspa
 const pendingEmbeddedBrowserAttachments = new Map<
   number,
   Array<
-    | { kind: 'browser'; label: string; partition: string }
+    | { kind: 'browser'; label: string; partition: Session }
     | { kind: 'isolated-surface'; partition: Session }
   >
 >()
@@ -944,6 +929,19 @@ rendererHealth.on('change', () => {
   mainWindow?.webContents.send('runtime:changed')
 })
 
+function configureBrowserGuestSession(browserSession: Session, manager: EmbeddedBrowserManager) {
+  installDevicePermissions(
+    browserSession,
+    manager.profile,
+    () => nativeDialogLanguage ?? app.getLocale(),
+    (page, keys) => manager.recordDeviceGrant(page, keys)
+  )
+  browserSession.registerPreloadScript({
+    type: 'frame',
+    filePath: resolve(packageRoot, 'dist/browser-media-preload.cjs'),
+  })
+}
+
 function secureDshContents(contents: WebContents, dshUrl: string | (() => string)): void {
   const currentDshUrl = typeof dshUrl === 'function' ? dshUrl : () => dshUrl
   const allowedOrigin = () => new URL(currentDshUrl()).origin
@@ -992,23 +990,32 @@ function secureDshContents(contents: WebContents, dshUrl: string | (() => string
       return
     }
     const queue = pendingEmbeddedBrowserAttachments.get(contents.id) ?? []
-    queue.push(
-      isolatedSurface
-        ? { kind: 'isolated-surface', partition: contents.session }
-        : { kind: 'browser', label: route!.label, partition: route!.routePartition }
-    )
-    pendingEmbeddedBrowserAttachments.set(contents.id, queue)
     if (isolatedSurface) {
+      queue.push({ kind: 'isolated-surface', partition: contents.session })
       delete params.partition
       webPreferences.session = contents.session
       webPreferences.preload = isolatedSurfacePreloadPath
     } else {
-      params.partition = EMBEDDED_BROWSER_PARTITION
-      webPreferences.session = session.fromPartition(EMBEDDED_BROWSER_PARTITION)
+      const label = route!.label
+      const temporary = label.startsWith(TEMPORARY_WEGENT_PREFIX)
+      // A delegated page signs in through OIDC like any other Wegent tab. Its
+      // cookies and local storage must never replace the browser's own login.
+      params.partition = temporary ? `wegent-${randomUUID()}` : EMBEDDED_BROWSER_PARTITION
+      const partition = session.fromPartition(
+        params.partition,
+        temporary ? { cache: false } : undefined
+      )
+      if (temporary && embeddedBrowser) {
+        embeddedBrowser.installRequestPolicies(partition)
+        configureBrowserGuestSession(partition, embeddedBrowser)
+      }
+      queue.push({ kind: 'browser', label, partition })
+      webPreferences.session = partition
       webPreferences.preload = browserAnnotationPreloadPath
       // Only the browser guest can register page tools. The testing API stays off.
       webPreferences.enableBlinkFeatures = 'WebMCP'
     }
+    pendingEmbeddedBrowserAttachments.set(contents.id, queue)
     webPreferences.backgroundThrottling = workbenchBackgroundThrottling(process.platform)
     delete params.allowpopups
     delete params.disablewebsecurity
@@ -1049,17 +1056,13 @@ function secureDshContents(contents: WebContents, dshUrl: string | (() => string
       secureDshContents(guestContents, currentDshUrl)
       return
     }
-    if (
-      !pending ||
-      !embeddedBrowser ||
-      guestContents.session !== session.fromPartition(EMBEDDED_BROWSER_PARTITION)
-    ) {
+    if (!pending || !embeddedBrowser || guestContents.session !== pending.partition) {
       console.warn('[embedded-browser] rejected attached webview', {
         guestId: guestContents.id,
         hasBrowserManager: Boolean(embeddedBrowser),
         ownerId: contents.id,
         pendingLabel: pending?.kind === 'browser' ? pending.label : null,
-        sessionMatches: guestContents.session === session.fromPartition(EMBEDDED_BROWSER_PARTITION),
+        sessionMatches: guestContents.session === pending?.partition,
       })
       guestContents.close()
       return
@@ -1069,6 +1072,13 @@ function secureDshContents(contents: WebContents, dshUrl: string | (() => string
       label: pending.label,
       ownerId: contents.id,
     })
+    if (pending.label.startsWith(TEMPORARY_WEGENT_PREFIX)) {
+      guestContents.once('destroyed', () => {
+        void pending.partition.clearData().catch(() => {
+          console.warn('[embedded-browser] failed to clear temporary Wegent guest data')
+        })
+      })
+    }
     embeddedBrowser.attach(pending.label, guestContents)
   })
   contents.once('destroyed', () => pendingEmbeddedBrowserAttachments.delete(contents.id))
@@ -1473,7 +1483,7 @@ async function openWorkspaceWindow(
     title: input.title,
     backgroundColor: desktopAppearance.current().backgroundColor,
     show: false,
-    webPreferences: workbenchWebPreferences(),
+    webPreferences: workbenchWebPreferences(dshPreloadPath),
   })
   workspaceWindows.set(input.label, workspaceWindow)
   secureDshContents(workspaceWindow.webContents, dshUrl)
@@ -1626,11 +1636,8 @@ async function createAuxiliaryWindow(
     type: isSystemDrag && process.platform === 'darwin' ? 'panel' : undefined,
     backgroundColor: '#00000000',
     webPreferences: {
+      ...sandboxedWebPreferences(dshPreloadPath),
       backgroundThrottling: workbenchBackgroundThrottling(process.platform),
-      preload: dshPreloadPath,
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: true,
     },
   })
   if (isSystemDrag) pendingSystemDragWindow = auxiliaryWindow
@@ -1727,15 +1734,8 @@ async function openProcessExplorerWindow(): Promise<void> {
     autoHideMenuBar: true,
     backgroundColor: desktopAppearance.current().backgroundColor,
     show: false,
-    webPreferences: {
-      // Keep the default throttling: the explorer pauses sampling while
-      // `document.hidden`, which stays false on macOS and Linux when
-      // background throttling is disabled.
-      preload: dshPreloadPath,
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: true,
-    },
+    // The explorer relies on the default throttling to pause sampling while hidden.
+    webPreferences: sandboxedWebPreferences(dshPreloadPath),
   })
   processExplorerWindow = window
   window.removeMenu()
@@ -1916,7 +1916,7 @@ async function createWindow(
     title: windowTitle,
     backgroundColor: startupTheme === 'dark' ? '#181818' : '#fafafa',
     show: false,
-    webPreferences: workbenchWebPreferences(),
+    webPreferences: workbenchWebPreferences(dshPreloadPath),
   })
   installE2ERendererCpuProfiling(mainWindow.webContents)
   observeWorkbenchWindowActivity(mainWindow)
@@ -1927,11 +1927,8 @@ async function createWindow(
     backgroundColor: startupTheme === 'dark' ? '#05070d' : '#fafafa',
     show: false,
     webPreferences: {
+      ...sandboxedWebPreferences(startupSplashPreloadPath),
       backgroundThrottling: false,
-      preload: startupSplashPreloadPath,
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: true,
     },
   })
   startupSplash = new StartupSplash({
@@ -3340,17 +3337,7 @@ async function configureDesktopRuntime(): Promise<void> {
     },
     async () => (await readNativeDialogCopy(nativeDialogLanguage)).browser_password_auth_reason
   )
-  const browserSession = session.fromPartition(EMBEDDED_BROWSER_PARTITION)
-  installDevicePermissions(
-    browserSession,
-    embeddedBrowser.profile,
-    () => nativeDialogLanguage ?? app.getLocale(),
-    (page, keys) => embeddedBrowser?.recordDeviceGrant(page, keys)
-  )
-  browserSession.registerPreloadScript({
-    type: 'frame',
-    filePath: resolve(packageRoot, 'dist/browser-media-preload.cjs'),
-  })
+  configureBrowserGuestSession(session.fromPartition(EMBEDDED_BROWSER_PARTITION), embeddedBrowser)
   browserAnnotations = new BrowserAnnotationController({
     browser: embeddedBrowser,
     language: () => nativeDialogLanguage ?? app.getLocale(),
@@ -3582,6 +3569,7 @@ async function configureDesktopRuntime(): Promise<void> {
     if (snapshot) applyWindowActivationDiagnosticsPreference(snapshot)
   })
   desktopRuntime = new DesktopRuntime({
+    isAway: () => systemSleep.awayMode,
     applicationId,
     managedMcpNode:
       (process as NodeJS.Process & { helperExecPath?: string }).helperExecPath || process.execPath,
@@ -3998,6 +3986,7 @@ async function configureDesktopRuntime(): Promise<void> {
           },
           getSystemDragContext: currentSystemDragContext,
           runtimeDiagnostics: () => ({
+            systemSleepBlocked: systemSleep.blocked,
             ...(desktopRuntime?.diagnostics() ?? {
               coreDshPid: null,
               developmentPlugin: null,
@@ -4026,6 +4015,15 @@ async function configureDesktopRuntime(): Promise<void> {
             resizePopoutWindow(previousMode, mode)
           },
           setSystemSleepEnabled: enabled => systemSleep.setEnabled(enabled),
+          getAwayMode: () => systemSleep.awayMode,
+          setAwayMode: async enabled => {
+            const away = await systemSleep.setAwayMode(enabled, async value => {
+              if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+              await desktopRuntime.setAwayMode(value)
+            })
+            desktopHostEvents.publish('awayMode.changed', { enabled: away })
+            return away
+          },
           setSystemSleepTaskActive: (source, active) => systemSleep.setTaskActive(source, active),
           showPopout: showPopoutWindow,
           showSystemDragPanel,

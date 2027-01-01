@@ -1,6 +1,7 @@
 import { Activity } from 'react'
-import { render } from '@testing-library/react'
-import { afterEach, beforeEach, vi } from 'vitest'
+import { canReplyToInteraction, interactionReplyTarget } from './runtimeInteractions'
+import { render, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, expect, vi } from 'vitest'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
 import { NotificationTaskContext, type TaskSource } from './NotificationTaskSourceContext'
 import { RuntimeInteractionsProvider } from './RuntimeInteractionsProvider'
@@ -39,6 +40,7 @@ const harness = vi.hoisted(() => ({
   focusListeners: new Set<(focused: boolean) => void>(),
   host: vi.fn(),
   flushStorage: vi.fn(),
+  readStorage: vi.fn(),
   commitStorage: vi.fn(),
   hostListeners: new Set<(event: { type: string }) => void>(),
   transcript: vi.fn(),
@@ -51,7 +53,7 @@ const harness = vi.hoisted(() => ({
 export { harness }
 vi.mock('@/desktop/localStoragePersistence', () => ({
   flushDesktopLocalStoragePersistence: harness.flushStorage,
-  readCommittedLocalStorageValue: async (key: string) => localStorage.getItem(key),
+  readCommittedLocalStorageValue: harness.readStorage,
   commitLocalStorageValue: (...args: unknown[]) => harness.commitStorage(...args),
 }))
 // The desktop queue shares the workbench's device and account controls.
@@ -162,6 +164,9 @@ beforeEach(() => {
   harness.hostListeners.clear()
   harness.host.mockReset()
   harness.flushStorage.mockReset().mockResolvedValue(undefined)
+  harness.readStorage
+    .mockReset()
+    .mockImplementation(async (key: string) => localStorage.getItem(key))
   harness.commitStorage.mockReset().mockImplementation(async (key: string, value: string) => {
     await harness.flushStorage()
     localStorage.setItem(key, value)
@@ -177,3 +182,40 @@ afterEach(() => {
   vi.restoreAllMocks()
   Reflect.deleteProperty(navigator, 'locks')
 })
+
+export async function openStandInQuestion(createdAt?: string) {
+  const { taskSource, rerenderSource } = view(undefined, undefined, false, undefined, false)
+  await waitFor(() => expect(context!.loading).toBe(false))
+  const origin = {
+    type: 'issue_dispatch',
+    initiatedBy: 'stand_in',
+    publicConversation: true,
+    runtimeTaskId: interactionTask.address.taskId,
+    deviceId: interactionTask.address.deviceId,
+    userId: 7,
+    standInId: 'reviewer',
+    projectStore: 'cloud',
+    cloudProjectId: '22',
+    loopItemId: 'issue',
+    triggerCommentId: 'mention',
+  }
+  const transcript = { ...interactionTranscript(), origin }
+  transcript.messages[0].createdAt = '2026-10-29T00:00:00Z'
+  transcript.messages[0].blocks![0].createdAt = createdAt
+  const list = vi.fn().mockResolvedValue({ items: [] })
+  harness.transcript.mockResolvedValue(transcript)
+  rerenderSource({
+    ...taskSource,
+    userId: 7,
+    items: [interactionTask],
+    services: {
+      ...taskSource.services,
+      issueHumanRequestsApi: { inbox: async () => ({ items: [] }), list, assign: vi.fn() },
+    } as WorkbenchServices,
+  })
+  await waitFor(() => expect(context!.pending).toHaveLength(1))
+  const item = context!.pending[0]
+  expect(interactionReplyTarget(item)).toBe('owner')
+  expect(canReplyToInteraction(item)).toBe(true)
+  return { item, list, transcript, origin }
+}

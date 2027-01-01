@@ -214,6 +214,9 @@
 }
 
 .card {
+  align-items: center;
+  grid-auto-flow: column;
+  grid-auto-columns: max-content;
   container: agent-card / inline-size;
   display: grid;
   grid-template-columns: minmax(0, 1fr);

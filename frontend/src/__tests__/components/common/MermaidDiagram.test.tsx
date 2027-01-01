@@ -13,29 +13,24 @@ jest.mock('@/features/theme/ThemeProvider', () => ({
 }))
 
 // Mock the translation hook
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => {
-      const translations: Record<string, string> = {
-        'chat:mermaid.renderError': 'Mermaid render failed',
-        'chat:mermaid.copied': 'Copied',
-        'chat:mermaid.copyCode': 'Copy Code',
-        'chat:mermaid.zoomIn': 'Zoom In',
-        'chat:mermaid.zoomOut': 'Zoom Out',
-        'chat:mermaid.resetZoom': 'Reset Zoom',
-        'chat:mermaid.exportPng': 'Export PNG',
-        'chat:mermaid.exportSvg': 'Export SVG',
-        'chat:mermaid.exportSuccess': 'Exported',
-        'chat:mermaid.copyImage': 'Copy Image',
-        'chat:mermaid.viewCode': 'View Code',
-        'chat:mermaid.sourceCode': 'Mermaid Source Code',
-        'chat:mermaid.escToClose': 'Press ESC to close',
-        'knowledge:diagram': 'Diagram',
-      }
-      return translations[key] || key
-    },
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () =>
+  jest.requireActual('@/test/translations').translatedLabels({
+    'chat:mermaid.renderError': 'Mermaid render failed',
+    'chat:mermaid.copied': 'Copied',
+    'chat:mermaid.copyCode': 'Copy Code',
+    'chat:mermaid.zoomIn': 'Zoom In',
+    'chat:mermaid.zoomOut': 'Zoom Out',
+    'chat:mermaid.resetZoom': 'Reset Zoom',
+    'chat:mermaid.exportPng': 'Export PNG',
+    'chat:mermaid.exportSvg': 'Export SVG',
+    'chat:mermaid.exportSuccess': 'Exported',
+    'chat:mermaid.copyImage': 'Copy Image',
+    'chat:mermaid.viewCode': 'View Code',
+    'chat:mermaid.sourceCode': 'Mermaid Source Code',
+    'chat:mermaid.escToClose': 'Press ESC to close',
+    'knowledge:diagram': 'Diagram',
+  })
+)
 
 // Create mock functions for mermaid
 const mockInitialize = jest.fn()

@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { setupTestRoot, queryByTestId } from '../test/setupTestRoot'
+import { afterEach, expect, it, vi } from 'vitest'
 import { useRequestedTemplate } from './context'
 import { CollaborationTemplatePage } from './CollaborationTemplatePage'
 import { createTemplatePageNavigation, templatePageDetail } from './templatePageNavigation'
@@ -14,20 +14,10 @@ import type { CollaborationTemplateRemote, TemplatePersistence, TemplateRecord }
 import { remote } from './templateStoreFixtures'
 import { TemplateDialog } from './TemplateDialog'
 
-let root: Root
-let container: HTMLDivElement
-
-beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(async () => {
-  await act(async () => root.unmount())
-  container.remove()
+afterEach(() => {
   vi.restoreAllMocks()
 })
+const view = setupTestRoot()
 
 function pageStore(
   remote?: CollaborationTemplateRemote,
@@ -51,20 +41,18 @@ it('discards a pending template lookup when the active account changes', async (
     const { data, error } = useRequestedTemplate(store, '0:system:product-lifecycle', 'en')
     return error ? 'error' : data?.document.spec.displayName
   }
-  await act(async () => root.render(<Request store={previous} />))
+  await view.render(<Request store={previous} />)
   vi.spyOn(next, 'getRecord').mockReturnValue(undefined)
-  await act(async () => root.render(<Request store={next} />))
-  expect(container.textContent).toBe('error')
+  await view.render(<Request store={next} />)
+  expect(view.container.textContent).toBe('error')
   await act(async () => pending.resolve())
-  expect(container.textContent).toBe('error')
+  expect(view.container.textContent).toBe('error')
 })
 
 async function renderEmbedded(store: CollaborationTemplateStore) {
   const navigation = createTemplatePageNavigation(store)
-  await act(async () =>
-    root.render(
-      <CollaborationTemplatePage store={store} locale="en" embedded navigation={navigation} />
-    )
+  await view.render(
+    <CollaborationTemplatePage store={store} locale="en" embedded navigation={navigation} />
   )
   return navigation
 }
@@ -82,13 +70,11 @@ it('cancels only the nested template dialog and restores its trigger', async () 
       )}
     </TemplateDialog>
   )
-  await act(async () => root.render(render(false)))
-  const trigger = container.ownerDocument.querySelector<HTMLButtonElement>(
-    '[data-testid="import-trigger"]'
-  )!
+  await view.render(render(false))
+  const trigger = queryByTestId<HTMLButtonElement>('import-trigger', view.container.ownerDocument)!
   trigger.focus()
-  await act(async () => root.render(render(true)))
-  const nested = container.ownerDocument.querySelectorAll('[role="dialog"]')[1]
+  await view.render(render(true))
+  const nested = view.container.ownerDocument.querySelectorAll('[role="dialog"]')[1]
   await act(async () =>
     nested.dispatchEvent(
       new KeyboardEvent('keydown', {
@@ -100,17 +86,15 @@ it('cancels only the nested template dialog and restores its trigger', async () 
   )
   expect(childClosed).toHaveBeenCalledOnce()
   expect(parentClosed).not.toHaveBeenCalled()
-  await act(async () => root.render(render(false)))
+  await view.render(render(false))
   expect(document.activeElement).toBe(trigger)
-  expect(container.ownerDocument.querySelector('[role="dialog"]')?.getAttribute('aria-modal')).toBe(
+  expect(view.container.ownerDocument.querySelector('[role="dialog"]')?.getAttribute('aria-modal')).toBe(
     'true'
   )
 })
 
 async function click(testId: string) {
-  const target = container.ownerDocument.querySelector<HTMLButtonElement>(
-    `[data-testid="${testId}"]`
-  )
+  const target = queryByTestId<HTMLButtonElement>(testId, view.container.ownerDocument)
   expect(target).not.toBeNull()
   await act(async () => target!.click())
 }
@@ -118,54 +102,46 @@ async function click(testId: string) {
 it('browses template details within the existing picker dialog and returns without losing the library', async () => {
   const store = pageStore()
   const navigation = createTemplatePageNavigation(store)
-  await act(async () =>
-    root.render(
-      <TemplateDialog title="Choose template" closeLabel="Close" onClose={vi.fn()}>
-        <CollaborationTemplatePage
-          embedded
-          store={store}
-          locale="en"
-          onUse={vi.fn()}
-          navigation={navigation}
-        />
-      </TemplateDialog>
-    )
+  await view.render(
+    <TemplateDialog title="Choose template" closeLabel="Close" onClose={vi.fn()}>
+      <CollaborationTemplatePage
+        embedded
+        store={store}
+        locale="en"
+        onUse={vi.fn()}
+        navigation={navigation}
+      />
+    </TemplateDialog>
   )
   await click('template-details-product-lifecycle')
-  expect(container.ownerDocument.querySelectorAll('[role="dialog"][data-open]')).toHaveLength(1)
-  expect(
-    container.ownerDocument.querySelector('[data-testid="template-inline-detail"]')
-  ).not.toBeNull()
-  expect(container.ownerDocument.querySelector('[data-testid="template-detail-cancel"]')).toBeNull()
+  expect(view.container.ownerDocument.querySelectorAll('[role="dialog"][data-open]')).toHaveLength(1)
+  expect(queryByTestId('template-inline-detail', view.container.ownerDocument)).not.toBeNull()
+  expect(queryByTestId('template-detail-cancel', view.container.ownerDocument)).toBeNull()
   await act(async () => templatePageDetail(navigation, 'en')?.onBack())
-  expect(container.ownerDocument.querySelector('[data-testid="template-inline-detail"]')).toBeNull()
-  expect(container.ownerDocument.querySelector('[data-testid="template-search"]')).not.toBeNull()
-  expect(container.ownerDocument.querySelectorAll('[role="dialog"][data-open]')).toHaveLength(1)
+  expect(queryByTestId('template-inline-detail', view.container.ownerDocument)).toBeNull()
+  expect(queryByTestId('template-search', view.container.ownerDocument)).not.toBeNull()
+  expect(view.container.ownerDocument.querySelectorAll('[role="dialog"][data-open]')).toHaveLength(1)
 })
 
 it('retains its own Back action when the inline picker has no host navigation', async () => {
   const store = pageStore()
-  await act(async () =>
-    root.render(
-      <TemplateDialog title="Choose template" closeLabel="Close" onClose={vi.fn()}>
-        <CollaborationTemplatePage embedded store={store} locale="en" onUse={vi.fn()} />
-      </TemplateDialog>
-    )
+  await view.render(
+    <TemplateDialog title="Choose template" closeLabel="Close" onClose={vi.fn()}>
+      <CollaborationTemplatePage embedded store={store} locale="en" onUse={vi.fn()} />
+    </TemplateDialog>
   )
   await click('template-details-product-lifecycle')
-  expect(container.ownerDocument.querySelectorAll('[role="dialog"][data-open]')).toHaveLength(1)
-  expect(
-    container.ownerDocument.querySelector('[data-testid="template-inline-detail"]')
-  ).not.toBeNull()
+  expect(view.container.ownerDocument.querySelectorAll('[role="dialog"][data-open]')).toHaveLength(1)
+  expect(queryByTestId('template-inline-detail', view.container.ownerDocument)).not.toBeNull()
   const dialog = document.querySelector('[role="dialog"][data-open]')!
   const actions = dialog.querySelector(':scope > footer')
   expect(actions?.querySelector('[data-testid="template-use"]')).toBeTruthy()
   expect(actions?.querySelector('[data-testid="template-detail-cancel"]')).toBeTruthy()
   await click('template-detail-cancel')
   expect(dialog.querySelector(':scope > footer button')).toBeNull()
-  expect(container.ownerDocument.querySelector('[data-testid="template-inline-detail"]')).toBeNull()
-  expect(container.ownerDocument.querySelector('[data-testid="template-search"]')).not.toBeNull()
-  expect(container.ownerDocument.querySelectorAll('[role="dialog"][data-open]')).toHaveLength(1)
+  expect(queryByTestId('template-inline-detail', view.container.ownerDocument)).toBeNull()
+  expect(queryByTestId('template-search', view.container.ownerDocument)).not.toBeNull()
+  expect(view.container.ownerDocument.querySelectorAll('[role="dialog"][data-open]')).toHaveLength(1)
 })
 
 function pendingRemoteDetail() {
@@ -178,12 +154,7 @@ function pendingRemoteDetail() {
     name: 'remote-only-workflow',
     namespace: 'default',
   }
-  let resolve!: (record: TemplateRecord) => void
-  let reject!: (reason: Error) => void
-  const pending = new Promise<TemplateRecord>((complete, fail) => {
-    resolve = complete
-    reject = fail
-  })
+  const { promise: pending, resolve, reject } = Promise.withResolvers<TemplateRecord>()
   vi.mocked(backend.get).mockReturnValue(pending)
   vi.mocked(backend.discover).mockResolvedValue({
     items: [
@@ -215,34 +186,33 @@ it('prevents overlapping import and remote detail panels while a detail request 
   const footer = document.createElement('footer')
   document.body.append(footer)
   try {
-    await act(async () =>
-      root.render(
-        <CollaborationTemplatePage
-          store={fixture.store}
-          locale="en"
-          embedded
-          footerTarget={footer}
-        />
-      )
+    await view.render(
+      <CollaborationTemplatePage
+        store={fixture.store}
+        locale="en"
+        embedded
+        footerTarget={footer}
+      />
     )
     await act(async () => vi.advanceTimersByTimeAsync(200))
     await click('template-details-42')
     expect(fixture.backend.get).toHaveBeenCalledWith(42)
-    const importButton = container.ownerDocument.querySelector<HTMLButtonElement>(
-      '[data-testid="template-import-open"]'
+    const importButton = queryByTestId<HTMLButtonElement>(
+      'template-import-open',
+      view.container.ownerDocument
     )!
     const importBlocked = importButton.disabled
     await click('template-import-open')
     const importedWhilePending = Boolean(
-      container.ownerDocument.querySelector('[data-testid="template-import-file"]')
+      queryByTestId('template-import-file', view.container.ownerDocument)
     )
     await act(async () => fixture.resolve(fixture.record))
     expect(
-      container.ownerDocument.querySelectorAll('[data-testid="template-inline-detail"]')
+      view.container.ownerDocument.querySelectorAll('[data-testid="template-inline-detail"]')
     ).toHaveLength(1)
     expect(importBlocked).toBe(true)
     expect(importedWhilePending).toBe(false)
-    expect(container.ownerDocument.querySelector('[data-testid="template-import-file"]')).toBeNull()
+    expect(queryByTestId('template-import-file', view.container.ownerDocument)).toBeNull()
     expect(footer.querySelectorAll('button')).toHaveLength(2)
     expect(footer.querySelector('[data-testid="template-detail-cancel"]')).not.toBeNull()
     expect(footer.querySelector('[data-testid="template-use"]')).not.toBeNull()
@@ -260,19 +230,18 @@ it.each(['resolved', 'rejected'] as const)(
     const fixture = pendingRemoteDetail()
     const navigation = createTemplatePageNavigation(fixture.store)
     try {
-      await act(async () =>
-        root.render(
-          <CollaborationTemplatePage
-            store={fixture.store}
-            locale="en"
-            embedded
-            navigation={navigation}
-          />
-        )
+      await view.render(
+        <CollaborationTemplatePage
+          store={fixture.store}
+          locale="en"
+          embedded
+          navigation={navigation}
+        />
       )
       await act(async () => vi.advanceTimersByTimeAsync(200))
-      const trigger = container.ownerDocument.querySelector<HTMLButtonElement>(
-        '[data-testid="template-details-42"]'
+      const trigger = queryByTestId<HTMLButtonElement>(
+        'template-details-42',
+        view.container.ownerDocument
       )!
       trigger.focus()
       const focusWhileDisabled: boolean[] = []
@@ -283,22 +252,16 @@ it.each(['resolved', 'rejected'] as const)(
       })
       await click('template-details-42')
       expect(trigger.disabled).toBe(true)
-      container.ownerDocument
-        .querySelector<HTMLInputElement>('[data-testid="template-search"]')!
-        .focus()
+      queryByTestId<HTMLInputElement>('template-search', view.container.ownerDocument)!.focus()
       expect(document.activeElement).not.toBe(trigger)
       if (outcome === 'resolved') {
         await act(async () => fixture.resolve(fixture.record))
-        expect(
-          container.ownerDocument.querySelector('[data-testid="template-inline-detail"]')
-        ).not.toBeNull()
+        expect(queryByTestId('template-inline-detail', view.container.ownerDocument)).not.toBeNull()
         await act(async () => templatePageDetail(navigation, 'en')!.onBack())
-        expect(
-          container.ownerDocument.querySelector('[data-testid="template-inline-detail"]')
-        ).toBeNull()
+        expect(queryByTestId('template-inline-detail', view.container.ownerDocument)).toBeNull()
       } else {
         await act(async () => fixture.reject(new Error('detail download failed')))
-        expect(container.ownerDocument.querySelector('[role="alert"]')).not.toBeNull()
+        expect(view.container.ownerDocument.querySelector('[role="alert"]')).not.toBeNull()
       }
       expect(trigger.disabled).toBe(false)
       expect(document.activeElement).toBe(trigger)
@@ -324,25 +287,25 @@ it.each(['en', 'zh-CN'] as const)(
     }
     const write = vi.fn(async () => undefined)
     const store = pageStore(backend, [record], write)
-    await act(async () => root.render(<CollaborationTemplatePage store={store} locale={locale} />))
+    await view.render(<CollaborationTemplatePage store={store} locale={locale} />)
     expect(
-      container.ownerDocument.querySelector('[data-testid="template-delete-product-lifecycle"]')
+      queryByTestId('template-delete-product-lifecycle', view.container.ownerDocument)
     ).toBeNull()
     await click('template-tab-mine')
     await click('template-delete-imported-workflow')
     expect(
-      container.ownerDocument.querySelector('[role="dialog"], [role="alertdialog"]')?.textContent
+      view.container.ownerDocument.querySelector('[role="dialog"], [role="alertdialog"]')?.textContent
     ).toContain(document.spec.displayName)
     expect(backend.delete).not.toHaveBeenCalled()
     await click('template-delete-cancel')
     expect(
-      container.ownerDocument.querySelector('[data-testid="template-card-imported-workflow"]')
+      queryByTestId('template-card-imported-workflow', view.container.ownerDocument)
     ).not.toBeNull()
     await click('template-delete-imported-workflow')
     vi.mocked(backend.delete).mockRejectedValueOnce(new Error('network unavailable'))
     await click('template-delete-confirm')
     expect(
-      container.ownerDocument.querySelector(
+      view.container.ownerDocument.querySelector(
         '[role="dialog"] [role="alert"], [role="alertdialog"] [role="alert"]'
       )
     ).not.toBeNull()
@@ -350,10 +313,10 @@ it.each(['en', 'zh-CN'] as const)(
     await click('template-delete-confirm')
     expect(backend.delete).toHaveBeenCalledWith(42, '1')
     expect(
-      container.ownerDocument.querySelector('[role="dialog"], [role="alertdialog"]')
+      view.container.ownerDocument.querySelector('[role="dialog"], [role="alertdialog"]')
     ).toBeNull()
     expect(
-      container.ownerDocument.querySelector('[data-testid="template-card-imported-workflow"]')
+      queryByTestId('template-card-imported-workflow', view.container.ownerDocument)
     ).toBeNull()
   }
 )
@@ -375,15 +338,13 @@ it.each(['personal', 'downloaded', 'conflict'] as const)(
     ]
     const write = vi.fn(async (_records: TemplateRecord[]) => undefined)
     const store = pageStore(undefined, [record], write)
-    await act(async () => root.render(<CollaborationTemplatePage store={store} locale="en" />))
+    await view.render(<CollaborationTemplatePage store={store} locale="en" />)
     await click('template-details-legacy')
     if (conflict) await click('template-save-copy')
-    const editor = document.querySelector<HTMLTextAreaElement>(
-      '[data-testid="template-repair-yaml"]'
-    )!
+    const editor = queryByTestId<HTMLTextAreaElement>('template-repair-yaml')!
     if (conflict) editor.value = editor.value.replace('- high', '- normal')
     expect(editor.value).toContain('- normal')
-    expect(document.querySelector('[data-testid="template-use"]')).toBeNull()
+    expect(queryByTestId('template-use')).toBeNull()
     await click('template-import-save')
     expect(write).not.toHaveBeenCalled()
     expect(document.querySelector('[role="alert"]')).not.toBeNull()
@@ -411,11 +372,9 @@ it('keeps edited YAML available as a new personal copy after another editor wins
   source.document.metadata = { name: 'concurrent', namespace: 'default' }
   source.document.spec.resources.collaboration.project.taskAssignment!.priorities = ['normal']
   const store = pageStore(undefined, [source])
-  await act(async () => root.render(<CollaborationTemplatePage store={store} locale="en" />))
+  await view.render(<CollaborationTemplatePage store={store} locale="en" />)
   await click('template-details-concurrent')
-  const editor = document.querySelector<HTMLTextAreaElement>(
-    '[data-testid="template-repair-yaml"]'
-  )!
+  const editor = queryByTestId<HTMLTextAreaElement>('template-repair-yaml')!
   editor.value = editor.value.replace('- normal', '- medium')
   const other = structuredClone(source.document)
   other.spec.resources.collaboration.project.taskAssignment!.priorities = ['high']
@@ -424,9 +383,7 @@ it('keeps edited YAML available as a new personal copy after another editor wins
   })
   await click('template-import-save')
   expect(document.querySelector('[role="alert"]')).not.toBeNull()
-  expect(document.querySelector('[data-testid="template-import-save"]')?.textContent).toContain(
-    'Save a personal copy'
-  )
+  expect(queryByTestId('template-import-save')?.textContent).toContain('Save a personal copy')
   expect(editor.value).toContain('- medium')
   await click('template-import-save')
   const personal = store.getSnapshot().records.filter(record => record.source === 'personal')
@@ -449,11 +406,9 @@ it('never offers deletion of other users’ downloaded templates', async () => {
   record.source = 'downloaded'
   record.document.metadata = { name: 'someone-else', namespace: 'default' }
   const store = pageStore(remote(), [record], vi.fn())
-  await act(async () => root.render(<CollaborationTemplatePage store={store} locale="en" />))
-  expect(
-    container.ownerDocument.querySelector('[data-testid="template-card-someone-else"]')
-  ).not.toBeNull()
-  expect(container.ownerDocument.querySelector('[data-testid^="template-delete-"]')).toBeNull()
+  await view.render(<CollaborationTemplatePage store={store} locale="en" />)
+  expect(queryByTestId('template-card-someone-else', view.container.ownerDocument)).not.toBeNull()
+  expect(view.container.ownerDocument.querySelector('[data-testid^="template-delete-"]')).toBeNull()
 })
 
 it.each(['account-only', 'removed on another device'])(
@@ -507,12 +462,12 @@ it.each(['account-only', 'removed on another device'])(
       remote: backend,
       persistence,
     })
-    await act(async () => root.render(<CollaborationTemplatePage store={store} locale="en" />))
+    await view.render(<CollaborationTemplatePage store={store} locale="en" />)
     await act(async () => {
       await new Promise(resolve => setTimeout(resolve, 250))
     })
     await click('template-tab-mine')
-    expect(container.ownerDocument.querySelector('[data-testid="template-delete-43"]')).toBeNull()
+    expect(queryByTestId('template-delete-43', view.container.ownerDocument)).toBeNull()
     await click('template-delete-42')
     if (missing) vi.mocked(backend.get).mockRejectedValueOnce({ status: 404 })
     vi.mocked(backend.list).mockResolvedValue([])
@@ -523,7 +478,7 @@ it.each(['account-only', 'removed on another device'])(
       expect(persistence.write).toHaveBeenCalledWith([])
       expect(store.getRecord('7:default:account-only')).toBeUndefined()
     } else expect(backend.delete).toHaveBeenCalledWith(42, '1')
-    expect(container.ownerDocument.querySelector('[data-testid="template-card-42"]')).toBeNull()
+    expect(queryByTestId('template-card-42', view.container.ownerDocument)).toBeNull()
   }
 )
 
@@ -538,15 +493,13 @@ it('keeps the use action available after adding a marketplace template to the ac
   record.document.metadata = { name: 'shared-workflow', namespace: 'default' }
   const store = pageStore(backend, [record])
   const onUse = vi.fn()
-  await act(async () =>
-    root.render(
-      <CollaborationTemplatePage store={store} locale="en" mode="marketplace" onUse={onUse} />
-    )
+  await view.render(
+    <CollaborationTemplatePage store={store} locale="en" mode="marketplace" onUse={onUse} />
   )
   await click('template-details-shared-workflow')
   await click('template-account-add')
   expect(backend.install).toHaveBeenCalledWith(42)
-  expect(container.ownerDocument.querySelector('[data-testid="template-use"]')?.textContent).toBe(
+  expect(queryByTestId('template-use', view.container.ownerDocument)?.textContent).toBe(
     'Use template'
   )
   await click('template-use')
@@ -589,9 +542,7 @@ it('downloads the version shown in preview instead of using an older cached defi
     vi.fn(async () => undefined)
   )
   const onUse = vi.fn()
-  await act(async () =>
-    root.render(<CollaborationTemplatePage store={store} locale="en" onUse={onUse} />)
-  )
+  await view.render(<CollaborationTemplatePage store={store} locale="en" onUse={onUse} />)
   await act(async () => {
     await new Promise(resolve => setTimeout(resolve, 250))
   })
@@ -618,12 +569,10 @@ it('uses a refreshed conflict preview but rejects an identical recreated draft',
   template.metadata = { name: 'draft', namespace: 'default' }
   const draft = await store.save(template, 7)
   const onUse = vi.fn()
-  await act(async () =>
-    root.render(<CollaborationTemplatePage store={store} locale="en" onUse={onUse} />)
-  )
+  await view.render(<CollaborationTemplatePage store={store} locale="en" onUse={onUse} />)
   await click('template-details-draft')
   await act(() => store.refresh())
-  expect(document.querySelector('[data-testid="template-use"]')?.textContent).toBe('Use template')
+  expect(queryByTestId('template-use')?.textContent).toBe('Use template')
   await click('template-use')
   expect(onUse).toHaveBeenCalledWith(draft)
 
@@ -643,13 +592,11 @@ it('keeps cached templates usable when independent discovery requests fail', asy
   vi.mocked(backend.discover).mockRejectedValue(new Error('discovery unavailable'))
   const store = pageStore(backend)
   const onUse = vi.fn()
-  await act(async () =>
-    root.render(<CollaborationTemplatePage store={store} locale="en" onUse={onUse} />)
-  )
+  await view.render(<CollaborationTemplatePage store={store} locale="en" onUse={onUse} />)
   await act(async () => {
     await new Promise(resolve => setTimeout(resolve, 250))
   })
-  expect(container.ownerDocument.querySelector('[role="alert"]')).not.toBeNull()
+  expect(view.container.ownerDocument.querySelector('[role="alert"]')).not.toBeNull()
   await click('template-details-product-lifecycle')
   await click('template-use')
   expect(onUse).toHaveBeenCalledOnce()
@@ -673,15 +620,13 @@ it.each(['desktop', 'marketplace'] as const)(
       },
     ])
     const store = pageStore(backend)
-    await act(async () =>
-      root.render(<CollaborationTemplatePage store={store} locale="en" mode={mode} />)
-    )
+    await view.render(<CollaborationTemplatePage store={store} locale="en" mode={mode} />)
     await act(async () => {
       await new Promise(resolve => setTimeout(resolve, 250))
     })
     await click('template-tab-available')
-    if (mode === 'marketplace') expect(container.textContent).toContain('My capabilities')
-    expect(container.textContent).toContain('Shared product')
+    if (mode === 'marketplace') expect(view.container.textContent).toContain('My capabilities')
+    expect(view.container.textContent).toContain('Shared product')
     expect(backend.get).not.toHaveBeenCalled()
   }
 )
@@ -719,7 +664,7 @@ it.each(['version', 'id', 'revision'])(
     const page = <CollaborationTemplatePage store={store} locale="en" onUse={onUse} />
     vi.useFakeTimers()
     try {
-      await act(async () => root.render(page))
+      await view.render(page)
       await act(async () => vi.advanceTimersByTimeAsync(200))
     } finally {
       vi.useRealTimers()
@@ -738,19 +683,18 @@ it('cancels embedded import in place without writing and restores its trigger', 
   const write = vi.fn(async () => undefined)
   const store = pageStore(backend, [], write)
   const navigation = await renderEmbedded(store)
-  const trigger = container.ownerDocument.querySelector<HTMLButtonElement>(
-    '[data-testid="template-import-open"]'
+  const trigger = queryByTestId<HTMLButtonElement>(
+    'template-import-open',
+    view.container.ownerDocument
   )!
   trigger.focus()
   await click('template-import-open')
-  expect(container.ownerDocument.querySelectorAll('[role="dialog"]')).toHaveLength(0)
-  expect(
-    container.ownerDocument.querySelector('[data-testid="template-import-file"]')
-  ).not.toBeNull()
+  expect(view.container.ownerDocument.querySelectorAll('[role="dialog"]')).toHaveLength(0)
+  expect(queryByTestId('template-import-file', view.container.ownerDocument)).not.toBeNull()
   expect(templatePageDetail(navigation, 'en')?.title).toBe('Import collaboration template')
-  expect(container.ownerDocument.querySelector('[data-testid="template-import-cancel"]')).toBeNull()
+  expect(queryByTestId('template-import-cancel', view.container.ownerDocument)).toBeNull()
   await act(async () => templatePageDetail(navigation, 'en')!.onBack())
-  expect(container.ownerDocument.querySelector('[data-testid="template-import-file"]')).toBeNull()
+  expect(queryByTestId('template-import-file', view.container.ownerDocument)).toBeNull()
   expect(document.activeElement).toBe(trigger)
   expect(backend.save).not.toHaveBeenCalled()
   expect(write).not.toHaveBeenCalled()
@@ -768,21 +712,18 @@ it('cancels embedded deletion in place without deleting and restores its trigger
   const store = pageStore(backend, [record], write)
   const navigation = await renderEmbedded(store)
   await click('template-tab-mine')
-  const trigger = container.ownerDocument.querySelector<HTMLButtonElement>(
-    '[data-testid="template-delete-owned-template"]'
+  const trigger = queryByTestId<HTMLButtonElement>(
+    'template-delete-owned-template',
+    view.container.ownerDocument
   )!
   trigger.focus()
   await click('template-delete-owned-template')
-  expect(container.ownerDocument.querySelectorAll('[role="dialog"]')).toHaveLength(0)
+  expect(view.container.ownerDocument.querySelectorAll('[role="dialog"]')).toHaveLength(0)
   expect(templatePageDetail(navigation, 'en')?.title).toBe('Delete template')
-  expect(
-    container.ownerDocument.querySelector('[data-testid="template-delete-confirm"]')
-  ).not.toBeNull()
-  expect(container.ownerDocument.querySelector('[data-testid="template-delete-cancel"]')).toBeNull()
+  expect(queryByTestId('template-delete-confirm', view.container.ownerDocument)).not.toBeNull()
+  expect(queryByTestId('template-delete-cancel', view.container.ownerDocument)).toBeNull()
   await act(async () => templatePageDetail(navigation, 'en')!.onBack())
-  expect(
-    container.ownerDocument.querySelector('[data-testid="template-delete-confirm"]')
-  ).toBeNull()
+  expect(queryByTestId('template-delete-confirm', view.container.ownerDocument)).toBeNull()
   expect(document.activeElement).toBe(trigger)
   expect(backend.delete).not.toHaveBeenCalled()
   expect(write).not.toHaveBeenCalled()
@@ -809,16 +750,12 @@ it('keeps embedded deletion open while its write is in progress', async () => {
   await click('template-delete-owned-template')
   await click('template-delete-confirm')
   await act(async () => templatePageDetail(navigation, 'en')!.onBack())
-  expect(
-    container.ownerDocument.querySelector('[data-testid="template-delete-confirm"]')
-  ).not.toBeNull()
-  expect(container.ownerDocument.querySelectorAll('[role="dialog"]')).toHaveLength(0)
+  expect(queryByTestId('template-delete-confirm', view.container.ownerDocument)).not.toBeNull()
+  expect(view.container.ownerDocument.querySelectorAll('[role="dialog"]')).toHaveLength(0)
   await act(async () => finish())
-  expect(
-    container.ownerDocument.querySelector('[data-testid="template-delete-confirm"]')
-  ).toBeNull()
+  expect(queryByTestId('template-delete-confirm', view.container.ownerDocument)).toBeNull()
   expect(document.activeElement).toBe(
-    container.ownerDocument.querySelector('[data-testid="template-search"]')
+    queryByTestId('template-search', view.container.ownerDocument)
   )
 })
 
@@ -830,18 +767,12 @@ it('uses localized builtin content and keeps raw records when switching the deta
     persistence: { read: async () => [], write },
   })
   const onUse = vi.fn()
-  await act(async () =>
-    root.render(<CollaborationTemplatePage store={store} locale="en" onUse={onUse} />)
-  )
+  await view.render(<CollaborationTemplatePage store={store} locale="en" onUse={onUse} />)
   await click('template-details-product-lifecycle')
-  expect(container.textContent).toContain('Product lifecycle')
-  await act(async () =>
-    root.render(<CollaborationTemplatePage store={store} locale="zh-CN" onUse={onUse} />)
-  )
-  expect(container.textContent).toContain('产品全流程')
-  await act(async () =>
-    root.render(<CollaborationTemplatePage store={store} locale="en" onUse={onUse} />)
-  )
+  expect(view.container.textContent).toContain('Product lifecycle')
+  await view.render(<CollaborationTemplatePage store={store} locale="zh-CN" onUse={onUse} />)
+  expect(view.container.textContent).toContain('产品全流程')
+  await view.render(<CollaborationTemplatePage store={store} locale="en" onUse={onUse} />)
   await click('template-use')
   const document = onUse.mock.calls[0][0].document
   expect(document.spec.resources.collaboration.project.name).toBe('Product lifecycle collaboration')
@@ -879,17 +810,18 @@ it.each([0, 8])(
         remote: backend,
         persistence: { read: async () => [], write: async () => {} },
       })
-      await act(async () => root.render(<CollaborationTemplatePage store={store} locale="en" />))
+      await view.render(<CollaborationTemplatePage store={store} locale="en" />)
       await act(async () => {
         await vi.advanceTimersByTimeAsync(200)
       })
-      const firstParty = container.ownerDocument.querySelector(
-        '[data-testid="template-card-product-lifecycle"]'
+      const firstParty = queryByTestId(
+        'template-card-product-lifecycle',
+        view.container.ownerDocument
       )!
       expect(firstParty.textContent).toContain('Product lifecycle')
       expect(firstParty.textContent).not.toContain('Server title')
       expect(
-        container.ownerDocument.querySelector('[data-testid="template-card-42"]')?.textContent ?? ''
+        queryByTestId('template-card-42', view.container.ownerDocument)?.textContent ?? ''
       ).toEqual(publisher === 8 ? expect.stringContaining('Server title') : '')
     } finally {
       vi.useRealTimers()
@@ -929,14 +861,12 @@ it('localizes raw remote detail and download without persisting translated conte
       persistence: { read: async () => [old], write },
     })
     const onUse = vi.fn()
-    await act(async () =>
-      root.render(<CollaborationTemplatePage store={store} locale="en" onUse={onUse} />)
-    )
+    await view.render(<CollaborationTemplatePage store={store} locale="en" onUse={onUse} />)
     await act(async () => {
       await vi.advanceTimersByTimeAsync(200)
     })
     await click('template-details-42')
-    expect(container.textContent).toContain('Product lifecycle')
+    expect(view.container.textContent).toContain('Product lifecycle')
     await click('template-use')
     expect(backend.get).toHaveBeenCalledTimes(2)
     expect(onUse.mock.calls[0][0].document.spec.resources.collaboration.project.name).toBe(
@@ -961,13 +891,13 @@ it('changes language without repeating discovery or account metadata requests', 
     persistence: { read: async () => [], write: async () => undefined },
   })
   try {
-    await act(async () => root.render(<CollaborationTemplatePage store={store} locale="en" />))
+    await view.render(<CollaborationTemplatePage store={store} locale="en" />)
     await act(async () => vi.advanceTimersByTimeAsync(200))
-    await act(async () => root.render(<CollaborationTemplatePage store={store} locale="zh-CN" />))
+    await view.render(<CollaborationTemplatePage store={store} locale="zh-CN" />)
     await act(async () => vi.advanceTimersByTimeAsync(200))
     expect(backend.discover).toHaveBeenCalledTimes(1)
     expect(backend.list).toHaveBeenCalledTimes(1)
-    expect(container.textContent).toContain('产品全流程')
+    expect(view.container.textContent).toContain('产品全流程')
   } finally {
     vi.useRealTimers()
   }
@@ -983,19 +913,13 @@ it('discards pending details when a new store replaces the same library scope', 
     persistence: { read: async () => [], write: async () => undefined },
   })
   try {
-    await act(async () =>
-      root.render(<CollaborationTemplatePage embedded store={first.store} locale="en" />)
-    )
+    await view.render(<CollaborationTemplatePage embedded store={first.store} locale="en" />)
     await act(async () => vi.advanceTimersByTimeAsync(200))
     await click('template-details-42')
-    await act(async () =>
-      root.render(<CollaborationTemplatePage embedded store={next} locale="en" />)
-    )
-    expect(
-      container.querySelector<HTMLButtonElement>('[data-testid="template-import-open"]')?.disabled
-    ).toBe(false)
+    await view.render(<CollaborationTemplatePage embedded store={next} locale="en" />)
+    expect(view.queryByTestId<HTMLButtonElement>('template-import-open')?.disabled).toBe(false)
     await act(async () => first.resolve(first.record))
-    expect(container.querySelector('[data-testid="template-inline-detail"]')).toBeNull()
+    expect(view.queryByTestId('template-inline-detail')).toBeNull()
   } finally {
     vi.useRealTimers()
   }

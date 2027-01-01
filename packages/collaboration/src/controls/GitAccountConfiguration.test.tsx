@@ -27,22 +27,20 @@ function render({
   domain?: string
   appearance?: 'button' | 'text'
 } = {}) {
-  act(() => {
-    view.root.render(
-      <GitAccountConfigurationProvider value={configured ? { baseUrl, openUrl } : null}>
-        <GitAccountConfigurationButton
-          failure={{ code, domain, message: 'Git failed' }}
-          translate={createCollaborationTranslator('zh-CN')}
-          testId="configure-git"
-          enabled={enabled}
-          appearance={appearance}
-        />
-      </GitAccountConfigurationProvider>
-    )
-  })
+  view.renderSync(
+    <GitAccountConfigurationProvider value={configured ? { baseUrl, openUrl } : null}>
+      <GitAccountConfigurationButton
+        failure={{ code, domain, message: 'Git failed' }}
+        translate={createCollaborationTranslator('zh-CN')}
+        testId="configure-git"
+        enabled={enabled}
+        appearance={appearance}
+      />
+    </GitAccountConfigurationProvider>
+  )
 }
 function button() {
-  return view.container.querySelector<HTMLButtonElement>('[data-testid="configure-git"]')
+  return view.queryByTestId<HTMLButtonElement>('configure-git')
 }
 
 describe('Git account configuration action', () => {

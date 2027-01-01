@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
+import { stubResizeObserver } from '../test/setupEditorTestRoot'
 import { act, type ReactNode } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { setupTestRoot, queryByTestId } from '../test/setupTestRoot'
+import { afterEach, expect, it, vi } from 'vitest'
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import type { NormalizedRuntimeMessage } from '@wegent/chat-core/runtime'
 import {
@@ -23,19 +24,11 @@ import { AssistantMessage } from './AssistantMessage'
 import { MessageList } from './MessageList'
 import { MainComposerActionContext } from './mainComposerAction'
 
-let container: HTMLDivElement
-let root: Root
-beforeEach(() => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
 afterEach(() => {
-  act(() => root.unmount())
-  container.remove()
   vi.unstubAllGlobals()
 })
+
+const view = setupTestRoot('sync')
 const images = {
   identity: (image: { id?: number }) => String(image.id),
   load: vi.fn(),
@@ -53,12 +46,10 @@ function message(source?: WorkbenchMessage['source']): WorkbenchMessage {
   }
 }
 function render(children: ReactNode, language = 'zh-CN') {
-  act(() =>
-    root.render(
-      <ConversationTranslationProvider translate={createCollaborationTranslator(language)}>
-        {children}
-      </ConversationTranslationProvider>
-    )
+  view.renderSync(
+    <ConversationTranslationProvider translate={createCollaborationTranslator(language)}>
+      {children}
+    </ConversationTranslationProvider>
   )
 }
 
@@ -68,21 +59,21 @@ it('renders connection delivery as an attributed note without human message acti
     content: '发布文档 · 继续检查更新',
   }
   render(<UserMessage message={note} services={{ images }} editable onStartEdit={vi.fn()} />)
-  expect(container.querySelector('[data-testid="connection-event-message"]')?.textContent).toBe(
+  expect(view.queryByTestId('connection-event-message')?.textContent).toBe(
     '已收到连接事件，继续处理 · 发布文档'
   )
-  expect(container.querySelector('button')).toBeNull()
-  expect(container.querySelector('[data-testid="message-hover-region"]')).toBeNull()
+  expect(view.container.querySelector('button')).toBeNull()
+  expect(view.queryByTestId('message-hover-region')).toBeNull()
 })
 
 it('presents only host-issued authorization continuations as status updates', () => {
   const ordinary = message()
   const resumed = { ...ordinary, id: CONNECTOR_AUTH_CONTINUATION_PREFIX + 'test' }
   render(<UserMessage message={resumed} services={{ images }} editable />)
-  expect(container.textContent).toBe('已授权，继续任务')
-  expect(container.querySelector('button, textarea')).toBeNull()
+  expect(view.container.textContent).toBe('已授权，继续任务')
+  expect(view.container.querySelector('button, textarea')).toBeNull()
   render(<UserMessage message={ordinary} services={{ images }} editable />)
-  expect(container.textContent).toContain(content)
+  expect(view.container.textContent).toContain(content)
 })
 
 it('updates a mounted skill link when a home-relative alias becomes ambiguous', () => {
@@ -107,7 +98,7 @@ it('updates a mounted skill link when a home-relative alias becomes ambiguous', 
       />
     </MarkdownServicesProvider>
   )
-  const link = container.querySelector<HTMLAnchorElement>('[data-testid^="sent-local-skill-token-"]')!
+  const link = view.container.querySelector<HTMLAnchorElement>('[data-testid^="sent-local-skill-token-"]')!
   link.click()
   expect(open).toHaveBeenCalledWith(skills[0].path)
   act(() => {
@@ -127,7 +118,7 @@ it('keeps the localized retry label when native history returns the model instru
     clientUserMessageId: 'runtime-retry-continuation-test',
   }
   const retry = runtimeMessageToWorkbenchMessage(native)
-  const bubble = () => container.querySelector('[data-testid="user-message-content"]')?.textContent
+  const bubble = () => view.queryByTestId('user-message-content')?.textContent
   const copyText = vi.fn().mockResolvedValue(undefined)
   render(
     <MarkdownServicesProvider value={{ ...browserMarkdownServices, copyText }}>
@@ -135,16 +126,12 @@ it('keeps the localized retry label when native history returns the model instru
     </MarkdownServicesProvider>
   )
   expect(bubble()).toBe('继续')
-  await act(async () =>
-    container.querySelector<HTMLButtonElement>('[data-testid="copy-message-button"]')?.click()
-  )
+  await act(async () => view.queryByTestId<HTMLButtonElement>('copy-message-button')?.click())
   expect(copyText).toHaveBeenCalledExactlyOnceWith('继续')
   render(<UserMessage message={retry} services={{ images }} />, 'en')
   expect(bubble()).toBe('Continue')
   render(<UserMessage message={retry} services={{ images }} editing />)
-  expect(container.querySelector('[data-testid="edit-user-message-textarea"]')?.textContent).toBe(
-    '继续'
-  )
+  expect(view.queryByTestId('edit-user-message-textarea')?.textContent).toBe('继续')
   const human = runtimeMessageToWorkbenchMessage({ ...native, clientUserMessageId: 'typed' })
   render(<UserMessage message={human} services={{ images }} />)
   expect(bubble()).toBe(RUNTIME_RETRY_CONTINUATION_PROMPT)
@@ -165,10 +152,10 @@ it('keeps sent assistant execution references as labeled tokens', () => {
       <UserMessage message={{ ...message(), content }} services={{ images }} />
     </MarkdownServicesProvider>
   )
-  expect(container.querySelector('[data-composer-reference-kind="project"]')?.textContent).toBe(
+  expect(view.container.querySelector('[data-composer-reference-kind="project"]')?.textContent).toBe(
     'Build Docs · Cloud Dev'
   )
-  expect(container.querySelector('[data-composer-reference-kind="device"]')?.textContent).toBe(
+  expect(view.container.querySelector('[data-composer-reference-kind="device"]')?.textContent).toBe(
     'Cloud Dev'
   )
 })
@@ -189,14 +176,14 @@ it.each([['zh-CN'], ['en']])('hides explicit host activity in %s without user ac
     />,
     locale
   )
-  const note = container.querySelector('[data-testid="stand-in-activity-message"]')
+  const note = view.queryByTestId('stand-in-activity-message')
   expect(note).toBeNull()
-  expect(container.innerHTML).toBe('')
-  expect(container.textContent).not.toContain('internal-task-42')
-  expect(container.textContent).not.toContain('done')
-  expect(container.textContent).not.toContain('Read the task')
-  expect(container.querySelector('[data-testid="message-hover-region"]')).toBeNull()
-  expect(container.querySelector('button, textarea, input')).toBeNull()
+  expect(view.container.innerHTML).toBe('')
+  expect(view.container.textContent).not.toContain('internal-task-42')
+  expect(view.container.textContent).not.toContain('done')
+  expect(view.container.textContent).not.toContain('Read the task')
+  expect(view.queryByTestId('message-hover-region')).toBeNull()
+  expect(view.container.querySelector('button, textarea, input')).toBeNull()
   expect(onStartEdit).not.toHaveBeenCalled()
 })
 
@@ -204,9 +191,9 @@ it.each([undefined, { source: 'manual' }, { source: 'stand_in_activity_extra' }]
   'keeps identical text as a real user bubble without an exact host source marker: %j',
   source => {
     render(<UserMessage message={message(source)} services={{ images }} editable />)
-    expect(container.textContent).toContain(content)
-    expect(container.querySelector('[data-testid="message-hover-region"]')).not.toBeNull()
-    expect(container.querySelector('[data-testid="stand-in-activity-message"]')).toBeNull()
+    expect(view.container.textContent).toContain(content)
+    expect(view.queryByTestId('message-hover-region')).not.toBeNull()
+    expect(view.queryByTestId('stand-in-activity-message')).toBeNull()
   }
 )
 
@@ -221,11 +208,9 @@ it('preserves IM source badges and the original IM message body', () => {
       services={{ images }}
     />
   )
-  expect(container.textContent).toContain(content)
-  expect(container.querySelector('[data-testid="message-source-badge"]')?.textContent).toContain(
-    '钉钉'
-  )
-  expect(container.querySelector('[data-testid="stand-in-activity-message"]')).toBeNull()
+  expect(view.container.textContent).toContain(content)
+  expect(view.queryByTestId('message-source-badge')?.textContent).toContain('钉钉')
+  expect(view.queryByTestId('stand-in-activity-message')).toBeNull()
 })
 
 it('retains the assistant business result after the host activity marker', () => {
@@ -244,11 +229,11 @@ it('retains the assistant business result after the host activity marker', () =>
       />
     </>
   )
-  expect(container.textContent).not.toContain('助理主动更新')
-  expect(container.textContent).toContain(
+  expect(view.container.textContent).not.toContain('助理主动更新')
+  expect(view.container.textContent).toContain(
     '会议简报已完成：明天十点讨论发布计划，需确认回滚负责人。'
   )
-  expect(container.textContent).not.toContain(content)
+  expect(view.container.textContent).not.toContain(content)
 })
 
 it('preserves the native history origin through transcript projection while hiding the internal trigger', () => {
@@ -290,24 +275,35 @@ it('preserves the native history origin through transcript projection while hidi
       <AssistantMessage message={historyResult} devices={[]} imageServices={images} />
     </>
   )
-  expect(container.querySelector('[data-testid="stand-in-activity-message"]')).toBeNull()
-  expect(container.textContent).not.toContain('internal-task-42')
-  expect(container.textContent).not.toContain('done')
-  expect(container.textContent).toContain('会前简报已整理，并附上相关资料。')
-  expect(container.querySelectorAll('[data-testid="message-hover-region"]')).toHaveLength(1)
-  expect(container.querySelector('[data-testid="user-message-content"]')).toBeNull()
+  expect(view.queryByTestId('stand-in-activity-message')).toBeNull()
+  expect(view.container.textContent).not.toContain('internal-task-42')
+  expect(view.container.textContent).not.toContain('done')
+  expect(view.container.textContent).toContain('会前简报已整理，并附上相关资料。')
+  expect(view.queryAllByTestId('message-hover-region')).toHaveLength(1)
+  expect(view.queryByTestId('user-message-content')).toBeNull()
   expect(projected.content).toBe(nativeSnapshot.content)
 
   // Only the final response of a host-only turn can act on its recorded work.
-  const list = (messages: WorkbenchMessage[]) => (
+  const list = (messages: WorkbenchMessage[], searchMessageId?: string, expanded = true) => (
     <MarkdownServicesProvider value={browserMarkdownServices}>
       <ToolInteractionServicesProvider value={{}}>
         <MessageList
           userMessageServices={{ images }}
           messages={messages}
-          renderActivityResult={(result, activity, original) => (
-            <section data-run={activity.source?.handoffAt} data-result={result.id}>
-              {original}
+          searchMessageId={searchMessageId}
+          renderActivityResult={(result, activity, original, group) => (
+            <section
+              data-run={activity.source?.handoffAt}
+              data-result={result.id}
+              data-previous={group.previousCount}
+              data-latest={group.latest}
+            >
+              {expanded &&
+                Array.from({ length: group.previousCount }, (_, index) => {
+                  const prior = group.previous(index)
+                  return <div key={prior.message.id}>{prior.article}</div>
+                })}
+              {expanded ? original : result.content}
             </section>
           )}
         />
@@ -318,22 +314,87 @@ it('preserves the native history origin through transcript projection while hidi
   const activityPage = [historyUser, earlier]
   const automated = appendHistory(activityPage, [historyResult])
   render(list(automated))
-  expect(container.querySelectorAll('[data-run]')).toHaveLength(1)
-  expect(container.querySelector('[data-run="123"]')?.getAttribute('data-result')).toBe(
+  expect(view.container.querySelectorAll('[data-run]')).toHaveLength(1)
+  expect(view.container.querySelector('[data-run="123"]')?.getAttribute('data-result')).toBe(
     historyResult.id
   )
-  expect(container.textContent).not.toContain('internal-task-42')
+  expect(view.container.textContent).not.toContain('internal-task-42')
   const human = { ...message(), turnId: historyUser.turnId }
   const withHuman = appendHistory(activityPage, [human, historyResult])
   render(list(withHuman))
-  expect(container.querySelector('[data-run]')).toBeNull()
+  expect(view.container.querySelector('[data-run]')).toBeNull()
   // A later trigger cannot take back a turn that now has a human prompt.
   render(list(appendHistory(withHuman, [{ ...historyUser, id: 'later-trigger' }])))
-  expect(container.querySelector('[data-run]')).toBeNull()
+  expect(view.container.querySelector('[data-run]')).toBeNull()
   render(list(automated))
-  expect(container.querySelector('[data-run="123"]')?.getAttribute('data-result')).toBe(
+  expect(view.container.querySelector('[data-run="123"]')?.getAttribute('data-result')).toBe(
     historyResult.id
   )
+
+  // A routine update has a task ID but no handoff stamp.
+  const update = (id: string, taskId = 'brief'): WorkbenchMessage[] => [
+    { ...message({ source: 'stand_in_activity', taskId }), id: `trigger-${id}`, turnId: id },
+    { ...message(), role: 'assistant', id, turnId: id, content: id },
+  ]
+  const { container } = view
+  const cards = () =>
+    Array.from(container.querySelectorAll<HTMLElement>('[data-result]'), ({ dataset }) => [
+      dataset.result,
+      Number(dataset.previous),
+      dataset.latest === 'true',
+    ])
+  const articles = () =>
+    Array.from(container.querySelectorAll('article[data-message-id]'), node =>
+      node.getAttribute('data-message-id')
+    )
+  const first = update('draft')
+  const [prompt, response] = update('interruption')
+  const interruptions: Partial<WorkbenchMessage>[] = [
+    { content: '', runtimeStatus: 'cancelled' },
+    { content: 'connector_auth_required\nconnectorSlug=docs\nSign in to continue.' },
+  ]
+  for (const interruption of interruptions) {
+    render(list(appendHistory(first, [prompt, { ...response, ...interruption }])))
+    expect(cards()).toEqual([['draft', 0, true]])
+    expect(articles()).toEqual(['draft', 'interruption'])
+    expect(container.textContent).not.toContain('connector_auth_required')
+  }
+  const consecutive = appendHistory(first, update('revised'))
+  render(list(consecutive))
+  expect(cards()).toEqual([['revised', 1, true]])
+  const finished = appendHistory(consecutive, update('finished'))
+  // The visible result remains the same navigable message while its body changes.
+  render(list(finished, undefined, false))
+  const anchor = container.querySelector('article[data-message-id="finished"]')
+  expect(anchor?.getAttribute('data-message-role')).toBe('assistant')
+  expect(anchor?.getAttribute('data-testid')).toBe('message-assistant')
+  expect(anchor?.textContent).toContain('finished')
+  expect(articles()).toEqual(['finished'])
+  render(list(finished))
+  expect(cards()).toEqual([['finished', 2, true]])
+  expect(container.querySelector('article[data-message-id="finished"]')).toBe(anchor)
+  expect(articles()).toEqual(['finished', 'draft', 'revised'])
+  expect(anchor?.textContent).toMatch(/draft.*revised.*finished/s)
+  render(list(finished, 'draft'))
+  const match = container.querySelector('article[data-message-id="draft"]')
+  expect(match?.textContent).toContain('draft')
+  expect(match?.closest('[data-result]')).toBeNull()
+
+  const mixed = appendHistory(first, [
+    ...update('invitation', 'calendar'),
+    ...update('revised'),
+    { ...message(), id: 'prompt', turnId: 'prompt', content: '请再核对时间' },
+  ])
+  render(list(mixed))
+  expect(cards().at(-1)).toEqual(['revised', 0, true])
+  render(list(appendHistory(mixed, update('finished'))))
+  expect(cards()).toEqual([
+    ['draft', 0, false],
+    ['invitation', 0, true],
+    ['revised', 0, false],
+    ['finished', 0, true],
+  ])
+  expect(articles()).toEqual(['draft', 'invitation', 'revised', 'prompt', 'finished'])
 })
 
 it.each(['zh-CN', 'en'])(
@@ -349,11 +410,9 @@ it.each(['zh-CN', 'en'])(
       />,
       language
     )
-    expect(
-      container.querySelector('[data-testid="connection-event-message"]')?.textContent
-    ).toContain('Release PR')
-    expect(container.textContent).not.toContain(content)
-    expect(container.textContent).toContain(
+    expect(view.queryByTestId('connection-event-message')?.textContent).toContain('Release PR')
+    expect(view.container.textContent).not.toContain(content)
+    expect(view.container.textContent).toContain(
       language === 'zh-CN' ? '已收到连接事件' : 'Connection event received'
     )
   }
@@ -361,8 +420,8 @@ it.each(['zh-CN', 'en'])(
 
 it('historical event receipts without source metadata do not expose continuation prompts', () => {
   render(<UserMessage message={message({ source: 'connection_event' })} services={{ images }} />)
-  expect(container.textContent).toContain('已收到连接事件')
-  expect(container.textContent).not.toContain(content)
+  expect(view.container.textContent).toContain('已收到连接事件')
+  expect(view.container.textContent).not.toContain(content)
 })
 
 it('preserves indented code in a wrapped Codex request', () => {
@@ -377,9 +436,7 @@ it('preserves indented code in a wrapped Codex request', () => {
       onSubmitEdit={onSubmitEdit}
     />
   )
-  const send = container.querySelector<HTMLButtonElement>(
-    '[data-testid="submit-edit-user-message-button"]'
-  )
+  const send = view.queryByTestId<HTMLButtonElement>('submit-edit-user-message-button')
   act(() => send?.click())
   expect(onSubmitEdit).toHaveBeenCalledExactlyOnceWith(code)
 })
@@ -410,24 +467,15 @@ it.each(['', '  \t\n'])('submits attachment-only guidance with blank text (%j)',
     <UserMessage message={guidance} services={{ images }} editing onSubmitEdit={onSubmitEdit} />
   )
 
-  expect(container.querySelector('[data-testid="edit-user-message-form"]')).not.toBeNull()
-  const send = container.querySelector<HTMLButtonElement>(
-    '[data-testid="submit-edit-user-message-button"]'
-  )
+  expect(view.queryByTestId('edit-user-message-form')).not.toBeNull()
+  const send = view.queryByTestId<HTMLButtonElement>('submit-edit-user-message-button')
   expect(send?.disabled).toBe(false)
   act(() => send?.click())
   expect(onSubmitEdit).toHaveBeenCalledExactlyOnceWith('')
 })
 
 function stubCodeBlockResizeObserver() {
-  vi.stubGlobal(
-    'ResizeObserver',
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    }
-  )
+  stubResizeObserver()
 }
 
 it('attributes successful Markdown copies only to assistant output', async () => {
@@ -457,7 +505,7 @@ it('attributes successful Markdown copies only to assistant output', async () =>
     </MarkdownServicesProvider>
   )
   const buttons = (kind: string) =>
-    container.querySelectorAll<HTMLButtonElement>(`[data-testid="markdown-${kind}-copy-button"]`)
+    view.queryAllByTestId<HTMLButtonElement>(`markdown-${kind}-copy-button`)
   await act(async () => buttons('code')[0].click())
   expect(copyText).toHaveBeenCalledOnce()
   expect(onOutputAction).not.toHaveBeenCalled()
@@ -484,15 +532,13 @@ it('forwards selected code to the main draft with its original indentation', () 
   )
   const selection = document.getSelection()!
   const range = document.createRange()
-  range.selectNodeContents(container.querySelector('pre code')!)
+  range.selectNodeContents(view.container.querySelector('pre code')!)
   range.getBoundingClientRect = () => new DOMRect(100, 100, 50, 20)
   selection.removeAllRanges()
   selection.addRange(range)
   try {
     act(() => document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Shift' })))
-    const button = document.querySelector<HTMLButtonElement>(
-      '[data-testid="add-selection-to-conversation-button"]'
-    )
+    const button = queryByTestId<HTMLButtonElement>('add-selection-to-conversation-button')
     expect(selection.toString()).toBe(code)
     expect(button).not.toBeNull()
     act(() => button!.click())
@@ -539,17 +585,15 @@ it('reopens the original message editor after a failed Claude edit without sendi
     </MarkdownServicesProvider>,
     'en'
   )
-  const action = container.querySelector<HTMLButtonElement>('[data-testid="assistant-error-retry"]')
-  expect(container.textContent).toContain('Message edit failed')
-  expect(container.textContent).toContain('Original reply')
+  const action = view.queryByTestId<HTMLButtonElement>('assistant-error-retry')
+  expect(view.container.textContent).toContain('Message edit failed')
+  expect(view.container.textContent).toContain('Original reply')
   expect(action?.textContent).toBe('Edit again')
-  expect(container.querySelector('[data-testid="assistant-error-switch-model-retry"]')).toBeNull()
-  expect(
-    container.querySelector('[data-testid="assistant-error-continue-in-new-conversation"]')
-  ).toBeNull()
+  expect(view.queryByTestId('assistant-error-switch-model-retry')).toBeNull()
+  expect(view.queryByTestId('assistant-error-continue-in-new-conversation')).toBeNull()
   act(() => action?.click())
   expect(
-    container.querySelector('[data-message-id="activity"] [data-testid="edit-user-message-form"]')
+    view.container.querySelector('[data-message-id="activity"] [data-testid="edit-user-message-form"]')
   ).not.toBeNull()
   expect(edit).not.toHaveBeenCalled()
   expect(retry).not.toHaveBeenCalled()

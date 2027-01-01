@@ -21,6 +21,7 @@ import type {
   TaskType,
 } from '@/types/api'
 import type { NotificationChannelInfo } from '@/types/subscription'
+import { getApiBaseUrl } from '@/lib/runtime-config'
 
 // Type definitions
 export interface LoginRequest {
@@ -100,15 +101,50 @@ export interface McpProviderOAuthPoll {
 const TOKEN_KEY = 'auth_token'
 const TOKEN_EXPIRE_KEY = 'auth_token_expire'
 const TOKEN_COOKIE_NAME = 'auth_token'
+const ACTOR_TOKEN_KEY = 'auth_impersonation_actor'
 export const SESSION_TOKEN_CHANGED_EVENT = 'wegent:session-token-changed'
 
-function getJwtExp(token: string): number | null {
+interface TokenSubject {
+  sub: string
+  user_id: number
+}
+
+// Decode for display and session handoff only. Permissions are checked by the server.
+export function sessionClaims(
+  token: string | null
+): { sub: string; user_id?: number; exp: number; act?: TokenSubject } | null {
+  if (!token) return null
   try {
-    const payload = JSON.parse(atob(token.split('.')[1]))
-    return typeof payload.exp === 'number' ? payload.exp * 1000 : null // convert to milliseconds
+    const encoded = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
+    const bytes = Uint8Array.from(atob(encoded), char => char.charCodeAt(0))
+    const payload = JSON.parse(new TextDecoder().decode(bytes))
+    return typeof payload.exp === 'number' ? payload : null
   } catch {
     return null
   }
+}
+
+// DingTalk login uses a subject-only JWT. The backend resolves the user ID on /users/me.
+function matchesActor(claims: ReturnType<typeof sessionClaims>, actor: TokenSubject): boolean {
+  return Boolean(
+    claims &&
+    !claims.act &&
+    claims.sub === actor.sub &&
+    (claims.user_id === undefined || claims.user_id === actor.user_id)
+  )
+}
+
+export function isDirectSession(token: string | null, user: Pick<User, 'id' | 'user_name'>) {
+  return matchesActor(sessionClaims(token), { sub: user.user_name, user_id: user.id })
+}
+
+function getJwtExp(token: string): number | null {
+  const claims = sessionClaims(token)
+  return claims && claims.exp * 1000
+}
+
+export function isImpersonationChange(before: string | null, after: string | null): boolean {
+  return before !== after && Boolean(sessionClaims(before)?.act || sessionClaims(after)?.act)
 }
 
 /**
@@ -139,7 +175,7 @@ function removeTokenCookie() {
   }
 }
 
-export function setToken(token: string) {
+function storeToken(token: string) {
   clearQuickAccess()
   if (typeof window !== 'undefined') {
     localStorage.setItem(TOKEN_KEY, token)
@@ -151,17 +187,45 @@ export function setToken(token: string) {
     }
     // Also set cookie for Nginx routing
     setTokenCookie(token, exp)
-    window.dispatchEvent(new Event(SESSION_TOKEN_CHANGED_EVENT))
   }
+}
+
+// The cookie and sockets share one active identity across tabs. Never let an
+// outgoing page issue requests with the next account's credentials.
+let pageToken: string | null | undefined
+
+export function setToken(token: string) {
+  if (typeof window === 'undefined') return
+  localStorage.removeItem(ACTOR_TOKEN_KEY)
+  storeToken(token)
+  pageToken = token
+  window.dispatchEvent(new Event(SESSION_TOKEN_CHANGED_EVENT))
 }
 
 export function getSessionTokenSnapshot(): string | null {
   return typeof window === 'undefined' ? null : localStorage.getItem(TOKEN_KEY)
 }
 
+export function hasBrowserImpersonationActor(): boolean {
+  return typeof window !== 'undefined' && localStorage.getItem(ACTOR_TOKEN_KEY) !== null
+}
+
+// Shared tasks and teams can have private drafts. Preserve direct-login keys
+// and keep drafts authored under a temporary identity separate from both users.
+export function accountDraftKey(key: string): string {
+  const claims = sessionClaims(getSessionTokenSnapshot())
+  return claims?.act
+    ? `impersonation:${getApiBaseUrl()}:${claims.act.user_id}:${claims.user_id}:${key}`
+    : key
+}
+
 export function getToken(): string | null {
   if (typeof window !== 'undefined') {
     const token = getSessionTokenSnapshot()
+    if (pageToken !== undefined && isImpersonationChange(pageToken, token)) {
+      throw new DOMException('Account changed', 'AbortError')
+    }
+    pageToken = token
 
     // Native media requests cannot add the Authorization header used by
     // apiClient, so restore the cookie for sessions created before cookie sync.
@@ -185,12 +249,35 @@ export function getTokenExpire(): number | null {
 export function removeToken() {
   clearQuickAccess()
   if (typeof window !== 'undefined') {
+    pageToken = null
+    localStorage.removeItem(ACTOR_TOKEN_KEY)
     localStorage.removeItem(TOKEN_KEY)
     localStorage.removeItem(TOKEN_EXPIRE_KEY)
     // Also remove cookie for Nginx routing
     removeTokenCookie()
     window.dispatchEvent(new Event(SESSION_TOKEN_CHANGED_EVENT))
   }
+}
+
+export function reloadAccount() {
+  sessionStorage.removeItem('pendingTaskPrompt')
+  sessionStorage.removeItem('wegent:pending-dialog')
+  window.location.replace(paths.chat.getHref())
+}
+
+export function exitImpersonation(token: string | null): boolean {
+  const actor = sessionClaims(token)?.act
+  if (!actor || token !== getSessionTokenSnapshot()) return false
+  const original = localStorage.getItem(ACTOR_TOKEN_KEY)
+  const claims = sessionClaims(original)
+  if (original && claims && matchesActor(claims, actor) && claims.exp * 1000 > Date.now()) {
+    storeToken(original)
+    localStorage.removeItem(ACTOR_TOKEN_KEY)
+  } else {
+    removeToken()
+  }
+  reloadAccount()
+  return true
 }
 
 /**
@@ -219,6 +306,27 @@ function clearQuickAccess() {
 }
 
 export const userApis = {
+  async impersonate(user_id: number, current: Pick<User, 'id' | 'user_name'>): Promise<void> {
+    const original = getToken()
+    if (!original || !isDirectSession(original, current)) {
+      throw new Error('Invalid session')
+    }
+    const { access_token } = await apiClient.post<LoginResponse>('/auth/impersonate', { user_id })
+    const target = sessionClaims(access_token)
+    if (
+      original !== getSessionTokenSnapshot() ||
+      target?.user_id !== user_id ||
+      target.act?.user_id !== current.id ||
+      target.act.sub !== current.user_name ||
+      target.exp * 1000 <= Date.now()
+    ) {
+      throw new Error('Invalid impersonation session')
+    }
+    localStorage.setItem(ACTOR_TOKEN_KEY, original)
+    storeToken(access_token)
+    reloadAccount()
+  },
+
   async login(data: LoginRequest): Promise<User> {
     const res: LoginResponse = await apiClient.post('/auth/login', data)
     setToken(res.access_token)
@@ -336,10 +444,6 @@ export const userApis = {
     return apiClient.get(`/users/by-ids?${params.toString()}`)
   },
 
-  async getMcpProviderServices(providerId: string): Promise<McpProviderServiceConfig[]> {
-    return apiClient.get(`/users/me/mcps/providers/${encodeURIComponent(providerId)}/services`)
-  },
-
   async getMcpAuthorizationTarget(
     providerId: string,
     serviceId: string
@@ -392,12 +496,6 @@ export const userApis = {
     const params = new URLSearchParams({ poll_token: session.poll_token })
     return apiClient.get(
       `/users/me/mcps/providers/${encodeURIComponent(providerId)}/services/${encodeURIComponent(serviceId)}/oauth/sessions/${encodeURIComponent(session.session_id)}/poll?${params.toString()}`
-    )
-  },
-
-  async disconnectMcpProviderOAuth(providerId: string, serviceId: string): Promise<void> {
-    return apiClient.delete(
-      `/users/me/mcps/providers/${encodeURIComponent(providerId)}/services/${encodeURIComponent(serviceId)}/oauth/connection`
     )
   },
 

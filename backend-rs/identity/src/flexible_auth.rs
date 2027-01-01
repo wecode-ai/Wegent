@@ -122,7 +122,7 @@ where
 /// their eager resolution so every credential path preserves its current
 /// behavior.
 pub enum TransactionFlexibleUser {
-    Session(String),
+    Session(crate::auth::TransactionSessionUser),
     Resolved(UserRow),
 }
 
@@ -199,9 +199,10 @@ impl brz_http_server::Authenticator<TransactionFlexibleUser> for crate::auth::Ap
         // A user-session JWT is the credential whose row the source loads on
         // the request transaction.
         if !token.is_empty()
-            && let Ok(user_name) = crate::auth::verify_token(&self.state().auth, &token)
+            && let Some(session) =
+                crate::auth::TransactionSessionUser::from_token(&self.state().auth, &token)
         {
-            return Ok(TransactionFlexibleUser::Session(user_name));
+            return Ok(TransactionFlexibleUser::Session(session));
         }
         // Task-token fallback (and every rejection detail) keeps the eager
         // dependency behavior.
@@ -563,7 +564,7 @@ where
 #[derive(Clone)]
 pub enum DeferredFlexibleUser {
     Task(i32),
-    Session(String),
+    Session(crate::auth::TransactionSessionUser),
     ApiKey { user_id: i32 },
 }
 
@@ -595,9 +596,9 @@ impl DeferredFlexibleUser {
             return deferred_api_key(mysql, &token).await;
         }
         if !token.is_empty()
-            && let Ok(user_name) = crate::auth::verify_token(auth, &token)
+            && let Some(session) = crate::auth::TransactionSessionUser::from_token(auth, &token)
         {
-            return Ok(DeferredFlexibleUser::Session(user_name));
+            return Ok(DeferredFlexibleUser::Session(session));
         }
         if token.is_empty() {
             return Err(AuthError::missing_credentials());
@@ -673,7 +674,15 @@ where
 {
     let query = match principal {
         DeferredFlexibleUser::Task(id) => user_by_id_text_query(id),
-        DeferredFlexibleUser::Session(name) => crate::auth::user_by_name_text_query(&name),
+        DeferredFlexibleUser::Session(session) => {
+            return crate::auth::select_active_user(
+                session
+                    .lookup_in(transaction)
+                    .await
+                    .map_err(DeferredUserError::Mysql)?,
+            )
+            .map_err(|_| DeferredUserError::Unauthorized);
+        }
         DeferredFlexibleUser::ApiKey { user_id } => reload_user_text_query(user_id),
     };
     let user = transaction
@@ -745,12 +754,7 @@ where
     let Some(claims) = crate::auth::decode_session_claims(config, token) else {
         return Ok(None);
     };
-    let Some(user_name) = claims.username() else {
-        return Ok(None);
-    };
-    let user: Option<UserRow> = mysql
-        .fetch_optional(crate::auth::USER_BY_NAME_QUERY, (user_name,))
-        .await?;
+    let user: Option<UserRow> = crate::auth::session_user_by_claims(mysql, &claims).await?;
     Ok(match user {
         Some(user) if user.is_active != 0 => Some(user),
         _ => None,
@@ -863,6 +867,8 @@ mod tests {
     #[test]
     fn session_payload_filter() {
         let claims = |scope: Option<serde_json::Value>, token_use: Option<&str>| SessionClaims {
+            act: None,
+            user_id: None,
             sub: Some("qindi".to_string()),
             scope,
             token_use: token_use.map(str::to_string),

@@ -57,10 +57,7 @@ export async function readCommittedLocalStorageValue(key: string): Promise<strin
   if (!isElectronRuntime()) return localStorage.getItem(key)
   if (flushScheduled) flushPendingChanges()
   await writeQueue
-  const entries = await invokeDesktopHost<Record<string, string>>('rendererStorage.initialize', {
-    entries: {},
-  })
-  return Object.hasOwn(entries, key) ? entries[key] : null
+  return invokeDesktopHost<string | null>('rendererStorage.readValue', { key })
 }
 
 /** Publish the value only after the owning host has committed it. */

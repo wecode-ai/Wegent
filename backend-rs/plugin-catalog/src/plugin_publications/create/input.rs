@@ -25,7 +25,7 @@ const RISK: &[Field] = &[
     defaulted("additionalNotes", Short(2000)),
 ];
 
-const FIELDS: &[Field] = &[
+const SNAPSHOT: &[Field] = &[
     required("requestedVersion", After(&Short(50), nonempty)),
     defaulted("filename", After(&Short(255), nonempty)),
     required("snapshotSha256", After(&Short(64), digest)),
@@ -34,6 +34,8 @@ const FIELDS: &[Field] = &[
     required("releaseNotes", After(&Short(2000), notes)),
     required("testNotes", After(&Short(1000), notes)),
     defaulted("riskDeclaration", Model(RISK)),
+];
+const SOURCE: &[Field] = &[
     optional("sourcePluginId", After(&Integer, positive)),
     optional("slug", After(&Short(100), nonempty)),
     optional("displayName", Short(200)),
@@ -183,7 +185,10 @@ pub(super) fn parse(body: &[u8]) -> Result<(Value, NaiveDateTime), FastApiError>
     let missing_source = input["sourcePluginId"].is_null()
         && input["slug"].as_str().is_none_or(|s| s.trim().is_empty());
     let original = missing_source.then(|| input.clone());
-    let mut errors = validation::issues(&mut input, FIELDS, vec![json!("body")]);
+    let mut errors = validation::issues(&mut input, SNAPSHOT, vec![json!("body")]);
+    if input.is_object() {
+        errors.extend(validation::issues(&mut input, SOURCE, vec![json!("body")]));
+    }
     let date = source_date(&mut input, &mut errors);
     if !errors.is_empty() {
         return Err(FastApiError::request_validation(errors));
@@ -194,17 +199,42 @@ pub(super) fn parse(body: &[u8]) -> Result<(Value, NaiveDateTime), FastApiError>
             "input":raw,"ctx":{"error":{}}
         })]));
     }
+    let mut fields = snapshot(&mut input);
+    let mut source =
+        json!({"sourcePluginId":null,"slug":null,"displayName":null,"listingType":"plugin"});
+    fill_known(&mut source, &mut input);
+    fields
+        .as_object_mut()
+        .unwrap()
+        .append(source.as_object_mut().unwrap());
+    Ok((fields, date))
+}
+
+pub(in crate::plugin_publications) fn revision(
+    raw_id: &str,
+    body: &[u8],
+) -> Result<(i64, Value, NaiveDateTime), FastApiError> {
+    let (id, mut input) =
+        validation::path_id_and_body("request_id", raw_id, Some((body, SNAPSHOT)))?;
+    let mut errors = Vec::new();
+    let date = source_date(&mut input, &mut errors);
+    if !errors.is_empty() {
+        return Err(FastApiError::request_validation(errors));
+    }
+    Ok((id, snapshot(&mut input), date))
+}
+
+fn snapshot(input: &mut Value) -> Value {
     let mut risk = json!({"externalNetworkAccess":false,"externalDomains":[],
         "executesCommands":false,"commandExamples":[],"readsOrWritesLocalFiles":false,
         "usesCredentials":false,"applicationPermissions":[],"additionalNotes":""});
     let mut fields = json!({"requestedVersion":null,"filename":"plugin.zip","snapshotSha256":null,
         "sizeBytes":null,"sourceReleaseId":null,"releaseNotes":null,"testNotes":null,
-        "sourceUpdatedAt":null,"sourcePluginId":null,"slug":null,"displayName":null,
-        "listingType":"plugin"});
+        "sourceUpdatedAt":null});
     fill_known(&mut risk, &mut input["riskDeclaration"]);
-    fill_known(&mut fields, &mut input);
+    fill_known(&mut fields, input);
     fields["riskDeclaration"] = risk;
-    Ok((fields, date))
+    fields
 }
 
 fn fill_known(defaults: &mut Value, input: &mut Value) {

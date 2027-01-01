@@ -48,13 +48,6 @@ export const apiKeyApis = {
   },
 
   /**
-   * Toggle API key active status
-   */
-  async toggleApiKeyStatus(keyId: number): Promise<ApiKey> {
-    return apiClient.post(`/api-keys/${keyId}/toggle-status`)
-  },
-
-  /**
    * Delete an API key
    */
   async deleteApiKey(keyId: number): Promise<void> {

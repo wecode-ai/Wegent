@@ -128,7 +128,7 @@ impl AgentCommandPlanner {
     }
 
     pub fn from_env() -> Self {
-        Self::new(resolve_claude_binary(), resolve_codex_binary())
+        Self::new(configured_claude_binary(), resolve_codex_binary())
     }
 
     pub fn command_for(&self, request: &ExecutionRequest) -> Result<CommandSpec, String> {
@@ -154,7 +154,7 @@ impl AgentCommandPlanner {
     }
 }
 
-use wegent_runtime_config::executables::resolve_claude_binary;
+use wegent_runtime_config::executables::configured_claude_binary;
 pub use wegent_runtime_config::executables::{
     resolve_claude_binary_path, resolve_codex_binary, resolve_codex_binary_path,
 };
@@ -267,7 +267,7 @@ struct PreparedCommand {
 }
 
 async fn prepare_process(
-    planner: &AgentCommandPlanner,
+    mut planner: AgentCommandPlanner,
     kind: &AgentKind,
     request: &mut ExecutionRequest,
     roles: Option<runtime_capabilities::ClaudeCoordinate>,
@@ -281,6 +281,11 @@ async fn prepare_process(
     String,
 > {
     let route = if *kind == AgentKind::ClaudeCode {
+        // The executor may have started before the CLI was installed.
+        planner.claude_binary =
+            tokio::task::spawn_blocking(move || resolve_claude_binary_path(&planner.claude_binary))
+                .await
+                .map_err(|error| error.to_string())?;
         claude_model_proxy::prepare_task_route(request)?
     } else {
         None
@@ -441,7 +446,7 @@ impl AgentEngine for AgentProcessEngine {
                         return ExecutionOutcome::Failed { message };
                     }
                     let (command, _model_route) = match prepare_process(
-                        &planner,
+                        planner,
                         &agent_kind,
                         &mut request,
                         roles,
@@ -571,7 +576,7 @@ impl AgentEngine for AgentProcessEngine {
                         return ExecutionOutcome::Failed { message };
                     }
                     let (command, _model_route) = match prepare_process(
-                        &planner,
+                        planner,
                         &agent_kind,
                         &mut request,
                         roles,

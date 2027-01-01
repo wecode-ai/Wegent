@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type Ref } from 'react'
+import { useId, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import type { CollaborationTranslate } from '../i18n'
 import type { ModelSelectorProps } from './model-selector-types'
 import {
@@ -39,6 +39,7 @@ interface ModelSelectorSimplePanelProps extends Pick<
   translate: CollaborationTranslate
   panelActive?: boolean
   panelRef: Ref<HTMLDivElement>
+  children?: ReactNode
   maxHeight: number
   sourceLabel?: string
   modelName: string
@@ -60,6 +61,7 @@ export function ModelSelectorSimplePanel({
   translate: t,
   panelActive = true,
   panelRef,
+  children,
   maxHeight,
   sourceLabel,
   modelName,
@@ -231,7 +233,11 @@ export function ModelSelectorSimplePanel({
       ref={panelRef}
       data-model-picker-panel="simple"
       style={{ maxHeight }}
-      className="flex w-full flex-col overflow-y-auto p-1 max-md:px-4"
+      className={
+        children
+          ? 'flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain p-1'
+          : 'flex w-full flex-col overflow-y-auto p-1 max-md:px-4'
+      }
     >
       <ModelSelectorSummary
         translate={t}
@@ -247,9 +253,12 @@ export function ModelSelectorSimplePanel({
         onOpenModels={onOpenModels}
         onReset={resetAvailable ? onReset : undefined}
       />
+      {children}
       <div
         data-testid="model-advanced-panel"
-        className={effectivePersistentMode ? 'flex min-h-9 items-start pe-3' : 'min-h-9'}
+        className={
+          effectivePersistentMode ? 'flex min-h-9 shrink-0 items-start pe-3' : 'min-h-9 shrink-0'
+        }
       >
         <div
           className="relative min-w-0 flex-1"

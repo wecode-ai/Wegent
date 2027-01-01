@@ -78,6 +78,8 @@ Cargo target 按组件和 worktree 隔离，编译缓存通过 sccache 共享。
 
 `node wework/scripts/profile-renderer.mjs --check` 记录空闲、单任务和十任务并发场景的进程 CPU。Renderer CPU 占用率分别须低于 3%、10%、20%，同场景 Executor 上限分别为 1.5%、5%、10%。
 
+空闲采样结束后，检查脚本每 250 毫秒根据主机 CPU 计数器的增量估算空闲核数，目标是为 Renderer 和 Executor 各留一个核，最多取主机核数的一半。最多等待 10 秒。若主机仍忙或计数器不可用，脚本仍会提交一次完整的单任务请求。查看 `singleTaskWindow.inputCpuHeadroom` 可了解提交前的负载和等待时间。输入开始后的所有耗时都按原有标准计入检查。
+
 排查单任务流式输出时，先确认 `validPresentation` 为真，再对照 `measurements.singleTaskCpuPercent` 和 `singleTaskWindow.componentRenders`。当导航摘要和列表结构保持稳定时，只有活动回复行订阅后续正文批次，消息列表的渲染次数不会反映每一次文字更新。打开查找会立即显示待发布的文字，关闭查找后应保留该版本。对照 `assistant-row`、`reply-markdown` 和 `markdown-block`，可分别看到回复行、正文入口和 Markdown 块的渲染次数。这些计数包含 React 重试。一次更新可能涉及多个块，也可能复用全部已解析的块。
 
 若空闲采样已完成、后续阶段失败，`renderer-threshold-measurements.json` 会用 `idleCpuWindow` 保留采样起止时的进程 CPU 计数和时间戳。`incomplete: true` 表示这次运行仅供诊断，不能作为门禁通过的依据。

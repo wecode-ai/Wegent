@@ -2,6 +2,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+#[path = "device_pull_payload_identity.rs"]
+mod identity;
+use identity::PullRuntimeToken;
+
 use super::device_pull_claim::{ClaimPreparation, QUEUE_EXECUTION_COLUMNS, same_runtime_device};
 use crate::background_jobs::project::{
     agents, authority, profile, queue, routing, runtime_rpc, store,
@@ -191,6 +195,8 @@ pub(super) async fn compile_request(
     )
     .await?
     .context("Project agent resources are no longer available")?;
+    let mut runtime_token =
+        PullRuntimeToken::new(row, command.runtime_device_id, &prepared.runtime_task_id);
     let mut payload = compile_wire(
         lookup,
         auth_config,
@@ -199,6 +205,7 @@ pub(super) async fn compile_request(
         request,
         prepared,
         Some(row),
+        &mut runtime_token,
         &offer,
         execution_identity(
             &context,
@@ -234,6 +241,7 @@ pub(super) async fn compile_request(
             prepared,
             &selection,
             &context,
+            &mut runtime_token,
         ))
         .await?
     };
@@ -344,6 +352,7 @@ async fn compile_wire(
     mut request: Value,
     prepared: &ClaimPreparation,
     claimed: Option<&Execution>,
+    runtime_token: &mut PullRuntimeToken,
     offer: &crate::loop_item_executions::agent_offer::AgentOffer,
     identity: ExecutionIdentity,
     feedback_execution_id: Option<i64>,
@@ -511,6 +520,15 @@ async fn compile_wire(
         };
         execution_request["runtime_permission_profile"] = json!(profile);
     }
+    if user.is_active != 0
+        && !investigation
+        && feedback_execution_id.is_none()
+        && (project_group_execution || claimed.is_some_and(|row| !row.agent_id.is_empty()))
+    {
+        runtime_token
+            .apply(lookup, auth_config, &user, &mut execution_request)
+            .await?;
+    }
     let mut payload = wire_request(request, execution_request, prepared);
     if continuing {
         payload["runtimeAction"] = json!("send");
@@ -589,6 +607,7 @@ async fn dispatch_profiles(
     prepared: &ClaimPreparation,
     selection: &Value,
     context: &Value,
+    runtime_token: &mut PullRuntimeToken,
 ) -> Result<Vec<Value>> {
     let group = &context["collaboration_group"];
     ensure!(
@@ -696,6 +715,7 @@ async fn dispatch_profiles(
             request,
             &template,
             None,
+            runtime_token,
             &offer,
             ExecutionIdentity::Group {
                 actor,

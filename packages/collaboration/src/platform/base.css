@@ -18,18 +18,6 @@
   font: inherit;
 }
 
-.collaboration-panel > header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 24px;
-}
-
-.collaboration-panel h2 {
-  margin: 0;
-}
-
 .collaboration-primary-button {
   min-height: 36px;
   border: 0;
@@ -99,44 +87,6 @@
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.collaboration-settings-section {
-  display: grid;
-  gap: 10px;
-  border: 1px solid rgb(var(--color-border));
-  border-radius: 10px;
-  padding: 14px;
-}
-
-.collaboration-settings-section legend {
-  padding: 0 6px;
-  font-weight: 600;
-}
-
-.collaboration-settings-section p,
-.collaboration-settings label small {
-  margin: 0;
-  color: rgb(var(--color-text-secondary));
-}
-
-.collaboration-status-editor {
-  display: grid;
-  grid-template-columns: minmax(140px, 1fr) 110px auto auto auto;
-  gap: 8px;
-}
-
-.collaboration-checkbox {
-  display: flex !important;
-  grid-template-columns: none !important;
-  align-items: center;
-  gap: 8px;
-}
-
-.collaboration-settings-actions {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
 }
 
 .collaboration-link-button {
@@ -635,36 +585,6 @@
   color: rgb(var(--color-text-secondary));
   font-size: 12px;
   line-height: 18px;
-}
-
-.collaboration-project-create-generation-model {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: 8px;
-}
-
-.collaboration-project-create-generation-model > span {
-  color: rgb(var(--color-text-secondary));
-  font-size: 12px;
-}
-
-.collaboration-project-create-generation-model select {
-  min-width: 0;
-  height: 32px;
-  border: 1px solid rgb(var(--color-border));
-  border-radius: 8px;
-  padding: 0 8px;
-  color: rgb(var(--color-text-primary));
-  background: rgb(var(--color-bg-base));
-  font-size: 12px;
-  outline: none;
-}
-
-:where(html:not([data-input-modality='pointer']))
-  .collaboration-project-create-generation-model
-  select:focus {
-  border-color: rgb(var(--color-accent, 59 130 246));
 }
 
 .collaboration-project-create-group-recommendation > div > span {
@@ -1525,16 +1445,13 @@
   white-space: pre-wrap;
 }
 
-.collaboration-dialog form,
-.collaboration-settings {
+.collaboration-dialog form {
   display: grid;
   gap: 16px;
 }
 
 /* Keep dialog defaults weaker than feature field and focus styles. */
-:where(.collaboration-dialog) label,
-.collaboration-issue-detail label,
-.collaboration-settings label {
+:where(.collaboration-dialog) label {
   display: grid;
   gap: 6px;
   color: rgb(var(--color-text-secondary));
@@ -1543,12 +1460,7 @@
 /* A combobox paints the field on its wrapper, including the search icon. */
 .collaboration-dialog :where(input:not([type='checkbox'], [type='radio'], [role='combobox'])),
 .collaboration-dialog :where(textarea),
-.collaboration-dialog :where(select),
-.collaboration-issue-detail input:not([type='checkbox']):not([type='radio']),
-.collaboration-issue-detail textarea,
-.collaboration-issue-detail select,
-.collaboration-settings input:not([type='checkbox']):not([type='radio']),
-.collaboration-settings textarea {
+.collaboration-dialog :where(select) {
   min-height: 38px;
   border: 1px solid rgb(var(--color-border));
   border-radius: 8px;
@@ -1557,15 +1469,12 @@
   background: rgb(var(--color-bg-base));
 }
 
-.collaboration-dialog textarea,
-.collaboration-issue-detail textarea,
-.collaboration-settings textarea {
+.collaboration-dialog textarea {
   min-height: 100px;
   resize: vertical;
 }
 
-.collaboration-dialog footer:where(:not(.collaboration-project-create-footer)),
-.collaboration-issue-detail footer {
+.collaboration-dialog footer:where(:not(.collaboration-project-create-footer)) {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
@@ -1592,9 +1501,7 @@
 }
 
 .collaboration-current-assignment > header > span,
-.collaboration-current-assignment > p,
-.collaboration-current-assignment-main small,
-.collaboration-current-assignment-source {
+.collaboration-current-assignment > p {
   color: rgb(var(--color-text-secondary));
 }
 
@@ -1604,43 +1511,6 @@
 
 .collaboration-current-assignment > div {
   gap: 10px;
-}
-
-.collaboration-current-assignment-avatar {
-  display: inline-flex;
-  width: 28px;
-  height: 28px;
-  flex: 0 0 28px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 999px;
-  background: rgb(var(--color-text-primary));
-  color: rgb(var(--color-background));
-  font-weight: 500;
-}
-
-.collaboration-current-assignment-avatar.is-agent {
-  background: rgb(var(--color-muted));
-  color: rgb(var(--color-text-primary));
-}
-
-.collaboration-current-assignment-main {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-}
-
-.collaboration-current-assignment-main b,
-.collaboration-current-assignment-main small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.collaboration-current-assignment-source {
-  flex: 0 1 auto;
-  text-align: right;
 }
 
 .collaboration-dialog footer :where(button:not(.collaboration-primary-button)) {
@@ -1658,26 +1528,6 @@
   gap: 12px;
 }
 
-.collaboration-project-location {
-  display: flex;
-  gap: 16px;
-  border: 0;
-  margin: 0;
-  padding: 0;
-}
-
-.collaboration-project-location legend {
-  margin-bottom: 8px;
-  color: rgb(var(--color-text-secondary));
-}
-
-.collaboration-project-location label {
-  display: inline-flex;
-  grid-template-columns: none;
-  align-items: center;
-  gap: 6px;
-}
-
 .automatic-processing-selected {
   border-color: rgb(var(--color-focus, var(--color-primary)));
   background: rgb(var(--color-focus, var(--color-primary)) / 0.05);
@@ -1690,15 +1540,6 @@
 
 .automatic-processing-selected-icon {
   color: rgb(var(--color-focus, var(--color-primary)));
-}
-
-.automatic-processing-selected-avatar {
-  color: rgb(var(--color-focus, var(--color-primary)));
-  background: rgb(var(--color-focus, var(--color-primary)) / 0.1);
-}
-
-.automatic-processing-picker-open {
-  box-shadow: 0 0 0 2px rgb(var(--color-focus, var(--color-primary)) / 0.2);
 }
 
 @media (max-width: 767px) {

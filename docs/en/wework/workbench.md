@@ -49,6 +49,11 @@ The tabs below the title are **Task**, **Assistants**, **Collaboration** and **P
 
 **Task** counts each unread task once. A collapsed project shows its own unread count. Click the arrow next to **New task** and choose **Filter by priority** to find unread tasks, including those in collapsed projects or behind **Show more**. Opening an unread task reduces the count. Hidden projects and filtered-out offline tasks are excluded.
 
+Right-click any of the four sidebar tabs. The only command is **Mark all read**, disabled when the tab has no unread items. Choosing it keeps your current page and the other tabs’ counts unchanged.
+
+- **Task** and **Assistants** mark the tasks or direct assistant messages counted by that tab as read.
+- **Collaboration** and **Pending** clear the badge on the tab you chose. It then counts only newly assigned issues or new pending items. WeWork saves this read state per account on this device. Issue assignments, pending items and approval status stay unchanged.
+
 In **Task** or **Collaboration**, click **New task** or **New issue** below the tabs. In **Assistants**, select **More tools → Delegate work**. Enter the details on the right. Select a list item to return to existing work.
 
 In **Task**, the button next to **New task** has two parts. Click the icon on the left to run the current action or the arrow on the right to open **Task views**. The three-line filter icon indicates **Filter by priority**. In any main view, use **More tools** to open **Plugins**, **Applications** or **Cloud work**.
@@ -59,9 +64,7 @@ Select a personal assistant and click **Schedule** in the right pane header to m
 
 If the **WeWork** title is hidden in a narrow window, expand the sidebar. In **Collaboration**, open **Collaboration navigation** to reach the menu. In pending item details, click **Back to list** to see the title and menu.
 
-The cloud at the bottom left shows how many devices are online. Click it to check device status or add a device. The puzzle icon opens **Plugins** directly.
-
-In **Collaboration**, **My work**, **Projects**, **Agents** and the groups scroll together. The views and actions at the top and the account at the bottom remain visible. Expand the right pane to switch between the assistant and open issues in its header.
+In **Collaboration**, **My work**, **Projects**, **Agents** and the groups scroll together. The views and actions at the top and the [status bar](#workspace-status-bar) at the bottom of the window remain visible. Expand the right pane to switch between the assistant and open issues in its header.
 
 <a id="panel-tabs"></a>
 
@@ -79,9 +82,13 @@ The Tasks sidebar no longer includes Cross-device history. Updating Wework also 
 
 In narrow windows, the strip reveals the current tab and fits each tab within the available width. Mobile tabs, new-tab, notification and feedback controls provide targets of at least 44px; empty workspace action slots leave their width available to tabs. Arrow keys, Home and End move focus; Enter or Space activates the focused tab. Moving focus does not automatically open a sign-in flow.
 
-On Windows and Linux, the mobile layout places workspace tabs below the window action bar, keeping the application menu, notifications, feedback and window controls available.
+On Windows and Linux, the mobile layout places workspace tabs below the window action bar. The application menu and window controls stay at the top. Notifications and feedback are in the status bar at the bottom.
 
-To keep the current page open separately in **Task**, **Assistants** or **Collaboration**, choose **More tools → Open in new tab**. Select the new tab above the right pane to return to that page. Select **Main window** to return to the main views.
+Hold `⌘` on macOS or `Ctrl` on Windows or Linux and click a view, task or assistant in the left sidebar to open it in a separate top tab. The original page stays open. You can also use this shortcut on an issue in **My work**, a project list or a board. In **Pending**, it opens the source task or issue. If the destination is already open in another separate tab, WeWork switches to it. You can also right-click an individual task, assistant or issue and choose **Open in new tab** or **Open in new window**.
+
+To open a project in a new tab or window, switch to **Collaboration** and use the same shortcut or right-click menu on a project in the sidebar. In the **Task** sidebar, holding the modifier key while clicking a project name only expands or collapses its task group.
+
+After opening a page in a new tab, select its tab above the right pane to return to that page. Select **Main window** to return to the main views.
 
 Select **Workbenches** at the upper left to [open or manage custom workbenches on this computer](./plugins-and-skills.md#smart-apps). Choosing an open workbench returns you to its existing tab. When the sidebar is collapsed, the button moves beside the sidebar toggle.
 
@@ -95,7 +102,9 @@ Drag top tabs to reorder them. Right-click for **Pin/Unpin tab**, **Close other 
 
 Task and Workspace tabs retain their mounted interface while they are in the background instead of recreating it whenever the user returns. Unsent drafts, the selected project, board routes, and panel state therefore restore immediately, and background tabs do not restart the workbench runtime. The first Task workbench centrally prewarms the Codex app catalog needed by composers; mounting a composer or switching tabs does not request the catalog again. A Workspace board loads task-composer model and skill catalogs on demand only when the user creates a runtime task from an issue, avoiding the complete Task-workbench startup cost during ordinary board browsing.
 
-When many tabs are open, the tab list scrolls horizontally while **+** and the feedback button remain visible. A tab can also be moved to a separate window from its context menu. After the move succeeds, the source window removes the tab and the destination window contains only the moved tab and its state; it does not create the three default tabs again. If destination-window creation fails, the source tab remains unchanged.
+When many tabs are open, the tab list scrolls horizontally while **+** remains visible.
+
+To move an existing independent tab, right-click that tab in the top tab bar and choose **Open in new window**. The tab leaves the original window and keeps its state as the only tab in the new window. If the new window fails to open, the original tab stays in place.
 
 On macOS, after switching to another app, clicking the Wework icon in the Dock returns to the most recently used workbench window, including a separate tab window. If that window has closed, Wework returns to the main window.
 
@@ -107,9 +116,36 @@ With multiple tabs open and the sidebar collapsed, the [pending preview](#ai-que
 
 The Task page and auxiliary product pages such as Plugins and Cloud Work share the same full-bleed desktop content container below the title bar. Switching pages within a tab therefore keeps the left sidebar's position and chrome stable instead of shifting with the page type. Pages may still render their own internal chrome inside this container.
 
-If a cloud address is configured, select **Sign in to Wegent** at the bottom of the left sidebar to open the authorization dialog. The adjacent gear opens the account menu for settings, updates, and usage. After signing in, select your account name to open the menu.
-
 The Task, Assistants, Collaboration and Pending views share the left-sidebar width preference. Drag the right edge of the sidebar or tab to the divider and use the Left and Right Arrow keys to resize; Home and End reach the current minimum and maximum. Narrow windows reserve space for content and restore the preferred width when wider. Use the upper-left toggle or the configured shortcut (Command+B by default on macOS) to collapse or expand the sidebar. In narrow windows, manually opening the task sidebar floats it over the content. At desktop widths (1024px and above), the cloud Wegent tab uses the same split-pane appearance and width range. Resize its sidebar by dragging or using the keyboard. The embedded webpage stores its own width preference.
+
+<a id="workspace-status-bar"></a>
+
+## Status bar
+
+The full desktop workspace shows global status and actions on one row at the bottom of the window. The bar stays visible in the main window and detached workspaces when you switch pages or collapse the sidebar.
+
+- Click the **gear on the left** to open [Settings](./settings.md) directly. An update button appears on the left when an update is available.
+- To open **Account and settings**, click your username at the left end of the bar, or your email if no username is available. If a cloud address is configured and you’re signed out, click **Sign in to Wegent** to sign in or the adjacent arrow to open the menu. With a local-only account, click the profile icon. The menu offers **About**, **Check for updates** and quota details, plus **Log out** when signed in.
+- Click **Plugins** on the left or choose **More tools → Plugins** to [install and manage plugins](./plugins-and-skills.md). Use **Plugins** in the task composer to choose plugins for the current task.
+- The cloud beside **Plugins** counts other online devices, including busy ones. It excludes this computer and offline devices. If all other devices are offline, it shows **0**. Click the cloud for [My devices](./devices.md). If this computer is your only device, choose **Account and settings → My devices**.
+- The middle stays clear. On the **right**, [Model quota](./settings.md#account-menu-quota-details) sits to the left of the coffee cup. Once the workspace is ready, it shows each period’s remaining percentage by model or model group, with short progress bars when space allows. Your cloud balance appears when you sign in to the cloud. If no data is available, hover over the icon for a hint. Click the summary or icon to see details, check reset times or refresh manually.
+- Click the coffee cup between Model quota and the bell to turn [Away mode](#away-mode) on or off.
+- Click the bell for [Notifications](#notification-controls) or **Report a problem** at the far right to [troubleshoot or export logs](./troubleshooting.md#getting-help).
+
+Cloud and local service alerts appear only when something needs attention. Staying signed out does not trigger an alert or block local tasks.
+
+Focused conversation windows hide the status bar. Click **Full workspace** in the title bar to show it.
+
+<a id="away-mode"></a>
+
+### Away mode
+
+Before stepping away, click the **Away mode** coffee cup in the bottom status bar of any full workspace window. A checkmark shows that the mode is on for all windows on this computer. Other devices are unaffected.
+
+- The computer stays awake when idle, even if no tasks are running or Wework is minimized to the tray. The display can still turn off. Manually putting the computer to sleep or closing the lid follows your system settings.
+- Starting with the next model request, new and running tasks on this computer continue authorized work that doesn’t need your input. When a step needs your decision, AI reports what’s blocked without asking a question or assuming your answer. Existing questions remain pending. Approval and sign-in requirements still apply.
+
+Click the coffee cup again when you return. Quitting Wework also turns off Away mode. Your existing **Settings → General → Runtime → Prevent sleep while tasks are running** preference then applies again.
 
 <a id="board-automations"></a>
 
@@ -215,9 +251,9 @@ New tasks appear immediately at the top of their project's task list. Tasks with
 
 <!-- ui-source: src/features/notifications/RuntimeInteractionsPage.tsx -->
 
-Open **Left sidebar → Pending**, or choose **Needs your input** from the title-bar notification bell. This view collects structured questions from task conversations, projects and your stand-in, plus ordinary Issues currently awaiting you in native local and cloud projects. Its left list groups entries under **Tasks, Projects, and Stand-in**, newest recorded time first within each group. Empty groups are hidden. Each question appears once; project questions initiated by your stand-in belong to Stand-in, and an Issue with a question entry is not repeated as ordinary work.
+Open **Left sidebar → Pending**, or choose **Status bar → Bell → Needs your input**. This view collects structured questions from task conversations, projects and your stand-in, plus ordinary Issues currently awaiting you in native local and cloud projects. Its left list groups entries under **Tasks, Projects, and Stand-in**, newest recorded time first within each group. Empty groups are hidden. Each question appears once; project questions initiated by your stand-in belong to Stand-in, and an Issue with a question entry is not repeated as ordinary work.
 
-The count next to **Pending** shows how many items still need your attention. When work is waiting and you're outside **Pending**, the strip in the upper left shows a source icon and one item's summary. If the text is too long to fit, it pauses briefly at the start, scrolls horizontally to the end, pauses again and returns to the start. The icon stays in place and short summaries stay still.
+After you choose **Mark all read** on the **Pending** sidebar tab, its badge counts only new items. Open **Pending** to see the full count above the list. When work is waiting and you're outside **Pending**, the strip in the upper left shows a source icon and one item's summary. If the text is too long to fit, it pauses briefly at the start, scrolls horizontally to the end, pauses again and returns to the start. The icon stays in place and short summaries stay still.
 
 Automatic scrolling pauses when you hover over the strip, focus it or scroll manually. Swipe left or right with a trackpad, hold **Shift** while scrolling the mouse wheel, drag the text sideways, or focus the strip and press **←** or **→**. If your system uses reduced motion, only manual scrolling is available. Scrolling keeps the same item in view and leaves its unread status unchanged.
 
@@ -293,18 +329,16 @@ For one project, open **Collaboration → select project → board**, then selec
 
 <a id="notification-controls"></a>
 
-Open **Title bar bell → Stand-in alerts** to see assistant messages and Issue results. An unread assignment counts only under Collaboration. Once the assignment is read, new assistant results count under Stand-in alerts. Turning off Task updates leaves Stand-in alerts unchanged.
+Click the bell on the right of the status bar. The **Notifications** panel opens above it. Select **Stand-in alerts** to see assistant messages and Issue results. An unread assignment counts only under Collaboration. Once the assignment is read, new assistant results count under Stand-in alerts. Turning off Task updates leaves Stand-in alerts unchanged.
 
 Under **Notification settings → Stand-in alerts**, you can control in-app and system notifications separately. Turning off in-app notifications marks existing assistant results as read. Turning them back on keeps results received while muted out of the unread count.
-
-Open **titlebar bell → Notification center**, not the obsolete account-area away-reminder bubble.
 
 | Action         | Steps and limits                                                                                                                                                                        |
 | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Browse         | Select task, stand-in, collaboration or general sources and open the original task/project; reading is not handling or approval                                                         |
 | Mark all read  | Mark the aggregated notification set read; does not complete tasks or submit outstanding answers                                                                                        |
 | Refresh/more   | Refresh and load further records when available; inspect errors and retry without repeating business actions                                                                            |
-| Channels       | Center → Settings → configure in-app, system and IM per source. Task/stand-in IM requires the runtime API, not all their channels. Collaboration/general preferences require cloud APIs |
+| Channels       | Bell → Notification settings → configure in-app, system and IM per source. Task/stand-in IM requires the runtime API, not all their channels. Collaboration/general preferences require cloud APIs |
 | IM connections | Stand-ins and tasks share existing account IM conversations by default without a target picker; platform authorization is still required                                                |
 
 System notification permission also applies. The center differs from **Needs your input**, which retains business questions and their handling state.
@@ -321,9 +355,9 @@ Synchronous answers release the original waiting request. Asynchronous answers s
 
 <a id="task-split-panes"></a>
 
-## Split tasks by dragging
+## Split tasks
 
-In the task title bar, select **Split pane actions** and choose left, right, up, or down. When multiple panes are open, you can close the current pane at the bottom of the same menu.
+In the task title bar, select **More (…) → Split pane** and choose **Split left**, **Split right**, **Split up**, or **Split down**. When multiple panes are open, select **More (…) → Split pane → Close split pane** in the pane you want to close. The other panes stay open.
 
 Drag a task from the sidebar to the top, bottom, left, or right target in the workbench to create a split in that direction. Dropping on the center target replaces the task in the current area. Once the pointer enters the workbench, sidebar sorting and automatic scrolling stop so they cannot take over the split operation. Move the pointer back into the sidebar to resume task reordering.
 
@@ -379,21 +413,19 @@ Excel workbooks (`.xlsx`, `.xlsm`) store the last calculated result of each form
 | Copy contents                  | Copies supported text; unavailable for binary or unreadable remote content                            |
 | Reveal location                | Locate the local file or directory in the system file manager                                         |
 
-In a local workspace, select the app icon in the task title bar to open the current directory with the preferred app. Select **Open** or the arrow to switch apps. A checkmark identifies the current choice. Wework remembers your choice for this directory after the app opens successfully. Narrow panes show only the app icon and arrow. **Manage open-with apps** stays at the bottom as you scroll through the apps.
+In a local workspace, select **More (…) → Open** in the task title bar and choose an app such as VS Code to open the current folder. After the app opens successfully, Wework remembers it as the preferred app for this folder. At the bottom of the menu, **Open folder** opens Finder or File Explorer and leaves your preferred app unchanged.
 
-In a remote workspace that supports file browsing, select **Open** to open the directory in the Files panel. The menu indicates when the project IDE is unavailable on the device.
+In a remote workspace, select **More (…) → Open** in the task title bar. Choose **Open project IDE** if the device has it enabled.
 
 ### Choose apps and order
 
-On macOS, **Open** uses the system default app for the local file in the preview. The adjacent dropdown and **Open with** in the file path’s context menu list the apps macOS provides for that file and mark the default. The title bar’s workspace menu offers shortcuts for opening the directory and selecting an IDE.
+On macOS, **Open** in the preview toolbar uses the system default app for the local file. The adjacent dropdown and **Open with** in the file path’s context menu list the apps macOS provides for that file and mark the default.
 
 <!-- ui-source: src/components/settings/WorkspaceOpenersSettingsPage.tsx -->
 
-In a local task, click **Open** in the title bar to open the folder with the displayed app. The arrow lists available apps and marks the current one with a check. Wework remembers your choice for this folder after the app opens successfully.
+Choose **Manage open-with apps** just above **Open folder** or go to **Settings → Coding → Open with**. Both actions stay visible as you scroll through the app list. The list includes only applications found locally. Use the arrows to order apps shown in the menu. Hidden apps appear in a separate **Hidden from menu** section and do not take part in reordering. Hiding does not uninstall the application, and showing it again reuses its previous relative position. **Reset** clears visibility and order preferences.
 
-Use **the arrow beside Open → Manage open-with apps** or **Settings → Coding → Open with** to manage apps Wework detects for its workspace shortcuts on the current computer. The list includes only applications found locally. Use the arrows to order apps shown in the menu. Hidden apps appear in a separate **Hidden from menu** section and do not take part in reordering. Hiding does not uninstall the application, and showing it again reuses its previous relative position. **Reset** clears visibility and order preferences.
-
-Wework refreshes local tool detection when the opening menu is shown or the settings page opens. When the application regains focus, it checks again only after the 30-second cooldown. Applications installed or removed during the cooldown may not appear immediately, so use **Refresh** in the settings page for an immediate update. If a listed application was moved or uninstalled, a failed launch refreshes the list and shows a recovery message. The host log records the opener ID, operation, target path and underlying error for investigation in Wework logs and developer tools.
+Wework checks for local apps when you expand **More (…) → Open** or visit the **Open with** settings page. When Wework regains focus, it checks again only after the 30-second cooldown. Applications installed or removed during the cooldown may not appear immediately, so use **Refresh** in the settings page for an immediate update. If a listed application was moved or uninstalled, a failed launch refreshes the list and shows a recovery message. The host log records the opener ID, operation, target path and underlying error for investigation in Wework logs and developer tools.
 
 When you switch tasks, the title bar reuses the app list if the last successful check was less than 30 seconds ago. If detection times out or fails, click **Refresh** beside the message. You can still use the apps from the last successful check. Once the check succeeds, the list updates and the message disappears.
 
@@ -417,7 +449,9 @@ Citation paths preserve literal filenames, including Unicode, spaces, percent si
 
 Press `⌘J` on macOS or `Ctrl+J` on Windows to show or hide the bottom panel. Hiding the panel keeps terminal sessions and their commands running. To end a session, click **×** on its terminal tab.
 
-Select **+** in the bottom tab bar to choose **Terminal**, **IDE**, or **Desktop**, depending on the active device's capabilities. Terminal starts in the active project or the task's Git worktree. IDE opens in the system default browser. When available, Desktop opens in Wework's built-in browser.
+Select **+** in the bottom tab bar to choose **Terminal**, **IDE**, or **Desktop**, depending on the active device's capabilities. IDE opens in the system default browser. When available, Desktop opens in Wework's built-in browser.
+
+Open terminals keep their working directory, running commands, and output when you switch tasks or a task enters or leaves the queue. New terminals start in the current project directory or the task's Git worktree once it is ready. If you opened a terminal in the project directory while the task was queued, select **+** → **Terminal** after the worktree is ready to open another terminal there.
 
 When diagnosing a terminal that does not repaint after a task switch, frontend logs record the terminal type, task and session identifiers, activation phase, xterm row and column count, container dimensions, and hidden state. They never record terminal output, commands, or workspace paths.
 

@@ -22,6 +22,24 @@ async fn check_anonymous_requests(base: &str) -> Result<()> {
             401,
         ),
         (Method::POST, "external/oauth/token", 422),
+        (Method::POST, "external/oauth/revoke", 422),
+        (Method::GET, "tasks/share/info", 422),
+        (Method::POST, "groups", 401),
+        (Method::POST, "groups/org/team/members", 401),
+        (Method::DELETE, "groups/org/team", 401),
+        (Method::POST, "runtime-work/workspaces/remove", 401),
+        (Method::POST, "plugins/publication-requests/7/withdraw", 401),
+        (
+            Method::POST,
+            "plugins/publication-requests/7/revisions",
+            401,
+        ),
+        (
+            Method::POST,
+            "plugins/builtin/example/ensure-installed",
+            401,
+        ),
+        (Method::POST, "smart-apps/submissions/7/cancel", 401),
         (Method::GET, "external/oauth/userinfo", 401),
     ] {
         let response = client
@@ -39,6 +57,12 @@ async fn check_anonymous_requests(base: &str) -> Result<()> {
         } else if status == 422 {
             assert_eq!(body["detail"], "Request parameter validation failed");
             assert!(body["errors"].is_array(), "{path}: {body}");
+            if path == "tasks/share/info" {
+                assert_eq!(
+                    body["errors"][0]["loc"],
+                    serde_json::json!(["query", "share_token"])
+                );
+            }
         }
     }
     Ok(())
@@ -82,6 +106,7 @@ async fn team_members_enforce_management_and_revoke_access() -> Result<()> {
         let result: Result<()> = async {
             check_anonymous_requests(&base).await?;
             check_validation(&base, &app).await?;
+            check_group_writes(&base, &app).await?;
             for resource in ["Team/25", "Task/25"] {
                 check_members(&format!("{base}/share/{resource}/members"), &app)
                     .await.with_context(|| format!("membership for {resource}"))?;
@@ -192,5 +217,53 @@ async fn check_members(url: &str, app: &crate::state::AppState) -> Result<()> {
             == json!({"message":"Member removed successfully"})
     );
     ensure!(list().send().await?.status().as_u16() == 404);
+    Ok(())
+}
+
+async fn check_group_writes(base: &str, app: &crate::state::AppState) -> Result<()> {
+    use serde_json::json;
+    let client = crate::app_test_support::auth_http_client_builder().build()?;
+    let token = wegent_identity::access_token::subject_access_token(&app.auth, "creator").unwrap();
+    let groups = format!("{base}/groups");
+    for name in ["org", "org/team", "org/team/dev"] {
+        let response = client
+            .post(groups.as_str())?
+            .json(&json!({"name":name}))
+            .bearer_auth(&token)
+            .send()
+            .await?;
+        let status = response.status().as_u16();
+        let body = response.json::<serde_json::Value>().await?;
+        ensure!(
+            status == 201 && body["name"] == name,
+            "create {name}: {status} {body}"
+        );
+    }
+    let path = format!("{groups}/org/team/dev/members");
+    let response = client
+        .post(path.as_str())?
+        .json(&json!({"user_id":2,"role":"Reporter"}))
+        .bearer_auth(&token)
+        .send()
+        .await?;
+    let status = response.status().as_u16();
+    let body = response.json::<serde_json::Value>().await?;
+    ensure!(
+        status == 201 && body["user_id"] == 2,
+        "invite: {status} {body}"
+    );
+    for (name, expected) in [
+        ("org", 400),
+        ("org/team/dev", 204),
+        ("org/team", 204),
+        ("org", 204),
+    ] {
+        let response = client
+            .delete(format!("{groups}/{name}"))?
+            .bearer_auth(&token)
+            .send()
+            .await?;
+        assert_eq!(response.status().as_u16(), expected, "delete {name}");
+    }
     Ok(())
 }

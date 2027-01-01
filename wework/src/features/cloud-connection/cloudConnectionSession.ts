@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { TFunction } from 'i18next'
 import { ApiError } from '@/api/http'
+import { createCloudImpersonation } from './cloudImpersonation'
 import {
   commitDesktopCloudAuthorization,
   clearDesktopCloudCredentials,
@@ -573,6 +574,7 @@ export function createCloudConnectionSession(
     return () => window.clearInterval(timer)
   }
   const resume = () => {
+    if (impersonation.session) void impersonation.refresh()
     if (
       snapshot.apiBaseUrl &&
       (snapshot.status === 'connected' ||
@@ -601,11 +603,13 @@ export function createCloudConnectionSession(
       dirty = true
     })
   let accountLifetime: ReturnType<typeof createAccountSession> | undefined
+  const impersonation = createCloudImpersonation(() => value, publish)
   function buildValue(): CloudConnectionContextValue {
-    const activeSnapshot =
+    const activeSnapshot = impersonation.resolve(
       snapshot.status === 'connected' && !readStoredCloudConnection()
         ? DISCONNECTED_STATE
         : snapshot
+    )
     const effectiveSnapshot =
       authorization && activeSnapshot.status !== 'connected'
         ? {
@@ -627,6 +631,8 @@ export function createCloudConnectionSession(
     if (isConnected) accountLifetime ??= createAccountSession()
     return {
       ...effectiveSnapshot,
+      impersonate: isConnected && !impersonation.session ? impersonation.start : undefined,
+      impersonation: impersonation.session,
       managedPlugins:
         isConnected &&
         effectiveSnapshot.user?.has_managed_plugins &&
@@ -640,7 +646,7 @@ export function createCloudConnectionSession(
         : effectiveSnapshot.status,
       getTokenForAccount,
       connectWithAuthorization,
-      refreshUser,
+      refreshUser: impersonation.session ? impersonation.refresh : refreshUser,
       disconnect,
     }
   }
@@ -776,6 +782,7 @@ export function createCloudConnectionSession(
         listeners.delete(listener)
         queueMicrotask(() => {
           if (listeners.size) return
+          impersonation.reset()
           accountLifetime?.abort()
           accountLifetime = undefined
           lifetime += 1

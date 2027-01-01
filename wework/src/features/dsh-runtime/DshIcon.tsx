@@ -1,10 +1,10 @@
 import {
+  Bug,
   Clock,
   Cloud,
-  Download,
   Grid3X3,
-  MessageSquareWarning,
   Puzzle,
+  SquareArrowUp,
   type LucideIcon,
   type LucideProps,
 } from 'lucide-react'
@@ -13,12 +13,12 @@ import { DynamicIcon, iconNames, type IconName } from 'lucide-react/dynamic.js'
 const DSH_ICON_NAMES = new Set<string>(iconNames)
 // Keep persistent shell actions independent of the optional plugin icon catalog.
 const DSH_ICON_ALIASES: Record<string, LucideIcon> = {
+  bug: Bug,
   clock: Clock,
   applications: Grid3X3,
   cloud: Cloud,
-  download: Download,
-  'message-square-warning': MessageSquareWarning,
   puzzle: Puzzle,
+  'square-arrow-up': SquareArrowUp,
 }
 
 interface DshIconProps extends LucideProps {

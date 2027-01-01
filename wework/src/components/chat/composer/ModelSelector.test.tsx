@@ -1,6 +1,14 @@
 import { CloudTodoModal } from '@/features/todo/CloudTodoModal'
 import type { UnifiedModel } from '@/types/api'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 const isMobileMock = vi.hoisted(() => vi.fn())
@@ -31,14 +39,21 @@ vi.mock('@/features/cloud-connection/modelExecution', () => modelExecutionMock)
 
 vi.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => ({
-    t: (key: string, fallback?: string) => fallback ?? key,
+    t: (key: string, fallback?: unknown) => (typeof fallback === 'string' ? fallback : key),
   }),
 }))
 
+import { taskTarget } from '@/components/layout/parallelTaskTargets'
+import { useWorkbenchParallelModels } from '@/components/layout/useWorkbenchParallelModels'
 import { useWorkbenchModels } from '@/features/workbench/useWorkbenchModels'
+import {
+  conversationExecutionTools,
+  conversationToolSetup,
+} from '@/features/workbench/runtimeModelSelection'
 import { conversationRunnerModels } from '@wegent/collaboration'
 import { getDesktopModelSelectorCollisionPadding } from '@wegent/collaboration/controls/model-selector-layout'
 import { ModelSelector } from './ModelSelector'
+import { ComposerAvailabilityContext, createComposerAvailability } from './composerAvailability'
 
 const SHELL_LEFT = 800
 const WINDOW_INNER_WIDTH = 1200
@@ -221,6 +236,70 @@ describe('ModelSelector desktop layout', () => {
     expect(button).toHaveAccessibleDescription('Model selector, GPT 5.5 High')
   })
 
+  test('blocks a stale parallel choice after a catalog refresh until the user removes it', async () => {
+    const primary: UnifiedModel = {
+      ...SAMPLE_MODEL,
+      runtime: { family: 'codex', provider: 'codex' },
+    }
+    const secondary = { ...primary, name: 'gpt-secondary', modelId: 'gpt-secondary' }
+    const submit = vi.fn().mockResolvedValue(true)
+    const { result, rerender } = renderHook(
+      (models: UnifiedModel[]) =>
+        useWorkbenchParallelModels({
+          enabled: true,
+          tools: conversationExecutionTools(models, [], true),
+          scopeKey: 'draft',
+          ownershipKey: 'catalog-refresh',
+          selectedToolId: 'codex',
+          chooseTool: vi.fn(),
+          setError: vi.fn(),
+          projectChat: { selectedModel: primary, selectedModelOptions: {} },
+          submit,
+        }),
+      { initialProps: [primary, secondary] }
+    )
+    const target = taskTarget(result.current.tasks!.tools.get('codex')!, secondary)
+    act(() => result.current.tasks!.onEnter())
+    act(() => result.current.tasks!.setItem(1, target))
+    expect(result.current.selectionError).toBeUndefined()
+    rerender([primary])
+    expect(result.current.tasks!.items[1]).toEqual(target)
+    expect(result.current.tasks!.models[1]).toBeUndefined()
+    expect(result.current.selectionError).toBeTruthy()
+    expect(await result.current.submit('draft')).toBe(false)
+    expect(submit).not.toHaveBeenCalled()
+    act(() => result.current.tasks!.remove(1))
+    expect(result.current.selectionError).toBeUndefined()
+    expect(await result.current.submit('draft')).toBe(true)
+  })
+
+  test('a replacement tool picker waits for a new open request in the same draft', () => {
+    const availability = createComposerAvailability()
+    const picker = (tool: string, disabled = false) => (
+      <ComposerAvailabilityContext.Provider value={availability}>
+        <ModelSelector
+          key={tool}
+          models={[SAMPLE_MODEL]}
+          selectedModel={SAMPLE_MODEL}
+          selectedModelOptions={{}}
+          onSelectModel={vi.fn()}
+          onSelectModelOption={vi.fn()}
+          disabled={disabled}
+        />
+      </ComposerAvailabilityContext.Provider>
+    )
+    const { rerender } = render(picker('one', true))
+    expect(availability.models.read()).toBeNull()
+    rerender(picker('one'))
+    act(() => availability.models.read()?.())
+    expect(screen.getByTestId('model-selector-menu')).toBeInTheDocument()
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    rerender(picker('two'))
+    expect(screen.queryByTestId('model-selector-menu')).not.toBeInTheDocument()
+    act(() => availability.models.read()?.())
+    expect(screen.getByTestId('model-selector-menu')).toBeInTheDocument()
+  })
+
   test('shows tool selection guidance separately from a genuinely empty model catalog', () => {
     const props = {
       models: [],
@@ -350,6 +429,67 @@ describe('ModelSelector desktop layout', () => {
       'data-model-picker-switchable',
       'false'
     )
+  })
+
+  test('a native CLI does not hide local model setup or make the unconfigured tool runnable', async () => {
+    createShellElement({ hidden: true })
+    const choose = vi.fn()
+    const picker = (local: boolean, installed: boolean, models: UnifiedModel[] = []) => {
+      const tools = conversationExecutionTools(
+        models,
+        [
+          { id: 'codex', label: 'Codex', runtime: 'codex', available: installed },
+          { id: 'claude_code', label: 'Claude Code', runtime: 'claude_code', available: true },
+        ],
+        true
+      )
+      return (
+        <ModelSelector
+          models={models}
+          selectedModel={null}
+          selectedModelOptions={{}}
+          disabled={false}
+          onSelectModel={choose}
+          workbenchPicker={{
+            toolMenu: {
+              toolIndex: tools,
+              conversationTools: [...tools.values()],
+              setup: local ? conversationToolSetup(tools) : undefined,
+              requiresSelection: true,
+              nativeFallbackRuntimes: new Set(['claude_code']),
+              onConversationToolChange: choose,
+              onChooseToolModel: choose,
+            },
+          }}
+        />
+      )
+    }
+    const { rerender } = render(picker(true, true))
+    const open = () => fireEvent.click(screen.getByTestId('model-selector-button'))
+    const setupId = 'workbench-harness-setup-codex'
+    open()
+    expect(await screen.findByTestId('workbench-harness-option-claude_code')).toBeEnabled()
+    expect(screen.getByTestId('model-selector-empty-state')).toBeVisible()
+    expect(screen.queryByTestId('workbench-harness-option-codex')).toBeNull()
+    fireEvent.click(screen.getByTestId(setupId))
+    expect(navigateToMock).toHaveBeenCalledWith('/settings/personal/models')
+    expect(screen.queryByTestId('model-selector-menu')).toBeNull()
+    open()
+    fireEvent.click(await screen.findByTestId('workbench-tool-add'))
+    expect(screen.getByTestId('workbench-tool-model-settings')).toHaveTextContent('Codex')
+    fireEvent.click(screen.getByTestId('workbench-tool-setup-back'))
+    rerender(picker(false, true))
+    expect(screen.queryByTestId(setupId)).toBeNull()
+    rerender(picker(true, false))
+    expect(screen.queryByTestId(setupId)).toBeNull()
+    rerender(
+      picker(true, true, [
+        { ...SAMPLE_MODEL, runtime: { family: 'openai.openai-responses', provider: 'local' } },
+      ])
+    )
+    expect(screen.queryByTestId(setupId)).toBeNull()
+    expect(screen.getByTestId('workbench-harness-option-codex')).toBeEnabled()
+    expect(choose).not.toHaveBeenCalled()
   })
 
   test('opens setup destinations from the empty model menu', async () => {

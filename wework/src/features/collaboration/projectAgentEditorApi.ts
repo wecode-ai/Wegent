@@ -9,7 +9,7 @@ const editorApis = new WeakMap<
   WeakMap<RunnerCatalogApi, ProjectChatAgentEditorApi>
 >()
 
-function editorAgent(agent: WorkspaceProjectAgent) {
+export function editorAgent(agent: WorkspaceProjectAgent) {
   // The shared API accepts both wire and renderer field names. Normalize only
   // the definition's top-level fields; policies and MCP keys remain untouched.
   const record = Object.fromEntries(

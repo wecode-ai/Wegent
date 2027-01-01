@@ -9,12 +9,15 @@ import { useDshSlotEntries } from '@/features/dsh-runtime/useDshSlotEntries'
 import { inferWorkspaceTabKind } from './workspaceTabs'
 import type { WorkspaceTabsContextValue } from './workspaceTabsContextValue'
 
-type ToolGroup = { menu: Tool[]; account: Tool[]; shortcut: Tool[] }
+type ToolGroup = Record<'menu' | 'account' | 'account-menu' | 'shortcut', Tool[]>
+export type SidebarToolPlacement = keyof ToolGroup | 'list'
 
 function append(group: ToolGroup, item: Tool) {
   group.menu.push(item)
-  if (item.placement === 'shortcut' || item.placement === 'account')
-    group[item.placement].push(item)
+  if (item.placement === 'shortcut') group.shortcut.push(item)
+  if (item.placement !== 'account') return
+  group.account.push(item)
+  if (item.surface === 'module' && item.accountMenu) group['account-menu'].push(item)
 }
 
 // Only the launcher spans all views. The sidebar list and menu share the same
@@ -28,7 +31,12 @@ function groupTools(registered: readonly Tool[], experimental: boolean) {
     )
     .sort((a, b) => (a.order ?? 100) - (b.order ?? 100))
   const launcher: (Tool & { path: string })[] = []
-  const shared: ToolGroup = { menu: [], account: [], shortcut: [] }
+  const shared: ToolGroup = {
+    menu: [],
+    account: [],
+    'account-menu': [],
+    shortcut: [],
+  }
   const groups = new Map<SidebarView, ToolGroup>()
   for (const item of list) {
     if (item.path) launcher.push(item)
@@ -42,6 +50,7 @@ function groupTools(registered: readonly Tool[], experimental: boolean) {
       group = {
         menu: shared.menu.slice(),
         account: shared.account.slice(),
+        'account-menu': shared['account-menu'].slice(),
         shortcut: shared.shortcut.slice(),
       }
       groups.set(item.view, group)
@@ -53,7 +62,7 @@ function groupTools(registered: readonly Tool[], experimental: boolean) {
   }
   return {
     launcher,
-    entries(placement: keyof ToolGroup | 'list', view?: SidebarView): readonly Tool[] {
+    entries(placement: SidebarToolPlacement, view?: SidebarView): readonly Tool[] {
       const group = view && groups.get(view)
       return (group ?? shared)[placement === 'list' ? 'menu' : placement]
     },

@@ -168,18 +168,6 @@
   border-radius: 9999px;
 }
 
-/* Task Type Badge */
-.discover-feed-type-badge {
-  display: inline-flex;
-  align-items: center;
-  font-size: 0.75rem;
-  font-weight: 500;
-  padding: 0.125rem 0.5rem;
-  border-radius: 0.25rem;
-  background-color: rgb(var(--color-primary) / 0.1);
-  color: rgb(var(--color-primary));
-}
-
 /* Loading Skeleton */
 .discover-feed-skeleton {
   background-color: rgb(var(--color-bg-surface));

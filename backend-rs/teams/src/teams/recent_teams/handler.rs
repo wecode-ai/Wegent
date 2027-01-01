@@ -109,7 +109,7 @@ async fn get_user_recent_teams(
         &state.mysql,
         move |transaction| {
             Box::pin(async move {
-                let user = session_user_in_transaction(transaction, &current_user.user_name)
+                let user = session_user_in_transaction(transaction, &current_user)
                     .await
                     .map_err(session_auth_error)?;
                 let mut errors = Vec::new();

@@ -692,11 +692,21 @@ impl RuntimeWorkRpcHandler {
                 collaboration_member_task_id(&dispatch_task_id, command, assignment)?;
             // A member that never started is reported as failed by the launch
             // failure path and excluded here, so the barrier always converges
-            // instead of aborting the round.
-            let Some(link) = self.local_task_link(&runtime_task_id) else {
+            // instead of aborting the round. Read only the needed scalar fields
+            // under the index lock instead of cloning the full task/transcript.
+            let Some((status, result, error)) = self.store.read_task(&runtime_task_id, |link| {
+                (
+                    collaboration_member_status(link),
+                    collaboration_member_result(link),
+                    link.runtime_handle
+                        .get("lastError")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                )
+            }) else {
                 continue;
             };
-            let status = collaboration_member_status(&link);
             outcomes.push(json!({
                 "assignee_type": "agent",
                 "work_id": assignment.get("work_id"),
@@ -706,11 +716,8 @@ impl RuntimeWorkRpcHandler {
                 "agent_id": assignment.get("agent_id"),
                 "agent_name": assignment.get("agent_name"),
                 "status": status,
-                "result": collaboration_member_result(&link),
-                "error": link.runtime_handle
-                    .get("lastError")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default(),
+                "result": result,
+                "error": error,
             }));
         }
         Ok(outcomes)
@@ -969,24 +976,44 @@ fn collaboration_member_status(link: &RuntimeTaskLink) -> &'static str {
     }
 }
 
-fn collaboration_member_result(link: &RuntimeTaskLink) -> String {
-    completed_transcript_messages(link)
-        .into_iter()
+fn last_assistant_content_ref(messages: &[Value]) -> Option<String> {
+    messages
+        .iter()
         .rev()
-        .find(|message| {
-            message.get("role").and_then(Value::as_str) == Some("assistant")
-                && message
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .is_some_and(|value| !value.trim().is_empty())
-        })
-        .and_then(|message| {
-            message
-                .get("content")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-        })
-        .unwrap_or_default()
+        .find_map(crate::runtime_work::runtime_handle_messages::extract_assistant_message_text)
+        .map(ToOwned::to_owned)
+}
+
+fn collaboration_member_result(link: &RuntimeTaskLink) -> String {
+    use crate::runtime_work::runtime_handle_messages::{
+        COMPLETED_TRANSCRIPT_ASSISTANT_TAIL, PROVIDER_HISTORY_THREAD_ID,
+    };
+
+    if let Some(tid) = link.thread_id.as_deref() {
+        if link.runtime_handle["completedTranscriptThreadId"].as_str() == Some(tid) {
+            if let Some(messages) = link.runtime_handle["completedTranscriptMessages"].as_array() {
+                if let Some(content) = last_assistant_content_ref(messages) {
+                    return content;
+                }
+            }
+        }
+        if link.runtime_handle["transcriptSnapshotThreadId"].as_str() == Some(tid) {
+            if let Some(messages) = link.runtime_handle["transcriptSnapshotMessages"].as_array() {
+                if let Some(content) = last_assistant_content_ref(messages) {
+                    return content;
+                }
+            }
+        }
+        if link.runtime_handle[PROVIDER_HISTORY_THREAD_ID].as_str() == Some(tid) {
+            if let Some(tail) = link.runtime_handle[COMPLETED_TRANSCRIPT_ASSISTANT_TAIL]
+                .as_str()
+                .filter(|value| !value.trim().is_empty())
+            {
+                return tail.to_owned();
+            }
+        }
+    }
+    String::new()
 }
 
 #[cfg(test)]

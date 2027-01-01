@@ -19,13 +19,6 @@ function backend() {
   } satisfies CollaborationTemplateRemote
 }
 const listing = (id: number) => ({ id, name: `template-${id}` }) as TemplateListing
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>(done => {
-    resolve = done
-  })
-  return { promise, resolve }
-}
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
 
@@ -70,7 +63,8 @@ it('appends pages and does not let a pending page restore a removed template', a
   await resource.loadMore()
   expect(remote.discover).toHaveBeenLastCalledWith({ keyword: 'query', cursor: 'page-2' })
   expect(resource.getSnapshot().listings.map(item => item.id)).toEqual([1, 2])
-  const pending = deferred<Awaited<ReturnType<CollaborationTemplateRemote['discover']>>>()
+  const pending =
+    Promise.withResolvers<Awaited<ReturnType<CollaborationTemplateRemote['discover']>>>()
   remote.discover.mockReturnValueOnce(pending.promise)
   const page = resource.loadMore()
   resource.remove(1, '7:default:template-1')
@@ -83,7 +77,8 @@ it('appends pages and does not let a pending page restore a removed template', a
 
 it('invalidates a pending first page when an authoritative deletion updates the catalog', async () => {
   const remote = backend()
-  const pending = deferred<Awaited<ReturnType<CollaborationTemplateRemote['discover']>>>()
+  const pending =
+    Promise.withResolvers<Awaited<ReturnType<CollaborationTemplateRemote['discover']>>>()
   remote.discover.mockReturnValueOnce(pending.promise)
   const resource = createTemplateCatalogResource(remote, '')
   const stop = resource.subscribe(vi.fn())

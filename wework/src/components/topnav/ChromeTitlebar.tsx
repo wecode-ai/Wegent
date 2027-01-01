@@ -14,7 +14,6 @@ import {
 import { WorkbenchLauncher } from '@/features/workspace-tabs/WorkbenchLauncher'
 import { PendingPreview } from '@/features/notifications/PendingPreview'
 import { INTERACTIONS_TAB_ID } from '@/features/notifications/RuntimeInteractionsContext'
-import { NotificationCenter } from '@/features/notifications/NotificationCenter'
 import { cn } from '@/lib/utils'
 import { isDesktopRuntime, isElectronRuntime } from '@/lib/runtime-environment'
 import { getPlatform } from '@/lib/platform'
@@ -49,6 +48,7 @@ import type { WorkspaceTab, WorkspaceTabKind } from '@/features/workspace-tabs/w
 import { useNamedWorkspaceTab } from '@/features/workspace-tabs/workspaceTabTitles'
 
 interface ChromeTitlebarProps {
+  identityControl?: ReactNode
   beforeTabs?: ReactNode
   className?: string
   showWorkspacePortals?: boolean
@@ -117,6 +117,7 @@ export function ChromeTitlebar(props: ChromeTitlebarProps) {
         {focusedWindow ? (
           <>
             <FocusedTitlebar tab={focusedWindow.tab} onExpand={focusedWindow.expand} />
+            {props.identityControl}
             {frameControls}
           </>
         ) : (
@@ -165,6 +166,7 @@ function FocusedTitlebar({ tab: sourceTab, onExpand }: { tab: WorkspaceTab; onEx
 
 function WorkspaceTitlebar({
   unified,
+  identityControl,
   beforeTabs,
   frameControls,
   showWorkspacePortals = true,
@@ -230,6 +232,7 @@ function WorkspaceTitlebar({
           data-testid="chrome-titlebar-after-tabs"
           className="electron-titlebar-interactive-region flex shrink-0 items-center empty:hidden"
         />
+        {identityControl}
         {showWorkspacePortals && isDesktop && <TitlebarExtensionSlot />}
         <div
           data-testid="titlebar-fixed-actions"
@@ -243,25 +246,11 @@ function WorkspaceTitlebar({
               className="electron-titlebar-interactive-region pointer-events-auto flex h-full shrink-0 items-center justify-end gap-1 empty:hidden"
             />
           )}
-          <div
-            data-testid="titlebar-notifications"
-            className={cn(
-              'electron-titlebar-interactive-region flex h-full shrink-0 items-center justify-center',
-              unified && 'ml-1 h-5 border-l border-border pl-1 md:gap-1'
-            )}
-          >
-            <NotificationCenter />
-          </div>
           {isDesktop && (
-            <div
-              data-testid="titlebar-feedback"
-              className="electron-titlebar-interactive-region pointer-events-auto flex h-full shrink-0 items-center justify-center gap-1 empty:hidden"
-            >
-              <DshMenuActions
-                location="titlebar.actions"
-                buttonClassName={PANE_HEADER_BUTTON_CLASS}
-              />
-            </div>
+            <DshMenuActions
+              location="titlebar.actions"
+              buttonClassName={PANE_HEADER_BUTTON_CLASS}
+            />
           )}
         </div>
         {frameControls}

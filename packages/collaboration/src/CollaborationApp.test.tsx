@@ -1,3 +1,4 @@
+import { issueFixture } from './test/issueFixture'
 import { ProjectSettingsNavigation } from './project-manage/ProjectSettingsShell'
 import { CollaborationSidebarControlContext } from './platform/CollaborationSidebarControl'
 import { ProjectNavigationUpdates } from './projectNavigationUpdates'
@@ -340,26 +341,14 @@ describe('CollaborationApp API boundary', () => {
     }
     const project = createProject(1)
     const controller = controllerWithProject(project)
-    const issue = {
-      id: 'issue-1',
+    const issue = issueFixture({
       cloud_project_id: project.id,
-      sequence_number: 1,
-      parent_id: null,
-      created_by_user_id: 1,
-      assignee_user_id: null,
       title: 'Scheduled issue',
-      description: '',
-      status: 'pending',
-      priority: 'none',
       due_at: '2026-10-20T08:00:00Z',
-      tags: [],
-      sort_order: 0,
-      version: 1,
       created_at: '2026-10-10T08:00:00Z',
       updated_at: '2026-10-10T08:00:00Z',
-      completed_at: null,
       can_edit: true,
-    } satisfies CollaborationIssue
+    })
     collaborationAppMocks.useController.mockReturnValue({
       ...controller,
       state: { ...controller.state, issues: [issue] },
@@ -713,25 +702,12 @@ describe('CollaborationApp API boundary', () => {
     }
     const renderBoardIssueCard = vi.fn()
     const controller = controllerWithProject(project)
-    const issue: CollaborationIssue = {
-      id: 'issue-1',
+    const issue: CollaborationIssue = issueFixture({
       cloud_project_id: project.id,
-      sequence_number: 1,
-      parent_id: null,
-      created_by_user_id: 1,
-      assignee_user_id: null,
-      title: 'Issue',
-      description: '',
       status: 'inbox',
-      priority: 'none',
-      due_at: null,
-      tags: [],
-      sort_order: 0,
-      version: 1,
       created_at: '2026-09-13T00:00:00Z',
       updated_at: '2026-09-13T00:00:00Z',
-      completed_at: null,
-    }
+    })
     collaborationAppMocks.useController.mockReturnValue({
       ...controller,
       state: {
@@ -793,25 +769,7 @@ describe('CollaborationApp API boundary', () => {
       view: 'board',
     }
     const project = createProject(1)
-    const issue = {
-      id: 'issue-1',
-      cloud_project_id: project.id,
-      sequence_number: 1,
-      parent_id: null,
-      created_by_user_id: 1,
-      assignee_user_id: null,
-      title: 'Issue',
-      description: '',
-      status: 'inbox',
-      priority: 'none',
-      due_at: null,
-      tags: [],
-      sort_order: 0,
-      version: 1,
-      created_at: '2026-09-14T00:00:00Z',
-      updated_at: '2026-09-14T00:00:00Z',
-      completed_at: null,
-    } satisfies CollaborationIssue
+    const issue = issueFixture({ cloud_project_id: project.id, status: 'inbox' })
     const selectedBinding = {
       id: 'binding-1',
       projectId: project.id,
@@ -935,26 +893,11 @@ describe('CollaborationApp API boundary', () => {
         view: 'board',
       }
       const project = createProject(1)
-      const issue = {
-        id: 'issue-1',
+      const issue = issueFixture({
         cloud_project_id: project.id,
-        sequence_number: 1,
-        parent_id: null,
-        created_by_user_id: 1,
-        assignee_user_id: null,
-        title: 'Issue',
-        description: '',
         status,
-        priority: 'none',
-        due_at: null,
-        tags: [],
-        sort_order: 0,
         can_edit: true,
-        version: 1,
-        created_at: '2026-09-14T00:00:00Z',
-        updated_at: '2026-09-14T00:00:00Z',
-        completed_at: null,
-      } satisfies CollaborationIssue
+      })
       const controller = controllerWithProject(project)
       collaborationAppMocks.useController.mockReturnValue({
         ...controller,
@@ -993,26 +936,11 @@ describe('CollaborationApp API boundary', () => {
     }
     const project = createProject(1)
     const controller = controllerWithProject(project)
-    const issue = {
-      id: 'issue-1',
+    const issue = issueFixture({
       cloud_project_id: project.id,
-      sequence_number: 1,
-      parent_id: null,
-      created_by_user_id: 1,
-      assignee_user_id: null,
-      title: 'Issue',
-      description: '',
       status: 'completed',
-      priority: 'none',
-      due_at: null,
-      tags: [],
-      sort_order: 0,
       can_edit: true,
-      version: 1,
-      created_at: '2026-09-14T00:00:00Z',
-      updated_at: '2026-09-14T00:00:00Z',
-      completed_at: null,
-    } satisfies CollaborationIssue
+    })
     collaborationAppMocks.useController.mockReturnValue({
       ...controller,
       state: {
@@ -1079,26 +1007,11 @@ describe('CollaborationApp API boundary', () => {
       view: 'board',
     }
     const project = createProject(1)
-    const issue = {
-      id: 'issue-1',
+    const issue = issueFixture({
       cloud_project_id: project.id,
-      sequence_number: 1,
-      parent_id: null,
-      created_by_user_id: 1,
-      assignee_user_id: null,
-      title: 'Issue',
-      description: '',
       status: 'completed',
-      priority: 'none',
-      due_at: null,
-      tags: [],
-      sort_order: 0,
       can_edit: false,
-      version: 1,
-      created_at: '2026-09-14T00:00:00Z',
-      updated_at: '2026-09-14T00:00:00Z',
-      completed_at: null,
-    } satisfies CollaborationIssue
+    })
     const controller = controllerWithProject(project)
     collaborationAppMocks.useController.mockReturnValue({
       ...controller,

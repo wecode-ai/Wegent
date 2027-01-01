@@ -236,6 +236,10 @@ pub(crate) fn history_link_for_home(
             "cloudTranscript",
             "transcriptSnapshotMessages",
             "transcriptSnapshotPagination",
+            "providerHistoryThreadId",
+            "completedTranscriptAssistantTail",
+            "completedTranscriptAssistantTailMessageId",
+            "completedTranscriptAssistantTailIsLatest",
         ] {
             handle.remove(key);
         }

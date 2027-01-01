@@ -924,7 +924,7 @@ async fn local_app_ipc_server(config: DeviceConfig) -> Result<AppIpcServer, Stri
             ("elapsed_ms", started.elapsed().as_millis().to_string()),
         ],
     );
-    let server = AppIpcServer::new()
+    let server = AppIpcServer::new_with_event_channels(runtime_event_tx.clone(), event_hub.clone())
         .with_device_id(app_ipc_device_id)
         .with_device_name(backend_config.device_name)
         .with_runtime_instance_id(runtime_instance_id)
@@ -1007,17 +1007,11 @@ fn normalize_local_task_request(request: &mut ExecutionRequest, config: &LocalBa
     {
         request.auth_token = Some(config.auth_token.clone());
     }
-    if personal_credentials
-        && request
-            .runtime_auth_token
-            .as_deref()
-            .unwrap_or("")
-            .trim()
-            .is_empty()
-        && !config.runtime_auth_token.trim().is_empty()
-    {
-        request.runtime_auth_token = Some(config.runtime_auth_token.clone());
-    }
+    crate::runtime_work::bind_runtime_token(
+        request,
+        config.authenticated_user_id,
+        &config.runtime_auth_token,
+    );
     if request.device_id.as_deref().unwrap_or("").trim().is_empty() {
         request.device_id = Some(config.device_id.clone());
     }

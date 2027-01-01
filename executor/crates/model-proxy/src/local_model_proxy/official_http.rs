@@ -27,13 +27,9 @@ async fn forward(
         .and_then(|rest| rest.split_once('/'))
         .map(|(_, path)| path);
     let request_url = upstream_url(&upstream.base_url, &path, raw_path, uri.query())?;
-    let client = upstream_transport::proxy_client_builder(upstream.proxy_url.as_deref())?
-        .timeout(Duration::from_secs(
-            LOCAL_MODEL_PROXY_REQUEST_TIMEOUT_SECONDS,
-        ))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(proxy_error)?;
+    let client = upstream_transport::proxy_client_without_redirects_with_timeout(
+        upstream.proxy_url.as_deref(),
+    )?;
     let mut request = client
         .request(method.clone(), request_url)
         .headers(end_to_end_headers(&headers))

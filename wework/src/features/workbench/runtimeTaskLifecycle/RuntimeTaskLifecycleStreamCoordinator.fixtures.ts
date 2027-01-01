@@ -2,7 +2,7 @@ import { captureStream } from '../chatStream.fixtures'
 import { afterEach } from 'vitest'
 import { createRuntimeTaskLifecycleStream } from './runtimeTaskLifecycleStream'
 import type { WorkbenchServices } from '../workbenchServices'
-import type { RuntimeTaskLifecycleStore } from './RuntimeTaskLifecycleStore'
+import { RuntimeTaskLifecycleStore } from './RuntimeTaskLifecycleStore'
 import type { RuntimeTranscriptResponse, RuntimeWorkListResponse } from '@/types/api'
 
 export function runtimeTaskAddress() {
@@ -106,13 +106,24 @@ export function renderRuntimeTaskLifecycle(input: {
   }
 }
 
-export function captureLifecycleStream(
-  runtime: Partial<NonNullable<WorkbenchServices['executorClient']>['runtime']>
+export function runningLifecycle(scope = 'test', work = runtimeWork(true)) {
+  const store = new RuntimeTaskLifecycleStore(scope)
+  const address = runtimeTaskAddress()
+  store.syncRuntimeWork(work)
+  return { store, address }
+}
+
+export function observeLifecycle(
+  store: RuntimeTaskLifecycleStore,
+  runtime: Partial<NonNullable<WorkbenchServices['executorClient']>['runtime']>,
+  overrides: Partial<Pick<WorkbenchServices, 'recoverRuntimeConnections'>> = {}
 ) {
   const stream = captureStream()
   const services = {
     chatStream: { subscribe: stream.subscribe },
     executorClient: { runtime },
+    ...overrides,
   } as unknown as WorkbenchServices
-  return { stream, services }
+  const view = renderRuntimeTaskLifecycle({ services, store })
+  return { stream, services, view }
 }

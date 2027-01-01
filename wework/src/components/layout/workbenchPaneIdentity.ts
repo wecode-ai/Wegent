@@ -2,12 +2,17 @@ import type {
   DeviceInfo,
   ProjectWithTasks,
   RuntimeTaskAddress,
-  RuntimeTaskSummary,
+  RuntimeProjectWork,
   RuntimeDeviceWorkspace,
   RuntimeWorkListResponse,
 } from '@/types/api'
 import { runtimeTasksShareOwner } from '@/lib/workbench-device'
 import { runtimeProjectToProject } from '@/lib/runtime-project'
+import {
+  findExactRuntimeTaskEntry,
+  findRuntimeTaskProjectWork,
+  runtimeTaskMembershipKey,
+} from '@wegent/chat-core/runtime-task-lookup'
 
 export interface WorkbenchPaneIdentity {
   currentRuntimeTask: RuntimeTaskAddress | null
@@ -21,68 +26,74 @@ export function getWorkbenchPaneKey({
   standaloneChatKey,
   surface,
 }: WorkbenchPaneIdentity): string {
-  if (currentRuntimeTask) {
-    return ['runtime', currentRuntimeTask.deviceId, currentRuntimeTask.taskId].join(':')
-  }
+  if (currentRuntimeTask) return runtimePaneKey(currentRuntimeTask)
   return surface ?? `blank:${standaloneChatKey ?? 0}`
 }
 
-interface RuntimePaneEntry {
-  workspace: RuntimeDeviceWorkspace
-  task: RuntimeTaskSummary
-  project: ProjectWithTasks | null
+function runtimePaneKey(address: RuntimeTaskAddress) {
+  return `runtime:${address.deviceId}:${address.taskId}`
 }
 
-const paneIndexes = new WeakMap<RuntimeWorkListResponse, Map<string, RuntimePaneEntry>>()
+// Split groups and browser routing only depend on ordered membership. Resolve the
+// current summary when a pane is opened so a title or thread update needs no rescan.
+interface RuntimePaneIndex {
+  addresses: ReadonlyMap<string, RuntimeTaskAddress>
+  keys: readonly string[]
+}
 
-export function indexRuntimeWorkbenchPanes(runtimeWork: RuntimeWorkListResponse | null) {
-  const cached = runtimeWork && paneIndexes.get(runtimeWork)
+const paneIndexes = new WeakMap<object, RuntimePaneIndex>()
+const projects = new WeakMap<RuntimeProjectWork, ProjectWithTasks>()
+const emptyPanes: RuntimePaneIndex = { addresses: new Map(), keys: [] }
+
+function runtimePaneIndex(runtimeWork: RuntimeWorkListResponse | null): RuntimePaneIndex {
+  if (!runtimeWork) return emptyPanes
+  const membership = runtimeTaskMembershipKey(runtimeWork)
+  const cached = paneIndexes.get(membership)
   if (cached) return cached
-  const entries = new Map<string, RuntimePaneEntry>()
-  const projectOwners = new Map<string, ProjectWithTasks>()
-  const addOwner = (key: string, project: ProjectWithTasks) => {
-    if (projectOwners.has(key)) return
-    projectOwners.set(key, project)
-    const entry = entries.get(key)
-    if (entry) entry.project = project
-  }
-  const add = (workspace: RuntimeDeviceWorkspace, project: ProjectWithTasks | null) => {
-    for (const task of workspace.tasks) {
-      const key = getWorkbenchPaneKey({
-        currentRuntimeTask: { deviceId: workspace.deviceId, taskId: task.taskId },
-        currentProject: null,
-      })
-      if (project) {
-        addOwner(key, project)
-        if (workspace.remoteHostId && workspace.remoteHostId !== workspace.deviceId) {
-          addOwner(['runtime', workspace.remoteHostId, task.taskId].join(':'), project)
-        }
-      }
-      if (!entries.has(key)) {
-        entries.set(key, { workspace, task, project: projectOwners.get(key) ?? null })
-      }
+  const addresses = new Map<string, RuntimeTaskAddress>()
+  const keys: string[] = []
+  const add = ({ deviceId, tasks }: RuntimeDeviceWorkspace) => {
+    for (const { taskId } of tasks) {
+      const address = { deviceId, taskId }
+      const key = runtimePaneKey(address)
+      if (addresses.has(key)) continue
+      addresses.set(key, address)
+      keys.push(key)
     }
   }
-  for (const workspace of runtimeWork?.chats ?? []) add(workspace, null)
-  for (const project of runtimeWork?.projects ?? []) {
-    const uiProject = runtimeProjectToProject(project)
-    for (const workspace of project.deviceWorkspaces) add(workspace, uiProject)
-  }
-  if (runtimeWork) paneIndexes.set(runtimeWork, entries)
-  return entries
+  runtimeWork.chats.forEach(add)
+  for (const project of runtimeWork.projects) project.deviceWorkspaces.forEach(add)
+  const index = { addresses, keys }
+  paneIndexes.set(membership, index)
+  return index
 }
 
-export function getRuntimeWorkbenchPaneKeys(runtimeWork: RuntimeWorkListResponse | null): string[] {
-  return [...indexRuntimeWorkbenchPanes(runtimeWork).keys()]
+export function indexRuntimeWorkbenchPanes(runtimeWork: RuntimeWorkListResponse | null) {
+  return runtimePaneIndex(runtimeWork).addresses
+}
+
+export function getRuntimeWorkbenchPaneKeys(runtimeWork: RuntimeWorkListResponse | null) {
+  return runtimePaneIndex(runtimeWork).keys
+}
+
+function paneProject(owner: RuntimeProjectWork) {
+  const cached = projects.get(owner)
+  if (cached) return cached
+  const project = runtimeProjectToProject(owner)
+  projects.set(owner, project)
+  return project
 }
 
 export function resolveRuntimeWorkbenchPane(
   runtimeWork: RuntimeWorkListResponse | null,
   paneKey: string
 ): WorkbenchPaneIdentity | null {
-  const entry = indexRuntimeWorkbenchPanes(runtimeWork).get(paneKey)
+  const address = indexRuntimeWorkbenchPanes(runtimeWork).get(paneKey)
+  if (!address) return null
+  const entry = findExactRuntimeTaskEntry(runtimeWork, address)
   if (!entry) return null
-  const { workspace, task, project } = entry
+  const { workspace, task } = entry
+  const owner = findRuntimeTaskProjectWork(runtimeWork, address)
   return {
     currentRuntimeTask: {
       deviceId: workspace.deviceId,
@@ -91,7 +102,7 @@ export function resolveRuntimeWorkbenchPane(
       workspacePath: task.workspacePath || workspace.workspacePath,
       runtimeHandle: task.runtimeHandle,
     },
-    currentProject: project,
+    currentProject: owner ? paneProject(owner) : null,
   }
 }
 

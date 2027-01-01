@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { issueFixture } from '../test/issueFixture'
 import { expect, it, vi } from 'vitest'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -25,23 +26,15 @@ import type { CollaborationProject } from '../types'
 
 function issue(id: string): WorkspaceMyWorkItem {
   return {
-    id,
-    cloud_project_id: '',
-    sequence_number: 0,
-    parent_id: null,
-    title: id,
-    description: '',
-    status: 'pending',
-    priority: 'medium',
-    due_at: null,
-    created_by_user_id: 1,
-    assignee_user_id: null,
-    tags: [],
-    sort_order: 0,
-    version: 1,
-    created_at: '2026-11-24T00:00:00Z',
-    updated_at: '2026-11-24T00:00:00Z',
-    completed_at: null,
+    ...issueFixture({
+      id,
+      cloud_project_id: '',
+      sequence_number: 0,
+      title: id,
+      priority: 'medium',
+      created_at: '2026-11-24T00:00:00Z',
+      updated_at: '2026-11-24T00:00:00Z',
+    }),
     project_key: '',
     project_name: '',
     has_active_task: false,

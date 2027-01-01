@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     env, fs,
     future::Future,
@@ -352,15 +353,18 @@ struct ActiveCodexTurn {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CodexResponseValueOrigin {
     Final,
+    Unphased,
     ProcessFallback,
     Empty,
 }
 
 impl CodexResponseValueOrigin {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub(crate) fn for_event(self, request: &ExecutionRequest) -> &'static str {
         match self {
             Self::Final => "final",
-            Self::ProcessFallback => "process_fallback",
+            // Legacy Issue replies have no phase. Other consumers retain the original wire value.
+            Self::Unphased if collaboration::is_public_issue_request(request) => "final",
+            Self::Unphased | Self::ProcessFallback => "process_fallback",
             Self::Empty => "empty",
         }
     }
@@ -485,7 +489,7 @@ impl CodexAppServerClient {
 
     #[cfg(test)]
     pub(crate) fn isolated_for_test(binary: impl Into<String>, home: PathBuf) -> Self {
-        let binary = resolve_codex_binary(&binary.into());
+        let binary = binary.into();
         Self {
             state: codex_app_server_state(&binary, Some(home.clone())),
             binary,
@@ -506,7 +510,9 @@ impl CodexAppServerClient {
     }
 
     pub fn new(binary: impl Into<String>) -> Self {
-        let binary = resolve_codex_binary(&binary.into());
+        // Keep the configured command as the shared client identity. A discovered
+        // path belongs to one process launch and may change after a reinstall.
+        let binary = binary.into();
         Self {
             state: shared_codex_app_server_state(&binary),
             binary,
@@ -548,8 +554,9 @@ impl CodexAppServerClient {
             ..Default::default()
         };
         let lease = home::acquire_named_home(&home)?;
+        let binary = codex_launch_binary(&self.binary).await?;
         let mut child =
-            spawn_codex_app_server_with_home(&self.binary, &config, &home, Some(lease)).await?;
+            spawn_codex_app_server_with_home(&binary, &config, &home, Some(lease)).await?;
         let result = async {
             let stdin = child.stdin.take().ok_or("Missing Codex bootstrap input")?;
             let stdout = child
@@ -612,12 +619,55 @@ impl CodexAppServerClient {
         self.home.is_some()
     }
 
-    pub(crate) fn binary(&self) -> &str {
-        &self.binary
+    pub(crate) fn installed_binary(&self) -> Option<PathBuf> {
+        wegent_runtime_config::executables::CODEX.find(&self.binary)
+    }
+
+    async fn find_installed_binary(&self) -> Option<PathBuf> {
+        if wegent_runtime_config::executables::is_resolved_path(&self.binary) {
+            return self.installed_binary();
+        }
+        let client = self.clone();
+        tokio::task::spawn_blocking(move || client.installed_binary())
+            .await
+            .ok()
+            .flatten()
+    }
+
+    pub(crate) async fn binary_installed(&self) -> bool {
+        self.find_installed_binary().await.is_some()
+    }
+
+    // Reuse the process, or bind discovery to this operation only. The registry
+    // and the next startup keep the configured command, even after a reinstall.
+    pub(crate) async fn startup_client(&self) -> Option<Cow<'_, Self>> {
+        if self
+            .state
+            .try_lock()
+            .is_ok_and(|state| state.process.is_some())
+        {
+            return Some(Cow::Borrowed(self));
+        }
+        let Some(path) = self.find_installed_binary().await else {
+            return self
+                .state
+                .lock()
+                .await
+                .process
+                .is_some()
+                .then_some(Cow::Borrowed(self));
+        };
+        if path == Path::new(&self.binary) {
+            return Some(Cow::Borrowed(self));
+        }
+        Some(Cow::Owned(Self {
+            binary: path.to_string_lossy().into_owned(),
+            ..self.clone()
+        }))
     }
 
     pub(crate) async fn binary_available(&self) -> bool {
-        Path::new(&self.binary).is_file() || self.state.lock().await.process.is_some()
+        self.startup_client().await.is_some()
     }
 
     fn process_environment(
@@ -2559,10 +2609,11 @@ async fn start_persistent_codex_app_server(
             .push(r#"cli_auth_credentials_store="ephemeral""#.to_owned());
     }
     let (home, auth_lease) = acquire_codex_app_server_home(&launch_config, requested_auth)?;
+    let binary = codex_launch_binary(binary).await?;
     let catalog = if private_turn.is_some() {
         None
     } else {
-        codex_model_catalog::prepare_process_catalog(&resolve_codex_binary(binary), &home)
+        codex_model_catalog::prepare_process_catalog(&binary, &home)
             .await
             .map_err(&map_startup_transport_error)?
     };
@@ -2572,7 +2623,7 @@ async fn start_persistent_codex_app_server(
             toml_json_value(&json!(catalog.path()))
         ));
     }
-    let mut child = spawn_codex_app_server_with_home(binary, &launch_config, &home, auth_lease)
+    let mut child = spawn_codex_app_server_with_home(&binary, &launch_config, &home, auth_lease)
         .await
         .map_err(&map_startup_transport_error)?;
     child.hold_catalog(catalog);
@@ -2794,7 +2845,18 @@ async fn read_persistent_codex_app_server_stdout(
 
         log_codex_mcp_startup_status(&message, notifications.process_generation);
 
-        let message = external_work::project_review_notification(message);
+        let mut message = external_work::project_review_notification(message);
+        if wegent_model_proxy::away_mode::enabled() {
+            if let Some(reply) = interaction::suppress_user_question(&mut message) {
+                let writer = transport.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = writer.write_message(reply).await {
+                        log_executor_event("codex skip question failed", &[("error", error)]);
+                    }
+                });
+                continue;
+            }
+        }
         transport.track_server_interaction(&message);
         notifications.send(message).await;
     }
@@ -4966,7 +5028,8 @@ async fn spawn_codex_app_server(
     auth_mode: Option<CodexAuthMode>,
 ) -> Result<CodexAppServerChild, String> {
     let (home, auth_lease) = acquire_codex_app_server_home(launch_config, auth_mode)?;
-    spawn_codex_app_server_with_home(binary, launch_config, &home, auth_lease).await
+    let binary = codex_launch_binary(binary).await?;
+    spawn_codex_app_server_with_home(&binary, launch_config, &home, auth_lease).await
 }
 
 fn acquire_codex_app_server_home(
@@ -4991,28 +5054,27 @@ fn codex_home_for_launch_config(launch_config: &CodexLaunchConfig) -> PathBuf {
 }
 
 async fn spawn_codex_app_server_with_home(
-    binary: &str,
+    resolved_binary: &str,
     launch_config: &CodexLaunchConfig,
     codex_home: &Path,
     auth_lease: Option<crate::file_lease::FileLease>,
 ) -> Result<CodexAppServerChild, String> {
-    let resolved_binary = resolve_codex_binary(binary);
     // Preserve the extended-length Windows path for binaries in component caches.
     #[cfg(windows)]
-    let resolved_binary = fs::canonicalize(&resolved_binary)
+    let resolved_binary: &str = &fs::canonicalize(resolved_binary)
         .map_err(|error| {
             format!("resolve codex app-server executable {resolved_binary:?}: {error}")
         })?
         .to_string_lossy()
         .into_owned();
-    let mut command = codex_app_server_command(&resolved_binary, codex_home, launch_config);
+    let mut command = codex_app_server_command(resolved_binary, codex_home, launch_config);
     CodexAppServerChild::spawn(&mut command, auth_lease)
         .await
         .map_err(|error| {
             format!(
                 "failed to start codex app-server: {error}; binary={resolved_binary:?} \
                  (file={}), home={:?} (directory={})",
-                Path::new(&resolved_binary).is_file(),
+                Path::new(resolved_binary).is_file(),
                 codex_home,
                 codex_home.is_dir(),
             )
@@ -5107,11 +5169,7 @@ fn codex_thread_developer_instructions(
         runtime_capabilities::mcp_environment::AVAILABILITY_INSTRUCTIONS,
         "Do not give unsolicited updates about connector startup or availability. If an unavailable connector limited the requested work, explain the impact in the final reply. Answer direct questions about connector status.",
         host_skills::INSTRUCTIONS,
-        if crate::python_runtime::managed_python_bridge_configured() {
-            crate::plugin_python::INSTRUCTIONS
-        } else {
-            ""
-        },
+        crate::plugin_python::instructions(),
         external_work::SOURCE_CONTENT_INSTRUCTIONS,
     ]
     .into_iter()
@@ -7700,6 +7758,16 @@ fn parse_config_override_value(value: &str) -> Value {
 
 fn resolve_codex_binary(value: &str) -> String {
     super::resolve_codex_binary_path(value)
+}
+
+async fn codex_launch_binary(binary: &str) -> Result<String, String> {
+    if wegent_runtime_config::executables::is_resolved_path(binary) {
+        return Ok(resolve_codex_binary(binary));
+    }
+    let binary = binary.to_owned();
+    tokio::task::spawn_blocking(move || resolve_codex_binary(&binary))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 pub(crate) const CODEX_DANGER_FULL_ACCESS_PERMISSION_PROFILE: &str = ":danger-full-access";

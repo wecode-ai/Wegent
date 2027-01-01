@@ -19,18 +19,9 @@ const mockT = (key: string, options?: { name?: string; source?: string; role?: s
   [key, options?.name, options?.source, options?.role].filter(Boolean).join(' ')
 jest.mock('@/hooks/useTranslation', () => ({ useTranslation: () => ({ t: mockT }) }))
 jest.mock('@/features/common/UserContext', () => ({ useUser: () => ({ user: mockUser }) }))
-jest.mock('@/apis/client', () => ({
-  __esModule: true,
-  ApiError: class extends Error {
-    constructor(
-      message: string,
-      public status: number
-    ) {
-      super(message)
-    }
-  },
-  default: { getCacheScope: () => mockScope },
-}))
+jest.mock('@/apis/client', () =>
+  jest.requireActual('@/test/apiClient').scopedClient(() => mockScope)
+)
 jest.mock('@/apis/knowledge-permission', () => ({
   knowledgePermissionApi: {
     getMyPermissionSources: jest.fn(),

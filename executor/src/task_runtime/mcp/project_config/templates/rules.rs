@@ -47,7 +47,7 @@ pub(super) fn task_assignment(plan: &Plan<'_>, backend: bool) -> Result<Option<V
         "enabled":false,"target_kind":"agent","target_id":plan.leader
     });
     batch::validate(
-        &project_tool_input("create_project_automation")?["properties"]["rule"],
+        &input_schema("create_project_automation")?["properties"]["rule"],
         &rule,
     )?;
     project_rules::validate_draft_trigger(&rule, backend)?;

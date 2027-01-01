@@ -7,18 +7,13 @@ import { fireEvent, render, screen } from '@testing-library/react'
 
 import QuickPhraseEditor from '@/features/settings/components/team-edit/QuickPhraseEditor'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => {
-      const translations: Record<string, string> = {
-        'team.quick_phrases.add': 'Add phrase',
-        'team.quick_phrases.placeholder': 'Enter phrase',
-        'common:actions.remove': 'Remove',
-      }
-      return translations[key] || key
-    },
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () =>
+  jest.requireActual('@/test/translations').translatedLabels({
+    'team.quick_phrases.add': 'Add phrase',
+    'team.quick_phrases.placeholder': 'Enter phrase',
+    'common:actions.remove': 'Remove',
+  })
+)
 
 describe('QuickPhraseEditor', () => {
   test('shows only the add action before the first phrase is added', () => {

@@ -10,12 +10,7 @@ import type { KnowledgeDocument } from '@/types/knowledge'
 
 const refreshMock = jest.fn()
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string, params?: { count?: number }) =>
-      params?.count === undefined ? key : `${key}:${params.count}`,
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').countKeys)
 
 jest.mock('@/features/knowledge/document/hooks/useDocuments', () => ({
   useDocuments: jest.fn(),

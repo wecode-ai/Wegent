@@ -173,8 +173,8 @@ export const DesktopWorkbenchMain = memo(function DesktopWorkbenchMain(
     return (label: string) => {
       if (!byLabel) {
         byLabel = new Map()
-        for (const [key, { task }] of runtimePanes) {
-          const browserLabel = browserLabelForTask(task.taskId)
+        for (const [key, { taskId }] of runtimePanes) {
+          const browserLabel = browserLabelForTask(taskId)
           if (!byLabel.has(browserLabel)) byLabel.set(browserLabel, key)
         }
       }

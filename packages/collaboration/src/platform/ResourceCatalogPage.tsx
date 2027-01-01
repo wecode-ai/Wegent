@@ -84,6 +84,7 @@ export function ResourceCatalogPage({
   ownerOptions,
   messages,
   onAddToWorkspace,
+  copyToAssistant,
   onCreateAgent,
   onCreateDevice,
   onCreateTeam,
@@ -127,6 +128,7 @@ export function ResourceCatalogPage({
     kind: ResourceCatalogKind,
     resourceId: string
   ): Promise<void>
+  copyToAssistant?: import('../project-agent-config/types').ProjectAgentConfigurationHost['copyToAssistant']
   onCreateAgent?(): void
   onCreateDevice(source: ResourceSource, workspaceId?: string): void
   onCreateTeam(workspaceId: string): void
@@ -366,6 +368,7 @@ export function ResourceCatalogPage({
               />
             ) : undefined
           }
+          copyToAssistant={copyToAssistant}
           onCreate={createAgent}
           agentInstances={agentInstances}
           onDelegateAgent={onDelegateAgent}

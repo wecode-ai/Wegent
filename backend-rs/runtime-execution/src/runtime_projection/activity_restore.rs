@@ -28,7 +28,7 @@ pub async fn verify_restored_activity_timestamp(
                 tx,
                 &["timestamp-device".into()],
                 "timestamp-task",
-                &identity,
+                &identity.for_issue(),
                 true,
                 message,
                 None,
@@ -63,7 +63,7 @@ pub async fn restore_discovered_activity<T: MysqlTransaction>(
     transaction: &mut T,
     device_ids: &[String],
     task_id: &str,
-    identity: &RuntimeIdentity<'_>,
+    identity: &IssueEvent<'_>,
     accepted_terminal: bool,
     mut activity: Message,
     mut execution: Option<ExecutionRow>,
@@ -103,9 +103,9 @@ pub async fn restore_discovered_activity<T: MysqlTransaction>(
     if runtime_event_is_stale(&activity, sequence, accepted_terminal) {
         return Ok(None);
     }
-    let content = final_text(identity.payload);
+    let content = identity.final_text();
     let mut changed = false;
-    if let Some(text) = content.as_deref() {
+    if let Some(text) = content {
         activity.content =
             crate::runtime_projection::activity_summary(&activity.metadata.0, text).into_owned();
         changed = true;
@@ -122,7 +122,7 @@ pub async fn restore_discovered_activity<T: MysqlTransaction>(
     {
         row.last_event_seq = Some(sequence);
         if !accepted_terminal
-            && let Some(result) = content.as_deref()
+            && let Some(result) = content
             && execution_intent(row)["origin_context"]["dispatch_role"] == "member"
         {
             crate::runtime_projection::record_member_result(transaction, row, result).await?;

@@ -13,13 +13,14 @@
       "expected": 10948,
       "max": 16422
     },
-    "reason": "Baseline from runs 46483107072 and 46487411607 including background work. Managed plugin controls add one login/logout, three grant updates and five manifest reads for two plugins."
+    "reason": "Baseline from runs 46483107072 and 46487411607 including background work. Managed plugin controls add one login/logout, three grant updates and five manifest reads for two plugins. The non-admin login also creates one bot, reads three target pages, switches to the bot and restores the owner within the same budget."
   },
   "order": 198500,
   "scenario": "./scenarios/security-boundaries.scenario.mjs",
   "scenarioOnly": true,
   "paths": [
     "wework/e2e/desktop/modules/office-preview-fixtures.mjs",
+    "wework/e2e/desktop/modules/security-credential-flows.mjs",
     "wework/e2e/desktop/modules/managed-plugin-grants.mjs"
   ],
   "ci": {

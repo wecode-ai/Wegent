@@ -36,7 +36,7 @@ Like `smart-app-builder`, the plugin uses the bundled marketplace `INSTALLED_BY_
 
 ## Providers and tools
 
-`image_generation_config` reports configured profiles and local credential readiness without making a paid model request or returning credentials. Readiness does not prove model entitlement, balance, or live provider compatibility.
+`image_generation_config` and the `config` command return each profile's `id` and `configured` flag in `providers` without making a paid model request or returning credentials. When a profile is unavailable, check its `error.message` and, when present, `error.field` and `error.reason` to diagnose local settings. Keep credentials out of chat. Readiness does not prove model entitlement, balance, or live provider compatibility.
 
 `generate_image` takes `prompt`, optional `provider`, `options`, and `output_directory`. `edit_image` additionally requires ordered absolute local `images` paths and optionally accepts an absolute local `mask` path. Originals remain unchanged. The selected profile owns the model and connection settings. Parameters explicitly requested by the user for this call go in `options` and override that provider's `defaults`. Unspecified parameters retain their defaults, without changing persistent configuration. Connection settings and source image paths do not belong in `options`.
 

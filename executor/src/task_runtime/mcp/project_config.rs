@@ -95,69 +95,58 @@ pub(super) async fn call(
     context: &SpaceMcpRequestContext,
     name: &str,
     args: Value,
-) -> Value {
-    let result = async {
-        if !allowed(context) {
-            return Err(
-                "scope_violation: project configuration requires a direct owner conversation"
-                    .to_owned(),
-            );
-        }
-        let definition = tools()
-            .iter()
-            .find(|tool| tool["name"] == name)
-            .ok_or("Unknown project configuration tool")?;
-        batch::validate(&definition["inputSchema"], &args)?;
-        let space = &args["space"];
-        batch::authorize(runtime, context, space, name).await?;
-        let id = space["space_id"]
-            .as_str()
-            .ok_or("Missing project id")?
-            .to_owned();
-        let backend = space["project_store"] == "backend";
-        if !backend && id == wegent_local_task_store::store::DEFAULT_WORK_ITEM_PROJECT_ID {
-            return Err(
-                "Choose a project space. The personal directory cannot host project configuration."
-                    .into(),
-            );
-        }
-        let account = if let (true, Some(caller)) = (backend, &context.personal_project_catalog) {
-            Some(
-                crate::workbench_control::configuration_connection(caller)
-                    .await
-                    .map_err(|_| "Project configuration requires a verified personal account")?
-                    .ok_or("The current conversation cannot manage project configuration")?,
-            )
-        } else {
-            None
-        };
-        let project = if backend {
-            Project::Backend(backend_context(context, &id, account.as_ref())?)
-        } else {
-            let user = context
-                .principal_id
-                .as_deref()
-                .and_then(|id| id.parse().ok());
-            Project::Device {
-                runtime,
-                project_id: &id,
-                user,
-            }
-        };
-        if templates::handles(name) {
-            return templates::run(&project, name, &args, || {
-                claim_creation(runtime, context, name, &args)
-            })
-            .await;
-        }
-        claim_creation(runtime, context, name, &args)?;
-        project.invoke(name, &args).await
+) -> Result<Value, String> {
+    if !allowed(context) {
+        return Err(
+            "scope_violation: project configuration requires a direct owner conversation"
+                .to_owned(),
+        );
     }
-    .await;
-    match result {
-        Ok(value) => text_result(value.to_string(), false),
-        Err(error) => text_result(error, true),
+    batch::validate(input_schema(name)?, &args)?;
+    let space = &args["space"];
+    batch::authorize(runtime, context, space, name).await?;
+    let id = space["space_id"]
+        .as_str()
+        .ok_or("Missing project id")?
+        .to_owned();
+    let backend = space["project_store"] == "backend";
+    if !backend && id == wegent_local_task_store::store::DEFAULT_WORK_ITEM_PROJECT_ID {
+        return Err(
+            "Choose a project space. The personal directory cannot host project configuration."
+                .into(),
+        );
     }
+    let account = if let (true, Some(caller)) = (backend, &context.personal_project_catalog) {
+        Some(
+            crate::workbench_control::configuration_connection(caller)
+                .await
+                .map_err(|_| "Project configuration requires a verified personal account")?
+                .ok_or("The current conversation cannot manage project configuration")?,
+        )
+    } else {
+        None
+    };
+    let project = if backend {
+        Project::Backend(backend_context(context, &id, account.as_ref())?)
+    } else {
+        let user = context
+            .principal_id
+            .as_deref()
+            .and_then(|id| id.parse().ok());
+        Project::Device {
+            runtime,
+            project_id: &id,
+            user,
+        }
+    };
+    if templates::handles(name) {
+        return templates::run(&project, name, &args, || {
+            claim_creation(runtime, context, name, &args)
+        })
+        .await;
+    }
+    claim_creation(runtime, context, name, &args)?;
+    project.invoke(name, &args).await
 }
 
 // Do not cache a project definition or return it after a later access revocation.

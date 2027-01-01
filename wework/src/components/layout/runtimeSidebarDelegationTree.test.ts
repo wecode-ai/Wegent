@@ -134,7 +134,7 @@ test('counts reachable unread addresses once across groups and restores filtered
     return { settings, reminders }
   })
   try {
-    expect(result.current.reminders.taskUnreadCount).toBe(2)
+    expect(result.current.reminders.unreadByView.task.count).toBe(2)
     const status = createRuntimeSidebarProjectStatusSource(
       [project],
       store,
@@ -142,14 +142,16 @@ test('counts reachable unread addresses once across groups and restores filtered
     )
     expect(status.getStatus(project).unreadCount).toBe(1)
     act(() => result.current.settings.setShowOfflineDeviceItems(false))
-    expect(result.current.reminders.taskUnreadCount).toBe(1)
+    expect(result.current.reminders.unreadByView.task.count).toBe(1)
     expect(result.current.reminders.unreadTaskKeys.size).toBe(2)
-    act(() => store.markRead(address))
-    expect(result.current.reminders.taskUnreadCount).toBe(0)
+    act(() => result.current.reminders.unreadByView.task.markAllRead())
+    expect(result.current.reminders.unreadByView.task.count).toBe(0)
+    expect(store.getTask(address)?.unread).toBe(false)
+    expect(store.getTask(other)?.unread).toBe(true)
     act(() => result.current.settings.setShowOfflineDeviceItems(true))
-    expect(result.current.reminders.taskUnreadCount).toBe(1)
+    expect(result.current.reminders.unreadByView.task.count).toBe(1)
     act(() => store.markRead(other))
-    expect(result.current.reminders.taskUnreadCount).toBe(0)
+    expect(result.current.reminders.unreadByView.task.count).toBe(0)
   } finally {
     unmount()
     localStorage.removeItem(`wework.desktop.sidebar.showOfflineDeviceItems.${userId}`)

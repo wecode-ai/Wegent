@@ -105,6 +105,51 @@ fn runtime_rpc_dispatch_retains_control_creation_routes() {
     });
 }
 
+#[test]
+fn claude_usage_requires_local_app_scope_and_current_connection() {
+    crate::test_env::run_with_executor_home(async {
+        let (handler, _root) = isolated_runtime_work_handler("desktop-usage-scope");
+        let request = json!({"method":"runtime.claude.rate_limits.read"});
+        let now = chrono::Utc::now().timestamp();
+        handler.claude_usage.begin(1, None);
+        handler.claude_usage.observe(
+            1,
+            &json!({
+                "rateLimitType":"five_hour", "utilization":0.75, "resetsAt":now + 300
+            }),
+        );
+        assert_eq!(
+            handler
+                .handle_runtime_rpc(request.clone())
+                .await
+                .unwrap_err()
+                .code,
+            "permission_denied"
+        );
+        let read = || handler.handle_app_runtime_rpc(request.clone(), LocalEndpointRole::Client);
+        assert_eq!(read().await.unwrap()["5h"]["remainingFraction"], 0.25);
+        let catalog = json!({"method":"runtime.runner.catalog","payload":{"inventoryOnly":true}});
+        let hint = |catalog: Value| {
+            catalog["provider_instances"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == "claude_code")
+                .unwrap()["quota_available"]
+                .clone()
+        };
+        let local = || handler.handle_app_runtime_rpc(catalog.clone(), LocalEndpointRole::Client);
+        assert_eq!(hint(local().await.unwrap()), true);
+        assert!(hint(handler.handle_runtime_rpc(catalog.clone()).await.unwrap()).is_null());
+        *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+            authenticated_user_id: Some(7),
+            ..Default::default()
+        });
+        assert!(read().await.unwrap().is_null());
+        assert_eq!(hint(local().await.unwrap()), false);
+    });
+}
+
 #[tokio::test]
 async fn only_verified_local_app_chat_creation_persists_personal_control() {
     let (mut handler, root) = isolated_runtime_work_handler("desktop-create-scope");
@@ -528,6 +573,38 @@ fn runtime_rpc_dispatch_fits_a_bounded_worker_stack() {
     let runtime = crate::test_env::runtime();
     let handler = runtime
         .block_on(async { RuntimeWorkRpcHandler::new("bounded-stack", "unused-codex-binary") });
+    let dummy_turn =
+        || SpawnTurnRequest::new("t".into(), "codex".into(), ExecutionRequest::default());
+    const MAX_TURN_FUTURE_BYTES: usize = 16 * 1024;
+    let start_automatic_size =
+        std::mem::size_of_val(&handler.start_automatic_turn(dummy_turn(), None));
+    let launch_authorized_size =
+        std::mem::size_of_val(&handler.launch_authorized_turn(dummy_turn(), None));
+    let finish_authorized_size = std::mem::size_of_val(&handler.finish_authorized_turn_async(
+        dummy_turn(),
+        None,
+        false,
+        None,
+        false,
+    ));
+    let launch_with_permit_size =
+        std::mem::size_of_val(&handler.launch_turn_with_restore_permit(dummy_turn(), None));
+    assert!(
+        start_automatic_size <= MAX_TURN_FUTURE_BYTES,
+        "start_automatic_turn future grew to {start_automatic_size} bytes (max {MAX_TURN_FUTURE_BYTES})"
+    );
+    assert!(
+        launch_authorized_size <= MAX_TURN_FUTURE_BYTES,
+        "launch_authorized_turn future grew to {launch_authorized_size} bytes (max {MAX_TURN_FUTURE_BYTES})"
+    );
+    assert!(
+        finish_authorized_size <= MAX_TURN_FUTURE_BYTES,
+        "finish_authorized_turn_async future grew to {finish_authorized_size} bytes (max {MAX_TURN_FUTURE_BYTES})"
+    );
+    assert!(
+        launch_with_permit_size <= MAX_TURN_FUTURE_BYTES,
+        "launch_turn_with_restore_permit future grew to {launch_with_permit_size} bytes (max {MAX_TURN_FUTURE_BYTES})"
+    );
     std::thread::Builder::new()
         .stack_size(512 * 1024)
         .spawn(move || {

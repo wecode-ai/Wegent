@@ -73,16 +73,6 @@ jest.mock('@/features/tasks/components/message/RegenerateModelPopover', () => ({
   default: () => null,
 }))
 
-const mockVideoConfigBadge = jest.fn()
-
-jest.mock('@/features/tasks/components/message/VideoConfigBadge', () => ({
-  __esModule: true,
-  default: (props: unknown) => {
-    mockVideoConfigBadge(props)
-    return <div data-testid="video-config-badge" />
-  },
-}))
-
 jest.mock('@/features/tasks/components/message/ErrorCard', () => ({
   ErrorCard: () => null,
 }))
@@ -188,7 +178,6 @@ describe('MessageBubble', () => {
     mockThinkingDisplay.mockClear()
     mockStreamingWaitIndicator.mockClear()
     mockBubbleTools.mockClear()
-    mockVideoConfigBadge.mockClear()
     mockFinalPromptMessage.mockClear()
   })
 
@@ -221,10 +210,10 @@ describe('MessageBubble', () => {
       },
     }
 
-    renderMessageBubble({ msg, taskType: 'image' })
+    const { container } = renderMessageBubble({ msg, taskType: 'image' })
 
-    expect(screen.queryByTestId('video-config-badge')).not.toBeInTheDocument()
-    expect(mockVideoConfigBadge).not.toHaveBeenCalled()
+    expect(container).toHaveTextContent('Generate an image')
+    expect(container).not.toHaveTextContent('GPT-Image-2')
   })
 
   it('does not display the config badge for video generation', () => {
@@ -240,10 +229,10 @@ describe('MessageBubble', () => {
       },
     }
 
-    renderMessageBubble({ msg, taskType: 'video' })
+    const { container } = renderMessageBubble({ msg, taskType: 'video' })
 
-    expect(screen.queryByTestId('video-config-badge')).not.toBeInTheDocument()
-    expect(mockVideoConfigBadge).not.toHaveBeenCalled()
+    expect(container).toHaveTextContent('Generate a video')
+    expect(container).not.toHaveTextContent(/Seedance|16:9/)
   })
 
   it('offers saving completed AI Markdown to a knowledge base', () => {

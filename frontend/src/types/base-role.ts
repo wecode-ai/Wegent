@@ -18,20 +18,6 @@
 export type BaseRole = 'Owner' | 'Maintainer' | 'Developer' | 'Reporter' | 'RestrictedAnalyst'
 
 // ============================================================================
-// Backward Compatible Aliases
-// ============================================================================
-
-/**
- * @deprecated Use BaseRole instead. Kept for backward compatibility.
- */
-export type GroupRole = BaseRole
-
-/**
- * @deprecated Use BaseRole instead. Kept for backward compatibility.
- */
-export type MemberRole = BaseRole
-
-// ============================================================================
 // Role Constants
 // ============================================================================
 
@@ -76,14 +62,6 @@ export const ROLE_HIERARCHY: Record<BaseRole, number> = {
 // ============================================================================
 // Permission Utility Functions
 // ============================================================================
-
-/**
- * Check if a role can manage members (add, remove, update roles)
- * Requires Owner or Maintainer role
- */
-export function canManageMembers(role: BaseRole | null | undefined): boolean {
-  return role === 'Owner' || role === 'Maintainer'
-}
 
 /**
  * Check if a role can edit content

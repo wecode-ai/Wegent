@@ -1,3 +1,4 @@
+import { queryByTestId } from '../test/setupTestRoot'
 import { sdkSelectValue } from '../test/selectControl'
 // @vitest-environment jsdom
 import { act, useState, useSyncExternalStore } from 'react'
@@ -27,8 +28,7 @@ afterEach(async () => {
   target.remove()
 })
 
-const button = (testId: string) =>
-  document.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`)!
+const button = (testId: string) => queryByTestId<HTMLButtonElement>(testId)!
 const click = async (testId: string) => {
   await act(async () => {
     button(testId).focus()
@@ -88,9 +88,7 @@ function Harness({
 it('keeps binding edits when returning to the project and reopening configuration', async () => {
   await act(async () => root.render(<Harness initial />))
   expect(button('project-create-configure-template')).toBeTruthy()
-  const view = document.querySelector<HTMLElement>(
-    '[data-testid="project-create-template-configuration"]'
-  )!
+  const view = queryByTestId('project-create-template-configuration')!
   expect(view.hidden).toBe(true)
   await click('project-create-configure-template')
   expect(view.hidden).toBe(false)
@@ -124,7 +122,7 @@ it('shows template details inline and returns to the catalog without another dia
       .querySelector('.collaboration-project-create-configuration-body')!
       .contains(button('template-use'))
   ).toBe(false)
-  expect(document.querySelector('[data-testid="template-detail-cancel"]')).toBeNull()
+  expect(queryByTestId('template-detail-cancel')).toBeNull()
 
   expect(
     target.querySelector('[data-testid="template-inline-detail"]')!.contains(document.activeElement)
@@ -176,7 +174,7 @@ it('keeps import actions in the same fixed footer and uses its single return con
   const content = catalog.querySelector('.collaboration-project-create-configuration-body')!
   expect(footer.contains(button('template-import-save'))).toBe(true)
   expect(content.contains(button('template-import-save'))).toBe(false)
-  expect(document.querySelector('[data-testid="template-import-cancel"]')).toBeNull()
+  expect(queryByTestId('template-import-cancel')).toBeNull()
   await click('collaboration-project-create-configuration-back')
   expect(target.querySelector('[data-testid="template-import-file"]')).toBeNull()
   expect(document.activeElement).toBe(button('template-import-open'))

@@ -70,6 +70,9 @@ mod entity_members;
 mod members;
 mod remove_member;
 mod search;
+mod writes;
+
+pub use writes::is_legacy_member_delete;
 
 use std::collections::HashMap;
 
@@ -549,9 +552,23 @@ async fn nested_group_routes_preserve_member_suffix_and_method_ownership() {
         Arc::new(wegent_directory::erp_provider::NoopErpProvider),
     )
     .unwrap();
-    for group in ["org/team", "org/a/b", "org/a/b/c", "org/a/b/c/d"] {
+    use brz_http_server::Handler;
+    let priority = |path| {
+        routes
+            .route_priority(path, "DELETE")
+            .expect("registered DELETE")
+    };
+    assert!(priority("/api/groups/org/members/1") > priority("/api/groups/org/team/sub"));
+    assert!(!is_legacy_member_delete("org/members/1"));
+    assert!(!is_legacy_member_delete("org/team/sub"));
+    assert!(is_legacy_member_delete("org/team/members/1"));
+    assert!(is_legacy_member_delete("org/entity-members/department/1"));
+    assert!(routes.matches("POST", "/api/groups"));
+    for group in ["org", "org/team", "org/a/b", "org/a/b/c", "org/a/b/c/d"] {
         for (method, suffix) in [
             ("GET", ""),
+            ("DELETE", ""),
+            ("POST", "/members"),
             ("GET", "/members"),
             ("GET", "/entity-members"),
             ("POST", "/members/by-username"),

@@ -29,14 +29,22 @@ pub struct Collected {
     pub content: String,
 }
 
-/// One failed dispatch the caller renders as
-/// `500 {"detail": "LLM request failed: <message>"}`.
+/// A dispatch failure with its transport classification, if available.
+#[derive(Debug)]
 pub struct Failure {
     pub message: String,
     /// The terminal status was already persisted by the failure branch.
     pub persist: bool,
     pub error_code: Option<&'static str>,
 }
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Failure {}
 
 impl Failure {
     /// The result payload persisted with a classified dispatch failure.
@@ -54,7 +62,7 @@ impl Failure {
         }
     }
 
-    pub fn terminal_persistence(message: &str) -> Self {
+    pub fn terminal_persistence(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             persist: false,

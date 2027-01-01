@@ -180,7 +180,7 @@ export function createIssueActivityScrollController() {
       }
       schedule(false, false)
     },
-    followCard(rootId: string) {
+    followCard(rootId: string | null) {
       followCard = rootId
     },
     checkVisibleRead() {

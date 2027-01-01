@@ -1,3 +1,12 @@
+import {
+  assistantChunk,
+  assistantText,
+  blockUpdated,
+  conversationTurn,
+  toolBlock,
+  userItem,
+  userMessage,
+} from './runtimeConversationFixtures'
 import { describe, expect, it } from "vitest";
 import type {
   RuntimeConversationItem,
@@ -14,12 +23,11 @@ import {
   runtimeConversationTurnGuidanceIds,
 } from "./runtime-history-index";
 
-const text: RuntimeConversationItem = {
-  id: "native-final",
-  type: "assistant_text",
-  content: "```sql\nSELECT 1;\n```",
-  createdAt: "2026-10-21T19:00:00Z",
-};
+const text: RuntimeConversationItem = assistantText(
+  "native-final",
+  "```sql\nSELECT 1;\n```",
+  "2026-10-21T19:00:00Z",
+);
 const reasoning: RuntimeConversationItem = {
   id: "native-reasoning",
   type: "block",
@@ -30,11 +38,7 @@ const reasoning: RuntimeConversationItem = {
     createdAt: 1,
   },
 };
-const turn: RuntimeConversationTurn = {
-  id: "turn-1",
-  status: "streaming",
-  items: [],
-};
+const turn: RuntimeConversationTurn = conversationTurn("turn-1", "streaming");
 const project = (items: RuntimeConversationItem[]) =>
   projectRuntimeConversationTurn({ ...turn, items });
 
@@ -44,13 +48,10 @@ describe("assistant view identity", () => {
     const previous = projectRuntimeConversationTurn(original).at(-1)!;
     let turns = [original];
     for (const content of ["First replacement", "Last replacement"]) {
-      turns = reduceRuntimeConversationTurns(turns, {
-        type: "assistant_chunk",
-        subtaskId: turn.id!,
-        itemId: text.id,
-        content,
-        contentMode: "snapshot",
-      });
+      turns = reduceRuntimeConversationTurns(
+        turns,
+        assistantChunk(turn.id!, content, { itemId: text.id, contentMode: "snapshot" }),
+      );
     }
 
     const updated = projectRuntimeConversationTurn(turns[0]);
@@ -64,13 +65,10 @@ describe("assistant view identity", () => {
     const before = projectRuntimeConversationTurn(original).at(-1)!
     const blocks = before.blocks!
     const first = projectRuntimeAssistantDisplay(before, blocks)
-    const [next] = reduceRuntimeConversationTurns([original], {
-      type: 'assistant_chunk',
-      subtaskId: turn.id!,
-      itemId: text.id,
-      content: 'Revised',
-      contentMode: 'snapshot',
-    })
+    const [next] = reduceRuntimeConversationTurns(
+      [original],
+      assistantChunk(turn.id!, 'Revised', { itemId: text.id, contentMode: 'snapshot' })
+    )
     const after = projectRuntimeConversationTurn(next).at(-1)!
     expect(projectRuntimeAssistantDisplay(after, blocks).segments).toMatchObject([
       { content: 'Intro' }, { kind: 'processing' }, { content: 'Revised' },
@@ -89,12 +87,10 @@ describe("assistant view identity", () => {
     const previous = projectRuntimeConversationTurn(original).at(-1)!;
     let turns = [original];
     for (const contentDelta of [" the", " reply"]) {
-      turns = reduceRuntimeConversationTurns(turns, {
-        type: "block_updated",
-        subtaskId: turn.id!,
-        blockId: reasoning.id,
-        updates: { contentDelta, status: "streaming" },
-      });
+      turns = reduceRuntimeConversationTurns(
+        turns,
+        blockUpdated(turn.id!, reasoning.id, { contentDelta, status: "streaming" }),
+      );
     }
 
     const updated = projectRuntimeConversationTurn(turns[0]);
@@ -141,19 +137,10 @@ describe("assistant view identity", () => {
       ...turn,
       id: "native-turn",
       items: [
-        {
-          id: "user",
-          type: "user_message",
-          message: {
-            id: "client-user",
-            role: "user",
-            content: "Edit me",
-            status: "done",
-            createdAt: "",
+        userItem(userMessage("client-user", "Edit me", "", {
             turnId: "request-turn",
             subtaskId: "request-turn",
-          },
-        },
+          }), "user"),
       ],
     });
     expect(result[0].turnId).toBe("native-turn");
@@ -166,14 +153,7 @@ describe("assistant view identity", () => {
       const compact = (id: string, status: 'pending' | 'done') => ({
         id,
         type: 'block' as const,
-        block: {
-          id,
-          subtaskId: turn.id!,
-          type: 'tool' as const,
-          toolName: 'context_compaction',
-          status,
-          createdAt: 1,
-        },
+        block: toolBlock(turn.id!, id, 'context_compaction', { status, createdAt: 1 }),
       })
       const live: RuntimeConversationTurn = {
         ...turn,
@@ -218,26 +198,16 @@ describe("assistant view identity", () => {
       id: "compact",
       position: 1,
       type: "block",
-      block: {
-        id: "compact",
-        subtaskId: "turn-1",
-        type: "tool",
-        toolName: "context_compaction",
+      block: toolBlock("turn-1", "compact", "context_compaction", {
         status: "done",
         createdAt: 1,
-      },
+      }),
     };
     const user: RuntimeConversationItem = {
       id: "user",
       position: 2,
       type: "user_message",
-      message: {
-        id: "client-user",
-        role: "user",
-        content: "Continue",
-        status: "done",
-        createdAt: "",
-      },
+      message: userMessage("client-user", "Continue", ""),
     };
     const result = projectRuntimeConversationTurn({
       ...turn,
@@ -313,13 +283,10 @@ describe("assistant view identity", () => {
     }))
     const initial = [{ ...turn, id: 'earlier', items: [text] }, { ...turn, items: [...prompts, text] }]
     const append = (current: RuntimeConversationTurn[]) =>
-      reduceRuntimeConversationTurns(current, {
-        type: 'assistant_chunk',
-        subtaskId: 'turn-1',
-        itemId: text.id,
-        contentMode: 'delta',
-        content: '!',
-      })
+      reduceRuntimeConversationTurns(
+        current,
+        assistantChunk('turn-1', '!', { itemId: text.id, contentMode: 'delta' })
+      )
     const original = projectRuntimeConversationTurns(initial)
     const updated = append(initial)
     const first = projectRuntimeConversationTurns(updated)
@@ -429,12 +396,10 @@ describe("assistant view identity", () => {
     expect(initialIds.has("projected-inline")).toBe(true);
     expect(initialIds.has("native-transcript-item-1")).toBe(false);
 
-    const afterChunk = reduceRuntimeConversationTurns([nativeTurn], {
-      type: "assistant_chunk",
-      subtaskId: "turn-1",
-      itemId: "native-final",
-      content: "more output",
-    });
+    const afterChunk = reduceRuntimeConversationTurns(
+      [nativeTurn],
+      assistantChunk("turn-1", "more output", { itemId: "native-final" }),
+    );
     expect(runtimeConversationTurnGuidanceIds(afterChunk[0])).toBe(initialIds);
 
     const afterSecondGuidance = appendRuntimeConversationGuidance(
@@ -515,15 +480,11 @@ describe("assistant view identity", () => {
   });
 
   it("tracks active top-level sleep across trailing guidance, block_updated, and non-monotonic IDs", () => {
-    const firstSleep = {
-      id: "call_zzz",
-      type: "tool" as const,
-      subtaskId: "turn-1",
-      toolName: "sleep",
+    const firstSleep = toolBlock("turn-1", "call_zzz", "sleep", {
       status: "pending" as const,
       toolInput: { duration_ms: 5_000 },
       createdAt: 100,
-    };
+    });
     const withSleep = reduceRuntimeConversationTurns([turn], {
       type: "block_created",
       subtaskId: "turn-1",
@@ -535,12 +496,10 @@ describe("assistant view identity", () => {
       toolInput: { duration_ms: 5_000 },
     });
 
-    const withUpdatedDuration = reduceRuntimeConversationTurns(withSleep, {
-      type: "block_updated",
-      subtaskId: "turn-1",
-      blockId: "call_zzz",
-      updates: { toolInput: { duration_ms: 12_000 } },
-    });
+    const withUpdatedDuration = reduceRuntimeConversationTurns(
+      withSleep,
+      blockUpdated("turn-1", "call_zzz", { toolInput: { duration_ms: 12_000 } }),
+    );
     expect(runtimeConversationTurnActiveSleep(withUpdatedDuration[0])?.toolInput).toEqual({
       duration_ms: 12_000,
     });
@@ -566,20 +525,16 @@ describe("assistant view identity", () => {
     });
     expect(runtimeConversationTurnActiveSleep(withLaterSleep[0])?.id).toBe("call_aaa");
 
-    const afterChildReclassify = reduceRuntimeConversationTurns(withLaterSleep, {
-      type: "block_updated",
-      subtaskId: "turn-1",
-      blockId: "call_aaa",
-      updates: { parentToolUseId: "parent-1" },
-    });
+    const afterChildReclassify = reduceRuntimeConversationTurns(
+      withLaterSleep,
+      blockUpdated("turn-1", "call_aaa", { parentToolUseId: "parent-1" }),
+    );
     expect(runtimeConversationTurnActiveSleep(afterChildReclassify[0])?.id).toBe("call_zzz");
 
-    const afterWake = reduceRuntimeConversationTurns(afterChildReclassify, {
-      type: "block_updated",
-      subtaskId: "turn-1",
-      blockId: "call_zzz",
-      updates: { status: "done" },
-    });
+    const afterWake = reduceRuntimeConversationTurns(
+      afterChildReclassify,
+      blockUpdated("turn-1", "call_zzz", { status: "done" }),
+    );
     expect(runtimeConversationTurnActiveSleep(afterWake[0])).toBeUndefined();
     expect(runtimeConversationTurnActiveSleep(withGuidance[0])?.id).toBe("call_zzz");
   });

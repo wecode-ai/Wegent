@@ -31,13 +31,6 @@ pub(crate) fn optional_bool_arg(value: &Value, key: &str) -> Option<bool> {
     value.get(key).and_then(Value::as_bool)
 }
 
-pub(crate) fn evaluate_expression(value: &Value) -> String {
-    optional_string_arg(value, "expression")
-        .or_else(|| optional_string_arg(value, "function"))
-        .or_else(|| optional_string_arg(value, "fn"))
-        .unwrap_or_default()
-}
-
 pub(crate) fn evaluate_action_violation(expression: &str) -> Option<&'static str> {
     let compact = expression
         .to_ascii_lowercase()
@@ -71,94 +64,84 @@ pub(crate) fn evaluate_action_violation(expression: &str) -> Option<&'static str
         .find_map(|(pattern, reason)| compact.contains(pattern).then_some(*reason))
 }
 
-pub(crate) fn inspect_payload(value: &Value) -> Value {
+pub(super) fn combined_inspect_payload(arguments: &Value) -> Value {
+    let nested = &arguments["inspectOptions"];
+    let field = |key: &str| nested.get(key).or_else(|| arguments.get(key));
+    let boolean = |key: &str, default| field(key).and_then(Value::as_bool).unwrap_or(default);
+    let number = |key: &str, default| field(key).and_then(Value::as_f64).unwrap_or(default);
+    let timeout = optional_u64_arg(arguments, "inspectTimeoutMs")
+        .or_else(|| optional_u64_arg(nested, "timeoutMs"))
+        .or_else(|| optional_u64_arg(arguments, "timeoutMs"));
     json!({
         "action": "inspect",
         "options": {
-            "mode": optional_string_arg(value, "mode").unwrap_or_else(|| "compact".to_owned()),
-            "interactiveOnly": optional_bool_arg(value, "interactiveOnly").unwrap_or(false),
-            "includeTextBlocks": optional_bool_arg(value, "includeTextBlocks").unwrap_or(true),
-            "includeTextPreview": optional_bool_arg(value, "includeJson").unwrap_or(false),
-            "includeHidden": optional_bool_arg(value, "includeHidden").unwrap_or(false),
-            "maxNodes": optional_number_arg(value, "maxNodes").unwrap_or(800.0),
-            "maxTextChars": optional_number_arg(value, "maxTextChars").unwrap_or(12000.0),
-            "maxNameChars": optional_number_arg(value, "maxNameChars").unwrap_or(120.0),
-            "maxValueChars": optional_number_arg(value, "maxValueChars").unwrap_or(120.0),
-            "viewportMargin": optional_number_arg(value, "viewportMargin").unwrap_or(600.0),
+            "mode": field("mode").and_then(Value::as_str).unwrap_or("compact"),
+            "interactiveOnly": boolean("interactiveOnly", false),
+            "includeTextBlocks": boolean("includeTextBlocks", true),
+            "includeTextPreview": boolean("includeJson", false),
+            "includeHidden": boolean("includeHidden", false),
+            "maxNodes": number("maxNodes", 800.0),
+            "maxTextChars": number("maxTextChars", 12000.0),
+            "maxNameChars": number("maxNameChars", 120.0),
+            "maxValueChars": number("maxValueChars", 120.0),
+            "viewportMargin": number("viewportMargin", 600.0),
         },
-        "timeoutMs": optional_u64_arg(value, "timeoutMs").unwrap_or(3000)
+        "timeoutMs": timeout.unwrap_or(3000)
+    })
+}
+
+// Direct actions and batch steps use the same tool definition and payload mapping.
+pub(super) fn step_payload(name: &str, arguments: &Value) -> Result<Value, String> {
+    Ok(match name {
+        "browser_open" | "browser_navigate" => {
+            json!({ "action": "open", "url": string_arg(arguments, "url"), "timeoutMs": optional_u64_arg(arguments, "timeoutMs") })
+        }
+        "browser_reload" => json!({
+            "action": "reload",
+            "timeoutMs": optional_u64_arg(arguments, "timeoutMs")
+        }),
+        "browser_inspect" => combined_inspect_payload(arguments),
+        "browser_click" => action_target_payload("click", arguments),
+        "browser_pointer" => {
+            json!({"action":"pointer","options":arguments,"timeoutMs":optional_u64_arg(arguments,"timeoutMs")})
+        }
+        "browser_click_coordinates" => json!({
+            "action": "click",
+            "x": number_arg(arguments, "x"),
+            "y": number_arg(arguments, "y"),
+            "timeoutMs": optional_u64_arg(arguments, "timeoutMs")
+        }),
+        "browser_type" => action_target_payload("typeText", arguments),
+        "browser_fill" => action_target_payload("fill", arguments),
+        "browser_press_key" => action_target_payload("press", arguments),
+        "browser_hover" => action_target_payload("hover", arguments),
+        "browser_focus" => action_target_payload("focus", arguments),
+        "browser_scroll_into_view" => action_target_payload("scrollIntoView", arguments),
+        "browser_scroll" => json!({
+            "action": "scroll",
+            "x": optional_number_arg(arguments, "x"),
+            "y": optional_number_arg(arguments, "y"),
+            "options": {
+                "direction": optional_string_arg(arguments, "direction").unwrap_or_else(|| "down".to_owned()),
+                "amount": optional_number_arg(arguments, "amount").unwrap_or(600.0),
+                "mode": optional_string_arg(arguments, "mode").unwrap_or_else(|| "smart".to_owned())
+            },
+            "timeoutMs": optional_u64_arg(arguments, "timeoutMs")
+        }),
+        "browser_select_option" => action_target_payload("select", arguments),
+        "browser_set_checked" => action_target_payload("setChecked", arguments),
+        "browser_wait_for" => wait_payload(name, arguments),
+        _ => return Err("Unknown browser action. Choose a tool from tools/list.".into()),
     })
 }
 
 pub(crate) fn batch_payload(arguments: &Value) -> Result<Value, String> {
-    let raw_steps = arguments
-        .get("steps")
-        .and_then(Value::as_array)
-        .filter(|steps| !steps.is_empty())
-        .ok_or_else(|| "browser_batch requires a non-empty `steps` array.".to_owned())?;
-    if raw_steps.len() > 10 {
-        return Err("browser_batch supports at most 10 steps per call.".to_owned());
-    }
+    super::tools::validate("browser_batch", arguments)?;
+    let raw_steps = arguments["steps"].as_array().expect("validated steps");
     let mut steps = Vec::with_capacity(raw_steps.len());
     for (index, step) in raw_steps.iter().enumerate() {
-        let action = optional_string_arg(step, "action")
-            .ok_or_else(|| format!("browser_batch step {index} requires `action`."))?;
-        let mapped = match action.as_str() {
-            "open" | "navigate" => json!({
-                "action": "open",
-                "url": string_arg(step, "url"),
-                "timeoutMs": optional_u64_arg(step, "timeoutMs"),
-            }),
-            "reload" => json!({
-                "action": "reload",
-                "timeoutMs": optional_u64_arg(step, "timeoutMs"),
-            }),
-            "click" => action_target_payload("click", step),
-            "pointer" => {
-                json!({"action":"pointer","options":step,"timeoutMs":optional_u64_arg(step,"timeoutMs")})
-            }
-            "clickCoordinates" => {
-                let x = optional_number_arg(step, "x").ok_or_else(|| {
-                    format!("browser_batch step {index} (`clickCoordinates`) requires numeric `x` and `y`.")
-                })?;
-                let y = optional_number_arg(step, "y").ok_or_else(|| {
-                    format!("browser_batch step {index} (`clickCoordinates`) requires numeric `x` and `y`.")
-                })?;
-                json!({
-                    "action": "click",
-                    "x": x,
-                    "y": y,
-                    "timeoutMs": optional_u64_arg(step, "timeoutMs"),
-                })
-            }
-            "fill" => action_target_payload("fill", step),
-            "type" | "typeText" => action_target_payload("typeText", step),
-            "press" => action_target_payload("press", step),
-            "hover" => action_target_payload("hover", step),
-            "focus" => action_target_payload("focus", step),
-            "select" => action_target_payload("select", step),
-            "setChecked" => action_target_payload("setChecked", step),
-            "scrollIntoView" => action_target_payload("scrollIntoView", step),
-            "scroll" => json!({
-                "action": "scroll",
-                "x": optional_number_arg(step, "x"),
-                "y": optional_number_arg(step, "y"),
-                "options": {
-                    "direction": optional_string_arg(step, "direction").unwrap_or_else(|| "down".to_owned()),
-                    "amount": optional_number_arg(step, "amount").unwrap_or(600.0),
-                    "mode": optional_string_arg(step, "mode").unwrap_or_else(|| "smart".to_owned()),
-                },
-                "timeoutMs": optional_u64_arg(step, "timeoutMs"),
-            }),
-            "waitFor" => wait_payload("browser_wait_and_inspect", step),
-            "inspect" => inspect_payload(step),
-            other => {
-                return Err(format!(
-                    "Unsupported browser_batch action at step {index}: {other}"
-                ));
-            }
-        };
-        steps.push(mapped);
+        let name = super::tools::step_tool(index, step)?;
+        steps.push(step_payload(name, step)?);
     }
     let inspect_after = optional_bool_arg(arguments, "inspectAfter").unwrap_or(false);
     let mut payload = Map::new();
@@ -339,307 +322,109 @@ pub(crate) fn combined_action_payload(name: &str, arguments: &Value) -> Option<V
     }
 }
 
-pub(crate) fn wait_payload(name: &str, arguments: &Value) -> Value {
+pub(super) fn wait_payload(name: &str, arguments: &Value) -> Value {
+    let mut condition = wait_condition(name, arguments);
     let mut payload = Map::new();
-    payload.insert("action".to_owned(), Value::String("waitFor".to_owned()));
-    if let Some(timeout_ms) = optional_u64_arg(arguments, "timeoutMs") {
-        payload.insert("timeoutMs".to_owned(), json!(timeout_ms));
+    payload.insert("action".into(), json!("waitFor"));
+    if let Some(timeout) = optional_u64_arg(arguments, "timeoutMs") {
+        payload.insert("timeoutMs".into(), json!(timeout));
     }
-    let allow_flat_wait_target = name == "browser_wait_and_inspect";
-    apply_wait_condition(
-        &mut payload,
-        arguments,
-        WaitConditionOptions {
-            allow_flat_text: name == "browser_wait_and_inspect",
-            allow_flat_selector: name == "browser_wait_and_inspect",
-            allow_flat_url: allow_flat_wait_target,
-        },
-    );
-    payload.insert(
-        "options".to_owned(),
-        wait_options(
-            arguments,
-            WaitConditionOptions {
-                allow_flat_text: name == "browser_wait_and_inspect",
-                allow_flat_selector: name == "browser_wait_and_inspect",
-                allow_flat_url: allow_flat_wait_target,
-            },
-        ),
-    );
-    if !payload.contains_key("text")
-        && !payload.contains_key("selector")
-        && !payload.contains_key("url")
-        && !payload.contains_key("expression")
-    {
-        payload.insert(
-            "expression".to_owned(),
-            Value::String(
-                "document.readyState === 'interactive' || document.readyState === 'complete'"
-                    .to_owned(),
-            ),
-        );
+    if condition.is_empty() {
+        condition.insert("waitUntil".into(), json!("pageStable"));
+        if !super::tools::wait_only(name) {
+            payload.insert(
+                "expression".into(),
+                json!(
+                    "document.readyState === 'interactive' || document.readyState === 'complete'"
+                ),
+            );
+        }
     }
+    // Keep bridge targets consistent with the structured predicates. The
+    // browser evaluates URL patterns and titles directly without injected JS.
+    for (key, target) in [
+        ("textVisible", "text"),
+        ("selectorVisible", "selector"),
+        ("selectorAttached", "selector"),
+        ("urlIncludes", "url"),
+        ("expression", "expression"),
+    ] {
+        if let Some(value) = condition.get(key) {
+            payload.entry(target).or_insert_with(|| value.clone());
+        }
+    }
+    let mut options = Map::new();
+    options.insert("condition".into(), Value::Object(condition));
+    for key in ["pollMs", "quietMs"] {
+        if let Some(ms) = optional_u64_arg(arguments, key) {
+            options.insert(key.into(), json!(ms));
+        }
+    }
+    payload.insert("options".into(), Value::Object(options));
     Value::Object(payload)
 }
 
-pub(crate) fn wait_options(arguments: &Value, options: WaitConditionOptions) -> Value {
-    let mut condition = normalized_condition(arguments);
-    if options.allow_flat_text {
-        if let Some(text) = optional_string_arg(arguments, "text") {
-            condition
-                .entry("textVisible".to_owned())
-                .or_insert(Value::String(text));
-        }
-    }
-    if options.allow_flat_selector {
-        if let Some(selector) = optional_string_arg(arguments, "selector") {
-            if !condition.contains_key("selectorVisible")
-                && !condition.contains_key("selectorAttached")
-            {
-                condition.insert("selectorAttached".to_owned(), Value::String(selector));
-            }
-        }
-    }
-    if options.allow_flat_url {
-        if let Some(url) = optional_string_arg(arguments, "url") {
-            condition
-                .entry("urlIncludes".to_owned())
-                .or_insert(Value::String(url));
-        }
-    }
-    if let Some(url) = optional_string_arg(arguments, "urlIncludes") {
-        condition
-            .entry("urlIncludes".to_owned())
-            .or_insert(Value::String(url));
-    }
-    if let Some(pattern) = optional_string_arg(arguments, "urlMatches") {
-        condition
-            .entry("urlMatches".to_owned())
-            .or_insert(Value::String(pattern));
-    }
-    if let Some(title) = optional_string_arg(arguments, "titleIncludes") {
-        condition
-            .entry("titleIncludes".to_owned())
-            .or_insert(Value::String(title));
-    }
-    if let Some(expression) = optional_string_arg(arguments, "fn")
-        .or_else(|| optional_string_arg(arguments, "expression"))
-        .or_else(|| optional_string_arg(arguments, "function"))
-    {
-        condition
-            .entry("expression".to_owned())
-            .or_insert(Value::String(expression));
-    }
-    if let Some(wait_until) = optional_string_arg(arguments, "waitUntil") {
-        condition
-            .entry("waitUntil".to_owned())
-            .or_insert(Value::String(wait_until));
-    }
-    if condition.is_empty() {
-        condition.insert(
-            "waitUntil".to_owned(),
-            Value::String("pageStable".to_owned()),
-        );
-    }
-
-    let mut options_map = Map::new();
-    options_map.insert("condition".to_owned(), Value::Object(condition));
-    if let Some(poll_ms) = optional_u64_arg(arguments, "pollMs") {
-        options_map.insert("pollMs".to_owned(), json!(poll_ms));
-    }
-    if let Some(quiet_ms) = optional_u64_arg(arguments, "quietMs") {
-        options_map.insert("quietMs".to_owned(), json!(quiet_ms));
-    }
-    Value::Object(options_map)
-}
-
-fn normalized_condition(arguments: &Value) -> Map<String, Value> {
+fn wait_condition(name: &str, arguments: &Value) -> Map<String, Value> {
     let mut condition = arguments
         .get("condition")
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
-    if let Some(text) = condition
-        .remove("text")
-        .and_then(|value| value.as_str().map(str::to_owned))
-    {
-        condition
-            .entry("textVisible".to_owned())
-            .or_insert(Value::String(text));
-    }
-    if let Some(selector) = condition
-        .remove("selector")
-        .and_then(|value| value.as_str().map(str::to_owned))
-    {
-        if !condition.contains_key("selectorVisible") && !condition.contains_key("selectorAttached")
-        {
-            condition.insert("selectorAttached".to_owned(), Value::String(selector));
+    use super::tools::{wait_fields, WAIT_FIELDS, WAIT_TARGETS};
+    let selector_visible = condition.contains_key("selectorVisible");
+    for &(key, target) in WAIT_FIELDS.iter().chain(WAIT_TARGETS) {
+        if key == target {
+            continue;
+        }
+        if let Some(value) = condition.remove(key) {
+            if key != "selector" || !selector_visible {
+                condition.entry(target).or_insert(value);
+            }
         }
     }
-    if let Some(url) = condition
-        .remove("url")
-        .and_then(|value| value.as_str().map(str::to_owned))
-    {
-        condition
-            .entry("urlIncludes".to_owned())
-            .or_insert(Value::String(url));
-    }
-    if let Some(expression) = condition
-        .remove("fn")
-        .or_else(|| condition.remove("function"))
-        .and_then(|value| value.as_str().map(str::to_owned))
-    {
-        condition
-            .entry("expression".to_owned())
-            .or_insert(Value::String(expression));
+    for (key, target) in wait_fields(name) {
+        if key == "selector" && selector_visible {
+            continue;
+        }
+        if let Some(value) = arguments.get(key) {
+            condition.entry(target).or_insert_with(|| value.clone());
+        }
     }
     condition
 }
 
-fn apply_wait_condition(
-    payload: &mut Map<String, Value>,
-    arguments: &Value,
-    options: WaitConditionOptions,
-) {
-    let condition = normalized_condition(arguments);
-    let flat_text = options
-        .allow_flat_text
-        .then(|| optional_string_arg(arguments, "text"))
-        .flatten();
-    if let Some(text) = flat_text.or_else(|| condition_string(&condition, "textVisible")) {
-        payload.insert("text".to_owned(), Value::String(text));
-    }
-    let flat_selector = options
-        .allow_flat_selector
-        .then(|| optional_string_arg(arguments, "selector"))
-        .flatten();
-    if let Some(selector) = flat_selector
-        .or_else(|| condition_string(&condition, "selectorVisible"))
-        .or_else(|| condition_string(&condition, "selectorAttached"))
-    {
-        payload.insert("selector".to_owned(), Value::String(selector));
-    }
-    let flat_url = options
-        .allow_flat_url
-        .then(|| optional_string_arg(arguments, "url"))
-        .flatten();
-    if let Some(url) = optional_string_arg(arguments, "urlIncludes")
-        .or(flat_url)
-        .or_else(|| condition_string(&condition, "urlIncludes"))
-    {
-        payload.insert("url".to_owned(), Value::String(url));
-    }
-    if let Some(expression) = optional_string_arg(arguments, "fn")
-        .or_else(|| optional_string_arg(arguments, "expression"))
-        .or_else(|| optional_string_arg(arguments, "function"))
-        .or_else(|| condition_string(&condition, "expression"))
-    {
-        payload.insert("expression".to_owned(), Value::String(expression));
-    } else if let Some(pattern) = optional_string_arg(arguments, "urlMatches")
-        .or_else(|| condition_string(&condition, "urlMatches"))
-    {
-        payload.insert(
-            "expression".to_owned(),
-            Value::String(format!(
-                "new RegExp({}).test(location.href)",
-                serde_json::to_string(&pattern).unwrap_or_else(|_| "\"\"".to_owned())
-            )),
-        );
-    } else if let Some(title) = optional_string_arg(arguments, "titleIncludes")
-        .or_else(|| condition_string(&condition, "titleIncludes"))
-    {
-        payload.insert(
-            "expression".to_owned(),
-            Value::String(format!(
-                "document.title.includes({})",
-                serde_json::to_string(&title).unwrap_or_else(|_| "\"\"".to_owned())
-            )),
-        );
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct WaitConditionOptions {
-    pub(crate) allow_flat_text: bool,
-    pub(crate) allow_flat_selector: bool,
-    pub(crate) allow_flat_url: bool,
-}
-
-fn condition_string(condition: &Map<String, Value>, key: &str) -> Option<String> {
-    condition
-        .get(key)
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-}
-
-pub(crate) fn normalize_wait_result(
-    arguments: &Value,
-    value: &Value,
-    options: WaitConditionOptions,
-) -> Value {
+pub(super) fn normalize_wait_result(name: &str, arguments: &Value, value: &Value) -> Value {
     let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(true);
+    let reason = value["reason"].as_str().unwrap_or_else(|| {
+        if !ok {
+            return "timeout";
+        }
+        let condition = wait_condition(name, arguments);
+        if condition.contains_key("textVisible") {
+            "text_visible"
+        } else if condition.contains_key("selectorVisible")
+            || condition.contains_key("selectorAttached")
+        {
+            "selector_visible"
+        } else if condition.contains_key("urlIncludes") || condition.contains_key("urlMatches") {
+            "url_matched"
+        } else if condition.get("waitUntil").is_some_and(|v| v == "domStable")
+            || condition.contains_key("domStable")
+        {
+            "dom_stable"
+        } else {
+            "load_finished"
+        }
+    });
     json!({
         "ok": ok,
-        "reason": if ok { wait_success_reason(arguments, options) } else { "timeout" },
+        "reason": reason,
         "elapsedMs": value.get("elapsedMs").cloned().unwrap_or_else(|| json!(0)),
         "observed": value.get("observed").cloned().unwrap_or_else(|| json!({})),
         "warnings": value.get("warnings").cloned().unwrap_or_else(|| json!([])),
         "error": value.get("error").cloned()
             .or_else(|| value.get("errorCode").map(|code| json!({ "code": code })))
     })
-}
-
-fn wait_success_reason(arguments: &Value, options: WaitConditionOptions) -> &'static str {
-    let condition = normalized_condition(arguments);
-    if (options.allow_flat_text && optional_string_arg(arguments, "text").is_some())
-        || condition.contains_key("textVisible")
-    {
-        return "text_visible";
-    }
-    if (options.allow_flat_selector && optional_string_arg(arguments, "selector").is_some())
-        || condition.contains_key("selectorVisible")
-        || condition.contains_key("selectorAttached")
-    {
-        return "selector_visible";
-    }
-    if (options.allow_flat_url && optional_string_arg(arguments, "url").is_some())
-        || optional_string_arg(arguments, "urlIncludes").is_some()
-        || optional_string_arg(arguments, "urlMatches").is_some()
-        || condition.contains_key("urlIncludes")
-        || condition.contains_key("urlMatches")
-    {
-        return "url_matched";
-    }
-    if optional_string_arg(arguments, "waitUntil").as_deref() == Some("domStable")
-        || condition_string(&condition, "waitUntil").as_deref() == Some("domStable")
-        || condition.get("domStable").and_then(Value::as_bool) == Some(true)
-    {
-        return "dom_stable";
-    }
-    "load_finished"
-}
-
-pub(crate) fn combined_inspect_payload(arguments: &Value) -> Value {
-    if let Some(options) = arguments
-        .get("inspectOptions")
-        .filter(|value| value.is_object())
-    {
-        let mut options = options.clone();
-        if let Some(object) = options.as_object_mut() {
-            if let Some(timeout_ms) = optional_u64_arg(arguments, "inspectTimeoutMs")
-                .or_else(|| optional_u64_arg(arguments, "timeoutMs"))
-            {
-                object.insert("timeoutMs".to_owned(), json!(timeout_ms));
-            }
-            if !object.contains_key("includeJson") {
-                if let Some(include_json) = optional_bool_arg(arguments, "includeJson") {
-                    object.insert("includeJson".to_owned(), json!(include_json));
-                }
-            }
-        }
-        return inspect_payload(&options);
-    }
-    inspect_payload(arguments)
 }
 
 pub(crate) fn collect_warnings(target: &mut Vec<Value>, warnings: Option<&Value>) {

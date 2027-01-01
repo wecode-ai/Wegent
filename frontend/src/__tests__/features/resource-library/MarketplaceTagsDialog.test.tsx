@@ -18,16 +18,11 @@ jest.mock('@/apis/resourceLibrary', () => ({
   },
 }))
 
-jest.mock('@/hooks/use-toast', () => ({
-  useToast: () => ({ toast: jest.fn() }),
-}))
+jest.mock('@/hooks/use-toast')
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => key,
-    i18n: { language: 'en' },
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () =>
+  jest.requireActual('@/test/translations').languageKeys('en')
+)
 
 const mockedApi = resourceLibraryApi as jest.Mocked<typeof resourceLibraryApi>
 

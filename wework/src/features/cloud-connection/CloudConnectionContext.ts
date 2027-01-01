@@ -22,6 +22,8 @@ export interface ManagedPluginControls {
 }
 
 export interface CloudConnectionContextValue extends CloudConnectionSnapshot {
+  impersonate?: (userId: number) => Promise<void>
+  impersonation?: { actorName: string; webSessionId: string; exit: () => void }
   managedPlugins?: ManagedPluginControls
   isConnected: boolean
   serviceKey: string

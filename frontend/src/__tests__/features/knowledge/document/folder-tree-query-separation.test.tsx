@@ -19,12 +19,7 @@ import {
 import type { KnowledgeFolder } from '@/types/knowledge'
 import { createDocument, createFolder as createBaseFolder } from '@/test/knowledgeFixtures'
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string, params?: Record<string, number>) =>
-      params?.count !== undefined ? `${key}:${params.count}` : key,
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').countKeys)
 
 jest.mock('@/apis/attachments', () => {
   const actual = jest.requireActual('@/apis/attachments')

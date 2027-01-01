@@ -1,3 +1,6 @@
+import { useContext } from 'react'
+import { createCollaborationTranslator } from '@wegent/collaboration'
+import { ComposerAvailabilityContext, useMenuRequest } from './composerAvailability'
 import {
   ProjectWorkBar as SharedProjectWorkBar,
   type ProjectWorkBarProps,
@@ -19,20 +22,21 @@ export function ProjectWorkBar({
   ProjectWorkBarProps,
   'translate' | 'isMobile' | 'renderCreateSection' | 'renderWorkSection'
 > & { extensionContext?: object; showWorkSection?: boolean }) {
-  const { t } = useTranslation('common')
+  const { t, i18n } = useTranslation('common')
   const isMobile = useIsMobile()
+  const request = useMenuRequest(useContext(ComposerAvailabilityContext)?.projects)
   return (
     <SharedProjectWorkBar
       {...props}
+      projectMenuOpenSignal={request?.signal ?? props.projectMenuOpenSignal}
+      projectMenuAnchorElement={request?.anchor ?? props.projectMenuAnchorElement}
       menuLabels={{
         search: t('workbench.search_projects_and_devices'),
         noResults: t('workbench.project_device_no_results'),
         localDevice: t('todo.workflow_execution_local_device'),
         ...props.menuLabels,
       }}
-      translate={(key, fallback, options) =>
-        String(t(key, { ...options, ...(fallback ? { defaultValue: fallback } : {}) }))
-      }
+      translate={createCollaborationTranslator(i18n.language.startsWith('zh') ? 'zh-CN' : 'en')}
       isMobile={isMobile}
       onSelectProjectWorkspace={
         props.onSelectProjectWorkspace

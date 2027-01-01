@@ -8,10 +8,30 @@ import {
   standaloneTaskTargets,
   workbenchDeviceSummary,
 } from '@/lib/workbench-device'
-import type { DeviceInfo, RuntimeWorkListResponse } from '@/types/api'
+import type { DeviceInfo, RuntimeWorkListResponse, RuntimeTaskSummary } from '@/types/api'
 import { describe, expect, test } from 'vitest'
 import { initialWorkbenchState, workbenchReducer } from './workbenchReducer'
 import { createRuntimeProjectRemoval } from './workbenchDataRefreshHelpers'
+import { createRuntimeWork, runtimeTask, type ProjectOptions } from './runtimeWork.fixtures'
+
+// Reducer snapshots can omit mapping metadata, even for projects with a known ID.
+function repoWork(
+  tasks: (Pick<RuntimeTaskSummary, 'taskId' | 'title'> & Partial<RuntimeTaskSummary>)[],
+  { project = { id: 7, name: 'Repo' }, workspace = {}, ...counts }: ProjectOptions = {}
+) {
+  const workspacePath = workspace.workspacePath ?? '/workspace/repo'
+  const device = {
+    deviceId: 'device-1',
+    workspacePath,
+    available: true,
+    ...workspace,
+    tasks: tasks.map(task => runtimeTask({ runtime: 'codex', workspacePath, ...task })),
+  }
+  return createRuntimeWork({
+    projects: [{ project, deviceWorkspaces: [device], ...counts }],
+    totalTasks: tasks.length,
+  })
+}
 
 describe('workbenchReducer', () => {
   test('reuses identical inventories and preserves unaffected task rows across refreshes', () => {
@@ -184,34 +204,18 @@ describe('workbenchReducer', () => {
   })
 
   test('removes a runtime project even while its optimistic task is fresh', () => {
-    const runtimeWork = {
-      projects: [
+    const runtimeWork = repoWork(
+      [
         {
-          project: { id: 7, name: 'Repo' },
-          deviceWorkspaces: [
-            {
-              deviceId: 'device-1',
-              available: true,
-              workspacePath: '/workspace/repo',
-              tasks: [
-                {
-                  taskId: 'runtime-a',
-                  workspacePath: '/workspace/repo',
-                  title: 'Creating task',
-                  runtime: 'codex',
-                  status: 'creating',
-                  optimistic: true,
-                  createdAt: Date.now(),
-                },
-              ],
-            },
-          ],
-          totalTasks: 1,
+          taskId: 'runtime-a',
+          title: 'Creating task',
+          status: 'creating',
+          optimistic: true,
+          createdAt: Date.now(),
         },
       ],
-      chats: [],
-      totalTasks: 1,
-    }
+      { totalTasks: 1 }
+    )
     const state = workbenchReducer(
       {
         ...initialWorkbenchState,
@@ -242,43 +246,20 @@ describe('workbenchReducer', () => {
   test('updates only the matching runtime task title without changing its execution state', () => {
     const state = {
       ...initialWorkbenchState,
-      runtimeWork: {
-        projects: [
+      runtimeWork: repoWork(
+        [
           {
-            project: { id: 7, name: 'Repo' },
-            deviceWorkspaces: [
-              {
-                deviceId: 'device-1',
-                workspacePath: '/workspace/repo',
-                available: true,
-                mapped: true,
-                tasks: [
-                  {
-                    taskId: 'runtime-a',
-                    workspacePath: '/workspace/repo',
-                    title: '原始标题',
-                    runtime: 'codex' as const,
-                    status: 'succeeded',
-                    running: false,
-                    threadStatus: 'idle',
-                    turnStatus: 'completed' as const,
-                  },
-                  {
-                    taskId: 'runtime-b',
-                    workspacePath: '/workspace/repo',
-                    title: '不应变更',
-                    runtime: 'codex' as const,
-                    status: 'running',
-                    running: true,
-                  },
-                ],
-              },
-            ],
+            taskId: 'runtime-a',
+            title: '原始标题',
+            status: 'succeeded',
+            running: false,
+            threadStatus: 'idle',
+            turnStatus: 'completed' as const,
           },
+          { taskId: 'runtime-b', title: '不应变更', status: 'running', running: true },
         ],
-        chats: [],
-        totalTasks: 2,
-      },
+        { workspace: { mapped: true } }
+      ),
     }
 
     const updated = workbenchReducer(state, {
@@ -379,39 +360,13 @@ describe('workbenchReducer', () => {
   test('updates only the matching runtime task supervisor state', () => {
     const state = {
       ...initialWorkbenchState,
-      runtimeWork: {
-        projects: [
-          {
-            project: { id: 7, name: 'Repo' },
-            deviceWorkspaces: [
-              {
-                deviceId: 'device-1',
-                workspacePath: '/workspace/repo',
-                available: true,
-                mapped: true,
-                tasks: [
-                  {
-                    taskId: 'runtime-a',
-                    workspacePath: '/workspace/repo',
-                    title: 'Runtime A',
-                    runtime: 'codex' as const,
-                    status: 'succeeded',
-                  },
-                  {
-                    taskId: 'runtime-b',
-                    workspacePath: '/workspace/repo',
-                    title: 'Runtime B',
-                    runtime: 'codex' as const,
-                    status: 'succeeded',
-                  },
-                ],
-              },
-            ],
-          },
+      runtimeWork: repoWork(
+        [
+          { taskId: 'runtime-a', title: 'Runtime A', status: 'succeeded' },
+          { taskId: 'runtime-b', title: 'Runtime B', status: 'succeeded' },
         ],
-        chats: [],
-        totalTasks: 2,
-      },
+        { workspace: { mapped: true } }
+      ),
     }
     const supervisor = {
       mode: 'auto' as const,
@@ -447,36 +402,17 @@ describe('workbenchReducer', () => {
   test('updates a pinned project task through the project state device', () => {
     const state = {
       ...initialWorkbenchState,
-      runtimeWork: {
-        projects: [
-          {
-            project: {
-              key: 'local:/workspace/repo',
-              name: 'Repo',
-              stateDeviceId: 'state-device',
-            },
-            deviceWorkspaces: [
-              {
-                deviceId: 'runtime-device',
-                workspacePath: '/workspace/repo',
-                available: true,
-                tasks: [
-                  {
-                    taskId: 'runtime-a',
-                    threadId: 'thread-a',
-                    workspacePath: '/workspace/repo',
-                    title: 'Runtime A',
-                    runtime: 'codex' as const,
-                    pinned: false,
-                  },
-                ],
-              },
-            ],
+      runtimeWork: repoWork(
+        [{ taskId: 'runtime-a', threadId: 'thread-a', title: 'Runtime A', pinned: false }],
+        {
+          project: {
+            key: 'local:/workspace/repo',
+            name: 'Repo',
+            stateDeviceId: 'state-device',
           },
-        ],
-        chats: [],
-        totalTasks: 1,
-      },
+          workspace: { deviceId: 'runtime-device' },
+        }
+      ),
     }
 
     const updated = workbenchReducer(state, {
@@ -911,33 +847,21 @@ describe('workbenchReducer', () => {
 
     const optimistic = workbenchReducer(state, {
       type: 'runtime_work_refreshed',
-      runtimeWork: {
-        projects: [
+      runtimeWork: repoWork(
+        [
           {
-            project: { id: 1, name: 'Project' },
-            deviceWorkspaces: [
-              {
-                deviceId: 'device-1',
-                workspacePath: '/workspace/project',
-                available: true,
-                mapped: true,
-                tasks: [
-                  {
-                    taskId: 'task-1',
-                    workspacePath: '',
-                    title: 'Queued Worktree',
-                    runtime: 'codex',
-                    status: 'queued',
-                    optimistic: true,
-                  },
-                ],
-              },
-            ],
+            taskId: 'task-1',
+            workspacePath: '',
+            title: 'Queued Worktree',
+            status: 'queued',
+            optimistic: true,
           },
         ],
-        chats: [],
-        totalTasks: 1,
-      },
+        {
+          project: { id: 1, name: 'Project' },
+          workspace: { workspacePath: '/workspace/project', mapped: true },
+        }
+      ),
     })
 
     expect(optimistic.currentRuntimeTask).toEqual({
@@ -947,32 +871,20 @@ describe('workbenchReducer', () => {
 
     const hydrated = workbenchReducer(optimistic, {
       type: 'runtime_work_refreshed',
-      runtimeWork: {
-        projects: [
+      runtimeWork: repoWork(
+        [
           {
-            project: { id: 1, name: 'Project' },
-            deviceWorkspaces: [
-              {
-                deviceId: 'device-1',
-                workspacePath: '/workspace/project',
-                available: true,
-                mapped: true,
-                tasks: [
-                  {
-                    taskId: 'task-1',
-                    workspacePath: '/executor/worktrees/task-1/project',
-                    title: 'Queued Worktree',
-                    runtime: 'codex',
-                    status: 'queued',
-                  },
-                ],
-              },
-            ],
+            taskId: 'task-1',
+            workspacePath: '/executor/worktrees/task-1/project',
+            title: 'Queued Worktree',
+            status: 'queued',
           },
         ],
-        chats: [],
-        totalTasks: 1,
-      },
+        {
+          project: { id: 1, name: 'Project' },
+          workspace: { workspacePath: '/workspace/project', mapped: true },
+        }
+      ),
     })
 
     expect(hydrated.currentRuntimeTask).toEqual({
@@ -997,28 +909,16 @@ describe('workbenchReducer', () => {
           executor_version: '1.8.5',
         },
       ],
-      runtimeWork: {
-        projects: [
-          {
-            project: { id: 7, name: 'Repo' },
-            deviceWorkspaces: [
-              {
-                id: 22,
-                projectId: 7,
-                deviceId: 'device-1',
-                deviceName: 'Device 1',
-                deviceStatus: 'offline',
-                available: false,
-                workspacePath: '/workspace/repo',
-                mapped: true,
-                tasks: [],
-              },
-            ],
-          },
-        ],
-        chats: [],
-        totalTasks: 0,
-      },
+      runtimeWork: repoWork([], {
+        workspace: {
+          id: 22,
+          projectId: 7,
+          deviceName: 'Device 1',
+          deviceStatus: 'offline',
+          available: false,
+          mapped: true,
+        },
+      }),
     })
 
     const updated = workbenchReducer(state, {
@@ -1044,16 +944,44 @@ describe('workbenchReducer', () => {
       device_type: 'cloud',
       executor_version: '1.8.5',
     }
+    const local: DeviceInfo = { ...host, id: 3, device_id: 'local', device_type: 'local' }
+    const remote: DeviceInfo = {
+      ...host,
+      id: 2,
+      device_id: 'remote',
+      name: 'A',
+      device_type: 'remote',
+      status: 'busy',
+    }
+    expect(workbenchDeviceSummary([local])).toMatchObject({
+      hasOtherDevices: false,
+      onlineCount: 1,
+      onlineOtherDeviceCount: 0,
+    })
+    expect(workbenchDeviceSummary([{ ...remote, status: 'offline' }]).hasOtherDevices).toBe(true)
+    const computer: DeviceInfo = { ...remote, device_type: 'app' }
+    expect(workbenchDeviceSummary([local, { ...computer, status: 'offline' }])).toMatchObject({
+      hasOtherDevices: true,
+      onlineCount: 1,
+      onlineOtherDeviceCount: 0,
+    })
+    expect(workbenchDeviceSummary([{ ...local, status: 'offline' }, computer])).toMatchObject({
+      onlineCount: 1,
+      onlineOtherDeviceCount: 1,
+      onlineCloudDeviceCount: 0,
+    })
     const devices: DeviceInfo[] = [
       host,
-      { ...host, id: 2, device_id: 'remote', name: 'A', device_type: 'remote', status: 'busy' },
-      { ...host, id: 3, device_id: 'local', device_type: 'local' },
+      remote,
+      local,
       { ...host, id: 4, device_id: 'legacy', name: 'B', executor_version: '1.0.0' },
     ]
     const targets = standaloneTaskTargets(devices)
     const initial = workbenchDeviceSummary(devices)
     expect(initial).toEqual({
+      hasOtherDevices: true,
       onlineCount: 4,
+      onlineOtherDeviceCount: 3,
       onlineCloudDeviceCount: 2,
       preferredCloudDeviceId: 'cloud',
     })
@@ -1072,7 +1000,9 @@ describe('workbenchReducer', () => {
       status: 'busy',
     })
     expect(workbenchDeviceSummary(busy.devices)).toEqual({
+      hasOtherDevices: true,
       onlineCount: 4,
+      onlineOtherDeviceCount: 3,
       onlineCloudDeviceCount: 1,
       preferredCloudDeviceId: 'remote',
     })
@@ -1083,7 +1013,9 @@ describe('workbenchReducer', () => {
       status: 'offline',
     })
     expect(workbenchDeviceSummary(offline.devices)).toEqual({
+      hasOtherDevices: true,
       onlineCount: 3,
+      onlineOtherDeviceCount: 2,
       onlineCloudDeviceCount: 1,
       preferredCloudDeviceId: 'cloud',
     })
@@ -1165,35 +1097,19 @@ describe('workbenchReducer', () => {
 
     const refreshed = workbenchReducer(state, {
       type: 'runtime_work_refreshed',
-      runtimeWork: {
-        projects: [
+      runtimeWork: repoWork(
+        [
           {
-            project: { id: 7, name: 'Repo' },
-            deviceWorkspaces: [
-              {
-                deviceId: 'cloud-device',
-                workspacePath: '/workspace/repo',
-                projectId: 7,
-                available: true,
-                mapped: true,
-                tasks: [
-                  {
-                    taskId: 'claude-task',
-                    workspacePath: '/workspace/repo',
-                    title: 'Claude task',
-                    runtime: 'claude_code',
-                    running: false,
-                    status: 'active',
-                    completedAt: 1_786_686_568_931,
-                  },
-                ],
-              },
-            ],
+            taskId: 'claude-task',
+            title: 'Claude task',
+            runtime: 'claude_code',
+            running: false,
+            status: 'active',
+            completedAt: 1_786_686_568_931,
           },
         ],
-        chats: [],
-        totalTasks: 1,
-      },
+        { workspace: { deviceId: 'cloud-device', projectId: 7, mapped: true } }
+      ),
     })
 
     expect(refreshed.runtimeWork?.projects[0].deviceWorkspaces[0].tasks[0]).toMatchObject({
@@ -1213,67 +1129,25 @@ describe('workbenchReducer', () => {
       type: 'lists_refreshed',
       projects: [{ id: 7, name: 'Repo', tasks: [] }],
       devices: [],
-      runtimeWork: {
-        projects: [
-          {
-            project: { id: 7, name: 'Repo' },
-            deviceWorkspaces: [
-              {
-                deviceId: 'device-1',
-                workspacePath: '/workspace/repo',
-                workspaceKind: 'workspace',
-                projectId: 7,
-                available: true,
-                mapped: true,
-                tasks: [
-                  {
-                    taskId: 'codex-1',
-                    workspacePath: '/workspace/repo',
-                    title: 'Create cloud config',
-                    runtime: 'codex',
-                    status: 'creating',
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-        chats: [],
-        totalTasks: 1,
-      },
+      runtimeWork: repoWork(
+        [{ taskId: 'codex-1', title: 'Create cloud config', status: 'creating' }],
+        { workspace: { workspaceKind: 'workspace', projectId: 7, mapped: true } }
+      ),
     })
 
     const refreshed = workbenchReducer(state, {
       type: 'runtime_work_refreshed',
-      runtimeWork: {
-        projects: [
-          {
-            project: { id: 7, name: 'Repo' },
-            deviceWorkspaces: [
-              {
-                deviceId: 'device-1',
-                workspacePath: '/workspace/repo/.worktrees/codex-1',
-                workspaceKind: 'worktree',
-                projectId: 7,
-                available: true,
-                mapped: true,
-                tasks: [
-                  {
-                    taskId: 'codex-1',
-                    workspacePath: '/workspace/repo/.worktrees/codex-1',
-                    title: 'Create cloud config',
-                    runtime: 'codex',
-                    running: true,
-                    status: 'running',
-                  },
-                ],
-              },
-            ],
+      runtimeWork: repoWork(
+        [{ taskId: 'codex-1', title: 'Create cloud config', running: true, status: 'running' }],
+        {
+          workspace: {
+            workspacePath: '/workspace/repo/.worktrees/codex-1',
+            workspaceKind: 'worktree',
+            projectId: 7,
+            mapped: true,
           },
-        ],
-        chats: [],
-        totalTasks: 1,
-      },
+        }
+      ),
     })
 
     const taskItems =
@@ -1294,61 +1168,26 @@ describe('workbenchReducer', () => {
       type: 'lists_refreshed',
       projects: [{ id: 7, name: 'Repo', tasks: [] }],
       devices: [],
-      runtimeWork: {
-        projects: [
+      runtimeWork: repoWork(
+        [
           {
-            project: { id: 7, name: 'Repo' },
-            deviceWorkspaces: [
-              {
-                deviceId: 'device-1',
-                workspacePath: '/workspace/repo',
-                workspaceKind: 'workspace',
-                projectId: 7,
-                available: true,
-                mapped: true,
-                tasks: [
-                  {
-                    taskId: 'codex-failed',
-                    workspacePath: '/workspace/repo',
-                    title: 'Create cloud config',
-                    runtime: 'codex',
-                    status: 'failed',
-                    optimistic: true,
-                    error: 'executor-not-found:device-1',
-                    updatedAt: new Date().toISOString(),
-                  },
-                ],
-              },
-            ],
+            taskId: 'codex-failed',
+            title: 'Create cloud config',
+            status: 'failed',
+            optimistic: true,
+            error: 'executor-not-found:device-1',
+            updatedAt: new Date().toISOString(),
           },
         ],
-        chats: [],
-        totalTasks: 1,
-      },
+        { workspace: { workspaceKind: 'workspace', projectId: 7, mapped: true } }
+      ),
     })
 
     const refreshed = workbenchReducer(state, {
       type: 'runtime_work_refreshed',
-      runtimeWork: {
-        projects: [
-          {
-            project: { id: 7, name: 'Repo' },
-            deviceWorkspaces: [
-              {
-                deviceId: 'device-1',
-                workspacePath: '/workspace/repo',
-                workspaceKind: 'workspace',
-                projectId: 7,
-                available: true,
-                mapped: true,
-                tasks: [],
-              },
-            ],
-          },
-        ],
-        chats: [],
-        totalTasks: 0,
-      },
+      runtimeWork: repoWork([], {
+        workspace: { workspaceKind: 'workspace', projectId: 7, mapped: true },
+      }),
     })
 
     expect(refreshed.runtimeWork?.projects[0].deviceWorkspaces[0].tasks).toEqual([
@@ -1386,33 +1225,10 @@ describe('workbenchReducer', () => {
 
     const refreshed = workbenchReducer(state, {
       type: 'runtime_work_refreshed',
-      runtimeWork: {
-        projects: [
-          {
-            project: { id: 7, name: 'Repo' },
-            deviceWorkspaces: [
-              {
-                deviceId: 'device-1',
-                workspacePath: '/workspace/repo',
-                projectId: 7,
-                available: true,
-                mapped: true,
-                tasks: [
-                  {
-                    taskId: 'attachment-only-existing',
-                    workspacePath: '/workspace/repo',
-                    title: '新对话',
-                    runtime: 'codex',
-                    status: 'done',
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-        chats: [],
-        totalTasks: 1,
-      },
+      runtimeWork: repoWork(
+        [{ taskId: 'attachment-only-existing', title: '新对话', status: 'done' }],
+        { workspace: { projectId: 7, mapped: true } }
+      ),
     })
 
     expect(
@@ -1424,70 +1240,34 @@ describe('workbenchReducer', () => {
   test('refreshes sidebar metadata without replacing a newer lifecycle projection', () => {
     const state = workbenchReducer(initialWorkbenchState, {
       type: 'runtime_work_refreshed',
-      runtimeWork: {
-        projects: [
-          {
-            project: { id: 7, name: 'Repo' },
-            deviceWorkspaces: [
-              {
-                deviceId: 'device-1',
-                workspacePath: '/workspace/repo',
-                available: true,
-                tasks: [
-                  {
-                    taskId: 'completed-task',
-                    workspacePath: '/workspace/repo',
-                    title: 'Completed task',
-                    runtime: 'codex',
-                    running: false,
-                    status: 'done',
-                    completedAt: 200,
-                    updatedAt: 200,
-                    pinned: false,
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-        chats: [],
-        totalTasks: 1,
-      },
+      runtimeWork: repoWork([
+        {
+          taskId: 'completed-task',
+          title: 'Completed task',
+          running: false,
+          status: 'done',
+          completedAt: 200,
+          updatedAt: 200,
+          pinned: false,
+        },
+      ]),
     })
 
     const refreshed = workbenchReducer(state, {
       type: 'runtime_work_refreshed',
-      runtimeWork: {
-        projects: [
-          {
-            project: { id: 7, name: 'Repo' },
-            deviceWorkspaces: [
-              {
-                deviceId: 'device-1',
-                workspacePath: '/workspace/repo',
-                available: true,
-                tasks: [
-                  {
-                    taskId: 'completed-task',
-                    threadId: 'provider-thread',
-                    workspacePath: '/workspace/repo',
-                    title: 'Completed task',
-                    runtime: 'codex',
-                    running: false,
-                    status: 'active',
-                    updatedAt: 100,
-                    pinned: true,
-                    pinnedOrder: 0,
-                    sidebarOrder: 3,
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-        chats: [],
-        totalTasks: 1,
-      },
+      runtimeWork: repoWork([
+        {
+          taskId: 'completed-task',
+          threadId: 'provider-thread',
+          title: 'Completed task',
+          running: false,
+          status: 'active',
+          updatedAt: 100,
+          pinned: true,
+          pinnedOrder: 0,
+          sidebarOrder: 3,
+        },
+      ]),
     })
 
     expect(refreshed.runtimeWork?.projects[0].deviceWorkspaces[0].tasks[0]).toMatchObject({

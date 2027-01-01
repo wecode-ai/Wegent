@@ -12,10 +12,10 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type CSSProperties,
   type ReactNode,
 } from 'react'
 import { useElementHeight } from '../dom-events'
+import { ModelSelectorDesktopPanel } from './ModelSelectorDesktopPanel'
 import { ModelSelectorDesktopSources } from './ModelSelectorDesktopSources'
 import { ModelSelectorEmptyState } from './ModelSelectorEmptyState'
 import { ModelSelectorMobileControl } from './ModelSelectorMobileControl'
@@ -24,10 +24,6 @@ import {
   ModelPresetOptions,
 } from './ModelSelectorDesktopOptions'
 import { RadioGroup } from './RadioGroup'
-import {
-  ParallelModelModeAction,
-  ParallelModelOption,
-} from './ModelSelectorParallelOptions'
 
 import type { UnifiedModel } from '@wegent/chat-core/models'
 import type { CollaborationTranslate } from '../i18n'
@@ -57,8 +53,6 @@ import {
   getSelectedModelDisplayLabel,
   getModelUiMetadata,
   inferModelFamily,
-  isSameModelSelection,
-  modelSelectionKey,
   normalizeModelOptions,
   withoutPersistentMode,
   type ModelControlConfig,
@@ -92,7 +86,13 @@ export type ModelSelectorHostProps = {
   closeOnModelSelect?: boolean
   showModelNameOnly?: boolean
   executionToolLabel?: string
-  renderMenu?: (close: () => void, models: ReactNode) => ReactNode
+  renderDesktopChoices?: (choices: ReactNode) => ReactNode
+  parallelSelection?: { count: number; onEnter(): void }
+  renderMenu?: (
+    close: () => void,
+    models: ReactNode,
+    navigation?: { showPrimarySettings?: () => void; enterParallel?: () => void },
+  ) => ReactNode
 } & (
   | { onOpenModelSettings: () => void; emptyState?: EmptyState }
   | { onOpenModelSettings?: undefined; emptyState: EmptyState }
@@ -110,6 +110,7 @@ export function ModelSelector({
   closeOnModelSelect = false,
   showModelNameOnly = false,
   executionToolLabel,
+  renderDesktopChoices,
   renderMenu,
   onOpenCloudConnections,
   onFlyoutOpenChange,
@@ -122,7 +123,7 @@ export function ModelSelector({
   selectedModel,
   hideProviderWhenClosed = false,
   selectedModelOptions: receivedOptions,
-  parallelSelection,
+  parallelSelection: parallel,
   nextTurn = false,
   disabled,
   emptyTriggerLabel,
@@ -257,8 +258,26 @@ export function ModelSelector({
     },
     [popover],
   )
-  const menuContent = (models: ReactNode) =>
-    renderMenu ? renderMenu(closeMenu, models) : models
+  const menuContent = (models: ReactNode, actions?: ReactNode) => {
+    if (!renderMenu)
+      return (
+        <>
+          {models}
+          {actions}
+        </>
+      )
+    if (isMobile) return renderMenu(closeMenu, models)
+    return renderMenu(
+      closeMenu,
+      <>
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
+          {models}
+        </div>
+        {actions}
+      </>,
+      parallelSelection ? { enterParallel } : undefined,
+    )
+  }
   const closeSelection = useCallback(() => closeMenu('selection'), [closeMenu])
   const emptyState =
     typeof emptyContent === 'function'
@@ -333,6 +352,7 @@ export function ModelSelector({
           selectedModelOptions,
           resolveControlLabel,
           !showModelNameOnly && !hideProvider && !executionToolLabel,
+          executionToolLabel ? ' · ' : undefined,
         )
       : selectedModelName()
   const {
@@ -365,19 +385,17 @@ export function ModelSelector({
     (hasSelectedModel &&
       modelSelectionMode === 'model' &&
       (reasoningControl?.options.length ?? 0) >= 2)
-  const parallelCount = parallelSelection?.selectedKeys.size ?? 0
+  const parallelSelection = renderMenu && !isMobile ? parallel : undefined
+  const parallelCount = parallelSelection?.count ?? 0
   const parallelActive =
-    Boolean(parallelSelection) &&
+    parallelSelection &&
     (desktopMenuView === 'parallel' ||
       (desktopMenuView === 'initial' && parallelCount > 0))
   const singleModelMenuView = advancedReasoningAvailable ? 'simple' : 'advanced'
-  const resolvedDesktopMenuView = parallelActive
-    ? 'parallel'
-    : desktopMenuView === 'advanced'
-      ? 'advanced'
-      : singleModelMenuView
+  const resolvedDesktopMenuView =
+    desktopMenuView === 'advanced' ? 'advanced' : singleModelMenuView
   const parallelLabel =
-    !isMobile && parallelCount > 0
+    parallelCount > 0
       ? t('workbench.parallel_model_count', '{{count}} models in split view', {
           count: parallelCount + 1,
         })
@@ -392,41 +410,17 @@ export function ModelSelector({
   const tooltipLabel = [
     buttonLabelOverride ?? t('workbench.model_selector', 'Model selector'),
     executionToolLabel,
-    selectedModel ? buttonLabel : null,
+    selectedModel || executionToolLabel ? buttonLabel : null,
     fastModeState.enabled ? t('workbench.speed_fast', '快速') : null,
   ]
     .filter(Boolean)
     .join(', ')
   const buttonAriaLabel =
-    hideProvider && !parallelLabel && selectedModelSourceLabel
+    hideProvider && !executionToolLabel && !parallelLabel && selectedModelSourceLabel
       ? `${tooltipLabel}, ${selectedModelSourceLabel}`
       : tooltipLabel
 
-  const isVisibleParallelModel = (model: UnifiedModel) =>
-    isSameModelSelection(model, selectedModel) ||
-    Boolean(parallelSelection?.eligibleKeys.has(modelSelectionKey(model)))
-
-  function renderParallelModelOption(model: UnifiedModel, unavailable = false) {
-    if (!parallelSelection) return null
-    return (
-      <ParallelModelOption
-        key={modelSelectionKey(model)}
-        model={model}
-        testId={`workbench-parallel-model-${getModelOptionId?.(model) ?? model.modelId ?? model.name}`}
-        label={getModelDisplayLabel(model, {}, resolveControlLabel)}
-        primary={isSameModelSelection(model, selectedModel)}
-        selected={parallelSelection.selectedKeys.has(modelSelectionKey(model))}
-        unavailable={unavailable}
-        limitReached={parallelCount + 1 >= parallelSelection.maxModels}
-        translate={t}
-        onToggle={parallelSelection.onToggle}
-      />
-    )
-  }
-
   function renderDesktopModelOptions(modelsToRender: UnifiedModel[]) {
-    if (parallelActive)
-      return modelsToRender.map((model) => renderParallelModelOption(model))
     return modelsToRender.map((model) => {
       const selected =
         modelSelectionMode === 'model' &&
@@ -453,7 +447,7 @@ export function ModelSelector({
   function focusAdvancedChoice() {
     return (
       advancedPanelRef.current?.querySelector<HTMLElement>(
-        '[role="listbox"], [role="checkbox"]:not([disabled]), [role="radio"][aria-checked="true"]',
+        '[role="listbox"], [role="radio"][aria-checked="true"]',
       ) ??
       advancedPanelRef.current?.querySelector<HTMLElement>(
         '[role="radio"]:not([disabled])',
@@ -468,6 +462,21 @@ export function ModelSelector({
         'button:not([disabled]), input:not([disabled])',
       ) ?? focusAdvancedChoice()
     )
+  }
+
+  function showPrimarySettings() {
+    setDesktopMenuView(singleModelMenuView)
+    keepFocus(focusPrimaryModelControl)
+  }
+
+  function enterParallel() {
+    parallelSelection?.onEnter()
+    setDesktopMenuView('parallel')
+    keepFocus(focusParallelControl)
+  }
+
+  function focusParallelControl() {
+    return menuPanelRef.current?.querySelector<HTMLElement>('button:not([disabled])') ?? undefined
   }
 
   function openAdvancedModels() {
@@ -514,17 +523,23 @@ export function ModelSelector({
   )
 
   const ChoiceGroup = field ? Listbox<string> : RadioGroup
-  const desktopSources = isMobile ? null : field?.grouped === false ? (
+  const desktopSources = isMobile || parallelActive ? null : field?.grouped === false ? (
     renderDesktopModelOptions(desktopModels)
   ) : (
     <ModelSelectorDesktopSources
       translate={t}
       familyGroups={familyGroups}
-      isVisible={parallelActive ? isVisibleParallelModel : undefined}
-      renderPresets={
-        parallelActive || !onSelectModelOption
-          ? undefined
-          : renderPowerPresetOptions
+      summarizedSource={
+        renderMenu && resolvedDesktopMenuView === 'simple' && !persistentMode?.active
+          ? selectedModelSourceLabel
+          : undefined
+      }
+      renderPresets={onSelectModelOption ? renderPowerPresetOptions : undefined}
+      windowed={Boolean(renderDesktopChoices)}
+      selected={
+        open && renderDesktopChoices && selectedModel && desktopModels.length > 64
+          ? resolveChoice(choiceKey(selectedModel))
+          : undefined
       }
       renderOptions={renderDesktopModelOptions}
     />
@@ -570,7 +585,7 @@ export function ModelSelector({
       closeMenu('selection')
       return false
     }
-    if (!onSelectModelOption || closeOnModelSelect) {
+    if ((!onSelectModelOption || closeOnModelSelect) && parallelCount === 0) {
       closeMenu('selection')
       return true
     }
@@ -623,7 +638,7 @@ export function ModelSelector({
     if (!onSelectModelAndOptions)
       handleSelectModelOption(MODEL_SELECTION_OPTION, preset.key)
     selectPresetMode(preset)
-    if (closeOnModelSelect) return closeMenu('selection')
+    if (closeOnModelSelect && parallelCount === 0) return closeMenu('selection')
     setDesktopMenuView('simple')
     keepFocus(focusPrimaryModelControl)
   }
@@ -656,7 +671,7 @@ export function ModelSelector({
         {open && isMobile && (
           <MobileModelSelector
             translate={t}
-            buttonLabel={buttonLabel}
+            buttonLabel={executionToolLabel ? executionToolLabel + ' · ' + buttonLabel : buttonLabel}
             defaultChoice={defaultChoice}
             field={field}
             mobileQuery={mobileQuery}
@@ -702,12 +717,12 @@ export function ModelSelector({
             align={menuAlign}
             sideOffset={8}
             collisionPadding={16}
-            initialFocus={() =>
-              resolvedDesktopMenuView !== 'simple'
-                ? focusAdvancedChoice()
-                : (simplePanelRef.current?.querySelector<HTMLElement>(
-                    'button:not([disabled]), input:not([disabled])',
-                  ) ?? undefined)
+            initialFocus={
+              parallelActive
+                ? focusParallelControl
+                : resolvedDesktopMenuView === 'simple'
+                  ? focusPrimaryModelControl
+                  : focusAdvancedChoice
             }
             {...portalTheme}
             ref={desktopMenuWrapperRef}
@@ -734,7 +749,7 @@ export function ModelSelector({
             <div
               ref={menuPanelRef}
               data-testid="model-selector-menu"
-              data-panel={resolvedDesktopMenuView}
+              data-panel={parallelActive ? 'parallel' : resolvedDesktopMenuView}
               data-enter-animation="main"
               style={{
                 maxHeight: renderMenu ? undefined : desktopMenuMaxHeight,
@@ -748,228 +763,121 @@ export function ModelSelector({
                 styles.mainMenu,
               )}
             >
-              {menuContent(<>
-              {defaultChoice}
-              {desktopModels.length === 0 &&
-                (emptyState ?? (
-                  <ModelSelectorEmptyState
-                    translate={t}
-                    onOpenModelSettings={openModelSettings}
-                    onOpenCloudConnections={
-                      onOpenCloudConnections
-                        ? openCloudConnectionSettings
-                        : undefined
-                    }
-                  />
-                ))}
-              {desktopModels.length > 0 && catalogNotice}
-              {desktopModels.length > 0 || parallelActive ? (
-                <div
-                  className={styles.viewContainer}
-                  data-model-picker-view={resolvedDesktopMenuView}
-                  data-model-picker-switchable={advancedReasoningAvailable}
-                  style={
-                    simplePanelHeight > 0
-                      ? ({
-                          '--model-selector-simple-height': `${simplePanelHeight}px`,
-                        } as CSSProperties)
-                      : undefined
-                  }
-                >
-                  {advancedReasoningAvailable ? (
-                    <div
-                      aria-hidden={resolvedDesktopMenuView !== 'simple'}
-                      className={styles.viewTrack}
-                      data-active={resolvedDesktopMenuView === 'simple'}
-                      inert={
-                        resolvedDesktopMenuView !== 'simple' ? true : undefined
-                      }
-                    >
-                      <ModelSelectorSimplePanel
+              {parallelActive && renderMenu ? renderMenu(closeMenu, null, { showPrimarySettings }) : menuContent(
+                <>
+                  {defaultChoice}
+                  {desktopModels.length === 0 &&
+                    (emptyState ?? (
+                      <ModelSelectorEmptyState
                         translate={t}
-                        panelActive={resolvedDesktopMenuView === 'simple'}
-                        panelRef={attachSimplePanel}
-                        maxHeight={desktopMenuMaxHeight}
-                        sourceLabel={selectedModelSourceLabel}
-                        modelName={selectedModelName()}
-                        reasoningLabel={selectedReasoningLabel}
-                        preset={activePowerPreset}
-                        presetSelected={defaultModelSelected}
-                        showFixedModelLabel={showFixedModelLabel}
-                        resetAvailable={
-                          hasRecommendedDefault &&
-                          !defaultModelSelected &&
-                          Boolean(defaultPowerPreset)
+                        onOpenModelSettings={openModelSettings}
+                        onOpenCloudConnections={
+                          onOpenCloudConnections ? openCloudConnectionSettings : undefined
                         }
-                        fastModeState={fastModeState}
-                        control={reasoningControl}
-                        persistentMode={persistentMode}
-                        persistentModeEnabled={persistentModeEnabled}
-                        onOpenModels={openAdvancedModels}
-                        onReset={selectDefaultModel}
-                        onInteractionChange={setPowerSliderInteracting}
-                        selectedModel={selectedModel}
-                        selectedModelOptions={selectedModelOptions}
-                        onSelectModel={handleSelectModel}
-                        onSelectModelAndOptions={onSelectModelAndOptions}
-                        onSelectModelOption={handleSelectModelOption}
                       />
-                    </div>
-                  ) : null}
-
-                  <div
-                    aria-hidden={resolvedDesktopMenuView === 'simple'}
-                    className={styles.advancedViewTrack}
-                    data-active={resolvedDesktopMenuView !== 'simple'}
-                    inert={
-                      resolvedDesktopMenuView === 'simple' ? true : undefined
-                    }
-                  >
-                    <div
-                      ref={advancedPanelRef}
-                      data-model-picker-panel="advanced"
-                      className={styles.advancedPanel}
-                      onFocusCapture={(event) => {
-                        // Restoring popover focus prevents native scrolling. Only
-                        // reveal the choice that actually received focus.
-                        if (
-                          event.target.matches('[role="radio"], [role="checkbox"], [role="option"]')
-                        ) {
-                          event.target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-                        }
-                      }}
-                      style={
-                        renderMenu
-                          ? { maxHeight: 'none', overflowY: 'visible' }
+                    ))}
+                  {desktopModels.length > 0 && catalogNotice}
+                  {desktopModels.length > 0 && (
+                    <ModelSelectorDesktopPanel
+                      embedded={Boolean(renderMenu)}
+                      renderChoices={renderDesktopChoices}
+                      view={resolvedDesktopMenuView}
+                      translate={t}
+                      panelRef={advancedPanelRef}
+                      simplePanelHeight={simplePanelHeight}
+                      renderSimple={
+                        advancedReasoningAvailable
+                          ? inlineChoices => (
+                              <ModelSelectorSimplePanel
+                                translate={t}
+                                panelActive={resolvedDesktopMenuView === 'simple'}
+                                panelRef={attachSimplePanel}
+                                maxHeight={desktopMenuMaxHeight}
+                                sourceLabel={selectedModelSourceLabel}
+                                modelName={selectedModelName()}
+                                reasoningLabel={selectedReasoningLabel}
+                                preset={activePowerPreset}
+                                presetSelected={defaultModelSelected}
+                                showFixedModelLabel={showFixedModelLabel}
+                                resetAvailable={
+                                  hasRecommendedDefault &&
+                                  !defaultModelSelected &&
+                                  Boolean(defaultPowerPreset)
+                                }
+                                fastModeState={fastModeState}
+                                control={reasoningControl}
+                                persistentMode={persistentMode}
+                                persistentModeEnabled={persistentModeEnabled}
+                                onOpenModels={openAdvancedModels}
+                                onReset={selectDefaultModel}
+                                onInteractionChange={setPowerSliderInteracting}
+                                selectedModel={selectedModel}
+                                selectedModelOptions={selectedModelOptions}
+                                onSelectModel={handleSelectModel}
+                                onSelectModelAndOptions={onSelectModelAndOptions}
+                                onSelectModelOption={handleSelectModelOption}
+                              >
+                                {inlineChoices}
+                              </ModelSelectorSimplePanel>
+                            )
                           : undefined
                       }
                     >
-                      <div className={styles.sectionLabel}>
-                        {parallelActive
-                          ? t(
-                              'workbench.parallel_models',
-                              'Select multiple models',
-                            )
-                          : t('workbench.model_picker_title', '选择模型')}
-                        {parallelActive && parallelSelection && (
-                          <div className="flex items-baseline justify-between gap-2 text-xs">
-                            <span>
-                              {parallelCount + 1 >= parallelSelection.maxModels
-                                ? t(
-                                    'workbench.parallel_models_limit_reached',
-                                    'Deselect a model to choose another.',
-                                  )
-                                : t(
-                                    'workbench.parallel_models_description',
-                                    'Each model opens a separate task.',
-                                  )}
-                            </span>
-                            <span
-                              role="status"
-                              className="shrink-0 tabular-nums"
-                            >
-                              {t(
-                                'workbench.parallel_models_progress',
-                                '{{selected}} of {{max}}',
-                                {
-                                  selected: parallelCount + 1,
-                                  max: parallelSelection.maxModels,
-                                },
-                              )}
-                            </span>
-                          </div>
-                        )}
-                      </div>
-                      {parallelActive ? (
-                        <div
-                          role="group"
-                          aria-label={t(
-                            'workbench.parallel_models',
-                            'Select multiple models',
-                          )}
-                        >
-                          {desktopSources}
-                          {parallelSelection?.unavailableModels.map((model) =>
-                            renderParallelModelOption(model, true),
-                          )}
-                        </div>
-                      ) : (
-                        <ChoiceGroup
-                          value={
-                            modelSelectionMode === 'model' && selectedModel
-                              ? 'model:' + choiceKey(selectedModel)
-                              : defaultModelSelected && activePowerPreset
-                                ? 'preset:' + activePowerPreset.key
-                                : null
-                          }
-                          onValueChange={(choice, details) => {
-                            if (choice?.startsWith('model:')) {
-                              const model = resolveChoice(
-                                choice.slice('model:'.length),
-                              )
-                              if (!model) return
-                              if (model.compatibilityDisabled) {
-                                details.cancel()
-                                onBlockedModelSelect?.(
-                                  model,
-                                  modelCompatibilityDisabledMessage(
-                                    model.compatibilityDisabledReason,
-                                    resolveControlLabel,
-                                  ),
+                      <ChoiceGroup
+                        value={
+                          modelSelectionMode === 'model' && selectedModel
+                            ? 'model:' + choiceKey(selectedModel)
+                            : defaultModelSelected && activePowerPreset
+                              ? 'preset:' + activePowerPreset.key
+                              : null
+                        }
+                        onValueChange={(choice, details) => {
+                          if (choice?.startsWith('model:')) {
+                            const model = resolveChoice(choice.slice('model:'.length))
+                            if (!model) return
+                            if (model.compatibilityDisabled) {
+                              details.cancel()
+                              onBlockedModelSelect?.(
+                                model,
+                                modelCompatibilityDisabledMessage(
+                                  model.compatibilityDisabledReason,
+                                  resolveControlLabel
                                 )
-                                return
-                              }
-                              if (!selectDesktopModel(model)) details.cancel()
-                            } else {
-                              const preset = powerPresets.find(
-                                (preset) => 'preset:' + preset.key === choice,
                               )
-                              if (preset) selectPowerPreset(preset)
+                              return
                             }
-                          }}
-                          aria-label={
-                            buttonLabelOverride ??
-                            t('workbench.model_picker_title', '选择模型')
+                            if (!selectDesktopModel(model)) details.cancel()
+                          } else {
+                            const preset = powerPresets.find(
+                              preset => 'preset:' + preset.key === choice
+                            )
+                            if (preset) selectPowerPreset(preset)
                           }
-                        >
-                          {desktopSources}
-                        </ChoiceGroup>
-                      )}
-                    </div>
+                        }}
+                        aria-label={
+                          buttonLabelOverride ?? t('workbench.model_picker_title', '选择模型')
+                        }
+                      >
+                        {desktopSources}
+                      </ChoiceGroup>
+                    </ModelSelectorDesktopPanel>
+                  )}
+                </>,
+                desktopModels.length > 0 && onOpenModelSettings && (
+                  <div className={renderMenu ? 'shrink-0 border-t border-border/50 p-1.5' : 'contents'}>
+                    <ControlButton
+                      type="button"
+                      variant="unstyled"
+                      data-testid="model-selector-manage"
+                      className={controlOption}
+                      onClick={openModelSettings}
+                    >
+                      <Settings aria-hidden className="size-4" />
+                      {t('workbench.manage_models', 'Manage models')}
+                    </ControlButton>
                   </div>
-                </div>
-              ) : null}
-              {parallelSelection &&
-                (desktopModels.length > 0 ||
-                  parallelActive ||
-                  parallelCount > 0) && (
-                  <ParallelModelModeAction
-                    translate={t}
-                    active={parallelActive}
-                    onToggle={() => {
-                      if (parallelActive) {
-                        setDesktopMenuView(singleModelMenuView)
-                        keepFocus(focusPrimaryModelControl)
-                      } else {
-                        setDesktopMenuView('parallel')
-                        keepFocus(focusAdvancedChoice)
-                      }
-                    }}
-                  />
-                )}
-              {desktopModels.length > 0 && onOpenModelSettings && (
-                <ControlButton
-                  type="button"
-                  variant="unstyled"
-                  data-testid="model-selector-manage"
-                  className={controlOption}
-                  onClick={openModelSettings}
-                >
-                  <Settings aria-hidden className="size-4" />
-                  {t('workbench.manage_models', 'Manage models')}
-                </ControlButton>
+                )
               )}
-              </>)}
             </div>
           </PopoverContent>
         )}
@@ -981,6 +889,7 @@ export function ModelSelector({
           disabled={disabled}
           isMobile={isMobile}
           label={buttonLabel}
+          executionToolLabel={executionToolLabel}
           leadingIcon={
             !showModelNameOnly && fastModeState.enabled ? (
               <FastModeIcon
@@ -989,7 +898,7 @@ export function ModelSelector({
               />
             ) : undefined
           }
-          highlightedLabel={isMobile ? undefined : highlightedLabel}
+          highlightedLabel={isMobile || parallelLabel ? undefined : highlightedLabel}
           fieldValue={field?.value}
           shortcut={field ? undefined : modelSelectorShortcut}
           ariaLabel={buttonAriaLabel}
@@ -1010,7 +919,7 @@ export function ModelSelector({
               return
             }
             setDesktopMenuView(
-              parallelCount > 0 ? 'parallel' : singleModelMenuView,
+              parallelCount > 0 ? 'parallel' : renderMenu ? 'initial' : singleModelMenuView,
             )
             setPowerSliderInteracting(false)
             popover.open()

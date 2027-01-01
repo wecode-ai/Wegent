@@ -1,3 +1,15 @@
+import {
+  assistantChunk,
+  assistantDone,
+  assistantText,
+  blockCreated,
+  blockUpdated,
+  conversationTurn,
+  toolBlock,
+  userItem,
+  userMessage,
+} from './runtimeConversationFixtures'
+import { findTurnItem, replaceTurnItem, turnBlockIndexes } from './runtime-turn-item-index'
 import { describe, expect, it } from "vitest";
 import type { RuntimeConversationTurn } from "./runtime-conversation";
 import { getLatestRuntimeLiveActivityFromTurns } from "./runtime-thinking";
@@ -9,30 +21,12 @@ import {
   reduceRuntimeConversationTurns,
 } from './runtime-conversation-turns'
 
-const older: RuntimeConversationTurn = {
-  id: "older",
-  status: "done",
-  items: [
-    {
-      id: "older-text",
-      type: "assistant_text",
-      content: "older",
-      createdAt: "2026-10-20T02:32:26Z",
-    },
-  ],
-};
-const latest: RuntimeConversationTurn = {
-  id: "latest",
-  status: "done",
-  items: [
-    {
-      id: "latest-text",
-      type: "assistant_text",
-      content: "latest",
-      createdAt: "2026-10-20T09:36:48Z",
-    },
-  ],
-};
+const older: RuntimeConversationTurn = conversationTurn("older", "done", [
+  assistantText("older-text", "older", "2026-10-20T02:32:26Z"),
+]);
+const latest: RuntimeConversationTurn = conversationTurn("latest", "done", [
+  assistantText("latest-text", "latest", "2026-10-20T09:36:48Z"),
+]);
 
 describe("latest-page reconciliation with itemless historical turns", () => {
   it.each([
@@ -62,8 +56,11 @@ describe("latest-page reconciliation with itemless historical turns", () => {
 describe("native positions mixed with streamed turns", () => {
   it('keeps separate persisted turns when a page starts with a reused assistant item ID', () => {
     const reply = (id: string, index: number): RuntimeConversationTurn => ({
-      id, position: index, runtimeMessageIndex: index, status: 'done',
-      items: [{ type: 'assistant_text', id: 'shared', content: id, createdAt: '' }],
+      id,
+      position: index,
+      runtimeMessageIndex: index,
+      status: 'done',
+      items: [assistantText('shared', id, '')],
     })
     const newer = reply('newer', 16)
     const earlier = reply('earlier', 5)
@@ -76,10 +73,10 @@ describe("native positions mixed with streamed turns", () => {
     const previous = { ...older, sessionOffset: -1, position: 100 }
     const first = { id: 'first', status: 'done' as const, sessionOffset: -2, position: 10, items: [] }
     const external: RuntimeConversationTurn = {
-      status: "done",
+      status: 'done',
       id: 'external',
       sessionOffset: -1,
-      items: [{ type: 'assistant_text', createdAt: '', id: 'external-text', content: 'external' }],
+      items: [assistantText('external-text', 'external', '')],
     }
     const page = hydrateRuntimeConversationTurns([current], [previous, external], [])
     expect(page.map(turn => turn.id)).toEqual(['older', 'external', 'latest'])
@@ -97,7 +94,7 @@ describe("native positions mixed with streamed turns", () => {
       id: 'turn-' + position,
       position,
       status: 'done',
-      items: [{ type: 'assistant_text', id: 'a-' + position, content: String(position), createdAt: '' }],
+      items: [assistantText('a-' + position, String(position), '')],
     })
     const initial = hydrateRuntimeConversationTurns([], [reply(20), reply(21), reply(22)], [])
     const original = projectRuntimeConversationTurns(initial)
@@ -150,13 +147,7 @@ describe("native positions mixed with streamed turns", () => {
       type: 'assistant_started',
       subtaskId: 'reply',
     })
-    const message = {
-      role: 'user' as const,
-      content: 'Next',
-      id: 'next',
-      status: 'done' as const,
-      createdAt: '',
-    }
+    const message = userMessage('next', 'Next', '')
     turns = reduceRuntimeConversationTurns(turns, { type: 'user_added', message })
     const pending = projectRuntimeConversationTurns(turns)
     turns = reduceRuntimeConversationTurns(turns, {
@@ -165,12 +156,10 @@ describe("native positions mixed with streamed turns", () => {
       message: { ...message, id: 'summary', content: 'Summary' },
     })
     projectRuntimeConversationTurns(turns)
-    turns = reduceRuntimeConversationTurns(turns, {
-      type: 'assistant_chunk',
-      subtaskId: 'reply',
-      itemId: 'answer',
-      content: 'Answer',
-    })
+    turns = reduceRuntimeConversationTurns(
+      turns,
+      assistantChunk('reply', 'Answer', { itemId: 'answer' })
+    )
     const messages = projectRuntimeConversationTurns(turns)
     expect(reads).toBe(0)
     expect(messages.slice(-3).map(row => row.content)).toEqual(['Summary', 'Answer', 'Next'])
@@ -179,11 +168,9 @@ describe("native positions mixed with streamed turns", () => {
   })
 
   it.each(['live', 'refreshed', 'later turn'])('binds a reply without rereading history: %s', mode => {
-    const page: RuntimeConversationTurn[] = Array.from({ length: 64 }, (_, i) => ({
-      id: 'previous-' + i,
-      status: 'done',
-      items: [{ type: 'assistant_text', id: 'text-' + i, content: String(i), createdAt: '' }],
-    }))
+    const page: RuntimeConversationTurn[] = Array.from({ length: 64 }, (_, i) =>
+      conversationTurn('previous-' + i, 'done', [assistantText('text-' + i, String(i), '')])
+    )
     const history = hydrateRuntimeConversationTurns([], page, [])
     let original = projectRuntimeConversationTurns(history)
     let reads = 0
@@ -197,13 +184,7 @@ describe("native positions mixed with streamed turns", () => {
       })
     }
     if (mode !== 'refreshed') observeHistory(history)
-    const message = {
-      id: 'prompt',
-      role: 'user' as const,
-      content: 'Question',
-      status: 'done' as const,
-      createdAt: '',
-    }
+    const message = userMessage('prompt', 'Question', '')
     const pending = reduceRuntimeConversationTurns(history, { type: 'user_added', message })
     projectRuntimeConversationTurns(pending)
     let started = reduceRuntimeConversationTurns(pending, {
@@ -226,12 +207,10 @@ describe("native positions mixed with streamed turns", () => {
       })
       projectRuntimeConversationTurns(started)
     }
-    const early = reduceRuntimeConversationTurns(started, {
-      type: 'assistant_chunk',
-      subtaskId: 'reply',
-      itemId: 'text',
-      content: 'Early',
-    })
+    const early = reduceRuntimeConversationTurns(
+      started,
+      assistantChunk('reply', 'Early', { itemId: 'text' })
+    )
     const before = projectRuntimeConversationTurns(early)
     const originalTail = before.slice(page.length).map(row => row.content)
     const expected = mode === 'refreshed' ? ['Early', 'Question'] : ['Question', 'Early']
@@ -241,19 +220,12 @@ describe("native positions mixed with streamed turns", () => {
       subtaskId: 'reply',
       clientUserMessageId: message.id,
     })
-    const updated = reduceRuntimeConversationTurns(bound, {
-      type: 'assistant_chunk',
-      subtaskId: 'reply',
-      itemId: 'text',
-      content: ' answer',
-    })
+    const updated = reduceRuntimeConversationTurns(
+      bound,
+      assistantChunk('reply', ' answer', { itemId: 'text' })
+    )
     const final = later
-      ? reduceRuntimeConversationTurns(updated, {
-          type: 'assistant_chunk',
-          subtaskId: 'next',
-          itemId: 'more',
-          content: 'Next',
-        })
+      ? reduceRuntimeConversationTurns(updated, assistantChunk('next', 'Next', { itemId: 'more' }))
       : updated
     const result = projectRuntimeConversationTurns(final)
     expect(reads).toBe(0)
@@ -293,24 +265,16 @@ describe("native positions mixed with streamed turns", () => {
       id: String(position),
       position,
       status: position > 2 ? 'streaming' : 'done',
-      items: [
-        { type: 'assistant_text', id: 'a' + position, content: String(position), createdAt: '' },
-      ],
+      items: [assistantText('a' + position, String(position), '')],
     })
     const first = reply(2)
-    first.items.unshift({
-      type: 'user_message',
-      id: 'question',
-      message: { id: 'question', role: 'user', content: 'Question', status: 'done', createdAt: '' },
-    })
+    first.items.unshift(userItem(userMessage('question', 'Question', '')))
     const initial = hydrateRuntimeConversationTurns([], [first, reply(3), reply(4)], [])
     const original = projectRuntimeConversationTurns(initial)
-    const updated = reduceRuntimeConversationTurns(initial, {
-      type: 'assistant_chunk',
-      subtaskId: '3',
-      itemId: 'a3',
-      content: '!',
-    })
+    const updated = reduceRuntimeConversationTurns(
+      initial,
+      assistantChunk('3', '!', { itemId: 'a3' })
+    )
     const live = projectRuntimeConversationTurns(updated)
     const paged = hydrateRuntimeConversationTurns(updated, [reply(1)], [])
     const messages = projectRuntimeConversationTurns(paged)
@@ -327,20 +291,13 @@ describe("native positions mixed with streamed turns", () => {
       id: String(position),
       position,
       status: 'done',
-      items: [{ type: 'assistant_text', id: 'a' + position, content: String(position), createdAt: '' }],
+      items: [assistantText('a' + position, String(position), '')],
     })
     const active: RuntimeConversationTurn = {
       ...reply(7),
       status: 'streaming',
       clientUserMessageId: 'summary',
-      items: [
-        {
-          type: 'user_message',
-          id: 'summary',
-          message: { id: 'summary', role: 'user', content: 'Summary', status: 'done', createdAt: '' },
-        },
-        ...reply(7).items,
-      ],
+      items: [userItem(userMessage('summary', 'Summary', '')), ...reply(7).items],
     }
     const initial = hydrateRuntimeConversationTurns([], [reply(4), reply(5), reply(6), active], [])
     const original = projectRuntimeConversationTurns(initial)
@@ -357,19 +314,14 @@ describe("native positions mixed with streamed turns", () => {
       turns = hydrateRuntimeConversationTurns(turns, [reply(position)], [])
       // Exercise both a painted page and a delta coalesced with the page.
       if (position === 3) projectRuntimeConversationTurns(turns)
-      turns = reduceRuntimeConversationTurns(turns, {
-        type: 'assistant_chunk',
-        subtaskId: '7',
-        itemId: 'a7',
-        content: '!',
-      })
+      turns = reduceRuntimeConversationTurns(turns, assistantChunk('7', '!', { itemId: 'a7' }))
       const messages = projectRuntimeConversationTurns(turns)
       expect(messages[0].content).toBe(String(position))
       expect(messages.at(-4)).toBe(original[1])
       expect(messages.at(-2)?.content).toBe('Summary')
       expect(messages.at(-1)?.content).toBe(position === 3 ? '7!' : '7!!')
     }
-    const settled = reduceRuntimeConversationTurns(turns, { type: 'assistant_done', subtaskId: '7' })
+    const settled = reduceRuntimeConversationTurns(turns, assistantDone('7'))
     expect(getLatestRuntimeLiveActivityFromTurns(settled).active).toBe(false)
     expect(reads).toBe(0)
     expect(original.at(-1)?.content).toBe('7')
@@ -380,15 +332,13 @@ describe("native positions mixed with streamed turns", () => {
       id: String(position),
       position,
       status: 'streaming',
-      items: [{ type: 'assistant_text', id: 'a' + position, content: String(position), createdAt: '' }],
+      items: [assistantText('a' + position, String(position), '')],
     })
     const initial = hydrateRuntimeConversationTurns([], [reply(5), reply(6), reply(7)], [])
-    const live = reduceRuntimeConversationTurns(initial, {
-      type: 'assistant_chunk',
-      subtaskId: '7',
-      itemId: 'new',
-      content: 'live',
-    })
+    const live = reduceRuntimeConversationTurns(
+      initial,
+      assistantChunk('7', 'live', { itemId: 'new' })
+    )
     const refreshed = hydrateRuntimeConversationTurns(live, [reply(7)], [], true)
     for (const turns of [live, refreshed, initial]) {
       const retained = turns[1]
@@ -405,7 +355,7 @@ describe("native positions mixed with streamed turns", () => {
     }
     const alias = {
       ...reply(1),
-      items: [{ type: 'assistant_text' as const, id: 'new', content: 'live', createdAt: '' }],
+      items: [assistantText('new', 'live', '')],
     }
     const merge = (turns: RuntimeConversationTurn[]) =>
       hydrateRuntimeConversationTurns(turns, [alias], []).map(turn => turn.id)
@@ -414,15 +364,12 @@ describe("native positions mixed with streamed turns", () => {
   })
 
   it('reuses tool identities on output changes and reindexes reclassified interactions', () => {
-    const tool = (toolName: string, toolOutput: string) => ({
-      type: 'tool' as const,
-      id: 'tool',
-      subtaskId: 'live',
-      toolName,
-      toolOutput,
-      status: 'streaming' as const,
-      createdAt: 1,
-    })
+    const tool = (toolName: string, toolOutput: string) =>
+      toolBlock('live', 'tool', toolName, {
+        toolOutput,
+        status: 'streaming' as const,
+        createdAt: 1,
+      })
     const current = hydrateRuntimeConversationTurns([], [
       { ...older, position: 5 },
       {
@@ -443,12 +390,10 @@ describe("native positions mixed with streamed turns", () => {
       },
     })
     const update = (turns: RuntimeConversationTurn[], toolName: string) =>
-      reduceRuntimeConversationTurns(turns, {
-        type: 'assistant_chunk',
-        subtaskId: 'live',
-        content: '',
-        blocks: [tool(toolName, 'updated')],
-      })
+      reduceRuntimeConversationTurns(
+        turns,
+        assistantChunk('live', '', { blocks: [tool(toolName, 'updated')] })
+      )
     const changed = update(current, 'shell')
     expect(reads).toBe(0)
     expect(changed[1].items[0]).toMatchObject({ block: { toolOutput: 'updated' } })
@@ -465,7 +410,7 @@ describe("native positions mixed with streamed turns", () => {
     const page: RuntimeConversationTurn = {
       ...latest,
       position: 2,
-      items: [{ type: 'assistant_text', id: 'tool', content: 'prior', createdAt: '' }],
+      items: [assistantText('tool', 'prior', '')],
     }
     const ids = (turns: RuntimeConversationTurn[]) =>
       hydrateRuntimeConversationTurns(turns, [page], []).map(turn => turn.id)
@@ -490,18 +435,22 @@ describe("native positions mixed with streamed turns", () => {
       content: 'reply',
       createdAt: '2026-10-20T02:32:26Z',
     }))
-    const live = reduceRuntimeConversationTurns([{ id: 't', status: 'streaming', items }], {
-      type: 'block_created',
-      subtaskId: 't',
-      block: { type: 'text', id: 'tail', subtaskId: 't', content: 'a', status: 'streaming', createdAt: 1 },
-    })
+    const live = reduceRuntimeConversationTurns(
+      [{ id: 't', status: 'streaming', items }],
+      blockCreated({
+        type: 'text',
+        id: 'tail',
+        subtaskId: 't',
+        content: 'a',
+        status: 'streaming',
+        createdAt: 1,
+      })
+    )
     reads = 0
-    const updated = reduceRuntimeConversationTurns(live, {
-      type: 'block_updated',
-      subtaskId: 't',
-      blockId: 'tail',
-      updates: { content: 'ab' },
-    })
+    const updated = reduceRuntimeConversationTurns(
+      live,
+      blockUpdated('t', 'tail', { content: 'ab' })
+    )
     expect(reads).toBe(0)
     expect(live[0].items.at(-1)).toMatchObject({ block: { content: 'a' } })
     expect(updated[0].items.at(-1)).toMatchObject({ block: { content: 'ab' } })
@@ -515,10 +464,45 @@ describe("native positions mixed with streamed turns", () => {
     expect(updated[0].items.at(-1)).toMatchObject({ block: { status: 'streaming' } })
   })
 
-  it('settles and updates sparse blocks including duplicate IDs without reading unrelated rows', () => {
-    const block = (id: string, toolName: string, status: 'done' | 'pending') => ({
-      id, type: 'tool' as const, subtaskId: 't', toolName, status, createdAt: 1,
+  it('clips reasoning by Unicode code points and preserves replay branches', () => {
+    const append = (turns: RuntimeConversationTurn[], reasoningChunk: string) =>
+      reduceRuntimeConversationTurns(turns, assistantChunk('t', '', { reasoningChunk }))
+    const prefix = '🙂'.repeat(119_999)
+    const initial = append([conversationTurn('t', 'streaming')], prefix)
+    const full = append(initial, '文')
+    expect(full[0].items[0]).toMatchObject({
+      block: { content: prefix + '文', contentTruncated: undefined },
     })
+    expect(append(full, '🚀')[0].items[0]).toMatchObject({
+      block: { content: prefix.slice(2) + '文🚀', contentOriginalChars: 120_001 },
+    })
+    expect(append(initial, '另')[0].streamingThinkingContent).toBe(prefix + '另')
+  })
+
+  it('keeps duplicate block positions across deltas but isolates rewritten branches', () => {
+    const block = {
+      id: 'shared', type: 'block' as const,
+      block: { type: 'text' as const, id: 'shared', subtaskId: 't', content: 'a', status: 'streaming' as const, createdAt: 1 },
+    }
+    let reads = 0
+    const other = { ...block, get id() { reads++; return 'other' } }
+    const text = { ...older.items[0], id: 'shared' }
+    const items = [text, block, other, block]
+    expect(turnBlockIndexes(items, 'shared')).toEqual([1, 3])
+    reads = 0
+    const next = replaceTurnItem(items, 1, { ...block, block: { ...block.block, content: 'ab' } })
+    expect(findTurnItem(next, 'shared')).toBe(0)
+    expect(findTurnItem(next, 'shared', true)).toBe(1)
+    expect(turnBlockIndexes(next, 'shared')).toEqual([1, 3])
+    expect(reads).toBe(0)
+    expect(turnBlockIndexes(replaceTurnItem(next, 1, text), 'shared')).toEqual([3])
+    expect(turnBlockIndexes(replaceTurnItem(next, 3, other), 'shared')).toEqual([1])
+    expect(turnBlockIndexes(items, 'shared')).toEqual([1, 3])
+  })
+
+  it('settles and updates sparse blocks including duplicate IDs without reading unrelated rows', () => {
+    const block = (id: string, toolName: string, status: 'done' | 'pending') =>
+      toolBlock('t', id, toolName, { status, createdAt: 1 })
     const items = Array.from({ length: 600 }, (_, index) => {
       const id = index === 599 ? '1' : String(index)
       const tool = index === 0
@@ -544,12 +528,7 @@ describe("native positions mixed with streamed turns", () => {
     const replayed = reduceRuntimeConversationTurns(failed, error)
     expect(reads).toBe(0)
     const update = (turns: RuntimeConversationTurn[], blockId: string) =>
-      reduceRuntimeConversationTurns(turns, {
-        type: 'block_updated',
-        subtaskId: 't',
-        blockId,
-        updates: { toolOutput: blockId },
-      })
+      reduceRuntimeConversationTurns(turns, blockUpdated('t', blockId, { toolOutput: blockId }))
     const changed = update(update(replayed, '0'), '1')
     expect(reads).toBe(0)
     expect(changed[0].items[0]).toMatchObject({ block: { toolOutput: '0' } })
@@ -577,23 +556,16 @@ describe("native positions mixed with streamed turns", () => {
         return 'latest-text'
       },
     })
-    const live = reduceRuntimeConversationTurns(initial, {
-      type: 'assistant_chunk',
-      subtaskId: 'latest',
-      reasoningChunk: 'plan',
-      blocks: [
-        {
-          type: 'tool',
-          id: 'command',
-          subtaskId: 'latest',
-          toolName: 'shell',
-          status: 'done',
-          createdAt: 1,
-        },
-      ],
-      itemId: 'output',
-      content: 'result',
-    })
+    const live = reduceRuntimeConversationTurns(
+      initial,
+      assistantChunk('latest', 'result', {
+        reasoningChunk: 'plan',
+        blocks: [
+          toolBlock('latest', 'command', 'shell', { status: 'done', createdAt: 1 }),
+        ],
+        itemId: 'output',
+      })
+    )
     // The two ID lookups may visit the old text once each. Indexing must not revisit it.
     expect(reads).toBeLessThanOrEqual(2)
     const removed = reduceRuntimeConversationTurns(live, {
@@ -606,7 +578,7 @@ describe("native positions mixed with streamed turns", () => {
         id: 'canonical',
         position: 1,
         status: 'done',
-        items: [{ type: 'assistant_text', id, content: 'prior', createdAt: '' }],
+        items: [assistantText(id, 'prior', '')],
       }
       return hydrateRuntimeConversationTurns(turns, [canonical], []).map(turn => turn.id)
     }
@@ -635,11 +607,8 @@ describe("native positions mixed with streamed turns", () => {
     expect(history[2]).toBe(live[1])
   })
 
-  const streamed = (id: string): RuntimeConversationTurn => ({
-    id,
-    status: "streaming",
-    items: [{ id: `${id}-text`, type: 'assistant_text', content: id, createdAt: '' }],
-  });
+  const streamed = (id: string): RuntimeConversationTurn =>
+    conversationTurn(id, 'streaming', [assistantText(`${id}-text`, id, '')]);
 
   it("keeps turns distinct when the same child agent is resumed across history pages", () => {
     const activity = {
@@ -660,22 +629,12 @@ describe("native positions mixed with streamed turns", () => {
       items: [activity],
     };
     const current = {
-      ...streamed("current"),
+      ...streamed('current'),
       position: 300,
       items: [
-        {
-          id: "follow-up",
-          type: "user_message" as const,
-          message: {
-            id: "follow-up",
-            role: "user" as const,
-            content: "New request",
-            status: 'done' as const,
-            createdAt: '',
-          },
-        },
+        userItem(userMessage('follow-up', 'New request', '')),
         activity,
-        ...streamed("current").items,
+        ...streamed('current').items,
       ],
     };
     for (const [local, page] of [

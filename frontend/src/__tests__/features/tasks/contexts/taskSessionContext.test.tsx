@@ -5,167 +5,26 @@
 import '@testing-library/jest-dom'
 import { act, render, waitFor } from '@testing-library/react'
 
+import { setupTaskSession } from './taskSessionFixture'
 import { ApiError } from '@/apis/client'
-import { taskApis } from '@/apis/tasks'
-import { TaskSessionProvider, useTaskSession } from '@/features/tasks/session/TaskSession'
+import type { taskApis } from '@/apis/tasks'
 import type { Task, TaskDetail } from '@/types/api'
 
-let mockVisibleHandler: ((wasHiddenFor: number) => void) | null = null
-let mockIsConnected = true
-let mockChatHandlers: {
-  onChatStart?: (payload: {
-    task_id: number
-    subtask_id: number
-    bot_name?: string
-    shell_type?: string
-    message_id?: number
-  }) => void
-} | null = null
-
-const mockJoinTask = jest.fn()
-const mockLeaveTask = jest.fn()
-
-const mockSocketContext = {
-  get isConnected() {
-    return mockIsConnected
-  },
-  joinTask: mockJoinTask,
-  leaveTask: mockLeaveTask,
-  sendChatMessage: jest.fn(),
-  cancelChatStream: jest.fn(),
-  registerChatHandlers: jest.fn(handlers => {
-    mockChatHandlers = handlers
-    return jest.fn()
-  }),
-  registerSkillHandlers: jest.fn(() => jest.fn()),
-  registerTaskHandlers: jest.fn(() => jest.fn()),
-  sendSkillResponse: jest.fn(),
-  ensureConnected: jest.fn(),
-  onReconnect: jest.fn(() => jest.fn()),
-}
-
-jest.mock('@/contexts/SocketContext', () => ({
-  useSocket: () => mockSocketContext,
-}))
-
-jest.mock('@/apis/tasks', () => ({
-  taskApis: {
-    getTasksLite: jest.fn(),
-    getGroupTasksLite: jest.fn(),
-    getPersonalTasksLite: jest.fn(),
-    searchTasks: jest.fn(),
-    getTaskDetail: jest.fn(),
-    getTaskRuntimeCheck: jest.fn(),
-  },
-}))
-
-jest.mock('@/hooks/usePageVisibility', () => ({
-  usePageVisibility: jest.fn(options => {
-    mockVisibleHandler = options.onVisible
-    return {
-      isVisible: true,
-      wasHidden: false,
-      hiddenAt: null,
-      lastHiddenDuration: null,
-    }
-  }),
-}))
-
-jest.mock('@/utils/notification', () => ({
-  notifyTaskCompletion: jest.fn(),
-}))
-
-jest.mock('@/utils/taskViewStatus', () => ({
-  markTaskAsViewed: jest.fn(),
-  getUnreadCount: jest.fn(() => 0),
-  markAllTasksAsViewed: jest.fn(),
-  initializeTaskViewStatus: jest.fn(),
-  getTaskViewStatus: jest.fn(),
-}))
-
-const mockedTaskApis = taskApis as jest.Mocked<typeof taskApis>
-
-const createTask = (overrides: Partial<Task> = {}): Task => ({
-  id: 713,
-  title: 'Runtime task',
-  team_id: 1,
-  git_url: '',
-  git_repo: '',
-  git_repo_id: 0,
-  git_domain: '',
-  branch_name: '',
-  prompt: '',
-  status: 'RUNNING',
-  task_type: 'chat',
-  progress: 20,
-  batch: 0,
-  result: {},
-  error_message: '',
-  user_id: 1,
-  user_name: 'user',
-  created_at: '2026-05-31T09:00:00.000Z',
-  updated_at: '2026-05-31T09:00:00.000Z',
-  completed_at: '',
-  is_group_chat: false,
-  ...overrides,
-})
-
-const createTaskDetail = (overrides: Partial<TaskDetail> = {}): TaskDetail =>
-  ({
-    ...createTask(overrides),
-    user: {
-      id: 1,
-      user_name: 'user',
-      email: 'user@example.com',
-      is_active: true,
-      created_at: '2026-05-31T09:00:00.000Z',
-      updated_at: '2026-05-31T09:00:00.000Z',
-      git_info: [],
-    },
-    team: {
-      id: 1,
-      name: 'team',
-      description: '',
-      bots: [],
-      workflow: {},
-      is_active: true,
-      user_id: 1,
-      created_at: '2026-05-31T09:00:00.000Z',
-      updated_at: '2026-05-31T09:00:00.000Z',
-    },
-    ...overrides,
-  }) as TaskDetail
-
-const taskListResponse = (items: Task[]) => ({
-  total: items.length,
-  items,
-})
-
-const sessionProbe: {
-  current: ReturnType<typeof useTaskSession> | null
-} = {
-  current: null,
-}
-
-function SessionProbe() {
-  sessionProbe.current = useTaskSession()
-  return null
-}
+const {
+  mockedTaskApis,
+  mockSocketContext,
+  callbacks,
+  sessionProbe,
+  createTask,
+  createTaskDetail,
+  renderTree,
+  renderSession,
+  openTask,
+} = setupTaskSession(713)
+const { joinTask: mockJoinTask, leaveTask: mockLeaveTask } = mockSocketContext
 
 describe('TaskSessionProvider', () => {
   beforeEach(() => {
-    jest.clearAllMocks()
-    sessionProbe.current = null
-    mockVisibleHandler = null
-    mockChatHandlers = null
-    mockIsConnected = true
-
-    mockJoinTask.mockResolvedValue({ subtasks: [] })
-    mockedTaskApis.getGroupTasksLite.mockResolvedValue(taskListResponse([]))
-    mockedTaskApis.getPersonalTasksLite.mockResolvedValue(taskListResponse([createTask()]))
-    mockedTaskApis.getTasksLite.mockResolvedValue(taskListResponse([]))
-    mockedTaskApis.searchTasks.mockResolvedValue(taskListResponse([]))
-    mockedTaskApis.getTaskDetail.mockResolvedValue(createTaskDetail())
     mockedTaskApis.getTaskRuntimeCheck.mockResolvedValue({
       task_id: 713,
       task_status: 'RUNNING',
@@ -178,26 +37,8 @@ describe('TaskSessionProvider', () => {
     })
   })
 
-  const renderTree = () => (
-    <TaskSessionProvider>
-      <SessionProbe />
-    </TaskSessionProvider>
-  )
-
-  async function renderSession() {
-    render(renderTree())
-
-    await waitFor(() => {
-      expect(sessionProbe.current).not.toBeNull()
-    })
-  }
-
   it('opens the task room immediately when selecting a task without runtime check gating', async () => {
-    await renderSession()
-
-    act(() => {
-      sessionProbe.current?.selectTask(createTask())
-    })
+    await openTask()
 
     await waitFor(() => {
       expect(mockJoinTask).toHaveBeenCalledWith(
@@ -218,7 +59,7 @@ describe('TaskSessionProvider', () => {
 
     await waitFor(() => {
       expect(sessionProbe.current).not.toBeNull()
-      expect(mockChatHandlers?.onChatStart).toBeDefined()
+      expect(callbacks.chat?.onChatStart).toBeDefined()
     })
 
     act(() => {
@@ -226,7 +67,7 @@ describe('TaskSessionProvider', () => {
     })
 
     act(() => {
-      mockChatHandlers?.onChatStart?.({
+      callbacks.chat?.onChatStart?.({
         task_id: 713,
         subtask_id: 714,
         bot_name: 'Planner Bot',
@@ -268,11 +109,7 @@ describe('TaskSessionProvider', () => {
   })
 
   it('uses runtime check only for later consistency recovery', async () => {
-    await renderSession()
-
-    act(() => {
-      sessionProbe.current?.selectTask(createTask())
-    })
+    await openTask()
 
     await waitFor(() => {
       expect(mockJoinTask).toHaveBeenCalledTimes(1)
@@ -282,7 +119,7 @@ describe('TaskSessionProvider', () => {
     mockJoinTask.mockClear()
 
     act(() => {
-      mockVisibleHandler?.(3000)
+      callbacks.visible?.(3000)
     })
 
     await waitFor(() => {
@@ -301,7 +138,7 @@ describe('TaskSessionProvider', () => {
   })
 
   it('keeps pending recovery and joins after the socket connects', async () => {
-    mockIsConnected = false
+    mockSocketContext.isConnected = false
 
     const { rerender } = render(renderTree())
 
@@ -319,7 +156,7 @@ describe('TaskSessionProvider', () => {
     expect(mockJoinTask).not.toHaveBeenCalled()
 
     act(() => {
-      mockIsConnected = true
+      mockSocketContext.isConnected = true
       rerender(renderTree())
     })
 
@@ -344,11 +181,7 @@ describe('TaskSessionProvider', () => {
       return Promise.resolve(createTaskDetail())
     })
 
-    await renderSession()
-
-    act(() => {
-      sessionProbe.current?.selectTask(createTask())
-    })
+    await openTask()
 
     await waitFor(() => {
       expect(sessionProbe.current?.selectedTaskDetail?.id).toBe(713)
@@ -380,11 +213,7 @@ describe('TaskSessionProvider', () => {
       active_stream: { subtask_id: 88, cursor: 12 },
     })
 
-    await renderSession()
-
-    act(() => {
-      sessionProbe.current?.selectTask(createTask())
-    })
+    await openTask()
 
     await waitFor(() => {
       expect(sessionProbe.current?.selectedTaskDetail?.id).toBe(713)
@@ -415,11 +244,7 @@ describe('TaskSessionProvider', () => {
         })
     )
 
-    await renderSession()
-
-    act(() => {
-      sessionProbe.current?.selectTask(createTask())
-    })
+    await openTask()
 
     await waitFor(() => {
       expect(sessionProbe.current?.taskState?.taskId).toBe(713)
@@ -449,11 +274,7 @@ describe('TaskSessionProvider', () => {
         })
     )
 
-    await renderSession()
-
-    act(() => {
-      sessionProbe.current?.selectTask(createTask())
-    })
+    await openTask()
 
     await waitFor(() => {
       expect(sessionProbe.current?.selectedTaskDetail?.id).toBe(713)
@@ -487,11 +308,7 @@ describe('TaskSessionProvider', () => {
   it('clears access denied state when selecting no task', async () => {
     mockedTaskApis.getTaskDetail.mockRejectedValue(new ApiError('Forbidden', 403))
 
-    await renderSession()
-
-    act(() => {
-      sessionProbe.current?.selectTask(createTask())
-    })
+    await openTask()
 
     await waitFor(() => {
       expect(sessionProbe.current?.accessDenied).toBe(true)

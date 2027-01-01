@@ -319,7 +319,10 @@ pub(super) async fn read_context(
             .get_task(project, item.ok_or(changed)?)
             .await
             .map_err(|e| e.to_string())?;
-        (project_space_ref(runtime, context, project)?, json!(issue))
+        (
+            project_space_ref(runtime, context, project)?,
+            issue_result(issue).map_err(|error| error.to_string())?,
+        )
     } else {
         let row = Cloud::new(context)
             .await?
@@ -344,13 +347,6 @@ pub(super) async fn read_context(
         return Err(changed.into());
     }
     Ok(json!({"bound":true,"space_ref":space,"space_id":project,"item_id":item,"item":details}))
-}
-
-pub(super) fn result(value: Result<Value, String>) -> Value {
-    match value {
-        Ok(result) => text_result(result.to_string(), false),
-        Err(message) => text_result(message, true),
-    }
 }
 
 pub(super) async fn creation_result(
@@ -386,7 +382,7 @@ pub(super) async fn creation_result(
     } else {
         issue = json!({"issue":issue,"current_task_link":receipt});
     }
-    result(Ok(issue))
+    issue
 }
 
 pub(super) async fn change(

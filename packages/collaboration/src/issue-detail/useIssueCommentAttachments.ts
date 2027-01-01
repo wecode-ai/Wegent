@@ -4,6 +4,7 @@ import type { IssueReplyAttachments } from './IssueThreadReplyComposer'
 import {
   createIssueCommentAttachmentSelection,
   type IssueCommentAttachment,
+  type IssueCommentAttachmentSelection,
 } from './issueCommentAttachmentSelection'
 export type { IssueCommentAttachment } from './issueCommentAttachmentSelection'
 
@@ -11,7 +12,8 @@ export type { IssueCommentAttachment } from './issueCommentAttachmentSelection'
 export function useIssueCommentAttachments(
   upload: ((file: File) => Promise<CollaborationAttachment>) | undefined,
   remove: ((id: string) => Promise<void>) | undefined,
-  scope?: unknown
+  scope?: unknown,
+  retained?: IssueCommentAttachmentSelection
 ): IssueReplyAttachments<IssueCommentAttachment> {
   const [owner, setOwner] = useState(() => ({
     scope,
@@ -19,7 +21,7 @@ export function useIssueCommentAttachments(
   }))
   if (!Object.is(owner.scope, scope))
     setOwner({ scope, selection: createIssueCommentAttachmentSelection() })
-  const selection = owner.selection
+  const selection = retained ?? owner.selection
   const snapshot = useSyncExternalStore(
     selection.subscribe,
     selection.getSnapshot,

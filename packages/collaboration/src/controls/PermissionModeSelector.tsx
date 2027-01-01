@@ -44,6 +44,7 @@ export type ComposerPermissionControls = Pick<
   PermissionModeSelectorProps,
   | 'value'
   | 'supportedModes'
+  | 'supportedCommandApprovals'
   | 'commandApproval'
   | 'onChange'
   | 'onCommandApprovalChange'

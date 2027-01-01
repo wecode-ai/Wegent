@@ -1,4 +1,19 @@
+import type { RuntimeGuidanceAppliedPayload } from '@/types/api'
+import type { RuntimePaneQueuedMessage } from '@/types/workbench'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import {
+  assistantChunk,
+  assistantText,
+  blockCreated,
+  blockItem,
+  blockUpdated,
+  conversationTurn,
+  textBlock,
+  toolBlock,
+  userAdded,
+  userItem,
+  userMessage,
+} from '../../../../packages/chat-core/src/runtimeConversationFixtures'
 import {
   abortRuntimeConversationHydration,
   appendOptimisticRuntimeConversationGuidance,
@@ -54,16 +69,52 @@ const address = {
   workspacePath: '/workspace/one',
 }
 
-function startAssistant(subtaskId: string) {
+function sendingGuidance(
+  overrides: Partial<RuntimePaneQueuedMessage> = {}
+): RuntimePaneQueuedMessage {
+  return {
+    id: 'client-guidance-1',
+    content: 'follow the updated direction',
+    status: 'sending',
+    deliveryMode: 'guidance',
+    createdAt: '2026-07-27T00:00:01.000Z',
+    ...overrides,
+  }
+}
+
+function guidanceReceipt(
+  overrides: Partial<RuntimeGuidanceAppliedPayload> = {}
+): RuntimeGuidanceAppliedPayload {
+  return {
+    taskId: address.taskId,
+    deviceId: address.deviceId,
+    subtaskId: 'subtask-1',
+    guidanceId: 'runtime-guidance-1',
+    clientGuidanceId: 'client-guidance-1',
+    message: 'follow the updated direction',
+    appliedAtMs: Date.parse('2026-07-27T00:00:02.000Z'),
+    ...overrides,
+  }
+}
+
+function addUserPrompt(id: string, content: string) {
+  applyRuntimeConversationAction(address, {
+    type: 'user_added',
+    message: { id, role: 'user', content, status: 'done' },
+  })
+}
+
+function startAssistant(subtaskId: string, clientUserMessageId?: string) {
   applyRuntimeConversationAction(address, {
     type: 'assistant_started',
     taskId: address.taskId,
     subtaskId,
+    ...(clientUserMessageId === undefined ? {} : { clientUserMessageId }),
   })
 }
 
 function appendChunk(subtaskId: string, itemId: string, content: string) {
-  applyRuntimeConversationAction(address, { type: 'assistant_chunk', subtaskId, itemId, content })
+  applyRuntimeConversationAction(address, assistantChunk(subtaskId, content, { itemId }))
 }
 
 function finishAssistant(subtaskId: string) {
@@ -79,16 +130,10 @@ describe('runtimeConversationCache', () => {
   })
 
   test('keeps transcript data independently from a mounted pane', () => {
-    applyRuntimeConversationAction(address, {
-      type: 'user_added',
-      message: {
-        id: 'user-1',
-        role: 'user',
-        content: 'hello',
-        status: 'done',
-        createdAt: '2026-07-24T00:00:00.000Z',
-      },
-    })
+    applyRuntimeConversationAction(
+      address,
+      userAdded('user-1', 'hello', '2026-07-24T00:00:00.000Z')
+    )
 
     expect(getRuntimeConversationMessages(address)).toHaveLength(1)
   })
@@ -129,16 +174,10 @@ describe('runtimeConversationCache', () => {
     const listener = vi.fn()
     const unsubscribe = subscribeRuntimeConversation(bindingAddress, listener)
 
-    applyRuntimeConversationAction(executorAddress, {
-      type: 'user_added',
-      message: {
-        id: 'user-1',
-        role: 'user',
-        content: 'hello through the binding alias',
-        status: 'done',
-        createdAt: '2026-09-26T00:00:00.000Z',
-      },
-    })
+    applyRuntimeConversationAction(
+      executorAddress,
+      userAdded('user-1', 'hello through the binding alias', '2026-09-26T00:00:00.000Z')
+    )
 
     expect(getRuntimeConversationMessages(bindingAddress)).toEqual(
       getRuntimeConversationMessages(executorAddress)
@@ -155,12 +194,10 @@ describe('runtimeConversationCache', () => {
     expect(snapshot.messages).toBe(projected)
     expect(getRuntimeConversationMessages(address)).toBe(projected)
 
-    applyRuntimeConversationAction(address, {
-      type: 'block_updated',
-      subtaskId: 'unloaded-turn',
-      blockId: 'missing-block',
-      updates: { status: 'done' },
-    })
+    applyRuntimeConversationAction(
+      address,
+      blockUpdated('unloaded-turn', 'missing-block', { status: 'done' })
+    )
     expect(getRuntimeConversationMessages(address)).toBe(projected)
     expect(getRuntimeConversationSnapshot(address)).toBe(snapshot)
 
@@ -181,14 +218,7 @@ describe('runtimeConversationCache', () => {
       type: 'block_updated',
       subtaskId: 'turn-1',
       blockId: 'tool-1',
-      snapshotBlock: {
-        id: 'tool-1',
-        subtaskId: 'turn-1',
-        type: 'tool',
-        toolName: 'bash',
-        status: 'done',
-        createdAt: 123,
-      },
+      snapshotBlock: toolBlock('turn-1', 'tool-1', 'bash', { status: 'done', createdAt: 123 }),
       updates: { status: 'done', toolOutput: 'finished' },
     })
 
@@ -259,18 +289,9 @@ describe('runtimeConversationCache', () => {
     finishAssistant('stale-turn')
 
     replaceRuntimeConversationSnapshot(address, [
-      {
-        id: 'server-turn',
-        status: 'done',
-        items: [
-          {
-            id: 'server-assistant',
-            type: 'assistant_text',
-            content: 'authoritative output',
-            createdAt: '2026-09-11T00:00:00Z',
-          },
-        ],
-      },
+      conversationTurn('server-turn', 'done', [
+        assistantText('server-assistant', 'authoritative output', '2026-09-11T00:00:00Z'),
+      ]),
     ])
 
     expect(getRuntimeConversationTurns(address)).toEqual([
@@ -283,73 +304,45 @@ describe('runtimeConversationCache', () => {
 
   test('preserves matching terminal turn and block timing when replacing a snapshot', () => {
     reconcileRuntimeConversationSnapshot(address, [
-      {
-        id: 'stale-turn',
-        status: 'done',
-        items: [],
-      },
-      {
-        id: 'terminal-turn',
-        status: 'done',
-        startedAt: 1_790_451_447_483,
-        completedAt: 1_790_451_464_910,
-        durationMs: 17_427,
-        items: [
-          {
-            id: 'timed-tool',
-            type: 'block',
-            block: {
-              id: 'timed-tool',
-              subtaskId: 'terminal-turn',
-              type: 'tool',
-              toolName: 'exec_command',
+      conversationTurn('stale-turn', 'done'),
+      conversationTurn(
+        'terminal-turn',
+        'done',
+        [
+          blockItem(
+            toolBlock('terminal-turn', 'timed-tool', 'exec_command', {
               status: 'done',
               createdAt: 1_790_451_449_900,
               completedAt: 1_790_451_464_800,
               durationMs: 14_900,
-            },
-          },
-          {
-            id: 'stale-live-tool',
-            type: 'block',
-            block: {
-              id: 'stale-live-tool',
-              subtaskId: 'terminal-turn',
-              type: 'tool',
-              toolName: 'exec_command',
+            })
+          ),
+          blockItem(
+            toolBlock('terminal-turn', 'stale-live-tool', 'exec_command', {
               status: 'done',
               createdAt: 1_790_451_450_000,
-            },
-          },
+            })
+          ),
         ],
-      },
-      {
-        id: null,
-        status: 'pending',
-        items: [],
-      },
+        { startedAt: 1_790_451_447_483, completedAt: 1_790_451_464_910, durationMs: 17_427 }
+      ),
+      conversationTurn(null, 'pending'),
     ])
 
     replaceRuntimeConversationSnapshot(address, [
-      {
-        id: 'terminal-turn',
-        status: 'done',
-        completedAt: null,
-        items: [
-          {
-            id: 'timed-tool',
-            type: 'block',
-            block: {
-              id: 'timed-tool',
-              subtaskId: 'terminal-turn',
-              type: 'tool',
-              toolName: 'exec_command',
+      conversationTurn(
+        'terminal-turn',
+        'done',
+        [
+          blockItem(
+            toolBlock('terminal-turn', 'timed-tool', 'exec_command', {
               status: 'done',
               createdAt: 1_790_451_449_000,
-            },
-          },
+            })
+          ),
         ],
-      },
+        { completedAt: null }
+      ),
     ])
 
     expect(getRuntimeConversationTurns(address)).toEqual([
@@ -374,56 +367,40 @@ describe('runtimeConversationCache', () => {
 
   test('preserves an answered elicitation when terminal history omits its transient form block', () => {
     reconcileRuntimeConversationSnapshot(address, [
-      {
-        id: 'terminal-turn',
-        status: 'done',
-        items: [
-          {
-            id: 'request-user-input-1',
-            type: 'block',
-            block: {
-              id: 'request-user-input-1',
-              subtaskId: 'terminal-turn',
-              type: 'tool',
-              toolName: 'request_user_input',
-              status: 'done',
-              createdAt: 1_790_451_544_000,
-              renderPayload: {
-                kind: 'request_user_input',
-                request_id: 1,
-                questions: [
-                  {
-                    id: 'audience',
-                    question: '访问范围',
-                    options: [
-                      { label: '所有人', description: 'all' },
-                      { label: '仅自己', description: 'owner' },
-                    ],
-                  },
-                ],
-                response: {
-                  requestId: 1,
-                  answers: {
-                    audience: { answers: ['仅自己'] },
-                  },
+      conversationTurn('terminal-turn', 'done', [
+        blockItem(
+          toolBlock('terminal-turn', 'request-user-input-1', 'request_user_input', {
+            status: 'done',
+            createdAt: 1_790_451_544_000,
+            renderPayload: {
+              kind: 'request_user_input',
+              request_id: 1,
+              questions: [
+                {
+                  id: 'audience',
+                  question: '访问范围',
+                  options: [
+                    { label: '所有人', description: 'all' },
+                    { label: '仅自己', description: 'owner' },
+                  ],
+                },
+              ],
+              response: {
+                requestId: 1,
+                answers: {
+                  audience: { answers: ['仅自己'] },
                 },
               },
             },
-          },
-          {
-            id: 'mcp-call',
-            type: 'block',
-            block: {
-              id: 'mcp-call',
-              subtaskId: 'terminal-turn',
-              type: 'tool',
-              toolName: 'confirm_inner_site_access',
-              status: 'done',
-              createdAt: 1_790_451_545_000,
-            },
-          },
-        ],
-      },
+          })
+        ),
+        blockItem(
+          toolBlock('terminal-turn', 'mcp-call', 'confirm_inner_site_access', {
+            status: 'done',
+            createdAt: 1_790_451_545_000,
+          })
+        ),
+      ]),
     ])
 
     replaceRuntimeConversationSnapshot(address, [
@@ -431,18 +408,12 @@ describe('runtimeConversationCache', () => {
         id: 'terminal-turn',
         status: 'done',
         items: [
-          {
-            id: 'mcp-call',
-            type: 'block',
-            block: {
-              id: 'mcp-call',
-              subtaskId: 'terminal-turn',
-              type: 'tool',
-              toolName: 'confirm_inner_site_access',
+          blockItem(
+            toolBlock('terminal-turn', 'mcp-call', 'confirm_inner_site_access', {
               status: 'done',
               createdAt: 1_790_451_545_000,
-            },
-          },
+            })
+          ),
           {
             id: 'assistant-final',
             type: 'assistant_text',
@@ -474,18 +445,9 @@ describe('runtimeConversationCache', () => {
 
   test('invalidates a projection when the same snapshot reference is replaced', () => {
     const snapshot = [
-      {
-        id: 'server-turn',
-        status: 'done' as const,
-        items: [
-          {
-            id: 'server-assistant',
-            type: 'assistant_text' as const,
-            content: 'first projection',
-            createdAt: '2026-09-11T00:00:00Z',
-          },
-        ],
-      },
+      conversationTurn('server-turn', 'done', [
+        assistantText('server-assistant', 'first projection', '2026-09-11T00:00:00Z'),
+      ]),
     ]
 
     replaceRuntimeConversationSnapshot(address, snapshot)
@@ -547,8 +509,8 @@ describe('runtimeConversationCache', () => {
   test('retains an earlier streaming turn until it settles behind a completed suffix', () => {
     vi.useFakeTimers()
     replaceRuntimeConversationSnapshot(address, [
-      { id: 'early', status: 'streaming', items: [] },
-      { id: 'later', status: 'done', items: [] },
+      conversationTurn('early', 'streaming'),
+      conversationTurn('later', 'done'),
     ])
     appendChunk('early', 'reply', 'Working')
     vi.advanceTimersByTime(300_000)
@@ -625,12 +587,10 @@ describe('runtimeConversationCache', () => {
     abortRuntimeConversationHydration(address, olderToken)
 
     const replacementToken = beginRuntimeConversationHydration(address)
-    applyRuntimeConversationAction(address, {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      content: '',
-      reasoningChunk: 'replacement request activity',
-    })
+    applyRuntimeConversationAction(
+      address,
+      assistantChunk('turn-1', '', { reasoningChunk: 'replacement request activity' })
+    )
 
     abortRuntimeConversationHydration(address, olderToken)
     completeRuntimeConversationHydration(address, replacementToken, [])
@@ -644,16 +604,10 @@ describe('runtimeConversationCache', () => {
     'keeps task history when an overlapping drawer hydration finishes with %s',
     finish => {
       const drawerToken = beginRuntimeConversationHydration(address)
-      applyRuntimeConversationAction(address, {
-        type: 'user_added',
-        message: {
-          id: 'follow-up',
-          role: 'user',
-          content: 'Buffered follow up',
-          status: 'done',
-          createdAt: '2026-10-21T00:00:01Z',
-        },
-      })
+      applyRuntimeConversationAction(
+        address,
+        userAdded('follow-up', 'Buffered follow up', '2026-10-21T00:00:01Z')
+      )
       const paneToken = beginRuntimeConversationHydration(address)
 
       if (finish === 'abort') abortRuntimeConversationHydration(address, drawerToken)
@@ -678,13 +632,10 @@ describe('runtimeConversationCache', () => {
     const content = 'Completed while the transcript was loading'
 
     startAssistant('turn-1')
-    applyRuntimeConversationAction(address, {
-      type: 'assistant_chunk',
-      subtaskId: 'turn-1',
-      itemId: 'live-assistant-item',
-      content,
-      contentMode: 'snapshot',
-    })
+    applyRuntimeConversationAction(
+      address,
+      assistantChunk('turn-1', content, { itemId: 'live-assistant-item', contentMode: 'snapshot' })
+    )
     finishAssistant('turn-1')
 
     completeRuntimeConversationHydration(address, hydrationToken, [
@@ -757,13 +708,13 @@ describe('runtimeConversationCache', () => {
     for (let index = 0; index < 2200; index += 1) {
       appendChunk('subtask-1', 'assistant-item-1', 'x')
     }
-    applyRuntimeConversationAction(address, {
-      type: 'assistant_chunk',
-      subtaskId: 'subtask-1',
-      itemId: 'assistant-item-1',
-      content: 'complete',
-      contentMode: 'snapshot',
-    })
+    applyRuntimeConversationAction(
+      address,
+      assistantChunk('subtask-1', 'complete', {
+        itemId: 'assistant-item-1',
+        contentMode: 'snapshot',
+      })
+    )
     finishAssistant('subtask-1')
 
     expect(notifications).toEqual(['assistant_done'])
@@ -872,13 +823,13 @@ describe('runtimeConversationCache', () => {
     const token = beginRuntimeConversationHydration(address)
 
     completeRuntimeConversationHydration(address, token, [
-      { id: 'other-turn', clientUserMessageId: 'unrelated-message', status: 'done', items: [] },
+      conversationTurn('other-turn', 'done', [], { clientUserMessageId: 'unrelated-message' }),
     ])
     expect(getRuntimeConversationQueuedMessages(address)).toEqual([acceptedMessage, nextMessage])
 
     const acceptedToken = beginRuntimeConversationHydration(address)
     completeRuntimeConversationHydration(address, acceptedToken, [
-      { id: 'accepted-turn', clientUserMessageId: acceptedMessage.id, status: 'done', items: [] },
+      conversationTurn('accepted-turn', 'done', [], { clientUserMessageId: acceptedMessage.id }),
     ])
 
     expect(getRuntimeConversationQueuedMessages(address)).toEqual([nextMessage])
@@ -906,14 +857,7 @@ describe('runtimeConversationCache', () => {
 
     reconcileRuntimeConversationQueueAfterTransportReplacement(
       address,
-      [
-        {
-          id: 'turn-1',
-          status: 'done',
-          clientUserMessageId: 'accepted-message',
-          items: [],
-        },
-      ],
+      [conversationTurn('turn-1', 'done', [], { clientUserMessageId: 'accepted-message' })],
       {
         acceptedClientUserMessageIds: ['accepted-message'],
       }
@@ -1148,16 +1092,10 @@ describe('runtimeConversationCache', () => {
   })
 
   test('uses device and task identity across normalized workspace paths', () => {
-    applyRuntimeConversationAction(address, {
-      type: 'user_added',
-      message: {
-        id: 'user-1',
-        role: 'user',
-        content: 'stable identity',
-        status: 'done',
-        createdAt: '2026-07-24T00:00:00.000Z',
-      },
-    })
+    applyRuntimeConversationAction(
+      address,
+      userAdded('user-1', 'stable identity', '2026-07-24T00:00:00.000Z')
+    )
 
     expect(
       getRuntimeConversationMessages({
@@ -1168,16 +1106,10 @@ describe('runtimeConversationCache', () => {
   })
 
   test('reports and evicts canonical conversation entries', () => {
-    applyRuntimeConversationAction(address, {
-      type: 'user_added',
-      message: {
-        id: 'user-1',
-        role: 'user',
-        content: 'retained until archive',
-        status: 'done',
-        createdAt: '2026-07-24T00:00:00.000Z',
-      },
-    })
+    applyRuntimeConversationAction(
+      address,
+      userAdded('user-1', 'retained until archive', '2026-07-24T00:00:00.000Z')
+    )
 
     expect(getRuntimeConversationCacheStats().messageEntries).toBe(1)
 
@@ -1224,16 +1156,7 @@ describe('runtimeConversationCache', () => {
     for (let index = 0; index <= 50; index += 1) {
       applyRuntimeConversationAction(
         index === 0 ? address : { ...address, taskId: `lru-task-${index}` },
-        {
-          type: 'user_added',
-          message: {
-            id: `lru-user-${index}`,
-            role: 'user',
-            content: 'test message',
-            status: 'done',
-            createdAt: '2026-10-19T00:00:00Z',
-          },
-        }
+        userAdded(`lru-user-${index}`, 'test message', '2026-10-19T00:00:00Z')
       )
     }
 
@@ -1261,16 +1184,10 @@ describe('runtimeConversationCache', () => {
   })
 
   test('settles an optimistic turn only by its exact client user message id', () => {
-    applyRuntimeConversationAction(address, {
-      type: 'user_added',
-      message: {
-        id: 'client-user-2',
-        role: 'user',
-        content: 'same content',
-        status: 'done',
-        createdAt: '2026-07-30T00:00:00.000Z',
-      },
-    })
+    applyRuntimeConversationAction(
+      address,
+      userAdded('client-user-2', 'same content', '2026-07-30T00:00:00.000Z')
+    )
 
     expect(
       runtimeConversationSnapshotSettlesLatestTurn(address, [
@@ -1295,48 +1212,17 @@ describe('runtimeConversationCache', () => {
   })
 
   test('keeps a corrected guidance in place without a continuation user row', () => {
-    const guidanceTurn = {
-      id: 'turn-1',
-      status: 'done' as const,
-      items: [
-        {
-          id: 'active-prompt',
-          type: 'user_message' as const,
-          message: {
-            id: 'active-prompt',
-            role: 'user' as const,
-            content: 'active prompt',
-            status: 'done' as const,
-            createdAt: '2026-11-25T00:00:00.000Z',
-          },
-        },
-        {
-          id: 'guidance-message',
-          type: 'user_message' as const,
-          message: {
-            id: 'guidance-message',
-            role: 'user' as const,
-            content: 'original guidance',
-            status: 'done' as const,
-            createdAt: '2026-11-25T00:00:02.000Z',
-            runtimeGuidance: true as const,
-          },
-        },
-        {
-          id: 'guidance-done',
-          type: 'assistant_text' as const,
-          content: 'completed guidance',
-          createdAt: '2026-11-25T00:00:03.000Z',
-        },
-      ],
-    }
-    reconcileRuntimeConversationSnapshot(address, [guidanceTurn as never])
+    const guidanceTurn = conversationTurn('turn-1', 'done', [
+      userItem(userMessage('active-prompt', 'active prompt', '2026-11-25T00:00:00.000Z')),
+      userItem({
+        ...userMessage('guidance-message', 'original guidance', '2026-11-25T00:00:02.000Z'),
+        runtimeGuidance: true,
+      }),
+      assistantText('guidance-done', 'completed guidance', '2026-11-25T00:00:03.000Z'),
+    ])
+    reconcileRuntimeConversationSnapshot(address, [guidanceTurn])
     replaceRuntimeConversationGuidance(address, {
-      id: 'guidance-message',
-      role: 'user',
-      content: 'corrected guidance',
-      status: 'done',
-      createdAt: '2026-11-25T00:00:02.000Z',
+      ...userMessage('guidance-message', 'corrected guidance', '2026-11-25T00:00:02.000Z'),
       turnId: 'turn-1',
       runtimeGuidance: true,
     })
@@ -1347,27 +1233,20 @@ describe('runtimeConversationCache', () => {
       {
         ...guidanceTurn,
         items: guidanceTurn.items.map(item =>
-          item.id === 'guidance-message'
+          item.type === 'user_message' && item.id === 'guidance-message'
             ? {
                 ...item,
                 message: { ...item.message, content: 'corrected guidance' },
               }
             : item
         ),
-      } as never,
-      {
-        id: 'turn-2',
-        clientUserMessageId: 'correction-message',
-        status: 'done' as const,
-        items: [
-          {
-            id: 'correction-done',
-            type: 'assistant_text' as const,
-            content: 'correction completed',
-            createdAt: '2026-11-25T00:00:05.000Z',
-          },
-        ],
-      } as never,
+      },
+      conversationTurn(
+        'turn-2',
+        'done',
+        [assistantText('correction-done', 'correction completed', '2026-11-25T00:00:05.000Z')],
+        { clientUserMessageId: 'correction-message' }
+      ),
     ])
 
     const users = getRuntimeConversationMessages(address).filter(message => message.role === 'user')
@@ -1400,25 +1279,9 @@ describe('runtimeConversationCache', () => {
   test('settles background guidance into the conversation cache until transcript refresh', () => {
     startAssistant('subtask-1')
     appendChunk('subtask-1', 'assistant-item-1', 'working')
-    cacheRuntimeConversationQueuedMessages(address, [
-      {
-        id: 'client-guidance-1',
-        content: 'follow the updated direction',
-        status: 'sending',
-        deliveryMode: 'guidance',
-        createdAt: '2026-07-27T00:00:01.000Z',
-      },
-    ])
+    cacheRuntimeConversationQueuedMessages(address, [sendingGuidance()])
 
-    const settled = settleRuntimeConversationGuidance(address, {
-      taskId: address.taskId,
-      deviceId: address.deviceId,
-      subtaskId: 'subtask-1',
-      guidanceId: 'runtime-guidance-1',
-      clientGuidanceId: 'client-guidance-1',
-      message: 'follow the updated direction',
-      appliedAtMs: Date.parse('2026-07-27T00:00:02.000Z'),
-    })
+    const settled = settleRuntimeConversationGuidance(address, guidanceReceipt())
 
     expect(settled?.id).toBe('client-guidance-1')
     expect(getRuntimeConversationQueuedMessages(address)).toEqual([])
@@ -1460,15 +1323,13 @@ describe('runtimeConversationCache', () => {
     startAssistant('subtask-1')
     appendChunk('subtask-1', 'assistant-item-1', 'working')
 
-    const settled = settleRuntimeConversationGuidance(address, {
-      taskId: address.taskId,
-      deviceId: address.deviceId,
-      subtaskId: 'subtask-1',
-      guidanceId: 'runtime-guidance-1',
-      clientGuidanceId: 'supervisor-correction-1',
-      message: 'Return to the required language.',
-      appliedAtMs: Date.parse('2026-07-27T00:00:02.000Z'),
-    })
+    const settled = settleRuntimeConversationGuidance(
+      address,
+      guidanceReceipt({
+        clientGuidanceId: 'supervisor-correction-1',
+        message: 'Return to the required language.',
+      })
+    )
 
     expect(settled?.id).toBe('supervisor-correction-1')
     expect(getRuntimeConversationMessages(address).map(message => message.content)).toEqual([
@@ -1480,49 +1341,32 @@ describe('runtimeConversationCache', () => {
 
   test('keeps late-delivered pre-guidance blocks before the applied guidance', () => {
     startAssistant('subtask-1')
-    const guidance = {
-      id: 'client-guidance-1',
-      content: 'follow the updated direction',
-      status: 'sending' as const,
-      deliveryMode: 'guidance' as const,
-      createdAt: '2026-07-27T00:00:01.000Z',
-    }
+    const guidance = sendingGuidance()
     appendOptimisticRuntimeConversationGuidance(address, 'subtask-1', guidance, 'steer')
     cacheRuntimeConversationQueuedMessages(address, [guidance])
-    settleRuntimeConversationGuidance(address, {
-      taskId: address.taskId,
-      deviceId: address.deviceId,
-      subtaskId: 'subtask-1',
-      guidanceId: 'runtime-guidance-1',
-      clientGuidanceId: guidance.id,
-      message: guidance.content,
-      appliedAtMs: Date.parse('2026-07-27T00:00:02.000Z'),
-    })
+    settleRuntimeConversationGuidance(
+      address,
+      guidanceReceipt({ clientGuidanceId: guidance.id, message: guidance.content })
+    )
 
-    applyRuntimeConversationAction(address, {
-      type: 'block_created',
-      subtaskId: 'subtask-1',
-      block: {
-        id: 'pre-guidance-text',
-        subtaskId: 'subtask-1',
-        type: 'text',
-        content: 'working before guidance',
-        status: 'done',
-        createdAt: Date.parse('2026-07-27T00:00:01.500Z'),
-      },
-    })
-    applyRuntimeConversationAction(address, {
-      type: 'block_created',
-      subtaskId: 'subtask-1',
-      block: {
-        id: 'post-guidance-tool',
-        subtaskId: 'subtask-1',
-        type: 'tool',
-        toolName: 'bash',
-        status: 'streaming',
-        createdAt: Date.parse('2026-07-27T00:00:02.500Z'),
-      },
-    })
+    applyRuntimeConversationAction(
+      address,
+      blockCreated(
+        textBlock('subtask-1', 'pre-guidance-text', 'working before guidance', {
+          status: 'done',
+          createdAt: Date.parse('2026-07-27T00:00:01.500Z'),
+        })
+      )
+    )
+    applyRuntimeConversationAction(
+      address,
+      blockCreated(
+        toolBlock('subtask-1', 'post-guidance-tool', 'bash', {
+          status: 'streaming',
+          createdAt: Date.parse('2026-07-27T00:00:02.500Z'),
+        })
+      )
+    )
 
     expect(getRuntimeConversationMessages(address)).toMatchObject([
       {
@@ -1554,35 +1398,13 @@ describe('runtimeConversationCache', () => {
   test('settles an optimistic guidance message into the active turn without duplicating its id', () => {
     startAssistant('previous-turn')
     startAssistant('subtask-1')
-    applyRuntimeConversationAction(address, {
-      type: 'user_added',
-      message: {
-        id: 'client-guidance-1',
-        role: 'user',
-        content: 'follow the updated direction',
-        status: 'done',
-        createdAt: '2026-07-27T00:00:01.000Z',
-      },
-    })
-    cacheRuntimeConversationQueuedMessages(address, [
-      {
-        id: 'client-guidance-1',
-        content: 'follow the updated direction',
-        status: 'sending',
-        deliveryMode: 'guidance',
-        createdAt: '2026-07-27T00:00:01.000Z',
-      },
-    ])
+    applyRuntimeConversationAction(
+      address,
+      userAdded('client-guidance-1', 'follow the updated direction', '2026-07-27T00:00:01.000Z')
+    )
+    cacheRuntimeConversationQueuedMessages(address, [sendingGuidance()])
 
-    const settled = settleRuntimeConversationGuidance(address, {
-      taskId: address.taskId,
-      deviceId: address.deviceId,
-      subtaskId: 'subtask-1',
-      guidanceId: 'runtime-guidance-1',
-      clientGuidanceId: 'client-guidance-1',
-      message: 'follow the updated direction',
-      appliedAtMs: Date.parse('2026-07-27T00:00:02.000Z'),
-    })
+    const settled = settleRuntimeConversationGuidance(address, guidanceReceipt())
 
     // A late turn/steer receipt must not revert this applied item to pending.
     expect(settled).toBeTruthy()
@@ -1609,13 +1431,11 @@ describe('runtimeConversationCache', () => {
 
   test('inserts guidance optimistically and rebinds it to the accepted turn', () => {
     startAssistant('turn-stale')
-    const guidance = {
+    const guidance = sendingGuidance({
       id: 'client-guidance-rebound',
       content: 'Use the safer approach',
-      status: 'sending' as const,
-      deliveryMode: 'guidance' as const,
       createdAt: '2026-08-02T12:00:00.000Z',
-    }
+    })
 
     appendOptimisticRuntimeConversationGuidance(address, 'turn-stale', guidance)
     expect(
@@ -1681,15 +1501,7 @@ describe('runtimeConversationCache', () => {
   })
 
   test('keeps an acknowledged cancelled turn stopped when late stream events bind it', () => {
-    applyRuntimeConversationAction(address, {
-      type: 'user_added',
-      message: {
-        id: 'client-user-cancelled',
-        role: 'user',
-        content: 'Stop before the assistant starts',
-        status: 'done',
-      },
-    })
+    addUserPrompt('client-user-cancelled', 'Stop before the assistant starts')
 
     const interruption = optimisticallyInterruptRuntimeConversation(address)
     expect(interruption).toMatchObject({
@@ -1699,12 +1511,7 @@ describe('runtimeConversationCache', () => {
     })
     settleOptimisticallyInterruptedRuntimeConversation(address, interruption!)
 
-    applyRuntimeConversationAction(address, {
-      type: 'assistant_started',
-      taskId: address.taskId,
-      subtaskId: 'turn-late',
-      clientUserMessageId: 'client-user-cancelled',
-    })
+    startAssistant('turn-late', 'client-user-cancelled')
     appendChunk('turn-late', 'assistant-late', 'Late content')
     applyRuntimeConversationAction(address, {
       type: 'assistant_done',
@@ -1728,23 +1535,10 @@ describe('runtimeConversationCache', () => {
   })
 
   test('records terminal completion while an optimistic cancellation awaits acknowledgement', () => {
-    applyRuntimeConversationAction(address, {
-      type: 'user_added',
-      message: {
-        id: 'client-user-completes',
-        role: 'user',
-        content: 'Finish before the cancellation acknowledgement',
-        status: 'done',
-      },
-    })
+    addUserPrompt('client-user-completes', 'Finish before the cancellation acknowledgement')
 
     const interruption = optimisticallyInterruptRuntimeConversation(address)
-    applyRuntimeConversationAction(address, {
-      type: 'assistant_started',
-      taskId: address.taskId,
-      subtaskId: 'turn-completes',
-      clientUserMessageId: 'client-user-completes',
-    })
+    startAssistant('turn-completes', 'client-user-completes')
     applyRuntimeConversationAction(address, {
       type: 'assistant_done',
       subtaskId: 'turn-completes',
@@ -1779,23 +1573,10 @@ describe('runtimeConversationCache', () => {
     },
   ])('ignores a late $type from another turn during cancellation', terminalAction => {
     startAssistant('turn-old')
-    applyRuntimeConversationAction(address, {
-      type: 'user_added',
-      message: {
-        id: 'client-user-current',
-        role: 'user',
-        content: 'Stop this prompt',
-        status: 'done',
-      },
-    })
+    addUserPrompt('client-user-current', 'Stop this prompt')
 
     const interruption = optimisticallyInterruptRuntimeConversation(address)
-    applyRuntimeConversationAction(address, {
-      type: 'assistant_started',
-      taskId: address.taskId,
-      subtaskId: 'turn-current',
-      clientUserMessageId: 'client-user-current',
-    })
+    startAssistant('turn-current', 'client-user-current')
     applyRuntimeConversationAction(address, {
       ...terminalAction,
       subtaskId: 'turn-old',
@@ -1811,15 +1592,7 @@ describe('runtimeConversationCache', () => {
 
   test('ignores a late cancellation from another turn when cancellation is rejected', () => {
     startAssistant('turn-old')
-    applyRuntimeConversationAction(address, {
-      type: 'user_added',
-      message: {
-        id: 'client-user-current-cancel',
-        role: 'user',
-        content: 'Keep this prompt after rejection',
-        status: 'done',
-      },
-    })
+    addUserPrompt('client-user-current-cancel', 'Keep this prompt after rejection')
 
     const interruption = optimisticallyInterruptRuntimeConversation(address)
     applyRuntimeConversationAction(address, {
@@ -1863,43 +1636,30 @@ describe('runtimeConversationCache', () => {
     startAssistant('subtask-1')
     appendChunk('subtask-1', 'assistant-item-1', 'working')
     cacheRuntimeConversationQueuedMessages(address, [
-      {
-        id: 'client-guidance-1',
-        content: 'first direction',
-        status: 'sending',
-        deliveryMode: 'guidance',
-        createdAt: '2026-07-27T00:00:01.000Z',
-      },
+      sendingGuidance({ content: 'first direction' }),
     ])
-    settleRuntimeConversationGuidance(address, {
-      taskId: address.taskId,
-      deviceId: address.deviceId,
-      subtaskId: 'subtask-1',
-      guidanceId: 'client-guidance-1',
-      clientGuidanceId: 'client-guidance-1',
-      message: 'first direction',
-      appliedAtMs: Date.parse('2026-07-27T00:00:02.000Z'),
-    })
+    settleRuntimeConversationGuidance(
+      address,
+      guidanceReceipt({ guidanceId: 'client-guidance-1', message: 'first direction' })
+    )
     appendChunk('subtask-1', 'assistant-item-2', ' after first')
 
     cacheRuntimeConversationQueuedMessages(address, [
-      {
+      sendingGuidance({
         id: 'client-guidance-2',
         content: 'second direction',
-        status: 'sending',
-        deliveryMode: 'guidance',
         createdAt: '2026-07-27T00:00:03.000Z',
-      },
+      }),
     ])
-    settleRuntimeConversationGuidance(address, {
-      taskId: address.taskId,
-      deviceId: address.deviceId,
-      subtaskId: 'subtask-1',
-      guidanceId: 'client-guidance-2',
-      clientGuidanceId: 'client-guidance-2',
-      message: 'second direction',
-      appliedAtMs: Date.parse('2026-07-27T00:00:04.000Z'),
-    })
+    settleRuntimeConversationGuidance(
+      address,
+      guidanceReceipt({
+        guidanceId: 'client-guidance-2',
+        clientGuidanceId: 'client-guidance-2',
+        message: 'second direction',
+        appliedAtMs: Date.parse('2026-07-27T00:00:04.000Z'),
+      })
+    )
     appendChunk('subtask-1', 'assistant-item-3', ' after second')
     finishAssistant('subtask-1')
 
@@ -1914,26 +1674,13 @@ describe('runtimeConversationCache', () => {
 
   test('uses a valid timestamp when the runtime guidance timestamp is non-finite', () => {
     startAssistant('subtask-1')
-    cacheRuntimeConversationQueuedMessages(address, [
-      {
-        id: 'client-guidance-1',
-        content: 'follow the updated direction',
-        status: 'sending',
-        deliveryMode: 'guidance',
-        createdAt: '2026-07-27T00:00:01.000Z',
-      },
-    ])
+    cacheRuntimeConversationQueuedMessages(address, [sendingGuidance()])
 
     expect(() =>
-      settleRuntimeConversationGuidance(address, {
-        taskId: address.taskId,
-        deviceId: address.deviceId,
-        subtaskId: 'subtask-1',
-        guidanceId: 'client-guidance-1',
-        clientGuidanceId: 'client-guidance-1',
-        message: 'follow the updated direction',
-        appliedAtMs: Number.NaN,
-      })
+      settleRuntimeConversationGuidance(
+        address,
+        guidanceReceipt({ guidanceId: 'client-guidance-1', appliedAtMs: Number.NaN })
+      )
     ).not.toThrow()
 
     const [guidanceMessage] = getRuntimeConversationMessages(address)
@@ -1944,24 +1691,8 @@ describe('runtimeConversationCache', () => {
   test('keeps a canonical guided turn warm under cache pressure', () => {
     startAssistant('subtask-1')
     appendChunk('subtask-1', 'assistant-item-1', 'working')
-    cacheRuntimeConversationQueuedMessages(address, [
-      {
-        id: 'client-guidance-1',
-        content: 'follow the updated direction',
-        status: 'sending',
-        deliveryMode: 'guidance',
-        createdAt: '2026-07-27T00:00:01.000Z',
-      },
-    ])
-    settleRuntimeConversationGuidance(address, {
-      taskId: address.taskId,
-      deviceId: address.deviceId,
-      subtaskId: 'subtask-1',
-      guidanceId: 'runtime-guidance-1',
-      clientGuidanceId: 'client-guidance-1',
-      message: 'follow the updated direction',
-      appliedAtMs: Date.parse('2026-07-27T00:00:02.000Z'),
-    })
+    cacheRuntimeConversationQueuedMessages(address, [sendingGuidance()])
+    settleRuntimeConversationGuidance(address, guidanceReceipt())
 
     for (let index = 0; index < 50; index += 1) {
       const otherAddress = { ...address, taskId: `other-task-${index}` }
@@ -1970,20 +1701,14 @@ describe('runtimeConversationCache', () => {
         taskId: otherAddress.taskId,
         subtaskId: `other-subtask-${index}`,
       })
-      applyRuntimeConversationAction(otherAddress, {
-        type: 'assistant_chunk',
-        subtaskId: `other-subtask-${index}`,
-        itemId: `other-assistant-${index}`,
-        content: 'other output',
-      })
+      applyRuntimeConversationAction(
+        otherAddress,
+        assistantChunk(`other-subtask-${index}`, 'other output', {
+          itemId: `other-assistant-${index}`,
+        })
+      )
       cacheRuntimeConversationQueuedMessages(otherAddress, [
-        {
-          id: `other-guidance-${index}`,
-          content: 'other guidance',
-          status: 'sending',
-          deliveryMode: 'guidance',
-          createdAt: '2026-07-27T00:00:01.000Z',
-        },
+        sendingGuidance({ id: `other-guidance-${index}`, content: 'other guidance' }),
       ])
       settleRuntimeConversationGuidance(otherAddress, {
         taskId: otherAddress.taskId,
@@ -1993,12 +1718,7 @@ describe('runtimeConversationCache', () => {
         message: 'other guidance',
         appliedAtMs: Date.parse('2026-07-27T00:00:02.000Z'),
       })
-      applyRuntimeConversationAction(address, {
-        type: 'assistant_chunk',
-        subtaskId: 'subtask-1',
-        itemId: 'assistant-item-2',
-        content: ` update ${index}`,
-      })
+      appendChunk('subtask-1', 'assistant-item-2', ` update ${index}`)
     }
 
     finishAssistant('subtask-1')
@@ -2013,15 +1733,7 @@ describe('runtimeConversationCache', () => {
   })
 
   test('returns an applied guidance to only one subscriber', () => {
-    cacheRuntimeConversationQueuedMessages(address, [
-      {
-        id: 'client-guidance-1',
-        content: 'follow the updated direction',
-        status: 'sending',
-        deliveryMode: 'guidance',
-        createdAt: '2026-07-27T00:00:01.000Z',
-      },
-    ])
+    cacheRuntimeConversationQueuedMessages(address, [sendingGuidance()])
     const payload = {
       taskId: address.taskId,
       deviceId: address.deviceId,
@@ -2040,16 +1752,7 @@ describe('runtimeConversationCache', () => {
     for (let index = 0; index <= 50; index += 1) {
       applyRuntimeConversationAction(
         { ...address, taskId: `task-${index}` },
-        {
-          type: 'user_added',
-          message: {
-            id: `user-${index}`,
-            role: 'user',
-            content: `message ${index}`,
-            status: 'done',
-            createdAt: '2026-07-24T00:00:00.000Z',
-          },
-        }
+        userAdded(`user-${index}`, `message ${index}`, '2026-07-24T00:00:00.000Z')
       )
     }
 
@@ -2058,16 +1761,10 @@ describe('runtimeConversationCache', () => {
   })
 
   test('evicts transcript and view state immediately when a task is archived', () => {
-    applyRuntimeConversationAction(address, {
-      type: 'user_added',
-      message: {
-        id: 'user-1',
-        role: 'user',
-        content: 'archived content',
-        status: 'done',
-        createdAt: '2026-07-24T00:00:00.000Z',
-      },
-    })
+    applyRuntimeConversationAction(
+      address,
+      userAdded('user-1', 'archived content', '2026-07-24T00:00:00.000Z')
+    )
     cacheConversationScrollSnapshot('device-1:task-1', {
       distanceFromBottomPx: 240,
       pinnedToBottom: false,
@@ -2097,21 +1794,8 @@ describe('runtimeConversationCache', () => {
   })
 
   test('message structure revision stays constant on streaming deltas and bumps on structural changes', () => {
-    applyRuntimeConversationAction(address, {
-      type: 'user_added',
-      message: {
-        id: 'u-1',
-        role: 'user',
-        content: 'hello',
-        status: 'done',
-        createdAt: '2026-07-27T00:00:00.000Z',
-      },
-    })
-    applyRuntimeConversationAction(address, {
-      type: 'assistant_started',
-      taskId: address.taskId,
-      subtaskId: 'turn-1',
-    })
+    applyRuntimeConversationAction(address, userAdded('u-1', 'hello', '2026-07-27T00:00:00.000Z'))
+    startAssistant('turn-1')
     const revAfterStart = getRuntimeConversationMessageStructureRevision(address)
     expect(revAfterStart).toBeGreaterThan(0)
 

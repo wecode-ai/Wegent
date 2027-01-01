@@ -131,7 +131,8 @@ it('opens a selected cloud Issue while the local runtime is unavailable', async 
   fireEvent.click(screen.getByTestId('cloud-global-search-direct-backend:cloud-project'))
   await waitFor(() =>
     expect(onActiveProjectChange).toHaveBeenCalledWith(
-      expect.objectContaining({ id: project.id, location: 'cloud' })
+      expect.objectContaining({ id: project.id, location: 'cloud' }),
+      '/todo?projectStore=backend&projectId=cloud-project'
     )
   )
   expect(screen.queryByTestId('cloud-global-search')).not.toBeInTheDocument()

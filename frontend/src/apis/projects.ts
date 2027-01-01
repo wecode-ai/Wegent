@@ -10,7 +10,6 @@ import {
   ProjectListResponse,
   ProjectTask,
   ProjectTaskListResponse,
-  ProjectWithTasks,
   SuccessMessage,
 } from '../types/api'
 
@@ -31,10 +30,6 @@ export interface UpdateProjectRequest {
   config?: ProjectConfig | null
 }
 
-export interface AddTaskToProjectRequest {
-  task_id: number
-}
-
 export interface AddTaskToProjectResponse {
   message: string
   project_task: ProjectTask
@@ -42,18 +37,6 @@ export interface AddTaskToProjectResponse {
 
 export interface RemoveTaskFromProjectResponse {
   message: string
-}
-
-export interface CreateProjectConversationRequest {
-  prompt: string
-  title?: string
-  new_session?: boolean
-}
-
-export interface CreateProjectConversationResponse {
-  task_id: number
-  project_id: number
-  task: unknown
 }
 
 async function readDeletionData<T>(
@@ -92,14 +75,6 @@ export const projectApis = {
     query.append('include_tasks', includeTasks.toString())
     if (options?.includeTaskCount === false) query.set('include_task_count', 'false')
     return apiClient.get(`/projects?${query}`)
-  },
-
-  /**
-   * Get a single project by ID with its tasks
-   * @param projectId - Project ID
-   */
-  getProject: async (projectId: number): Promise<ProjectWithTasks> => {
-    return apiClient.get(`/projects/${projectId}`)
   },
 
   /** Get one page of tasks without loading the rest of the project. */
@@ -236,15 +211,5 @@ export const projectApis = {
     taskId: number
   ): Promise<RemoveTaskFromProjectResponse> => {
     return apiClient.delete(`/projects/${projectId}/tasks/${taskId}`)
-  },
-
-  /**
-   * Create a new conversation under a workspace project.
-   */
-  createConversation: async (
-    projectId: number,
-    data: CreateProjectConversationRequest
-  ): Promise<CreateProjectConversationResponse> => {
-    return apiClient.post(`/projects/${projectId}/conversations`, data)
   },
 }

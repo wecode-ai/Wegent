@@ -16,6 +16,22 @@ export interface LocalHarnessPreference {
 
 export const LOCAL_HARNESS_IDS: LocalHarnessId[] = ['opencode', 'claude_code', 'kimi_code']
 
+// Merge simultaneous opens, but never let a menu reopened during a probe
+// rely on a filesystem snapshot taken before it opened.
+export function createInstallationCheck<T>(probe: () => Promise<T>) {
+  let current: Promise<unknown> = Promise.resolve()
+  let queued: Promise<T> | undefined
+  const start = () => {
+    queued = undefined
+    return probe()
+  }
+  return () => {
+    queued ??= current.then(start, start)
+    current = queued
+    return queued
+  }
+}
+
 export const defaultLocalHarnessPreferences: LocalHarnessPreference[] = LOCAL_HARNESS_IDS.map(
   id => ({
     id,
@@ -28,10 +44,7 @@ export const defaultLocalHarnessPreferences: LocalHarnessPreference[] = LOCAL_HA
 )
 
 export function localHarnessLabel(id: LocalHarnessId): string {
-  const providerLabel = findHarnessLabel(id)
-  if (providerLabel) return providerLabel
-  if (id === 'kimi_code') return 'Kimi Code'
-  return id
+  return findHarnessLabel(id) ?? id
 }
 
 export function localHarnessPluginRootFromSkillPath(skillPath: string): string | null {

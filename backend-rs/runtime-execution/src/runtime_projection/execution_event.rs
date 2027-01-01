@@ -5,7 +5,7 @@
 //! Accept a sequenced Runtime event for the bound execution attempt.
 
 use super::{
-    RuntimeIdentity, activity, error_text, event_data, event_seq, execution_lookup, final_text,
+    IssueEvent, RuntimeIdentity, activity, error_text, event_data, event_seq, execution_lookup,
     is_collaboration_member, non_binding_runtime_event, reload_execution, terminal_status,
 };
 use crate::ProjectionActivities;
@@ -17,6 +17,7 @@ use crate::project_chat_message::Message;
 use brz_mysql::{MysqlResult, MysqlTransaction};
 use chrono::Utc;
 use serde_json::{Value, json};
+use std::borrow::Cow;
 
 pub(crate) async fn record_member_result(
     tx: &mut impl MysqlTransaction,
@@ -134,14 +135,22 @@ pub async fn handle_runtime_event<T: MysqlTransaction>(
     identity: &RuntimeIdentity<'_>,
     messages: &mut Vec<Message>,
 ) -> MysqlResult<Option<ExecutionRow>> {
-    accept_runtime_event(transaction, activities, row, identity, messages, None).await
+    accept_runtime_event(
+        transaction,
+        activities,
+        row,
+        &identity.for_issue(),
+        messages,
+        None,
+    )
+    .await
 }
 
 pub(super) async fn accept_runtime_event<T: MysqlTransaction>(
     transaction: &mut T,
     activities: &impl ProjectionActivities<T>,
     row: &ExecutionRow,
-    identity: &RuntimeIdentity<'_>,
+    identity: &IssueEvent<'_>,
     messages: &mut Vec<Message>,
     decoded: Option<Value>,
 ) -> MysqlResult<Option<ExecutionRow>> {
@@ -201,7 +210,7 @@ pub(super) async fn accept_runtime_event<T: MysqlTransaction>(
         Some("completed") => (
             "completed",
             String::new(),
-            final_text(identity.payload),
+            identity.final_text().map(Cow::Borrowed),
             "runtime_succeeded",
             "succeeded",
         ),
@@ -229,7 +238,7 @@ pub(super) async fn accept_runtime_event<T: MysqlTransaction>(
             (
                 "cancelled",
                 error.clone(),
-                (!error.is_empty()).then_some(error),
+                (!error.is_empty()).then_some(Cow::Owned(error)),
                 "runtime_cancelled",
                 "cancelled",
             )
@@ -357,7 +366,7 @@ pub(super) async fn accept_runtime_event<T: MysqlTransaction>(
         (
             status,
             stall.to_owned(),
-            Some(stall.to_owned()),
+            Some(Cow::Borrowed(stall)),
             "stall_timeout",
             observed_state,
         )
@@ -406,7 +415,8 @@ pub(super) async fn accept_runtime_event<T: MysqlTransaction>(
         activities,
         row,
         status,
-        note.as_deref().unwrap_or(&error),
+        note.as_deref()
+            .or_else(|| (!error.is_empty()).then_some(error.as_str())),
         seq,
         None,
     )

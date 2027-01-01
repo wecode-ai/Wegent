@@ -226,6 +226,7 @@ fn shell_runtime_and_marketplace_methods_select_one_rust_handler() {
         (GET, access),
         (PUT, access),
         (POST, "/api/runtime-work/workspaces/open"),
+        (POST, "/api/runtime-work/workspaces/remove"),
         (PUT, "/api/runtime-work/im-notifications/global"),
         (GET, "/api/plugins/marketplace/:plugin_id/delete-impact"),
         (DELETE, plugin),

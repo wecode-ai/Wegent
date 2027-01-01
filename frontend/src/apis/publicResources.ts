@@ -174,13 +174,6 @@ export const publicResourceApis = {
     return transformPublicBotToBot(updated)
   },
 
-  /**
-   * Delete a public bot
-   */
-  async deletePublicBot(botId: number): Promise<void> {
-    await adminApis.deletePublicBot(botId)
-  },
-
   // ==================== Public Shells ====================
 
   /**

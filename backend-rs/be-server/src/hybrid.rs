@@ -17,10 +17,19 @@ use crate::filters::{
 };
 use crate::{Application, BoxError, Gateway, OriginService, RouteTable, RustApi, bind, serve};
 
+mod group_members;
 #[cfg(test)]
 mod routes;
 #[cfg(test)]
 mod runtime_tests;
+
+// More specific member DELETEs precede generic group paths in FastAPI.
+fn legacy_group_delete(method: &Method, path: &str) -> bool {
+    method == Method::DELETE
+        && path
+            .strip_prefix("/api/groups/")
+            .is_some_and(wegent_groups::is_legacy_member_delete)
+}
 
 const DEFAULT_HOST: &str = "0.0.0.0";
 const DEFAULT_PORT: u16 = 8000;
@@ -91,7 +100,8 @@ impl HybridConfig {
     /// Reports whether a request is selected for the Rust API listener.
     #[must_use]
     pub fn selects_rust(&self, method: &Method, path: &str) -> bool {
-        !self.python_fallback || self.routes.matches(method, path)
+        !self.python_fallback
+            || (self.routes.matches(method, path) && !legacy_group_delete(method, path))
     }
 
     /// Build the outer gateway after the application has supplied its route table.
@@ -99,8 +109,14 @@ impl HybridConfig {
         &self,
         api: S,
         fallback: Option<Gateway<OriginService>>,
-    ) -> Result<Gateway<S>, BoxError> {
-        let gateway = Gateway::new(self.routes.clone(), api, &self.python_upstream)?;
+    ) -> Result<Gateway<impl RustApi + use<S>>, BoxError> {
+        let api = group_members::preserve_member_routes(self, api, fallback.as_ref())?;
+        let routes = if self.python_fallback {
+            self.routes.clone()
+        } else {
+            RouteTable::all()
+        };
+        let gateway = Gateway::new(routes, api, &self.python_upstream)?;
         Ok(match fallback {
             Some(fallback) => gateway.with_fallback_gateway(fallback),
             None => gateway,
@@ -119,17 +135,7 @@ where
     S: RustApi,
     F: Future<Output = ()>,
 {
-    // The gateway selects the Rust origin once. Requests not in the table are
-    // forwarded to Python and are the only ones written to fallback.log.
-    let gateway = Gateway::new(
-        if config.python_fallback {
-            config.routes.clone()
-        } else {
-            RouteTable::all()
-        },
-        RequestIdFilter::new(SourceCorsFilter::new(api)),
-        &config.python_upstream,
-    )?;
+    let gateway = config.gateway(RequestIdFilter::new(SourceCorsFilter::new(api)), None)?;
     serve_gateway(config, gateway, shutdown).await
 }
 

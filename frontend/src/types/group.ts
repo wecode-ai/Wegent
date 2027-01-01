@@ -61,15 +61,6 @@ export interface GroupMember {
   updated_at: string
 }
 
-export interface GroupMemberCreate {
-  user_id: number
-  role: GroupRole
-}
-
-export interface GroupMemberUpdate {
-  role: GroupRole
-}
-
 export interface GroupMemberBatchUpdateItem {
   user_id: number
   role: GroupRole
@@ -121,13 +112,3 @@ export interface AddMemberResult {
   message: string
   data: GroupMember | null
 }
-
-/**
- * Scope type for resource queries
- */
-export type ResourceScope = 'personal' | 'group' | 'all'
-
-/**
- * Resource source label for display
- */
-export type ResourceSource = 'personal' | 'shared' | 'public' | string // string for group names

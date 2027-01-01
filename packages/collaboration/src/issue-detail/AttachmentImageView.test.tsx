@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import { setupTestRoot, queryByTestId } from '../test/setupTestRoot'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { AttachmentImageView, type AttachmentImageServices } from './AttachmentImageView'
 import { CollaborationTheme } from '../theme'
@@ -11,21 +11,12 @@ const first = { id: 'A', filename: 'a.png' },
   second = { id: 'B', filename: 'b.png' },
   third = { id: 'C', filename: 'c.png' }
 const gallery = [first, second, third]
-let root: Root
-let container: HTMLDivElement
 let services: AttachmentImageServices<Attachment>
 function held() {
-  let resolve!: (value: Image) => void
-  const promise = new Promise<Image>(done => {
-    resolve = done
-  })
+  const { promise, resolve } = Promise.withResolvers<Image>()
   return { promise, resolve }
 }
 beforeEach(() => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
   services = {
     identity: attachment => attachment.id,
     load: vi.fn(),
@@ -34,31 +25,29 @@ beforeEach(() => {
   }
 })
 afterEach(() => {
-  act(() => root.unmount())
-  container.remove()
   vi.unstubAllGlobals()
 })
+
+const view = setupTestRoot('sync')
 async function render(attachment = first) {
-  await act(async () =>
-    root.render(
-      <CollaborationTheme mode="light">
-        <AttachmentImageView
-          services={services}
-          attachment={attachment}
-          galleryAttachments={gallery}
-          buttonTestId="preview"
-          imageTestId="preview-image"
-          loadingTestId="loading"
-          errorTestId="failed"
-          imageClassName=""
-          placeholderClassName=""
-        />
-      </CollaborationTheme>
-    )
+  await view.render(
+    <CollaborationTheme mode="light">
+      <AttachmentImageView
+        services={services}
+        attachment={attachment}
+        galleryAttachments={gallery}
+        buttonTestId="preview"
+        imageTestId="preview-image"
+        loadingTestId="loading"
+        errorTestId="failed"
+        imageClassName=""
+        placeholderClassName=""
+      />
+    </CollaborationTheme>
   )
 }
 async function click(id: string) {
-  await act(async () => document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click())
+  await act(async () => queryByTestId<HTMLButtonElement>(id)!.click())
 }
 
 test('releases an image that arrives after its preview is unmounted', async () => {
@@ -66,10 +55,10 @@ test('releases an image that arrives after its preview is unmounted', async () =
     release = vi.fn()
   vi.mocked(services.load).mockReturnValue(request.promise)
   await render()
-  act(() => root.render(null))
+  view.renderSync(null)
   await act(async () => request.resolve({ url: 'blob:late', release }))
   expect(release).toHaveBeenCalledTimes(1)
-  expect(container.querySelector('img')).toBeNull()
+  expect(view.container.querySelector('img')).toBeNull()
 })
 
 test('switching attachment identity isolates late results and releases both URL owners', async () => {
@@ -82,9 +71,9 @@ test('switching attachment identity isolates late results and releases both URL 
   await render(second)
   await act(async () => current.resolve({ url: 'blob:B', release: releaseCurrent }))
   await act(async () => old.resolve({ url: 'blob:A', release: releaseOld }))
-  expect(container.querySelector('img')?.getAttribute('src')).toBe('blob:B')
+  expect(view.container.querySelector('img')?.getAttribute('src')).toBe('blob:B')
   expect(releaseOld).toHaveBeenCalledTimes(1)
-  act(() => root.render(null))
+  view.renderSync(null)
   expect(releaseCurrent).toHaveBeenCalledTimes(1)
 })
 
@@ -103,15 +92,13 @@ test('the lightbox borrows the preview URL and releases superseded gallery reads
   await click('attachment-image-next')
   await click('attachment-image-next')
   await act(async () => pending.resolve({ url: 'blob:B', release: releaseOld }))
-  expect(
-    document.querySelector('[data-testid="attachment-image-lightbox-image"]')?.getAttribute('src')
-  ).toBe('blob:C')
+  expect(queryByTestId('attachment-image-lightbox-image')?.getAttribute('src')).toBe('blob:C')
   expect(releaseOld).toHaveBeenCalledTimes(1)
   await click('attachment-image-lightbox-close')
   expect(releaseCurrent).toHaveBeenCalledTimes(1)
   expect(releasePreview).not.toHaveBeenCalled()
-  expect(container.querySelector('img')?.getAttribute('src')).toBe('blob:A')
-  act(() => root.render(null))
+  expect(view.container.querySelector('img')?.getAttribute('src')).toBe('blob:A')
+  view.renderSync(null)
   expect(releasePreview).toHaveBeenCalledTimes(1)
 })
 
@@ -171,5 +158,5 @@ test('lazy loading uses the current attachment metadata when its identity stays 
     )
   )
   expect(services.load).toHaveBeenCalledExactlyOnceWith(renamed)
-  expect(container.querySelector('img')?.getAttribute('src')).toBe('blob:current')
+  expect(view.container.querySelector('img')?.getAttribute('src')).toBe('blob:current')
 })

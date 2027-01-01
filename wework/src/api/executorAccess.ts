@@ -86,7 +86,9 @@ export interface ExecutorRegistry {
 }
 
 export interface ExecutorCommandClient {
-  listDevices: (requestOptions?: Pick<HttpRequestOptions, 'signal'>) => Promise<DeviceInfo[]>
+  listDevices: (
+    requestOptions?: Pick<HttpRequestOptions, 'signal'> & { includeWorktreeCapabilities?: boolean }
+  ) => Promise<DeviceInfo[]>
   getHomeDirectory: (deviceId: string) => Promise<string>
   getProjectWorkspaceRoot: (deviceId: string) => Promise<string>
   listDirectories: (deviceId: string, path: string) => Promise<string[]>
@@ -335,6 +337,9 @@ export function createExecutorClientFromApis({
   const resolve = (deviceId: string) => registry.resolve(deviceId)
   const commands: ExecutorCommandClient = {
     listDevices: async requestOptions => {
+      // A display-only snapshot must not replace the executor registry's full capabilities.
+      if (requestOptions?.includeWorktreeCapabilities === false)
+        return deviceApi.listDevices(requestOptions)
       const entries = await registry.refresh(requestOptions?.signal)
       return entries.map(entry => entry.device)
     },

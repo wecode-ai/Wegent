@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { runtimeItem } from '@/features/notifications/standInNotifications.fixtures'
 import { createHandoffSession } from './standInHandoffSession'
-import { handoffPreview, handoffState, handoffSuggestions } from './standInHandoffModel'
+import { handoffPreview, handoffState, handoffSuggestions, receiptRun } from './standInHandoffModel'
 import { activityOutcome, buildReport, groupReportRows } from './standInReportModel'
 
 const day = new Date(2026, 11, 22).getTime()
@@ -119,6 +119,12 @@ test('automatic runs count the business outcome separately from successful execu
     items.filter(item => handoffState(item, day + 2000).pending).map(item => item.key)
   ).toEqual(['needs_owner', 'risk', 'unconfirmed'])
   expect(handoffState(items[0], day + 1000).pending).toBe(false)
+  const beforeRunEnd = new Date(day + 1000).toISOString()
+  const afterRunEnd = new Date(day + 3000).toISOString()
+  expect(receiptRun(items[0], undefined, beforeRunEnd)).toBe(0)
+  expect(receiptRun(items[0], undefined, afterRunEnd)).toBe(day + 2000)
+  expect(receiptRun(items[0], day + 1000, afterRunEnd)).toBe(day + 1000)
+  expect(receiptRun(items[0], 'invalid', afterRunEnd)).toBe(0)
   const report = buildReport(items, 'today', now)
   expect(report.counts).toMatchObject({ all: 6, completed: 1, waiting: 3, running: 2 })
   expect(report.completed.map(row => row.item.key)).toEqual(['done'])
@@ -220,6 +226,25 @@ test('only bounded standalone drafts are offered and a credential-bearing PR URL
   })
 })
 
+test('cancelling a resumed edit restores deferral across remounts and failed sends', () => {
+  const session = createHandoffSession()
+  const alert = session('device/task', 12)
+  alert.update({ later: true })
+  alert.beginEdit('Review the draft')
+  alert.update({ draft: 'Review the final document' })
+  const report = session('device/task', 12)
+  report.cancelEdit()
+  expect(alert.getSnapshot()).toEqual({ later: true })
+
+  report.beginEdit('Continue')
+  expect(alert.submit()).toBe('Continue')
+  report.cancelEdit()
+  expect(alert.getSnapshot().delivery).toBe('sending')
+  alert.update({ draft: 'Continue', delivery: 'failed' })
+  report.cancelEdit()
+  expect(alert.getSnapshot()).toEqual({ later: true })
+})
+
 test('remounted alerts share one submission with the report and ignore late results from older runs', () => {
   const session = createHandoffSession()
   const alert = session('device/task', 12)
@@ -233,4 +258,8 @@ test('remounted alerts share one submission with the report and ignore late resu
   next.update({ draft: 'New instruction' })
   alert.update({ delivery: 'submitted' })
   expect(next.getSnapshot()).toEqual({ draft: 'New instruction' })
+  next.cancelEdit()
+  expect(next.getSnapshot()).toEqual({})
+  alert.update({ draft: 'Only review this commit', delivery: 'failed' })
+  expect(alert.getSnapshot()).toEqual({})
 })

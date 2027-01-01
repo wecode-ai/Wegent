@@ -222,6 +222,9 @@ impl RuntimeWorkRpcHandler {
             reservation_owner,
         ));
         let auth = crate::plugin_account_auth::broker::chat::bind(&session);
+        if let Some(lease) = &auth {
+            lease.connection(Arc::downgrade(&self.backend_connection));
+        }
         let run = prepare(generation, cancel_rx, guard.clone());
         move || {
             // SQLite projection runs after admission releases its locks. Its
