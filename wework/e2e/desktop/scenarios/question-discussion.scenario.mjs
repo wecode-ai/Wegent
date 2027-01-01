@@ -114,8 +114,27 @@ function createAwayModeStory() {
       return [assistantMessage(AWAY_SUMMARY)]
     },
     async verify(control, captureScreenshot) {
-      await control.command('waitFor', `${AWAY_TOGGLE}[aria-pressed="false"]`, { visible: true })
+      async function setAwayOptions(preventSleep, pauseQuestions, screenshot) {
+        await control.command('clickWhenEnabled', AWAY_TOGGLE)
+        for (const [option, checked] of Object.entries({ preventSleep, pauseQuestions })) {
+          const selector = '[data-testid="workbench-away-mode-' + option + '"]'
+          await control.command('waitFor', selector, { visible: true })
+          const current = await control.command('getAttribute', selector, { value: 'aria-checked' })
+          if (current !== String(checked)) {
+            await control.command('clickWhenEnabled', selector)
+          }
+          await control.command('waitFor', selector + '[aria-checked="' + checked + '"]', {
+            visible: true,
+          })
+        }
+        if (screenshot) {
+          await waitForIdleSleepPolicy(control, preventSleep)
+          await captureScreenshot(control, screenshot, 'body')
+        }
+        await control.command('clickWhenEnabled', AWAY_TOGGLE)
+      }
       await waitForIdleSleepPolicy(control, false)
+      await setAwayOptions(true, false, 'away-01-sleep.png')
       try {
         await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: AWAY_PROMPT })
         await control.command(
@@ -123,8 +142,7 @@ function createAwayModeStory() {
           `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`
         )
         await withTimeout(started.promise, DEFAULT_STEP_TIMEOUT_MS, 'Weekly summary did not start')
-        await control.command('clickWhenEnabled', AWAY_TOGGLE)
-        await control.command('waitFor', `${AWAY_TOGGLE}[aria-pressed="true"]`, { visible: true })
+        await setAwayOptions(false, true)
       } finally {
         resume.resolve()
       }
@@ -144,12 +162,11 @@ function createAwayModeStory() {
           'The summary must finish without waiting for user input'
         )
         await control.command('waitFor', CARD, { visible: false })
-        await captureScreenshot(control, 'question-discussion-06a-away-mode.png', 'body')
-        await waitForIdleSleepPolicy(control, true)
+        await setAwayOptions(false, true, 'away-02-questions.png')
+        await setAwayOptions(true, true, 'question-discussion-06a-away-mode.png')
         taskId = settled.pane.currentRuntimeTask.taskId
       } finally {
-        await control.command('clickWhenEnabled', AWAY_TOGGLE)
-        await control.command('waitFor', `${AWAY_TOGGLE}[aria-pressed="false"]`, { visible: true })
+        await setAwayOptions(false, false, 'away-04-off.png')
       }
       await waitForIdleSleepPolicy(control, false)
       return taskId
@@ -585,6 +602,7 @@ export function createDesktopScenario({
         snapshot => snapshot.pane?.currentRuntimeTask?.taskId === summaryTaskId,
         'The same task must be able to ask questions after leaving away mode'
       )
+      await captureScreenshot(control, 'away-05-restored.png', 'body')
       await control.command(
         'clickWhenEnabled',
         `${CARD} [data-testid="request-user-input-discuss"]`

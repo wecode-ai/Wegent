@@ -95,6 +95,7 @@ import { RendererStartupLoader } from './host/renderer-startup-loader.js'
 import { SmartAppManager, type SmartAppRuntimeHost } from './host/smart-app-manager.js'
 import { resolveDownloadsDirectory } from './host/downloads-directory.js'
 import { DownloadTargetPolicy } from './host/download-target-policy.js'
+import { AwayModeController } from './host/away-mode-controller.js'
 import { SystemSleepController } from './host/system-sleep-controller.js'
 import { ModelDiagnosticsServer } from './host/model-diagnostics-server.js'
 import { PreferencesStore } from './host/preferences-store.js'
@@ -657,6 +658,13 @@ const pendingEmbeddedBrowserAttachments = new Map<
 const rendererHealth = new RendererHealthService()
 const rendererStartupLoader = new RendererStartupLoader()
 const systemSleep = new SystemSleepController()
+const awayMode = new AwayModeController({
+  preventSleep: enabled => systemSleep.setPreventSleep(enabled),
+  pauseQuestions: async enabled => {
+    if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
+    await desktopRuntime.setAwayMode(enabled)
+  },
+})
 const appUpdateLogger = new AppUpdateLogger(join(app.getPath('logs'), 'app-update.log'))
 const runtimeDiagnosticsLog = new RuntimeDiagnosticsLog(
   join(app.getPath('logs'), 'runtime-launch.log')
@@ -3029,6 +3037,7 @@ async function shutdown(): Promise<void> {
     cloudModelRuntime = null
   })
   systemResume.stop()
+  awayMode.stop()
   systemSleep.stop()
   trayNativeStatus?.stop()
   trayNativeStatus = null
@@ -3569,7 +3578,7 @@ async function configureDesktopRuntime(): Promise<void> {
     if (snapshot) applyWindowActivationDiagnosticsPreference(snapshot)
   })
   desktopRuntime = new DesktopRuntime({
-    isAway: () => systemSleep.awayMode,
+    isAway: () => awayMode.snapshot.pauseQuestions,
     applicationId,
     managedMcpNode:
       (process as NodeJS.Process & { helperExecPath?: string }).helperExecPath || process.execPath,
@@ -4015,13 +4024,11 @@ async function configureDesktopRuntime(): Promise<void> {
             resizePopoutWindow(previousMode, mode)
           },
           setSystemSleepEnabled: enabled => systemSleep.setEnabled(enabled),
-          getAwayMode: () => systemSleep.awayMode,
-          setAwayMode: async enabled => {
-            const away = await systemSleep.setAwayMode(enabled, async value => {
-              if (!desktopRuntime) throw new Error('Desktop runtime is unavailable')
-              await desktopRuntime.setAwayMode(value)
-            })
-            desktopHostEvents.publish('awayMode.changed', { enabled: away })
+          getAwayMode: () => awayMode.snapshot,
+          setAwayMode: async (option, enabled) => {
+            await awayMode.set(option, enabled)
+            const away = awayMode.snapshot
+            desktopHostEvents.publish('awayMode.changed', away)
             return away
           },
           setSystemSleepTaskActive: (source, active) => systemSleep.setTaskActive(source, active),
