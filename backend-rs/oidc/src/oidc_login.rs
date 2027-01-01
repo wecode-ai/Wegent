@@ -39,7 +39,7 @@
 //! the engine has no rule family. Neither is fixable in target code without a
 //! compensating shim, which the migration forbids.
 use base64::Engine as _;
-use brz_http_server::{Redirect, StatusCode};
+use brz_http_server::Redirect;
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -141,10 +141,7 @@ fn login_error_from_service(error: &OidcError) -> FastApiError {
 }
 
 fn login_error(message: &str) -> FastApiError {
-    FastApiError::detail(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        format!("OIDC login failed: {message}"),
-    )
+    FastApiError::internal_server_error(format!("OIDC login failed: {message}"))
 }
 
 #[cfg(test)]

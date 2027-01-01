@@ -2,7 +2,6 @@
 
 //! Issue comments from people, bound assistants and owned automation devices.
 
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 use brz_mysql::{MysqlResult, MysqlRow, MysqlTransaction};
 use brz_redis::RedisService;
@@ -245,10 +244,7 @@ pub(super) async fn authorize_scope_on<T: MysqlTransaction>(
         && issue_is_related_only(item_security, project_default)
         && !is_related_item_on(&mut &mut *transaction, scope.item_id, user_id).await?
     {
-        return Ok(Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "TODO not found",
-        )));
+        return Ok(Err(FastApiError::not_found("TODO not found")));
     }
     Ok(Ok(AuthorizedScope {
         item: Some(item),
@@ -474,7 +470,7 @@ fn insufficient_permission() -> FastApiError {
 }
 
 fn issue_not_found() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Project task not found")
+    FastApiError::not_found("Project task not found")
 }
 
 const MESSAGE_COLUMNS: &[&str] = &[
@@ -562,7 +558,7 @@ fn existing_view(
     body: &str,
     actor_name: &str,
 ) -> Result<Value, FastApiError> {
-    let conflict = |detail| FastApiError::detail(StatusCode::CONFLICT, detail);
+    let conflict = |detail| FastApiError::conflict(detail);
     if existing.project_id != scope.project_id || existing.task_id != scope.item_id {
         return Err(conflict(
             "client_message_id already belongs to another conversation",
@@ -615,15 +611,13 @@ pub(super) async fn reply_context_on<T: MysqlTransaction>(
         .fetch_optional(select_message(&filter), ())
         .await?
     else {
-        return Ok(Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
+        return Ok(Err(FastApiError::not_found(
             "reply target message not found",
         )));
     };
     let task_id: String = row.get_required("project_chat_messages_task_id")?;
     if task_id != item_id {
-        return Ok(Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Ok(Err(FastApiError::unprocessable_entity(
             "reply target belongs to a different task thread",
         )));
     }

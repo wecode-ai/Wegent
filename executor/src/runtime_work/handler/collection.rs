@@ -95,7 +95,7 @@ impl RuntimeWorkRpcHandler {
                 AppIpcError::new("task_read_failed", "Could not read runtime task ownership")
             })?
         {
-            return Err(AppIpcError::new("not_found", "runtime task was not found"));
+            return Err(AppIpcError::not_found("runtime task was not found"));
         }
         Ok(())
     }
@@ -107,7 +107,7 @@ impl RuntimeWorkRpcHandler {
         let Some(expected) = payload.get("confirmedArchive") else {
             return self.task_link_from_payload(payload, false).await;
         };
-        let missing = || AppIpcError::new("not_found", "Confirmed archive task changed");
+        let missing = || AppIpcError::not_found("Confirmed archive task changed");
         let id = runtime_task_id(payload).ok_or_else(missing)?;
         self.require_device_task_address(&id, runtime_session_id_from_payload(payload).as_deref())?;
         if let Some(link) = self.local_task_link(&id) {
@@ -125,7 +125,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         id: &str,
     ) -> Result<RuntimeTaskLink, AppIpcError> {
-        let missing = || AppIpcError::new("not_found", "Confirmed native archive task changed");
+        let missing = || AppIpcError::not_found("Confirmed native archive task changed");
         if !is_codex_thread_id(id) {
             return Err(missing());
         }
@@ -160,7 +160,7 @@ impl RuntimeWorkRpcHandler {
 
     fn authorized_task_id(&self, payload: &Value) -> Result<String, AppIpcError> {
         let local_task_id = runtime_task_id(payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?;
         self.require_device_task_address(
             &local_task_id,
             runtime_session_id_from_payload(payload).as_deref(),
@@ -229,7 +229,7 @@ impl RuntimeWorkRpcHandler {
         }
 
         if !can_search_codex_catalog(payload, stored_link.as_ref()) {
-            return Err(AppIpcError::new("not_found", "runtime task was not found"));
+            return Err(AppIpcError::not_found("runtime task was not found"));
         }
         for link in self.collect_links(archived).await {
             if link.local_task_id == local_task_id
@@ -253,7 +253,7 @@ impl RuntimeWorkRpcHandler {
         archived: bool,
     ) -> Result<RuntimeTaskLink, AppIpcError> {
         let workspace_path = workspace_path(payload)
-            .ok_or_else(|| AppIpcError::new("not_found", "runtime task was not found"))?;
+            .ok_or_else(|| AppIpcError::not_found("runtime task was not found"))?;
         // A local task ID identifies Wework's persisted task record; it is not a
         // Codex thread ID. Keep this unresolved until a provider thread is known.
         let mut link =
@@ -433,7 +433,7 @@ impl RuntimeWorkRpcHandler {
         let mut seen = HashSet::new();
         for item in items {
             let local_task_id = runtime_task_id(&item)
-                .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+                .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?;
             let payload_thread_id = runtime_session_id_from_payload(&item);
             self.require_device_task_address(&local_task_id, payload_thread_id.as_deref())?;
             let mut link = archived_link_from_payload_item(&item, local_task_id, payload_thread_id);
@@ -700,7 +700,7 @@ impl RuntimeWorkRpcHandler {
                     }
                 },
             )
-            .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?
+            .map_err(|error| AppIpcError::storage_error(error.to_string()))?
             .ok_or_else(super::tasks::stale_handoff_session)?;
         if inactive {
             self.retire_active_goal_turn(task, false);

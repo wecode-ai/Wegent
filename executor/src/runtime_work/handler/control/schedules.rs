@@ -21,9 +21,9 @@ impl RuntimeWorkRpcHandler {
                 let source = if let Some(conversation) = args.get("conversation_id") {
                     self.control_target(&json!({"conversation_id":conversation}))?
                 } else {
-                    self.store.get_task(&context.task_id).ok_or_else(|| {
-                        AppIpcError::new("not_found", "Source conversation not found")
-                    })?
+                    self.store
+                        .get_task(&context.task_id)
+                        .ok_or_else(|| AppIpcError::not_found("Source conversation not found"))?
                 };
                 self.authorize_control_target(context, &source).await?;
                 if cloud_bound(&source) || restricted_execution(&source) {
@@ -42,7 +42,7 @@ impl RuntimeWorkRpcHandler {
                 let automation = self
                     .automation_store
                     .get(id)
-                    .ok_or_else(|| AppIpcError::new("not_found", "Automation not found"))?;
+                    .ok_or_else(|| AppIpcError::not_found("Automation not found"))?;
                 let mut value = serde_json::to_value(automation)
                     .map_err(|_| AppIpcError::new("invalid_configuration", "Invalid automation"))?;
                 value["version"] = args["version"].clone();
@@ -53,10 +53,7 @@ impl RuntimeWorkRpcHandler {
                 }
                 self.update_automation(value).await
             }
-            _ => Err(AppIpcError::new(
-                "not_found",
-                "Unknown automation operation",
-            )),
+            _ => Err(AppIpcError::not_found("Unknown automation operation")),
         }?;
         Ok(public_automation_result(result))
     }
@@ -74,14 +71,10 @@ impl RuntimeWorkRpcHandler {
                 )
             })?;
         let link = self.store.get_task(task).ok_or_else(|| {
-            AppIpcError::new(
-                "not_found",
-                "Automation source conversation no longer exists",
-            )
+            AppIpcError::not_found("Automation source conversation no longer exists")
         })?;
         if cloud_bound(&link) || restricted_execution(&link) {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Personal automation cannot inherit restricted execution authority",
             ));
         }

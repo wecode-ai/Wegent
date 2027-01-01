@@ -534,7 +534,7 @@ impl RuntimeWorkRpcHandler {
             payload
         };
         let mut request = execution_request(payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "executionRequest is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("executionRequest is required"))?;
         apply_runtime_payload_metadata(&mut request, payload);
         let runtime = string_field(payload, "runtime").unwrap_or_else(|| "codex".into());
         let fingerprint = command_journal::command_fingerprint(

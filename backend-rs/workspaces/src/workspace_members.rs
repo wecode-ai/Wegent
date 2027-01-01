@@ -29,7 +29,6 @@
 //! The response is `WorkspaceMemberListResponse` (`{"items": [...]}`) with the
 //! schema field order `id`, `user_id`, `user_name`, `email`, `role`.
 use crate::runner_catalog::VALID_WORKSPACE_MEMBER_ROLES;
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Mysql};
 
 use crate::WorkspaceState;
@@ -230,7 +229,7 @@ pub(super) async fn check_locked_role(
 }
 
 pub(super) fn workspace_not_found() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Workspace not found")
+    FastApiError::not_found("Workspace not found")
 }
 
 /// `collaboration_role`: interpret retained legacy grants on read
@@ -266,7 +265,7 @@ fn member_bodies(rows: Vec<MemberJoinRow>, created_by_user_id: i32) -> Vec<Works
 
 pub(super) fn internal_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "workspace members dependency failure");
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 /// GET /api/v1/workspaces/{workspace_id}/members: the free function,
@@ -333,6 +332,7 @@ pub(super) fn insert_grant_sql(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
     use wegent_backend_test_support::KindQueryCapture;
 
     #[test]

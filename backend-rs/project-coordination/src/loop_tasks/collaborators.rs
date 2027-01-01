@@ -19,7 +19,6 @@
 //! 2. The collaborator rows are read joined with `users` on
 //!    `loop_items.user_id`, ordered by `created_at, id`, and rendered as
 //!    `LoopItemCollaboratorResponse` values.
-use brz_http_server::StatusCode;
 use brz_json::JsonProjection;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 use chrono::NaiveDateTime;
@@ -207,10 +206,7 @@ where
         return Err(cloud_project_not_found());
     };
     let Some(role) = role_for_priority(priority) else {
-        return Err(FastApiError::detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Internal server error",
-        ));
+        return Err(FastApiError::internal_server_error("Internal server error"));
     };
     if !has_permission(role, "Viewer") {
         return Err(FastApiError::forbidden("Insufficient permission"));
@@ -343,10 +339,7 @@ fn collaborator_response(
 /// with microseconds only when nonzero.
 fn datetime_value(value: Option<NaiveDateTime>) -> Result<String, FastApiError> {
     let Some(value) = value else {
-        return Err(FastApiError::detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Internal server error",
-        ));
+        return Err(FastApiError::internal_server_error("Internal server error"));
     };
     let base = value.format("%Y-%m-%dT%H:%M:%S").to_string();
     if value.and_utc().timestamp_subsec_nanos() == 0 {
@@ -402,16 +395,16 @@ struct CollaboratorRow {
 }
 
 fn todo_not_found() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "TODO not found")
+    FastApiError::not_found("TODO not found")
 }
 
 fn cloud_project_not_found() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Cloud project not found")
+    FastApiError::not_found("Cloud project not found")
 }
 
 fn internal(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "loop-items collaborators dependency failure");
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 #[cfg(test)]

@@ -11,13 +11,8 @@
 import { useEffect, useState, useCallback } from 'react'
 import { Bot, Loader2, MessageSquare, User, AlertCircle, ExternalLink } from 'lucide-react'
 import { useRouter } from 'next/navigation'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useTheme } from '@/features/theme/ThemeProvider'
@@ -161,19 +156,19 @@ export function SubscriptionConversationDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[80vh] flex flex-col">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2 max-w-[60%] leading-normal">
+      <DialogPanel
+        className="max-w-2xl max-h-[80vh] flex flex-col"
+        heading={
+          <>
             <MessageSquare className="h-5 w-5 flex-shrink-0" />
             <span className="truncate">{taskDetail?.title || t('feed.view_conversation')}</span>
-          </DialogTitle>
-          <DialogDescription>
-            {taskDetail?.team?.name && (
-              <span className="text-text-muted">@{taskDetail.team.name}</span>
-            )}
-          </DialogDescription>
-        </DialogHeader>
-
+          </>
+        }
+        headingClassName="flex items-center gap-2 max-w-[60%] leading-normal"
+        description={
+          taskDetail?.team?.name && <span className="text-text-muted">@{taskDetail.team.name}</span>
+        }
+      >
         {/* Content area */}
         <div className="flex-1 overflow-y-auto py-4 space-y-4 min-h-[300px]">
           {loading ? (
@@ -214,7 +209,7 @@ export function SubscriptionConversationDialog({
             </Button>
           )}
         </div>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

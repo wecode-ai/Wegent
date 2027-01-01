@@ -29,6 +29,7 @@ use crate::task_store::TaskStore;
 use brz_mysql::MysqlService;
 use brz_redis::RedisService;
 use std::sync::Arc;
+use wegent_protocol::JsonFields;
 
 use brz_mysql::{Json, MysqlTransactionService};
 use brz_socket_io::{ClientError, Reply};
@@ -152,7 +153,7 @@ impl ChatSendPayload {
         let object = data
             .as_object()
             .ok_or_else(|| "value is not a valid dict".to_string())?;
-        if object.get("team_id").and_then(Value::as_i64).is_none() {
+        if object.get_i64("team_id").is_none() {
             return Err("team_id: Input should be a valid integer".to_string());
         }
         if !matches!(object.get("message"), Some(Value::String(_))) {
@@ -244,7 +245,7 @@ impl ChatSendPayload {
         let model = self
             .force_override_bot_model
             .as_deref()
-            .or_else(|| generation.get("model").and_then(Value::as_str));
+            .or_else(|| generation.get_str("model"));
         Some(json!({ "image_config": { "model": model, "size": size } }))
     }
 
@@ -547,11 +548,8 @@ async fn is_deep_research_protocol(
         return Ok(false);
     };
     let (Some(name), namespace) = (
-        bot_ref.get("name").and_then(Value::as_str),
-        bot_ref
-            .get("namespace")
-            .and_then(Value::as_str)
-            .unwrap_or("default"),
+        bot_ref.get_str("name"),
+        bot_ref.get_str("namespace").unwrap_or("default"),
     ) else {
         return Ok(false);
     };
@@ -572,11 +570,8 @@ async fn is_deep_research_protocol(
         return Ok(false);
     };
     let (Some(model_name), model_namespace) = (
-        model_ref.get("name").and_then(Value::as_str),
-        model_ref
-            .get("namespace")
-            .and_then(Value::as_str)
-            .unwrap_or("default"),
+        model_ref.get_str("name"),
+        model_ref.get_str("namespace").unwrap_or("default"),
     ) else {
         return Ok(false);
     };
@@ -741,7 +736,7 @@ pub(super) fn pending_form_in_result(result: &Value) -> Option<PendingInteractiv
         let Some(block) = block.as_object() else {
             continue;
         };
-        let tool_name = block.get("tool_name").and_then(Value::as_str).unwrap_or("");
+        let tool_name = block.get_str("tool_name").unwrap_or("");
         if !tool_name.contains(INTERACTIVE_FORM_TOOL_MARKER) {
             continue;
         }
@@ -753,16 +748,14 @@ pub(super) fn pending_form_in_result(result: &Value) -> Option<PendingInteractiv
         if tool_use_id.is_empty() {
             continue;
         }
-        let Some(render_payload) = block.get("render_payload").and_then(Value::as_object) else {
+        let Some(render_payload) = block.get_object("render_payload") else {
             continue;
         };
-        if render_payload.get("type").and_then(Value::as_str) != Some(INTERACTIVE_FORM_TOOL_MARKER)
-        {
+        if render_payload.get_str("type") != Some(INTERACTIVE_FORM_TOOL_MARKER) {
             continue;
         }
         if render_payload
-            .get("questions")
-            .and_then(Value::as_array)
+            .get_array("questions")
             .is_some_and(|questions| !questions.is_empty())
         {
             return Some(PendingInteractiveForm {

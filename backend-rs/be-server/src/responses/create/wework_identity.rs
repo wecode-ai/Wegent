@@ -4,7 +4,6 @@
 
 //! Native Wework resource IDs and diagnostics for rejected continuations.
 use base64::Engine as _;
-use brz_http_server::StatusCode;
 use wegent_identity::flexible_auth::hex_sha256;
 
 use super::WeworkResponseCreate;
@@ -39,8 +38,7 @@ pub(super) fn continuation_address(
             response_identity(id).map(|(device, task, _)| (device, task)),
         ),
         (None, None) => {
-            return Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
+            return Err(FastApiError::unprocessable_entity(
                 "conversation or previous_response_id is required",
             ));
         }
@@ -56,7 +54,7 @@ pub(super) fn continuation_address(
             reason,
             "Invalid Wework resource ID"
         );
-        FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid Wework resource ID")
+        FastApiError::bad_request("Invalid Wework resource ID")
     })
 }
 

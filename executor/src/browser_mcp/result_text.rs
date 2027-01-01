@@ -1,4 +1,5 @@
 use serde_json::{json, Value};
+use wegent_protocol::JsonFields;
 
 pub(crate) fn text_result(data: impl Into<Value>, is_error: bool) -> Value {
     text_result_with_options(data, is_error, false)
@@ -23,26 +24,20 @@ pub(crate) fn text_result_with_options(
 }
 
 fn batch_text_result_with_options(data: &Value, include_json: bool) -> Option<String> {
-    if data.get("kind").and_then(Value::as_str) != Some("browser.batch") {
+    if data.get_str("kind") != Some("browser.batch") {
         return None;
     }
-    let ok = data.get("ok").and_then(Value::as_bool).unwrap_or(false);
-    let completed = data
-        .get("completedSteps")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let total = data.get("totalSteps").and_then(Value::as_u64).unwrap_or(0);
+    let ok = data.get_bool("ok").unwrap_or(false);
+    let completed = data.get_u64("completedSteps").unwrap_or(0);
+    let total = data.get_u64("totalSteps").unwrap_or(0);
     let mut sections = vec![format!("Batch: ok={ok} completed={completed}/{total}")];
-    if let Some(steps) = data.get("steps").and_then(Value::as_array) {
+    if let Some(steps) = data.get_array("steps") {
         let summary_lines = steps
             .iter()
             .map(|step| {
-                let index = step.get("index").and_then(Value::as_u64).unwrap_or(0);
-                let action = step
-                    .get("action")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown");
-                let step_ok = step.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                let index = step.get_u64("index").unwrap_or(0);
+                let action = step.get_str("action").unwrap_or("unknown");
+                let step_ok = step.get_bool("ok").unwrap_or(false);
                 let outcome = step
                     .pointer("/result/outcome")
                     .and_then(Value::as_str)
@@ -69,12 +64,10 @@ fn batch_text_result_with_options(data: &Value, include_json: bool) -> Option<St
         .pointer("/inspect/inspectText")
         .and_then(Value::as_str)
         .or_else(|| {
-            data.get("steps")
-                .and_then(Value::as_array)
+            data.get_array("steps")
                 .and_then(|steps| steps.last())
                 .filter(|step| {
-                    step.get("action").and_then(Value::as_str) == Some("inspect")
-                        && step.get("ok").and_then(Value::as_bool) == Some(true)
+                    step.get_str("action") == Some("inspect") && step.get_bool("ok") == Some(true)
                 })
                 .and_then(|step| {
                     step.pointer("/result/inspectText")
@@ -130,20 +123,14 @@ pub(super) fn combined_result(mut data: Value, include_json: bool) -> Value {
 }
 
 fn combined_text_result_with_options(data: &Value, include_json: bool) -> Option<String> {
-    if data.get("kind").and_then(Value::as_str) != Some("browser.combined") {
+    if data.get_str("kind") != Some("browser.combined") {
         return None;
     }
-    let tool = data
-        .get("tool")
-        .and_then(Value::as_str)
-        .unwrap_or("combined");
-    let ok = data.get("ok").and_then(Value::as_bool).unwrap_or(false);
+    let tool = data.get_str("tool").unwrap_or("combined");
+    let ok = data.get_bool("ok").unwrap_or(false);
     let mut sections = vec![format!("Combined: {tool} ok={ok}")];
     if let Some(action) = data.get("action") {
-        let action_name = action
-            .get("action")
-            .and_then(Value::as_str)
-            .unwrap_or("action");
+        let action_name = action.get_str("action").unwrap_or("action");
         let action_ok = action["ok"] != false;
         sections.push(format!("Action: {action_name} ok={action_ok}"));
         if action_ok && !ok {
@@ -152,7 +139,7 @@ fn combined_text_result_with_options(data: &Value, include_json: bool) -> Option
                     .to_owned(),
             );
         }
-        if let Some(outcome) = action.get("outcome").and_then(Value::as_str) {
+        if let Some(outcome) = action.get_str("outcome") {
             sections.push(format!("Action outcome: {outcome}"));
         }
         if let Some(effect) = action.get("effect") {
@@ -163,11 +150,8 @@ fn combined_text_result_with_options(data: &Value, include_json: bool) -> Option
         }
     }
     if let Some(wait) = data.get("wait") {
-        let reason = wait
-            .get("reason")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown");
-        let wait_ok = wait.get("ok").and_then(Value::as_bool).unwrap_or(false);
+        let reason = wait.get_str("reason").unwrap_or("unknown");
+        let wait_ok = wait.get_bool("ok").unwrap_or(false);
         sections.push(format!("Wait: {reason} ok={wait_ok}"));
     }
     if let Some(stage) = data["failedStage"].as_str() {
@@ -213,9 +197,7 @@ fn combined_text_result_with_options(data: &Value, include_json: bool) -> Option
                 "ok": ok,
                 "tool": tool,
                 "elapsedMs": data.get("elapsedMs"),
-                "warningCount": data
-                    .get("warnings")
-                    .and_then(Value::as_array)
+                "warningCount": data.get_array("warnings")
                     .map(Vec::len)
                     .unwrap_or(0),
             }))
@@ -226,10 +208,10 @@ fn combined_text_result_with_options(data: &Value, include_json: bool) -> Option
 }
 
 pub(crate) fn inspect_text_result_with_options(data: &Value, include_json: bool) -> Option<String> {
-    if data.get("kind").and_then(Value::as_str) != Some("browser.inspect") {
+    if data.get_str("kind") != Some("browser.inspect") {
         return None;
     }
-    let inspect_text = data.get("inspectText").and_then(Value::as_str)?;
+    let inspect_text = data.get_str("inspectText")?;
     let suffix = if include_json {
         format!(
             "JSON:\n{}",
@@ -264,9 +246,9 @@ pub(crate) fn action_text_result(data: &Value) -> Option<String> {
 }
 
 fn action_text_result_with_options(data: &Value, include_json: bool) -> Option<String> {
-    let action = data.get("action").and_then(Value::as_str)?;
-    let ok = data.get("ok").and_then(Value::as_bool)?;
-    let outcome = data.get("outcome").and_then(Value::as_str);
+    let action = data.get_str("action")?;
+    let ok = data.get_bool("ok")?;
+    let outcome = data.get_str("outcome");
     let mut summary = json!({
         "success": ok,
         "action": action,

@@ -14,13 +14,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { useTranslation } from '@/hooks/useTranslation'
 import { CodeMirrorEditor } from '@/components/common/CodeMirrorEditor'
 import { useTheme } from '@/features/theme/ThemeProvider'
@@ -274,18 +269,13 @@ const SingleMcpServerEditModal: React.FC<SingleMcpServerEditModalProps> = ({
                   <Label className="text-xs font-medium text-text-secondary">
                     {t('common:bot.mcp_server_type', 'Type')}
                   </Label>
-                  <Select value={type} onValueChange={setType}>
-                    <SelectTrigger className="text-sm">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {serverTypes.map(serverType => (
-                        <SelectItem key={serverType.value} value={serverType.value}>
-                          {serverType.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <SelectField value={type} onValueChange={setType} className="text-sm">
+                    {serverTypes.map(serverType => (
+                      <SelectItem key={serverType.value} value={serverType.value}>
+                        {serverType.label}
+                      </SelectItem>
+                    ))}
+                  </SelectField>
                 </div>
               </div>
 

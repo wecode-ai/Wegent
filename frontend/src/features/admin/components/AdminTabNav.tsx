@@ -6,14 +6,8 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from '@/hooks/useTranslation'
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectGroup, SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { useIsMobile } from '@/features/layout/hooks/useMediaQuery'
 import {
   Users,
@@ -132,23 +126,23 @@ export function AdminTabNav({ activeTab, onTabChange }: AdminTabNavProps) {
   if (isMobile) {
     return (
       <div className="px-4 py-2 border-t border-border bg-base">
-        <Select value={activeTab} onValueChange={value => onTabChange(value as AdminTabId)}>
-          <SelectTrigger className="w-full">
-            <SelectValue placeholder={t('admin:tabs.users')} />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectGroup>
-              {tabs.map(tab => (
-                <SelectItem key={tab.id} value={tab.id}>
-                  <div className="flex items-center gap-2">
-                    <tab.icon className="w-4 h-4" />
-                    {tab.label}
-                  </div>
-                </SelectItem>
-              ))}
-            </SelectGroup>
-          </SelectContent>
-        </Select>
+        <SelectField
+          value={activeTab}
+          onValueChange={value => onTabChange(value as AdminTabId)}
+          className="w-full"
+          placeholder={t('admin:tabs.users')}
+        >
+          <SelectGroup>
+            {tabs.map(tab => (
+              <SelectItem key={tab.id} value={tab.id}>
+                <div className="flex items-center gap-2">
+                  <tab.icon className="w-4 h-4" />
+                  {tab.label}
+                </div>
+              </SelectItem>
+            ))}
+          </SelectGroup>
+        </SelectField>
       </div>
     )
   }

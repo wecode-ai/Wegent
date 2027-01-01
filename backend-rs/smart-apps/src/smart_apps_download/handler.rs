@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `POST /api/smart-apps/marketplace/{smart_app_id}/download` handler.
-use brz_http_server::{HttpResponse, StatusCode};
+use brz_http_server::HttpResponse;
 use chrono::Utc;
 
 use super::models::SmartAppDownloadDescriptor;
@@ -35,9 +35,7 @@ async fn download_marketplace_item(
         // `response_model=SmartAppDownloadDescriptor` renders as JSON; the
         // serializable view keeps that content type.
         Ok(descriptor) => Ok(HttpResponse::new(descriptor)),
-        Err(DescriptorError::NotFound(detail)) => {
-            Err(FastApiError::detail(StatusCode::NOT_FOUND, detail))
-        }
+        Err(DescriptorError::NotFound(detail)) => Err(FastApiError::not_found(detail)),
         Err(DescriptorError::Dependency) => Err(FastApiError::unhandled()),
     }
 }

@@ -4,9 +4,7 @@
 
 //! Owner-only deletion previews and status at GET /api/projects/{project_id}/tasks.
 use super::super::task_list::{ProjectTasksResponse, task_list_error};
-use super::{
-    Deletion, FastApiError, ProjectDeletionSource, ProjectsState, StatusCode, active_project_sql,
-};
+use super::{Deletion, FastApiError, ProjectDeletionSource, ProjectsState, active_project_sql};
 use brz_mysql::MysqlRow;
 use serde_json::json;
 use std::fmt::Write;
@@ -32,10 +30,9 @@ impl DeletionScope {
             None => Ok(None),
             Some("count") => Ok(Some(Self::Count)),
             Some("ids") => Ok(Some(Self::Ids)),
-            Some("status") if task_ids.is_empty() => Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Task IDs are required",
-            )),
+            Some("status") if task_ids.is_empty() => {
+                Err(FastApiError::unprocessable_entity("Task IDs are required"))
+            }
             Some("status") => Ok(Some(Self::Status(task_ids))),
             Some(input) => Err(FastApiError::validation(json!([{
                 "type": "literal_error",
@@ -142,10 +139,7 @@ pub(crate) async fn read(
         .await
         .map_err(task_list_error)?;
     if row.is_none() {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Project not found",
-        ));
+        return Err(FastApiError::not_found("Project not found"));
     }
     let deletion = Deletion {
         project,
@@ -202,6 +196,7 @@ fn deletion_ids(mut ids: Vec<(i64,)>) -> ProjectTasksResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
     use wegent_task_store::task_store_project_count::DetachMode;
 
     #[test]

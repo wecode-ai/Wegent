@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Authenticated artifact resolution for the desktop's pinned Python bootstrap.
-use brz_http_server::{HttpResponse, StatusCode};
+use brz_http_server::HttpResponse;
 use serde::{Deserialize, Serialize};
 
 use crate::{auth::SessionUser, http_compat::FastApiError};
@@ -112,14 +112,11 @@ fn artifact_url(
 }
 
 fn invalid_request(message: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, message)
+    FastApiError::unprocessable_entity(message)
 }
 
 fn unavailable() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Runtime download configuration unavailable",
-    )
+    FastApiError::service_unavailable("Runtime download configuration unavailable")
 }
 
 #[cfg(test)]

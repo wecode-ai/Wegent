@@ -226,8 +226,7 @@ async fn issue_outbound_token(
             .map_err(|_| FastApiError::unhandled())?,
     };
     if group {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::FORBIDDEN,
+        return Err(FastApiError::forbidden(
             "Personal resource access is unavailable",
         ));
     }
@@ -301,10 +300,9 @@ async fn issue_token(
             FastApiError::unhandled()
         })?;
     let Some(issuer_row) = issuer_row else {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::NOT_FOUND,
-            format!("{TOKEN_ISSUER_KIND} '{issuer_id}' not found"),
-        ));
+        return Err(FastApiError::not_found(format!(
+            "{TOKEN_ISSUER_KIND} '{issuer_id}' not found"
+        )));
     };
     let issuer = project_spec::<TokenIssuerKindDocument>(&issuer_row.json)?.spec;
     if !issuer.enabled || issuer_row.is_active == 0 {
@@ -330,13 +328,10 @@ async fn issue_token(
             FastApiError::unhandled()
         })?;
     let Some(signing_key_row) = signing_key_row else {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::FORBIDDEN,
-            format!(
-                "{SIGNING_KEY_KIND} '{}' not found",
-                issuer.signing_key_ref.kind_id
-            ),
-        ));
+        return Err(FastApiError::forbidden(format!(
+            "{SIGNING_KEY_KIND} '{}' not found",
+            issuer.signing_key_ref.kind_id
+        )));
     };
     if signing_key_row.is_active == 0 {
         return Err(validation_error("Signing key is disabled"));
@@ -407,7 +402,7 @@ async fn issue_token(
 /// `HTTPException(status_code=400, detail=str(exc))` for the service's
 /// `OutboundTokenValidationError` branches (no `error_code` in the body).
 fn validation_error(message: impl Into<String>) -> FastApiError {
-    FastApiError::detail(brz_http_server::StatusCode::BAD_REQUEST, message)
+    FastApiError::bad_request(message)
 }
 
 /// `for key, value in extra_claims.items(): if key not in claims: claims[key]

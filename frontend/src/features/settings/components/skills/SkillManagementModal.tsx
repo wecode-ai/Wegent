@@ -42,14 +42,8 @@ import UnifiedAddButton from '@/components/common/UnifiedAddButton'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Tag } from '@/components/ui/tag'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useUser } from '@/features/common/UserContext'
@@ -472,15 +466,12 @@ export default function SkillManagementModal({
   return (
     <>
       <Dialog open={open} onOpenChange={onClose}>
-        <DialogContent
+        <DialogPanel
           className="sm:max-w-[800px] max-h-[80vh] flex flex-col bg-surface"
           data-testid="skill-management-dialog"
+          heading={t('settings:skills.libraryTitle')}
+          description={t('settings:skills.libraryDescription')}
         >
-          <DialogHeader>
-            <DialogTitle>{t('settings:skills.libraryTitle')}</DialogTitle>
-            <DialogDescription>{t('settings:skills.libraryDescription')}</DialogDescription>
-          </DialogHeader>
-
           <div className="flex-1 overflow-y-auto py-4">
             {isLoading ? (
               <LoadingState message={t('common:skills.loading')} />
@@ -697,7 +688,7 @@ export default function SkillManagementModal({
               {t('common:actions.close')}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       {/* Upload/Edit Modal */}
@@ -731,10 +722,11 @@ export default function SkillManagementModal({
         open={deleteConfirmVisible}
         onOpenChange={open => !open && !isDeleting && setDeleteConfirmVisible(false)}
       >
-        <DialogContent className="bg-surface">
-          <DialogHeader>
-            <DialogTitle>{t('common:skills.delete_confirm_title')}</DialogTitle>
-            <DialogDescription>
+        <DialogPanel
+          className="bg-surface"
+          heading={t('common:skills.delete_confirm_title')}
+          description={
+            <>
               {t('common:skills.delete_confirm_message', {
                 skillName: skillToDelete?.name,
               })}
@@ -743,8 +735,9 @@ export default function SkillManagementModal({
                   <strong>{t('common:skills.delete_note')}</strong>
                 </div>
               )}
-            </DialogDescription>
-          </DialogHeader>
+            </>
+          }
+        >
           <DialogFooter>
             <Button
               variant="outline"
@@ -788,7 +781,7 @@ export default function SkillManagementModal({
               )}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       {skillToDelete && (

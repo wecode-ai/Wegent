@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{collections::HashMap, future::Future, pin::Pin, sync::Mutex};
+use wegent_protocol::JsonFields;
 
 use reqwest::Client;
 use serde_json::{json, Map, Value};
@@ -115,7 +116,7 @@ async fn fetch_app_mode(client: &Client, config: &DifyRequestConfig) -> String {
             .json::<Value>()
             .await
             .ok()
-            .and_then(|value| value.get("mode").and_then(Value::as_str).map(str::to_owned))
+            .and_then(|value| value.get_str("mode").map(str::to_owned))
             .unwrap_or_else(|| "chat".to_owned()),
         Err(_) => "chat".to_owned(),
     }
@@ -157,26 +158,20 @@ async fn call_chat_api(
     let mut answer = String::new();
     let mut conversation_id = None;
     for event in parse_sse_lines(&body)? {
-        if let Some(dify_task_id) = event.get("task_id").and_then(Value::as_str) {
+        if let Some(dify_task_id) = event.get_str("task_id") {
             save_dify_task_id(task_id, dify_task_id);
         }
         if conversation_id.is_none() {
-            conversation_id = event
-                .get("conversation_id")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            conversation_id = event.get_str("conversation_id").map(str::to_owned);
         }
-        match event.get("event").and_then(Value::as_str) {
+        match event.get_str("event") {
             Some("message" | "agent_message") => {
-                answer.push_str(event.get("answer").and_then(Value::as_str).unwrap_or(""));
+                answer.push_str(event.get_str("answer").unwrap_or(""));
             }
             Some("error") => {
                 return Err(format!(
                     "Dify API error: {}",
-                    event
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Unknown error")
+                    event.get_str("message").unwrap_or("Unknown error")
                 ));
             }
             _ => {}
@@ -220,10 +215,10 @@ async fn call_workflow_api(
         .map_err(|error| format!("Failed to read Dify Workflow API response: {error}"))?;
     let mut outputs = Map::new();
     for event in parse_sse_lines(&body)? {
-        if let Some(dify_task_id) = event.get("task_id").and_then(Value::as_str) {
+        if let Some(dify_task_id) = event.get_str("task_id") {
             save_dify_task_id(task_id, dify_task_id);
         }
-        match event.get("event").and_then(Value::as_str) {
+        match event.get_str("event") {
             Some("workflow_finished") => {
                 outputs = event
                     .get("data")
@@ -235,10 +230,7 @@ async fn call_workflow_api(
             Some("error") => {
                 return Err(format!(
                     "Dify Workflow error: {}",
-                    event
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Unknown error")
+                    event.get_str("message").unwrap_or("Unknown error")
                 ));
             }
             _ => {}
@@ -273,15 +265,8 @@ fn parse_bot_prompt(bot_prompt: &str) -> (Option<String>, Map<String, Value>) {
     let Ok(value) = serde_json::from_str::<Value>(bot_prompt) else {
         return (None, Map::new());
     };
-    let app_id = value
-        .get("difyAppId")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let params = value
-        .get("params")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+    let app_id = value.get_str("difyAppId").map(str::to_owned);
+    let params = value.get_object("params").cloned().unwrap_or_default();
     (app_id, params)
 }
 

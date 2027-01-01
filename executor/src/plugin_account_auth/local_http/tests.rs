@@ -141,7 +141,7 @@ async fn a_scoped_socket_call_cannot_switch_routes_when_native_activates() {
             async { Json(json!({"success":true,"status":"ok"})) }
         }),
     );
-    let (base, server) = serve(app).await;
+    let (base, server) = crate::test_http::serve_http(app).await;
     let logins = Arc::new(PendingLogins::default());
     let context = context(&base).with_pending_logins(logins.clone());
     context.socket(Some(SocketIoTransport::default()), false);
@@ -236,9 +236,7 @@ async fn http_works_without_socket_and_discards_response_after_account_change() 
                 }
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (base, server) = crate::test_http::serve_http(app).await;
         let context = context(&base);
         configure(&context, 1, &base);
         assert!(context.available(false));
@@ -269,13 +267,6 @@ async fn http_works_without_socket_and_discards_response_after_account_change() 
     }
 }
 
-async fn serve(app: Router) -> (String, tokio::task::JoinHandle<()>) {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (base, server)
-}
-
 #[tokio::test]
 async fn native_login_hands_priority_to_pending_registration_until_the_owner_changes() {
     let app = Router::new().route(
@@ -288,7 +279,7 @@ async fn native_login_hands_priority_to_pending_registration_until_the_owner_cha
             Json(json!({"success":true,"status":"ok"}))
         }),
     );
-    let (base, server) = serve(app).await;
+    let (base, server) = crate::test_http::serve_http(app).await;
     let logins = Arc::new(PendingLogins::default());
     let context = context(&base).with_pending_logins(logins.clone());
     configure_owner(&context, 1, &base, (7, "alice"), "device-a");
@@ -449,7 +440,7 @@ async fn oauth_finish_retries_only_marked_prewrite_failures_with_the_same_body()
                 }
             }),
         );
-        let (base, server) = serve(app).await;
+        let (base, server) = crate::test_http::serve_http(app).await;
         let context = context(&base);
         configure(&context, 1, &base);
         let payload = json!({"operation_id":"same-operation","credential":"same-result"});
@@ -535,7 +526,7 @@ async fn lease_timeout_and_busy_share_three_attempts_and_preserve_the_final_reco
             }
         }),
     );
-    let (base, server) = serve(app).await;
+    let (base, server) = crate::test_http::serve_http(app).await;
     let context = context(&base);
     configure(&context, 1, &base);
     let started = Instant::now();
@@ -577,7 +568,7 @@ async fn foreground_submission_defers_only_the_same_plugins_new_background_write
             }
         }),
     );
-    let (base, server) = serve(app).await;
+    let (base, server) = crate::test_http::serve_http(app).await;
     let context = context(&base);
     configure(&context, 1, &base);
     let scoped = context.for_plugin(42, true);
@@ -636,7 +627,7 @@ async fn only_the_original_account_and_device_can_finish_oauth_after_renewal() {
             async move { Json(json!({"success":true,"state":state})) }
         }),
     );
-    let (base, server) = serve(app).await;
+    let (base, server) = crate::test_http::serve_http(app).await;
     let context = context(&base);
     let initial = configure_owner(&context, 1, &base, (7, "account-a"), "device-a");
     let scoped = context.for_plugin(42, true);
@@ -773,7 +764,7 @@ async fn renewed_completion_resends_only_marked_rejections_for_the_same_owner() 
                 }
             }),
         );
-        let (base, server) = serve(app).await;
+        let (base, server) = crate::test_http::serve_http(app).await;
         let context = context(&base);
         let initial = configure_owner(&context, 1, &base, identity, "device-a");
         let scoped = context.for_plugin(42, true);

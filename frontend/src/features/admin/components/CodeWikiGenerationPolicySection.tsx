@@ -7,13 +7,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { CollapsibleSection } from '@/components/common/CollapsibleSection'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { Switch } from '@/components/ui/switch'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -151,7 +146,7 @@ export function CodeWikiGenerationPolicySection() {
                       data-testid={`code-wiki-generation-policy-enabled-${strategy.id}`}
                     />
                   </div>
-                  <Select
+                  <SelectField
                     value={selectedTeam}
                     onValueChange={next => {
                       const team = teams.find(item => teamValue(item) === next)
@@ -163,25 +158,16 @@ export function CodeWikiGenerationPolicySection() {
                       }
                     }}
                     disabled={!strategy.enabled || teams.length === 0}
+                    className="bg-base"
+                    data-testid={`code-wiki-generation-policy-team-${strategy.id}`}
+                    placeholder={t('system_config.code_wiki_generation_policy_team_placeholder')}
                   >
-                    <SelectTrigger
-                      className="bg-base"
-                      data-testid={`code-wiki-generation-policy-team-${strategy.id}`}
-                    >
-                      <SelectValue
-                        placeholder={t(
-                          'system_config.code_wiki_generation_policy_team_placeholder'
-                        )}
-                      />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {teams.map(team => (
-                        <SelectItem key={team.id} value={teamValue(team)}>
-                          {team.display_name || team.name} ({team.namespace})
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                    {teams.map(team => (
+                      <SelectItem key={team.id} value={teamValue(team)}>
+                        {team.display_name || team.name} ({team.namespace})
+                      </SelectItem>
+                    ))}
+                  </SelectField>
                 </div>
               )
             })}
@@ -190,26 +176,22 @@ export function CodeWikiGenerationPolicySection() {
             <p className="text-sm font-medium text-text-primary">
               {t('system_config.code_wiki_generation_policy_default')}
             </p>
-            <Select
+            <SelectField
               value={defaultStrategy}
               onValueChange={default_strategy =>
                 setPolicy(current => (current ? { ...current, default_strategy } : current))
               }
               disabled={loadState !== 'ready' || enabledStrategies.length === 0}
+              className="bg-base"
+              data-testid="code-wiki-generation-policy-default"
+              placeholder={t('system_config.code_wiki_generation_policy_default_placeholder')}
             >
-              <SelectTrigger className="bg-base" data-testid="code-wiki-generation-policy-default">
-                <SelectValue
-                  placeholder={t('system_config.code_wiki_generation_policy_default_placeholder')}
-                />
-              </SelectTrigger>
-              <SelectContent>
-                {enabledStrategies.map(strategy => (
-                  <SelectItem key={strategy.id} value={strategy.id}>
-                    {strategyName(strategy, t)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              {enabledStrategies.map(strategy => (
+                <SelectItem key={strategy.id} value={strategy.id}>
+                  {strategyName(strategy, t)}
+                </SelectItem>
+              ))}
+            </SelectField>
           </div>
           <Button
             type="button"

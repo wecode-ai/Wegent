@@ -7,7 +7,6 @@
 
 use std::collections::BTreeMap;
 
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, MysqlResult, MysqlRow, MysqlTransaction, RequestMysql};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -90,10 +89,7 @@ pub(crate) fn revision(app: &ConnectorApp, user_id: i64, generation: Option<&str
 }
 
 fn invalid() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "Invalid credential fields",
-    )
+    FastApiError::unprocessable_entity("Invalid credential fields")
 }
 
 fn unavailable() -> FastApiError {
@@ -221,10 +217,7 @@ async fn save_locked(
     if row.as_ref().is_some_and(|row| row.kinds_name != slug)
         || input.revision != revision(&app, user_id, generation)
     {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            "Connector authorization changed",
-        ));
+        return Err(FastApiError::conflict("Connector authorization changed"));
     }
     let next = grant::new_generation()?;
     let binding = revision(&app, user_id, Some(&next));

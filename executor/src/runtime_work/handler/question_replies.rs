@@ -39,7 +39,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(None);
         };
         let task = runtime_task_id(payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?;
         self.require_device_task_address(
             &task,
             runtime_session_id_from_payload(payload).as_deref(),
@@ -76,10 +76,9 @@ impl RuntimeWorkRpcHandler {
         } else {
             let link = self
                 .local_task_link(task)
-                .ok_or_else(|| AppIpcError::new("not_found", "Task no longer exists"))?;
-            let mut request = execution_request(&link.runtime_handle).ok_or_else(|| {
-                AppIpcError::new("bad_request", "Task execution request is missing")
-            })?;
+                .ok_or_else(|| AppIpcError::not_found("Task no longer exists"))?;
+            let mut request = execution_request(&link.runtime_handle)
+                .ok_or_else(|| AppIpcError::bad_request("Task execution request is missing"))?;
             request.extra.insert("attachments".into(), json!([]));
             self.restore_question_execution_request(task, &mut request, &link.runtime_handle)?;
             request

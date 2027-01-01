@@ -6,6 +6,7 @@ use super::*;
 use crate::agents::{CODEX_APP_SERVER_ACTIVE_GOAL_INTERRUPTED, CODEX_APP_SERVER_EXECUTOR_SHUTDOWN};
 use std::sync::atomic::Ordering;
 use wegent_protocol::chat_errors::error_info;
+use wegent_protocol::JsonFields;
 
 mod ci_queue;
 #[path = "providers/codex/session.rs"]
@@ -551,12 +552,7 @@ pub(super) fn remove_worktree_turns_after_restart(
         if !deferred_worktree && !managed_worktree {
             return true;
         }
-        if let Some(id) = turn
-            .request
-            .extra
-            .get("runtime_command_id")
-            .and_then(Value::as_str)
-        {
+        if let Some(id) = turn.request.extra.get_str("runtime_command_id") {
             if let Some(command) = commands.get_mut(&command_journal::key(&turn.local_task_id, id))
             {
                 command.release_unlaunched_ci_events();
@@ -574,7 +570,7 @@ pub(super) fn hook_user(request: &ExecutionRequest) -> HookUser {
 /// Resolve the reporting user, using the connected account name only when the
 /// request itself carries no identity.
 pub(super) fn hook_user_with_name(request: &ExecutionRequest, fallback: Option<&str>) -> HookUser {
-    let nested_user = request.extra.get("user").and_then(Value::as_object);
+    let nested_user = request.extra.get_object("user");
     let id = request
         .extra
         .get("user_id")
@@ -954,8 +950,7 @@ impl RuntimeWorkRpcHandler {
                     || turn
                         .request
                         .extra
-                        .get("runtime_command_id")
-                        .and_then(Value::as_str)
+                        .get_str("runtime_command_id")
                         .and_then(|id| commands.get(&command_journal::key(&turn.local_task_id, id)))
                         .is_some_and(|command| {
                             command.state == command_journal::CommandState::Dispatching
@@ -1322,17 +1317,9 @@ impl RuntimeWorkRpcHandler {
             });
         }
         if turn.request.extra.get("standInAutomatic") == Some(&Value::Bool(true)) {
-            let user = turn
-                .request
-                .extra
-                .get("user_id")
-                .and_then(Value::as_i64)
-                .ok_or_else(|| {
-                    AppIpcError::new(
-                        "permission_denied",
-                        "Automatic input requires an execution identity",
-                    )
-                })?;
+            let user = turn.request.extra.get_i64("user_id").ok_or_else(|| {
+                AppIpcError::permission_denied("Automatic input requires an execution identity")
+            })?;
             let store = LocalTaskStore::open(self.task_store_path.as_ref())
                 .map_err(super::stand_in::settings_error)?;
             let settings = store
@@ -2099,8 +2086,7 @@ impl RuntimeWorkRpcHandler {
                     client_user_message_id: turn
                         .request
                         .extra
-                        .get("client_user_message_id")
-                        .and_then(Value::as_str)
+                        .get_str("client_user_message_id")
                         .map(str::to_owned),
                     quota_recheck: quota_recovery::recheck_key(turn)
                         .map(quota_recovery::QuotaRecheckCancellation::new)
@@ -2233,8 +2219,7 @@ impl RuntimeWorkRpcHandler {
         if let Some(path) = turn
             .request
             .extra
-            .get("deferred_worktree_path")
-            .and_then(Value::as_str)
+            .get_str("deferred_worktree_path")
             .map(PathBuf::from)
         {
             fallback_paths.push(path);
@@ -2246,7 +2231,7 @@ impl RuntimeWorkRpcHandler {
             .and_then(Value::as_array)
         {
             for item in additional {
-                if let Some(path) = item.get("path").and_then(Value::as_str).map(PathBuf::from) {
+                if let Some(path) = item.get_str("path").map(PathBuf::from) {
                     fallback_paths.push(path);
                 }
             }
@@ -3606,10 +3591,7 @@ impl RuntimeWorkRpcHandler {
                     .extra
                     .get(super::handoff::HANDOFF_SEGMENT_ID_EXTRA)
                     .and_then(Value::as_str),
-                turn.request
-                    .extra
-                    .get("handoffLaunchToken")
-                    .and_then(Value::as_str),
+                turn.request.extra.get_str("handoffLaunchToken"),
             ) {
                 // A peer discarding its copy of a queue entry cannot fail the owner's launch.
                 if launch_token.split_once(':').map(|(owner, _)| owner)
@@ -3632,12 +3614,7 @@ impl RuntimeWorkRpcHandler {
             return false;
         }
         let boot_prefix = format!("{}:", self.boot_id);
-        let Some(turn_token) = turn
-            .request
-            .extra
-            .get("handoffLaunchToken")
-            .and_then(Value::as_str)
-        else {
+        let Some(turn_token) = turn.request.extra.get_str("handoffLaunchToken") else {
             return true;
         };
         if !turn_token.starts_with(&boot_prefix) {
@@ -4018,7 +3995,7 @@ impl RuntimeWorkRpcHandler {
                         self.fail_removed_handoff_turn(&turn);
                         self.fail_session_shell_preparation(
                             turn,
-                            AppIpcError::new("storage_error", error.to_string()),
+                            AppIpcError::storage_error(error.to_string()),
                         );
                         return None;
                     }
@@ -4388,11 +4365,7 @@ impl RuntimeWorkRpcHandler {
         };
         let removed = self
             .remove_queued_subtask(task, &subtask, |turn| {
-                turn.request
-                    .extra
-                    .get("runtime_command_id")
-                    .and_then(Value::as_str)
-                    == Some(operation)
+                turn.request.extra.get_str("runtime_command_id") == Some(operation)
             })
             .await?;
         drop(guard);
@@ -4500,13 +4473,7 @@ impl RuntimeWorkRpcHandler {
         match_local_session: bool,
     ) -> Result<Option<RemovedTurn>, AppIpcError> {
         self.remove_queued_turn_matching(session, match_local_session, |turn| {
-            command_id.is_none_or(|id| {
-                turn.request
-                    .extra
-                    .get("runtime_command_id")
-                    .and_then(Value::as_str)
-                    == Some(id)
-            })
+            command_id.is_none_or(|id| turn.request.extra.get_str("runtime_command_id") == Some(id))
         })
         .await
     }
@@ -4520,12 +4487,7 @@ impl RuntimeWorkRpcHandler {
         let removed = self
             .remove_queued_turn_matching(task_id, false, |turn| {
                 turn.platform_command.is_none()
-                    && turn
-                        .request
-                        .extra
-                        .get("client_user_message_id")
-                        .and_then(Value::as_str)
-                        == Some(message_id)
+                    && turn.request.extra.get_str("client_user_message_id") == Some(message_id)
             })
             .await?;
         drop(_operation);
@@ -4787,8 +4749,7 @@ impl RuntimeWorkRpcHandler {
                     || turn
                         .request
                         .extra
-                        .get("runtime_command_id")
-                        .and_then(Value::as_str)
+                        .get_str("runtime_command_id")
                         .and_then(|id| commands.get(&command_journal::key(&turn.local_task_id, id)))
                         .is_some_and(|command| {
                             command.state == command_journal::CommandState::Dispatching

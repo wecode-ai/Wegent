@@ -9,6 +9,7 @@ use std::{
     sync::{LazyLock, Mutex},
     time::Duration,
 };
+use wegent_protocol::JsonFields;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
@@ -802,7 +803,7 @@ fn classify_cli_failure(stdout: &str, stderr: &str) -> AppIpcError {
 
 fn parse_usage_output(raw: &str) -> Option<Value> {
     let parsed: Value = serde_json::from_str(raw.trim()).ok()?;
-    if let Some(status) = parsed.get("status").and_then(Value::as_str) {
+    if let Some(status) = parsed.get_str("status") {
         if !status.eq_ignore_ascii_case("SUCCESS") {
             return None;
         }
@@ -814,11 +815,11 @@ fn parse_usage_output(raw: &str) -> Option<Value> {
 
     let mut normalized_groups = Vec::with_capacity(groups.len());
     for group in groups {
-        let name = group.get("name").and_then(Value::as_str)?.trim();
+        let name = group.get_str("name")?.trim();
         if name.is_empty() {
             continue;
         }
-        let Some(buckets) = group.get("buckets").and_then(Value::as_array) else {
+        let Some(buckets) = group.get_array("buckets") else {
             continue;
         };
         let mut normalized_buckets = Vec::with_capacity(buckets.len());
@@ -834,19 +835,10 @@ fn parse_usage_output(raw: &str) -> Option<Value> {
                 continue;
             }
             let clamped = remaining.clamp(0.0, 1.0);
-            let window = bucket
-                .get("window")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            let bucket_name = bucket
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
+            let window = bucket.get_str("window").map(str::trim).unwrap_or("");
+            let bucket_name = bucket.get_str("name").map(str::trim).unwrap_or("");
             let bucket_id = bucket
-                .get("id")
-                .and_then(Value::as_str)
+                .get_str("id")
                 .map(str::trim)
                 .filter(|id| !id.is_empty());
             let resets_at = bucket
@@ -854,7 +846,7 @@ fn parse_usage_output(raw: &str) -> Option<Value> {
                 .or_else(|| bucket.get("resetTime"))
                 .and_then(Value::as_str)
                 .and_then(parse_rfc3339_epoch_seconds)
-                .or_else(|| bucket.get("resetsAt").and_then(Value::as_i64));
+                .or_else(|| bucket.get_i64("resetsAt"));
             normalized_buckets.push(json!({
                 "id": bucket_id,
                 "name": bucket_name,

@@ -27,13 +27,10 @@ struct Stored {
 }
 
 fn storage_error() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Delivery object storage is unavailable",
-    )
+    FastApiError::service_unavailable("Delivery object storage is unavailable")
 }
 fn conflict() -> FastApiError {
-    FastApiError::detail(StatusCode::CONFLICT, "Cloud path already exists")
+    FastApiError::conflict("Cloud path already exists")
 }
 fn db_error(err: brz_mysql::MysqlError) -> FastApiError {
     if err.is_duplicate_key() {
@@ -72,7 +69,7 @@ async fn content(
     let key = row
         .object_key
         .filter(|k| !k.is_empty() && row.kind == "file")
-        .ok_or_else(|| FastApiError::detail(StatusCode::CONFLICT, "Path is not a file"))?;
+        .ok_or_else(|| FastApiError::conflict("Path is not a file"))?;
     delivery_storage::inline_content(http, &key, &row.name, row.content_type.as_deref()).await
 }
 
@@ -151,8 +148,7 @@ fn file(form: &Multipart) -> ApiResult<NewFile<'_>> {
     let path = form.get("path").ok_or_else(|| missing("path"))?;
     let path = normalize_cloud_path(std::str::from_utf8(&path.bytes).map_err(|_| invalid_path())?)?;
     if upload.bytes.len() > delivery_storage::max_bytes() {
-        return Err(FastApiError::detail(
-            StatusCode::PAYLOAD_TOO_LARGE,
+        return Err(FastApiError::payload_too_large(
             "Cloud workspace file is too large",
         ));
     }

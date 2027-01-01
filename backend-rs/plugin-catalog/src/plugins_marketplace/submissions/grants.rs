@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! One validation and persistence policy for submissions and access edits.
-use super::{FastApiError, MysqlTransaction, StatusCode, db_error, invalid};
+use super::{FastApiError, MysqlTransaction, db_error, invalid};
 use crate::permissions::EntityResolvers;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -78,10 +78,7 @@ pub async fn snapshot<Q: brz_mysql::MysqlExecutor>(
         .first()
         .ok_or_else(|| FastApiError::not_found("Owned plugin not found"))?;
     if row.status != "published" || row.visibility != "personal" {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            "Plugin is not shareable",
-        ));
+        return Err(FastApiError::conflict("Plugin is not shareable"));
     }
     let mut targets = Vec::with_capacity(rows.len());
     for grant in &rows {
@@ -355,10 +352,7 @@ async fn resolve_names<T: MysqlTransaction>(
         }
         for (id, path, name, allowed) in rows {
             if !allowed {
-                return Err(FastApiError::detail(
-                    StatusCode::FORBIDDEN,
-                    "Department is not accessible",
-                ));
+                return Err(FastApiError::forbidden("Department is not accessible"));
             }
             access.namespace_names.insert(path);
             names.insert((false, id.to_string()), name);

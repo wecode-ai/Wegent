@@ -8,6 +8,7 @@
 //! `project_chat_messages` reply owned by the caller's Stand-in identity without
 //! dispatching an execution, then publishes the Issue change and the created
 //! message to the Wework Runtime rooms.
+use wegent_protocol::JsonFields;
 mod assistant;
 mod automation;
 use crate::permissions::EntityResolvers;
@@ -35,7 +36,6 @@ pub(crate) use push::queue_item_changes;
 pub(crate) use repository::DEDUP_COLUMNS as ACTIVITY_COLUMNS;
 pub(crate) use repository::{change_recipients_for_item_on, project_access_details_on};
 
-use brz_http_server::StatusCode;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
@@ -206,8 +206,7 @@ impl<'a> CommentBody<'a> {
 
 fn validate_content_size(body: &str) -> Result<(), FastApiError> {
     if body.len() > COMMENT_BYTES {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Issue comment exceeds 65535 UTF-8 bytes. Shorten the comment or attach the report.",
         ));
     }
@@ -281,8 +280,7 @@ impl ActivityCommentCreate {
         .count()
             > 1
         {
-            return Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
+            return Err(FastApiError::unprocessable_entity(
                 "Issue comment has multiple publication sources",
             ));
         }
@@ -469,20 +467,14 @@ async fn publish_stand_in_reply(
             .await?
         };
         if device.is_none() {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
-                "The stand-in device is no longer active",
-            )
-            .into());
+            return Err(FastApiError::conflict("The stand-in device is no longer active").into());
         }
 
         // `db.query(LoopItem).filter_by(id=item_id).populate_existing()
         // .with_for_update().one()`.
         let item = lock_task_item(transaction, item_id).await?;
         let Some(item) = item else {
-            return Err(
-                FastApiError::detail(StatusCode::NOT_FOUND, "Project task not found").into(),
-            );
+            return Err(FastApiError::not_found("Project task not found").into());
         };
 
         // `active_task_binding_query(...).all()` first expands owned
@@ -504,11 +496,9 @@ async fn publish_stand_in_reply(
         )
         .await?;
         let Some(binding) = bindings.first() else {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
-                "The stand-in has no owned Issue session binding",
-            )
-            .into());
+            return Err(
+                FastApiError::conflict("The stand-in has no owned Issue session binding").into(),
+            );
         };
 
         let sender = format!(
@@ -526,8 +516,7 @@ async fn publish_stand_in_reply(
             ExistingReply::None => {}
             ExistingReply::Same(id) => return Ok(Saved::Existing { id }),
             ExistingReply::Conflict => {
-                return Err(FastApiError::detail(
-                    StatusCode::CONFLICT,
+                return Err(FastApiError::conflict(
                     "The public message identity already has different content",
                 )
                 .into());
@@ -535,11 +524,9 @@ async fn publish_stand_in_reply(
         }
 
         let Ok(message_id) = crate::wework_auth_tokens::uuid4_hex() else {
-            return Err(FastApiError::detail(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Cannot allocate a comment identity",
-            )
-            .into());
+            return Err(
+                FastApiError::internal_server_error("Cannot allocate a comment identity").into(),
+            );
         };
         let raw_metadata = item
             .metadata
@@ -553,13 +540,10 @@ async fn publish_stand_in_reply(
             .unwrap_or(Value::Null);
         let owner_matches =
             dispatch_endpoint_belongs_to(&item_metadata, user_id, &identity.role_id);
-        let summary_candidate = item_metadata
-            .get("assistant_dispatch_role")
-            .and_then(Value::as_str)
-            == Some("member")
+        let summary_candidate = item_metadata.get_str("assistant_dispatch_role") == Some("member")
             && owner_matches
             && item_metadata.get("awaiting_public_summary") == Some(&Value::Bool(true))
-            && item_metadata.get("publish_policy").and_then(Value::as_str) == Some("summary_only")
+            && item_metadata.get_str("publish_policy") == Some("summary_only")
             && identity.status() == "completed";
         let current_dispatch = if let Some(requested) = identity
             .human_assignment_id
@@ -594,12 +578,12 @@ async fn publish_stand_in_reply(
             "in_review",
         );
         let auto_publish = current_dispatch
-            && item_metadata.get("risk_level").and_then(Value::as_str) == Some("low")
+            && item_metadata.get_str("risk_level") == Some("low")
             && identity.publish_policy() == "summary_only"
             && !body.trim().is_empty()
             && policy.get("automatic") == Some(&Value::Bool(true))
             && policy.get("ask_before_act") == Some(&Value::Bool(false))
-            && policy.get("risk_ceiling").and_then(Value::as_str) == Some("low");
+            && policy.get_str("risk_ceiling") == Some("low");
         let dispatch_review = current_dispatch
             && !auto_publish
             && review_status != item.status.as_deref().unwrap_or_default();
@@ -884,11 +868,11 @@ fn utc_rfc3339_z(value: &Value) -> Value {
 
 fn internal_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "activity comment dependency failure");
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 fn internal_detail() -> FastApiError {
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 #[cfg(test)]

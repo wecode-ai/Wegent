@@ -290,7 +290,7 @@ fn scope_prediction(method: &str, params: &mut Value) -> Result<(), AppIpcError>
         .as_str()
         .and_then(|id| id.strip_prefix("reply-prediction-"))
         .filter(|id| !id.is_empty())
-        .ok_or_else(|| AppIpcError::new("bad_request", "Expected a reply prediction ID"))?;
+        .ok_or_else(|| AppIpcError::bad_request("Expected a reply prediction ID"))?;
     params[field] = Value::String(format!("{APP_PREDICTION_PREFIX}{id}"));
     Ok(())
 }

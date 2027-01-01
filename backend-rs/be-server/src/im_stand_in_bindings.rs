@@ -1,5 +1,4 @@
 //! IM conversation bindings identify a personal stand-in on an owned device.
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 use brz_redis::RedisService;
 use brz_redis::{Redis, RedisBytes, cmd};
@@ -45,12 +44,10 @@ async fn bind_stand_in(
     session_key: String,
     body: Value,
 ) -> Result<Binding, FastApiError> {
-    let mut binding: Binding = serde_json::from_value(body).map_err(|_| {
-        FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid stand-in binding")
-    })?;
+    let mut binding: Binding = serde_json::from_value(body)
+        .map_err(|_| FastApiError::unprocessable_entity("Invalid stand-in binding"))?;
     if !binding.is_valid() {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Device and role IDs must not be empty",
         ));
     }
@@ -65,15 +62,12 @@ async fn bind_stand_in(
         .and_then(|bytes| serde_json::from_slice(bytes.as_ref()).ok())
         .unwrap_or(Value::Null);
     if !owns_session(&session, user_id, &session_key) {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "IM private session not found",
-        ));
+        return Err(FastApiError::not_found("IM private session not found"));
     }
     let identity = resolve_runtime_route_identity(mysql, user_id, &binding.device_id)
         .await
         .map_err(|_| FastApiError::unhandled())?
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Device not found"))?;
+        .ok_or_else(|| FastApiError::not_found("Device not found"))?;
     binding.device_id = identity.logical_device_id;
     let payload = serde_json::to_string(&binding).map_err(|_| FastApiError::unhandled())?;
     // Identity and mode change together; address refreshes never overwrite either.

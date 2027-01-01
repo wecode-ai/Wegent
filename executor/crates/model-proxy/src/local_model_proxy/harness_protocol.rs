@@ -4,6 +4,7 @@
 
 //! Protocol-neutral harness request model and peer wire-protocol adapters.
 
+use wegent_protocol::JsonFields;
 mod blocks;
 use std::collections::HashSet;
 
@@ -121,19 +122,14 @@ fn decode_messages_request(body: &[u8]) -> Result<HarnessRequest, HttpError> {
         status: StatusCode::BAD_REQUEST,
         detail: "Anthropic Messages request body must be an object".to_owned(),
     })?;
-    let model = object
-        .get("model")
-        .and_then(Value::as_str)
-        .unwrap_or("wework-model")
-        .to_owned();
+    let model = object.get_str("model").unwrap_or("wework-model").to_owned();
     let system = decode_content(object.get("system"), Role::User)?;
     let mut messages = object
-        .get("messages")
-        .and_then(Value::as_array)
+        .get_array("messages")
         .into_iter()
         .flatten()
         .map(|message| {
-            let role = match message.get("role").and_then(Value::as_str) {
+            let role = match message.get_str("role") {
                 Some("assistant") => Role::Assistant,
                 _ => Role::User,
             };
@@ -145,18 +141,13 @@ fn decode_messages_request(body: &[u8]) -> Result<HarnessRequest, HttpError> {
         .collect::<Result<Vec<_>, HttpError>>()?;
     close_unresolved_tool_uses(&mut messages);
     let tools = object
-        .get("tools")
-        .and_then(Value::as_array)
+        .get_array("tools")
         .into_iter()
         .flatten()
         .filter_map(|tool| {
             Some(Tool {
                 name: tool.get("name")?.as_str()?.to_owned(),
-                description: tool
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
+                description: tool.get_str("description").unwrap_or_default().to_owned(),
                 input_schema: tool
                     .get("input_schema")
                     .cloned()
@@ -170,8 +161,8 @@ fn decode_messages_request(body: &[u8]) -> Result<HarnessRequest, HttpError> {
         messages,
         tools,
         tool_choice: object.get("tool_choice").and_then(decode_tool_choice),
-        max_tokens: object.get("max_tokens").and_then(Value::as_u64),
-        temperature: object.get("temperature").and_then(Value::as_f64),
+        max_tokens: object.get_u64("max_tokens"),
+        temperature: object.get_f64("temperature"),
         raw_messages_request: raw,
     })
 }
@@ -235,11 +226,7 @@ fn decode_content(value: Option<&Value>, role: Role) -> Result<Vec<ContentBlock>
             let block_type = block.get("type")?.as_str()?;
             match block_type {
                 "text" => Some(Ok(ContentBlock::Text(
-                    block
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
+                    block.get_str("text").unwrap_or_default().to_owned(),
                 ))),
                 // Native Messages keeps the raw request. A reasoning summary is
                 // neither assistant text nor a replayable Responses reasoning item.
@@ -272,7 +259,7 @@ fn content_text(value: Option<&Value>) -> String {
         Some(Value::String(text)) => text.clone(),
         Some(Value::Array(blocks)) => blocks
             .iter()
-            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .filter_map(|block| block.get_str("text"))
             .collect::<Vec<_>>()
             .join("\n"),
         Some(value) => value.to_string(),
@@ -281,7 +268,7 @@ fn content_text(value: Option<&Value>) -> String {
 }
 
 fn decode_tool_choice(value: &Value) -> Option<ToolChoice> {
-    match value.get("type").and_then(Value::as_str)? {
+    match value.get_str("type")? {
         "auto" => Some(ToolChoice::Auto),
         "any" => Some(ToolChoice::Required),
         "none" => Some(ToolChoice::None),
@@ -533,7 +520,7 @@ fn chat_json_to_messages(body: &Value) -> Value {
         "role": "assistant",
         "content": content,
         "model": body.get("model").cloned().unwrap_or_else(|| json!("wework-model")),
-        "stop_reason": if content.iter().any(|block| block.get("type").and_then(Value::as_str) == Some("tool_use")) { "tool_use" } else { "end_turn" },
+        "stop_reason": if content.iter().any(|block| block.get_str("type") == Some("tool_use")) { "tool_use" } else { "end_turn" },
         "stop_sequence": null,
         "usage": {
             "input_tokens": body.pointer("/usage/prompt_tokens").cloned().unwrap_or_else(|| json!(0)),
@@ -545,21 +532,14 @@ fn chat_json_to_messages(body: &Value) -> Value {
 fn responses_json_to_messages(body: &Value) -> Value {
     let response = body.get("response").unwrap_or(body);
     let mut content = Vec::new();
-    for item in response
-        .get("output")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        match item.get("type").and_then(Value::as_str) {
+    for item in response.get_array("output").into_iter().flatten() {
+        match item.get_str("type") {
             Some("message") => {
-                for block in item
-                    .get("content")
-                    .and_then(Value::as_array)
+                for block in item.get_array("content")
                     .into_iter()
                     .flatten()
                 {
-                    if let Some(text) = block.get("text").and_then(Value::as_str) {
+                    if let Some(text) = block.get_str("text") {
                         content.push(json!({"type": "text", "text": text}));
                     }
                 }
@@ -568,7 +548,7 @@ fn responses_json_to_messages(body: &Value) -> Value {
                 "type": "tool_use",
                 "id": item.get("call_id").cloned().unwrap_or_else(|| json!("tool-call")),
                 "name": item.get("name").cloned().unwrap_or_else(|| json!("tool")),
-                "input": item.get("arguments").and_then(Value::as_str).and_then(|value| serde_json::from_str(value).ok()).unwrap_or_else(|| json!({}))
+                "input": item.get_str("arguments").and_then(|value| serde_json::from_str(value).ok()).unwrap_or_else(|| json!({}))
             })),
             _ => {}
         }
@@ -579,7 +559,7 @@ fn responses_json_to_messages(body: &Value) -> Value {
         "role": "assistant",
         "content": content,
         "model": response.get("model").cloned().unwrap_or_else(|| json!("wework-model")),
-        "stop_reason": if content.iter().any(|block| block.get("type").and_then(Value::as_str) == Some("tool_use")) { "tool_use" } else { "end_turn" },
+        "stop_reason": if content.iter().any(|block| block.get_str("type") == Some("tool_use")) { "tool_use" } else { "end_turn" },
         "stop_sequence": null,
         "usage": {
             "input_tokens": response.pointer("/usage/input_tokens").cloned().unwrap_or_else(|| json!(0)),

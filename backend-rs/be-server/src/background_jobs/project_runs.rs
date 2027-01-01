@@ -12,7 +12,6 @@ use crate::{
     http_compat::FastApiError,
     transaction_outcome::{self, Completion},
 };
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction};
 use brz_redis::RedisService;
@@ -27,7 +26,7 @@ fn failed(e: impl std::fmt::Display) -> FastApiError {
     FastApiError::internal()
 }
 fn conflict(msg: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::CONFLICT, msg)
+    FastApiError::conflict(msg)
 }
 fn text(v: &Value) -> Option<&str> {
     v.as_str().filter(|s| !s.is_empty())
@@ -310,8 +309,7 @@ async fn cancel_run(
             .await
             .map_err(failed)?
         {
-            return Err(FastApiError::detail(
-                StatusCode::BAD_GATEWAY,
+            return Err(FastApiError::bad_gateway(
                 "Runtime did not accept cancellation",
             ));
         }

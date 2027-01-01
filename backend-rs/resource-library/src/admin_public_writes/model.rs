@@ -271,8 +271,7 @@ pub(super) fn merge(name: &str, old: &Value, input: Update<'_>) -> Result<Value,
         }
         if !doc["spec"].is_object() {
             if input.visible.is_some() && doc.get("spec").is_some() {
-                return Err(FastApiError::detail(
-                    brz_http_server::StatusCode::UNPROCESSABLE_ENTITY,
+                return Err(FastApiError::unprocessable_entity(
                     "Public model JSON spec must be an object",
                 ));
             }

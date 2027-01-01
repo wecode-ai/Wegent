@@ -17,15 +17,12 @@ use crate::{
     loop_tasks::{http_error::HttpError, loop_repository::LoopItemRepository},
 };
 use brz_http::{Method, RequestHttp};
-use brz_http_server::{StatusCode, Upload};
+use brz_http_server::Upload;
 use serde_json::{Value, json};
 use wegent_http_compat::FastApiError;
 
 fn unavailable() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::BAD_GATEWAY,
-        "GitLab upload did not return an attachment link",
-    )
+    FastApiError::bad_gateway("GitLab upload did not return an attachment link")
 }
 
 fn upload_marker(upload: &Value, item_id: &str) -> Result<(String, String), FastApiError> {
@@ -233,7 +230,7 @@ async fn publish_gitlab(
         bundle.bytes.len() as i64,
         user_id,
     );
-    let conflict = |s: String| FastApiError::detail(StatusCode::CONFLICT, s);
+    let conflict = |s: String| FastApiError::conflict(s);
     let (config, token) =
         provider::resolve_provider_config(state.jwt_key, &project).map_err(conflict)?;
     let repo = provider::provider_repository(&config).map_err(conflict)?;
@@ -244,8 +241,7 @@ async fn publish_gitlab(
         (found.id, found.update, found.markdown)
     } else {
         if bundle.bytes.len() > max {
-            return Err(FastApiError::detail(
-                StatusCode::PAYLOAD_TOO_LARGE,
+            return Err(FastApiError::payload_too_large(
                 "Feedback bundle is too large",
             ));
         }
@@ -286,8 +282,7 @@ async fn publish_gitlab(
         }
     }
     if bundle.bytes.len() > max {
-        return Err(FastApiError::detail(
-            StatusCode::PAYLOAD_TOO_LARGE,
+        return Err(FastApiError::payload_too_large(
             "TODO attachment is too large",
         ));
     }
@@ -298,12 +293,7 @@ async fn publish_gitlab(
         "application/octet-stream",
     )
     .await
-    .map_err(|_| {
-        FastApiError::detail(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Delivery object storage is unavailable",
-        )
-    })?;
+    .map_err(|_| FastApiError::service_unavailable("Delivery object storage is unavailable"))?;
     let (_, url) = decode_attachment_id(&id)?;
     let created = issue
         .attachment_time(existing)
@@ -412,7 +402,7 @@ pub(in crate::loop_item_attachments) async fn delete_by_id(
     if updated == description {
         return Err(HttpError::todo_not_found().into());
     }
-    let conflict = |s: String| FastApiError::detail(StatusCode::CONFLICT, s);
+    let conflict = |s: String| FastApiError::conflict(s);
     let (config, token) =
         provider::resolve_provider_config(state.jwt_key, &project).map_err(conflict)?;
     let repo = provider::provider_repository(&config).map_err(conflict)?;
@@ -433,6 +423,7 @@ pub(in crate::loop_item_attachments) async fn delete_by_id(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
     #[test]
     fn multipart_filenames_preserve_unicode_without_injecting_headers() {
         assert_eq!(multipart_filename("图 1\r\n\".jpg"), "图 1%0D%0A%22.jpg");

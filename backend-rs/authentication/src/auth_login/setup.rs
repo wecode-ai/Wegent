@@ -3,7 +3,6 @@ use super::{
     AuthConfig, FastApiError, MysqlService, Token, password_token, required_string,
     validation_error,
 };
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction};
 use serde_json::{Value, json};
 
@@ -45,7 +44,7 @@ fn password(body: &Value) -> Result<String, FastApiError> {
 }
 
 fn initialized() -> FastApiError {
-    FastApiError::detail(StatusCode::CONFLICT, "Admin password already initialized")
+    FastApiError::conflict("Admin password already initialized")
 }
 
 #[brz_http_server::post("/api/auth/admin-password/setup", access = public)]
@@ -88,7 +87,7 @@ async fn finish(mysql: &impl Mysql, hash: &str) -> Result<Admin, FastApiError> {
             (crate::auth::BOT_AUTH_SOURCE,),
         ).await?;
         let Some(admin) = admin else {
-            return Ok(Err(FastApiError::detail(StatusCode::CONFLICT, "Initial admin user is not available")));
+            return Ok(Err(FastApiError::conflict("Initial admin user is not available")));
         };
         tx.execute(
             "UPDATE users SET password_hash=?, auth_source='password', updated_at=NOW() WHERE id=?",

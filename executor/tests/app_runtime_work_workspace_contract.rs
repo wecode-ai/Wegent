@@ -13,12 +13,10 @@ use codex_state::{write_codex_state_db_thread, CodexStateDbThread};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::OnceLock,
 };
 use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 use serde_json::{json, Value};
-use tokio::sync::{Mutex, MutexGuard};
 use wegent_executor::{local::app_ipc::RuntimeWorkHandler, runtime_work::RuntimeWorkRpcHandler};
 
 #[path = "support/runtime_project_classification.rs"]
@@ -26,20 +24,18 @@ mod runtime_project_classification;
 #[path = "support/runtime_project_removal.rs"]
 mod runtime_project_removal;
 
-async fn env_lock() -> MutexGuard<'static, ()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    let guard = LOCK.get_or_init(|| Mutex::new(())).lock().await;
-    std::env::set_var("WEGENT_DISABLE_CODEX_APP_NOTIFY", "1");
-    guard
+async fn env_lock() -> runtime_rpc::RuntimeEnv {
+    let mut env = runtime_rpc::RuntimeEnv::isolated().await;
+    env.variables
+        .push(EnvGuard::set("WEGENT_DISABLE_CODEX_APP_NOTIFY", "1"));
+    env
 }
 
 #[tokio::test]
 async fn runtime_workspace_open_persists_empty_workspace_without_starting_thread() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-workspace-open-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let codex_home = temp_path("runtime-workspace-open-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
+    let executor_home = _lock.executor_home();
+    let codex_home = _lock.codex_home();
     let log_path = temp_path("runtime-workspace-open-log", "jsonl");
     let fake_codex = write_fake_codex_empty(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -93,10 +89,8 @@ async fn runtime_workspace_open_persists_empty_workspace_without_starting_thread
 #[tokio::test]
 async fn runtime_workspace_open_backfills_saved_roots_into_project_order() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-workspace-open-order-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let codex_home = temp_path("runtime-workspace-open-order-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
+    let executor_home = _lock.executor_home();
+    let codex_home = _lock.codex_home();
     write_codex_global_state(
         &codex_home,
         json!({
@@ -154,10 +148,8 @@ async fn runtime_workspace_open_backfills_saved_roots_into_project_order() {
 #[tokio::test]
 async fn runtime_sidebar_semantic_rpcs_update_project_state() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-sidebar-state-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let codex_home = temp_path("runtime-sidebar-state-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
+    let executor_home = _lock.executor_home();
+    let codex_home = _lock.codex_home();
     write_codex_global_state(
         &codex_home,
         json!({
@@ -312,10 +304,8 @@ async fn runtime_sidebar_semantic_rpcs_update_project_state() {
 #[tokio::test]
 async fn runtime_local_project_rpc_persists_multiple_roots() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-local-project-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let codex_home = temp_path("runtime-local-project-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
+    let executor_home = _lock.executor_home();
+    let codex_home = _lock.codex_home();
     write_codex_global_state(&codex_home, json!({"unknown": true}));
     let first_root = temp_path("runtime-local-project-first", "dir");
     let second_root = temp_path("runtime-local-project-second", "dir");
@@ -444,12 +434,6 @@ async fn runtime_local_project_rpc_persists_multiple_roots() {
 #[tokio::test]
 async fn runtime_local_project_keeps_existing_project_used_as_additional_root() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-shared-root-home", "dir"),
-    );
-    let codex_home = temp_path("runtime-shared-root-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
     let project_a_root = temp_path("runtime-shared-root-project-a", "dir");
     let project_b_root = temp_path("runtime-shared-root-project-b", "dir");
     fs::create_dir_all(&project_a_root).unwrap();
@@ -510,14 +494,6 @@ async fn runtime_local_project_keeps_existing_project_used_as_additional_root() 
 #[tokio::test]
 async fn runtime_task_list_groups_threads_under_open_workspace_roots() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-workspace-group-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-workspace-group-codex-home", "dir"),
-    );
     let sqlite_home = temp_path("runtime-workspace-group-sqlite", "dir");
     let _sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", &sqlite_home);
     write_codex_state_db_thread(&sqlite_home, CodexStateDbThread::new("Fix UI", "fix ui"));
@@ -551,11 +527,6 @@ async fn runtime_task_list_groups_threads_under_open_workspace_roots() {
 async fn runtime_task_list_preserves_chat_workspace_kind_for_opened_chat_roots() {
     let _lock = env_lock().await;
     let home = temp_path("runtime-chat-home", "dir");
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-chat-executor-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set("CODEX_HOME", temp_path("runtime-chat-codex-home", "dir"));
     let chat_workspace = home
         .join("Documents")
         .join("Codex")
@@ -589,12 +560,7 @@ async fn runtime_task_list_applies_manual_order_to_projectless_chats() {
     let _lock = env_lock().await;
     let home = temp_path("runtime-chat-order-home", "dir");
     let _home = EnvGuard::set("HOME", &home);
-    let _executor_home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-chat-order-executor-home", "dir"),
-    );
-    let codex_home = temp_path("runtime-chat-order-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
+    let codex_home = _lock.codex_home();
     write_codex_global_state(
         &codex_home,
         json!({
@@ -659,10 +625,7 @@ async fn runtime_task_list_puts_new_chats_before_manual_order() {
     let _lock = env_lock().await;
     let home = temp_path("runtime-new-chat-order-home", "dir");
     let _home = EnvGuard::set("HOME", &home);
-    let executor_home = temp_path("runtime-new-chat-order-executor-home", "dir");
-    let _executor_home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let codex_home = temp_path("runtime-new-chat-order-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
+    let codex_home = _lock.codex_home();
     let _wework_codex_home = EnvGuard::set("WEGENT_CODEX_HOME", &codex_home);
     let _workspace_root = EnvGuard::set("WORKSPACE_ROOT", home.join("workspace"));
     write_codex_global_state(
@@ -739,12 +702,6 @@ async fn runtime_task_list_applies_manual_order_without_project_state() {
     let _lock = env_lock().await;
     let home = temp_path("runtime-local-order-home", "dir");
     let _home = EnvGuard::set("HOME", &home);
-    let _executor_home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-local-order-executor-home", "dir"),
-    );
-    let codex_home = temp_path("runtime-local-order-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
     let task_workspace = home
         .join("Documents")
         .join("Codex")
@@ -809,14 +766,6 @@ async fn runtime_task_list_applies_manual_order_without_project_state() {
 #[tokio::test]
 async fn runtime_task_list_coalesces_codex_git_worktrees_under_common_repo_root() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-worktree-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-worktree-codex-home", "dir"),
-    );
     let root = temp_path("runtime-worktree-root", "dir");
     let repo = root.join("Wegent");
     let git_dir = repo.join(".git");
@@ -909,12 +858,7 @@ async fn runtime_task_list_coalesces_codex_git_worktrees_under_common_repo_root(
 #[tokio::test]
 async fn runtime_task_list_filters_threads_to_codex_global_projects() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-global-filter-home", "dir"),
-    );
-    let codex_home = temp_path("runtime-global-filter-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
+    let codex_home = _lock.codex_home();
     write_codex_global_state(
         &codex_home,
         json!({
@@ -969,12 +913,7 @@ async fn runtime_task_list_filters_threads_to_codex_global_projects() {
 #[tokio::test]
 async fn runtime_task_list_preserves_codex_global_project_order() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-global-order-home", "dir"),
-    );
-    let codex_home = temp_path("runtime-global-order-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
+    let codex_home = _lock.codex_home();
     write_codex_global_state(
         &codex_home,
         json!({
@@ -1031,12 +970,7 @@ async fn runtime_task_list_preserves_codex_global_project_order() {
 #[tokio::test]
 async fn runtime_task_list_keeps_new_project_first_when_old_roots_are_missing_project_order() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-global-saved-order-home", "dir"),
-    );
-    let codex_home = temp_path("runtime-global-saved-order-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
+    let codex_home = _lock.codex_home();
     write_codex_global_state(
         &codex_home,
         json!({
@@ -1084,12 +1018,7 @@ async fn runtime_task_list_keeps_new_project_first_when_old_roots_are_missing_pr
 #[tokio::test]
 async fn runtime_task_list_matches_codex_saved_and_nested_project_order() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-global-nested-order-home", "dir"),
-    );
-    let codex_home = temp_path("runtime-global-nested-order-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
+    let codex_home = _lock.codex_home();
     write_codex_global_state(
         &codex_home,
         json!({
@@ -1181,12 +1110,7 @@ async fn runtime_task_list_matches_codex_saved_and_nested_project_order() {
 #[tokio::test]
 async fn runtime_task_list_preserves_remote_codex_projects() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-remote-project-home", "dir"),
-    );
-    let codex_home = temp_path("runtime-remote-project-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
+    let codex_home = _lock.codex_home();
     write_codex_global_state(
         &codex_home,
         json!({
@@ -1254,12 +1178,7 @@ async fn runtime_task_list_preserves_remote_codex_projects() {
 #[tokio::test]
 async fn runtime_task_list_uses_thread_root_hints_and_skips_projectless_threads() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-thread-hints-home", "dir"),
-    );
-    let codex_home = temp_path("runtime-thread-hints-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
+    let codex_home = _lock.codex_home();
     write_codex_global_state(
         &codex_home,
         json!({
@@ -1315,12 +1234,7 @@ async fn runtime_task_list_uses_thread_root_hints_and_skips_projectless_threads(
 #[tokio::test]
 async fn runtime_task_list_puts_new_unlisted_tasks_before_manual_project_order() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-hinted-order-home", "dir"),
-    );
-    let codex_home = temp_path("runtime-hinted-order-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
+    let codex_home = _lock.codex_home();
     write_codex_global_state(
         &codex_home,
         json!({
@@ -1404,12 +1318,7 @@ async fn runtime_task_list_puts_new_unlisted_tasks_before_manual_project_order()
 #[tokio::test]
 async fn runtime_task_list_ignores_stale_manual_order_without_matching_threads() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-stale-order-home", "dir"),
-    );
-    let codex_home = temp_path("runtime-stale-order-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
+    let codex_home = _lock.codex_home();
     write_codex_global_state(
         &codex_home,
         json!({
@@ -1473,10 +1382,7 @@ async fn runtime_task_list_ignores_stale_manual_order_without_matching_threads()
 #[tokio::test]
 async fn runtime_archives_project_and_all_conversations() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-archive-project-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let codex_home = temp_path("runtime-archive-project-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
+    let codex_home = _lock.codex_home();
     write_codex_global_state(
         &codex_home,
         json!({
@@ -1550,10 +1456,8 @@ async fn runtime_archives_project_and_all_conversations() {
 #[tokio::test]
 async fn runtime_workspace_rename_and_remove_update_project_state() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-workspace-manage-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let codex_home = temp_path("runtime-workspace-manage-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
+    let executor_home = _lock.executor_home();
+    let codex_home = _lock.codex_home();
     let legacy_path = codex_home.join(".codex-global-state.json");
     write_codex_global_state(
         &codex_home,
@@ -1657,10 +1561,8 @@ async fn runtime_workspace_rename_and_remove_update_project_state() {
 #[tokio::test]
 async fn runtime_workspace_imports_legacy_oplog_once_and_writes_only_project_state() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-workspace-oplog-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let codex_home = temp_path("runtime-workspace-oplog-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
+    let executor_home = _lock.executor_home();
+    let codex_home = _lock.codex_home();
     write_codex_global_state(
         &codex_home,
         json!({
@@ -1753,12 +1655,7 @@ async fn runtime_workspace_imports_legacy_oplog_once_and_writes_only_project_sta
 #[tokio::test]
 async fn runtime_task_list_keeps_cached_codex_store_entries_until_provider_discovers_thread() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-stale-store-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-stale-store-codex-home", "dir"),
-    );
+    let executor_home = _lock.executor_home();
     let fake_codex = write_fake_codex_empty(&temp_path("runtime-stale-store-log", "jsonl"));
     let index_path = executor_home.join("runtime-work").join("index.json");
     fs::create_dir_all(index_path.parent().unwrap()).unwrap();
@@ -1813,12 +1710,7 @@ async fn runtime_task_list_keeps_cached_codex_store_entries_until_provider_disco
 #[tokio::test]
 async fn runtime_task_list_keeps_distinct_tasks_with_matching_titles() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-pending-shadow-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-pending-shadow-codex-home", "dir"),
-    );
+    let executor_home = _lock.executor_home();
     let threads = json!([
         {
             "id": "thread-real",
@@ -1877,12 +1769,7 @@ async fn runtime_task_list_keeps_distinct_tasks_with_matching_titles() {
 #[tokio::test]
 async fn runtime_task_list_ignores_persisted_running_state_for_unmapped_tasks() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-stale-pending-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-stale-pending-codex-home", "dir"),
-    );
+    let executor_home = _lock.executor_home();
     let fake_codex = write_fake_codex_empty(&temp_path("runtime-stale-pending-log", "jsonl"));
     let index_path = executor_home.join("runtime-work").join("index.json");
     fs::create_dir_all(index_path.parent().unwrap()).unwrap();

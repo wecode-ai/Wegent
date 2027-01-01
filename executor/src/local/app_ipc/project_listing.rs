@@ -43,8 +43,7 @@ pub(super) async fn import(
             .map(str::to_owned)
             .collect::<Vec<_>>();
         if roots.is_empty() {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "roots must contain at least one workspace path",
             ));
         }

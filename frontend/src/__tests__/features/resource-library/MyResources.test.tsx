@@ -7,7 +7,13 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 
 import { listGroups } from '@/apis/groups'
-import { MyResources } from '@/features/resource-library/components/MyResources'
+import { useTeamCapabilityGroups } from '@/features/resource-library/useTeamCapabilityGroups'
+import { MyResources as ResourceManagers } from '@/features/resource-library/components/MyResources'
+
+function MyResources(props: Omit<React.ComponentProps<typeof ResourceManagers>, 'groups'>) {
+  const { groups } = useTeamCapabilityGroups()
+  return <ResourceManagers {...props} groups={groups} />
+}
 
 Element.prototype.scrollIntoView = jest.fn()
 
@@ -25,10 +31,11 @@ jest.mock('@/apis/groups', () => ({
   listGroups: jest.fn(),
 }))
 
-jest.mock('@/features/settings/components/TeamListWithScope', () => ({
-  TeamListWithScope: ({
+jest.mock('@/features/settings/components/TeamList', () => ({
+  __esModule: true,
+  default: ({
     scope,
-    selectedGroup,
+    groupName,
     sourceControls,
     sortControls,
     sortMode,
@@ -37,7 +44,7 @@ jest.mock('@/features/settings/components/TeamListWithScope', () => ({
     compact,
   }: {
     scope: string
-    selectedGroup?: string | null
+    groupName?: string | null
     sourceControls?: React.ReactNode
     sortControls?: React.ReactNode
     sortMode?: string
@@ -48,7 +55,7 @@ jest.mock('@/features/settings/components/TeamListWithScope', () => ({
     <div
       data-testid="agent-resource-manager"
       data-scope={scope}
-      data-group={selectedGroup ?? ''}
+      data-group={groupName ?? ''}
       data-sort={sortMode ?? ''}
       data-hide-create-actions={hideCreateActions ? 'true' : 'false'}
       data-group-filter={groupFilter?.join(',') || ''}
@@ -60,10 +67,11 @@ jest.mock('@/features/settings/components/TeamListWithScope', () => ({
   ),
 }))
 
-jest.mock('@/features/settings/components/ModelListWithScope', () => ({
-  ModelListWithScope: ({
+jest.mock('@/features/settings/components/ModelList', () => ({
+  __esModule: true,
+  default: ({
     scope,
-    selectedGroup,
+    groupName,
     sourceControls,
     sortControls,
     sortMode,
@@ -73,7 +81,7 @@ jest.mock('@/features/settings/components/ModelListWithScope', () => ({
     compact,
   }: {
     scope: string
-    selectedGroup?: string | null
+    groupName?: string | null
     sourceControls?: React.ReactNode
     sortControls?: React.ReactNode
     sortMode?: string
@@ -85,7 +93,7 @@ jest.mock('@/features/settings/components/ModelListWithScope', () => ({
     <div
       data-testid="model-resource-manager"
       data-scope={scope}
-      data-group={selectedGroup ?? ''}
+      data-group={groupName ?? ''}
       data-sort={sortMode ?? ''}
       data-source={sourceFilter ?? ''}
       data-category-filter={categoryFilter ?? ''}
@@ -98,17 +106,18 @@ jest.mock('@/features/settings/components/ModelListWithScope', () => ({
   ),
 }))
 
-jest.mock('@/features/settings/components/ShellListWithScope', () => ({
-  ShellListWithScope: ({
+jest.mock('@/features/settings/components/ShellList', () => ({
+  __esModule: true,
+  default: ({
     scope,
-    selectedGroup,
+    groupName,
     sourceControls,
     sortControls,
     sortMode,
     compact,
   }: {
     scope: string
-    selectedGroup?: string | null
+    groupName?: string | null
     sourceControls?: React.ReactNode
     sortControls?: React.ReactNode
     sortMode?: string
@@ -117,7 +126,7 @@ jest.mock('@/features/settings/components/ShellListWithScope', () => ({
     <div
       data-testid="shell-resource-manager"
       data-scope={scope}
-      data-group={selectedGroup ?? ''}
+      data-group={groupName ?? ''}
       data-sort={sortMode ?? ''}
       data-compact={compact ? 'true' : 'false'}
     >
@@ -159,17 +168,18 @@ jest.mock('@/features/settings/components/SkillListWithScope', () => ({
   ),
 }))
 
-jest.mock('@/features/settings/components/RetrieverListWithScope', () => ({
-  RetrieverListWithScope: ({
+jest.mock('@/features/settings/components/RetrieverList', () => ({
+  __esModule: true,
+  default: ({
     scope,
-    selectedGroup,
+    groupName,
     sourceControls,
     sortControls,
     sortMode,
     compact,
   }: {
     scope: string
-    selectedGroup?: string | null
+    groupName?: string | null
     sourceControls?: React.ReactNode
     sortControls?: React.ReactNode
     sortMode?: string
@@ -178,7 +188,7 @@ jest.mock('@/features/settings/components/RetrieverListWithScope', () => ({
     <div
       data-testid="retriever-resource-manager"
       data-scope={scope}
-      data-group={selectedGroup ?? ''}
+      data-group={groupName ?? ''}
       data-sort={sortMode ?? ''}
       data-compact={compact ? 'true' : 'false'}
     >
@@ -669,5 +679,6 @@ describe('MyResources', () => {
     const modelResourceManager = await screen.findByTestId('model-resource-manager')
     expect(modelResourceManager).toHaveAttribute('data-scope', 'group')
     expect(modelResourceManager).toHaveAttribute('data-group', 'platform')
+    expect(mockListGroups).toHaveBeenCalledTimes(1)
   })
 })

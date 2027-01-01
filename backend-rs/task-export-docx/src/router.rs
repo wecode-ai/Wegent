@@ -185,14 +185,11 @@ impl From<FastApiError> for ExportError {
 }
 
 fn not_found() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Task not found")
+    FastApiError::not_found("Task not found")
 }
 
 fn internal_error() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Failed to generate DOCX document",
-    )
+    FastApiError::internal_server_error("Failed to generate DOCX document")
 }
 
 /// An unhandled failure in the download-url handler. The source endpoint has no
@@ -279,8 +276,7 @@ async fn export(
                     continue;
                 }
                 let id: i64 = part.parse().map_err(|_| {
-                    FastApiError::detail(
-                        StatusCode::BAD_REQUEST,
+                    FastApiError::bad_request(
                         "Invalid message_ids format. Must be comma-separated integers.",
                     )
                 })?;

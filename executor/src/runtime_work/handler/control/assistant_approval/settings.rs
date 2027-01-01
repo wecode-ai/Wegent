@@ -67,7 +67,7 @@ impl AssistantApprovalOwner {
         }
         let result = match params.get("result") {
             Some(value) if value.is_object() => Ok(value.clone()),
-            _ if params["error"] == "invalid_settings" => Err(AppIpcError::new("bad_request","Unknown setting or invalid value. Check the schema returned by get_workbench_settings.")),
+            _ if params["error"] == "invalid_settings" => Err(AppIpcError::bad_request("Unknown setting or invalid value. Check the schema returned by get_workbench_settings.")),
             _ => Err(unavailable()),
         };
         requests

@@ -15,6 +15,7 @@
 
 use brz_mysql::MysqlError;
 use serde_json::Value;
+use wegent_protocol::JsonFields;
 
 use crate::device_identity::{
     DeviceKindRow, DeviceType, identity_from_device, record_id_from_route, resolve_device_alias,
@@ -158,16 +159,12 @@ async fn extract_project_device_id<Q: MysqlExecutor>(
         return Ok(None);
     };
     if let Some(execution) = config.get("execution").filter(|value| value.is_object()) {
-        let target_type = execution.get("targetType").and_then(Value::as_str);
+        let target_type = execution.get_str("targetType");
         if matches!(target_type, Some("local" | "cloud" | "remote")) {
-            return Ok(clean_string(
-                execution.get("deviceId").and_then(Value::as_str),
-            ));
+            return Ok(clean_string(execution.get_str("deviceId")));
         }
     }
-    Ok(clean_string(
-        config.get("device_id").and_then(Value::as_str),
-    ))
+    Ok(clean_string(config.get_str("device_id")))
 }
 
 /// `extract_task_device_id`: the Task spec's bound device id.

@@ -673,7 +673,7 @@ impl RuntimeWorkRpcHandler {
                             },
                         )
                         .and_then(|()| result.prepared.stage_batch(&handler.store))
-                        .map_err(|err| AppIpcError::new("storage_error", err.to_string()))?;
+                        .map_err(|err| AppIpcError::storage_error(err.to_string()))?;
                     if message["suppressedUserMessage"] == true {
                         continue;
                     }

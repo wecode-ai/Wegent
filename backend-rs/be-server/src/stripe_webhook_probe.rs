@@ -19,8 +19,6 @@
 //! response's `x-request-id` (the recorded `86133d53`) like every other Rust
 //! API.
 
-use brz_http_server::StatusCode;
-
 use crate::http_compat::FastApiError;
 
 /// `POST /api/stripe/webhook`: return FastAPI's default not-found body for
@@ -31,12 +29,13 @@ async fn stripe_webhook_probe() -> Result<(), FastApiError> {
     // as `application/json`; reproduce it exactly. The route is unmounted, so
     // the framework rejects the request before it parses the JSON body or
     // verifies the signature header.
-    Err(FastApiError::detail(StatusCode::NOT_FOUND, "Not Found"))
+    Err(FastApiError::not_found("Not Found"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[tokio::test]
     async fn returns_the_fastapi_default_not_found_response() {

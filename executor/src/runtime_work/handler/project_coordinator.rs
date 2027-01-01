@@ -13,8 +13,7 @@ pub(super) fn validate_project_coordinator_target(
                 .chars()
                 .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
     }) {
-        return Err(AppIpcError::new(
-            "bad_request",
+        return Err(AppIpcError::bad_request(
             "Invalid project or group identity",
         ));
     }
@@ -48,7 +47,7 @@ impl RuntimeWorkRpcHandler {
                 .map_err(settings_error);
         }
         if storage != "cloud" {
-            return Err(AppIpcError::new("bad_request", "Invalid project storage"));
+            return Err(AppIpcError::bad_request("Invalid project storage"));
         }
         self.verify_runtime_user(&json!({"userId":user})).await?;
         let details = self
@@ -78,8 +77,7 @@ impl RuntimeWorkRpcHandler {
             .as_array()
             .and_then(|rows| rows.iter().find(|row| row["id"] == group))
             .ok_or_else(|| {
-                AppIpcError::new(
-                    "permission_denied",
+                AppIpcError::permission_denied(
                     "The collaboration group is no longer in this project",
                 )
             })?
@@ -112,10 +110,7 @@ impl RuntimeWorkRpcHandler {
                 })
                 .filter(|row| row["status"] == "active" && row["canUse"] == true)
                 .ok_or_else(|| {
-                    AppIpcError::new(
-                        "permission_denied",
-                        "The project leader is unavailable to this user",
-                    )
+                    AppIpcError::permission_denied("The project leader is unavailable to this user")
                 })?;
             super::stand_in_agent::cloud_agent_profile(agent)?
         } else {
@@ -134,7 +129,7 @@ impl RuntimeWorkRpcHandler {
         let user = payload["userId"]
             .as_i64()
             .filter(|id| *id >= 0)
-            .ok_or_else(|| AppIpcError::new("bad_request", "userId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("userId is required"))?;
         let project = super::stand_in_tasks::required(&payload, "projectId")?;
         let group = super::stand_in_tasks::required(&payload, "groupId")?;
         let storage = super::stand_in_tasks::required(&payload, "projectStore")?;
@@ -223,8 +218,7 @@ impl RuntimeWorkRpcHandler {
             if compiled["runtimeHandle"]["wegentTeam"]["id"] != team
                 || compiled["payload"]["taskId"] != task_id
             {
-                return Err(AppIpcError::new(
-                    "invalid_response",
+                return Err(AppIpcError::invalid_response(
                     "Compiled coordinator Team identity does not match",
                 ));
             }
@@ -279,7 +273,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(payload);
         }
         let user = origin["userId"].as_i64().ok_or_else(|| {
-            AppIpcError::new("permission_denied", "Project conversation owner is missing")
+            AppIpcError::permission_denied("Project conversation owner is missing")
         })?;
         let context = self
             .project_coordinator_context(

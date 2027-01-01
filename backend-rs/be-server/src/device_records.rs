@@ -232,10 +232,11 @@ async fn delete_device(
         mysql,
         user_id,
         &device_id,
-        || FastApiError::detail(
-            brz_http_server::StatusCode::CONFLICT,
-            format!("Duplicate active device identity {device_id}; select a device record explicitly"),
-        ),
+        || {
+            FastApiError::conflict(format!(
+                "Duplicate active device identity {device_id}; select a device record explicitly"
+            ))
+        },
     )
     .await?
     .ok_or_else(|| device_not_found(&device_id))?;
@@ -252,10 +253,7 @@ async fn delete_device(
 }
 
 fn device_not_found(device_id: &str) -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::NOT_FOUND,
-        format!("Device '{device_id}' not found"),
-    )
+    FastApiError::not_found(format!("Device '{device_id}' not found"))
 }
 
 fn device_deletion_response(
@@ -446,10 +444,7 @@ async fn delete_device_record(
             message: REMOVED_MESSAGE,
         }),
         Ok(RecordDeletion::NotFound) => Err(record_not_found()),
-        Ok(RecordDeletion::Conflict) => Err(FastApiError::detail(
-            brz_http_server::StatusCode::CONFLICT,
-            IDENTITY_CONFLICT_MESSAGE,
-        )),
+        Ok(RecordDeletion::Conflict) => Err(FastApiError::conflict(IDENTITY_CONFLICT_MESSAGE)),
         Ok(RecordDeletion::StatusUnavailable) => Err(status_unavailable()),
         Ok(RecordDeletion::Undecodable) => {
             // The source's `json.loads` of an online-state payload surfaces an
@@ -645,19 +640,13 @@ fn decode_online_document(value: Option<&RedisBytes>) -> Result<Option<Value>, (
 use brz_json::adapters::python_truthy;
 
 fn record_not_found() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::NOT_FOUND,
-        "Device record not found",
-    )
+    FastApiError::not_found("Device record not found")
 }
 
 /// The endpoint's 503 (`HTTPException(503, "Device status is temporarily
 /// unavailable")`).
 fn status_unavailable() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::SERVICE_UNAVAILABLE,
-        "Device status is temporarily unavailable",
-    )
+    FastApiError::service_unavailable("Device status is temporarily unavailable")
 }
 
 /// The `subtasks` probe row; only its presence matters.

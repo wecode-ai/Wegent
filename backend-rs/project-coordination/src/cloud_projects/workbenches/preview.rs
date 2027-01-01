@@ -42,10 +42,7 @@ async fn published(state: &ProjectState, user: i32, project: i64, release: &str)
 }
 
 fn unavailable() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Preview storage unavailable",
-    )
+    FastApiError::service_unavailable("Preview storage unavailable")
 }
 
 async fn prepare_bundle(
@@ -85,10 +82,7 @@ pub(super) async fn prepare(
         .await
         .map_err(|_| unavailable())?;
     if stored == 0 {
-        return Err(FastApiError::detail(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Too many active previews",
-        ));
+        return Err(FastApiError::too_many_requests("Too many active previews"));
     }
     let bundle = match prepare_bundle(state, user, project, body).await {
         Ok(value) => value,

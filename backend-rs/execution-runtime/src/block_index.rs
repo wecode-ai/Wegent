@@ -199,8 +199,7 @@ mod tests {
     use std::sync::Mutex;
 
     use brz_redis::{
-        EncodeRedisArg, EncodeRedisArgs, FromRedisBulk, FromRedisValue, RedisResult, RedisValues,
-        Value as RedisValue,
+        EncodeRedisArg, EncodeRedisArgs, FromRedisValue, RedisResult, Value as RedisValue,
     };
 
     use super::super::identified_text::append;
@@ -221,6 +220,7 @@ mod tests {
     }
 
     impl Redis for ScriptedEvalRedis {
+        wegent_backend_test_support::redis_stubs!(get, set, del_many, mget, pfcount, hget, hmget);
         async fn eval<S, K, A, R>(&self, _script: S, keys: K, arguments: A) -> RedisResult<R>
         where
             S: EncodeRedisArg + Send,
@@ -250,65 +250,6 @@ mod tests {
             _command: brz_redis::Cmd,
         ) -> RedisResult<R> {
             R::from_redis_value(&RedisValue::Array(Vec::new()))
-        }
-
-        async fn get<K, R>(&self, _key: K) -> RedisResult<Option<R>>
-        where
-            K: EncodeRedisArg + Send,
-            R: FromRedisBulk + Send,
-        {
-            Ok(None)
-        }
-
-        async fn set<K, V>(&self, _key: K, _value: V) -> RedisResult<()>
-        where
-            K: EncodeRedisArg + Send,
-            V: EncodeRedisArg + Send,
-        {
-            Ok(())
-        }
-
-        async fn del_many<K>(&self, _keys: K) -> RedisResult<i64>
-        where
-            K: EncodeRedisArgs + Send,
-        {
-            Ok(0)
-        }
-
-        async fn mget<K, R>(&self, _keys: K) -> RedisResult<Vec<Option<R>>>
-        where
-            K: EncodeRedisArgs + Send,
-            R: FromRedisBulk + Send,
-        {
-            Ok(Vec::new())
-        }
-
-        async fn pfcount<K>(&self, _keys: K) -> RedisResult<i64>
-        where
-            K: EncodeRedisArgs + Send,
-        {
-            Ok(0)
-        }
-
-        async fn hget<K, F, R>(&self, _key: K, _field: F) -> RedisResult<Option<R>>
-        where
-            K: EncodeRedisArg + Send,
-            F: EncodeRedisArg + Send,
-            R: FromRedisBulk + Send,
-        {
-            Ok(None)
-        }
-
-        async fn hmget<K, F, R>(&self, _key: K, _fields: F) -> RedisResult<RedisValues<R>>
-        where
-            K: EncodeRedisArg + Send,
-            F: EncodeRedisArgs + Send,
-            R: FromRedisBulk + Send,
-        {
-            Err(brz_redis::RedisError::new(
-                brz_redis::ErrorKind::ClientError,
-                "stub does not serve HMGET",
-            ))
         }
     }
 

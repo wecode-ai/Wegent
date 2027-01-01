@@ -5,6 +5,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+use wegent_protocol::JsonFields;
 
 use fs2::FileExt;
 use serde_json::{json, Value};
@@ -87,8 +88,7 @@ pub fn personal_team(request: &ExecutionRequest) -> bool {
     request.extra.get("team_id") == Some(&json!(0))
         && request
             .extra
-            .get("team_ref")
-            .and_then(Value::as_str)
+            .get_str("team_ref")
             .is_some_and(|id| id.starts_with("stand-in-team-"))
         && request.bot[0]["native_capability_scope"] == "bot"
 }
@@ -98,8 +98,7 @@ fn named_home_at(root: &Path, request: &ExecutionRequest) -> Result<PathBuf, Str
         let owner = request_user_id(request).ok_or("Personal Team owner is missing")?;
         let team = request
             .extra
-            .get("team_ref")
-            .and_then(Value::as_str)
+            .get_str("team_ref")
             .ok_or("Personal Team identity is missing")?;
         root.join("personal-teams")
             .join(owner)
@@ -107,12 +106,7 @@ fn named_home_at(root: &Path, request: &ExecutionRequest) -> Result<PathBuf, Str
     } else {
         home_with_user(root, request, current_user_component(request)?)?
     };
-    if request
-        .extra
-        .get("collaboration_model")
-        .and_then(Value::as_str)
-        == Some("pipeline")
-    {
+    if request.extra.get_str("collaboration_model") == Some("pipeline") {
         let bot = request
             .bot
             .as_array()
@@ -153,8 +147,7 @@ fn home_with_user(root: &Path, request: &ExecutionRequest, user: &str) -> Result
     )?;
     let name = request
         .extra
-        .get("team_name")
-        .and_then(Value::as_str)
+        .get_str("team_name")
         .ok_or("Agent name is missing")?;
     Ok(root
         .join("agents")
@@ -169,13 +162,8 @@ fn legacy_owner_component(request: &ExecutionRequest) -> Result<String, String> 
         .extra
         .get("team_owner")
         .ok_or("Agent resource owner is missing")?;
-    let name = path_component(
-        owner
-            .get("name")
-            .and_then(Value::as_str)
-            .ok_or("Agent owner name is missing")?,
-    )?;
-    match owner.get("kind").and_then(Value::as_str) {
+    let name = path_component(owner.get_str("name").ok_or("Agent owner name is missing")?)?;
+    match owner.get_str("kind") {
         Some("public") if owner.get("id") == Some(&json!(0)) && name == "public" => {
             Ok("public".to_owned())
         }
@@ -212,8 +200,7 @@ fn legacy_named_home_at(root: &Path, request: &ExecutionRequest) -> Result<PathB
     };
     let name = request
         .extra
-        .get("team_name")
-        .and_then(Value::as_str)
+        .get_str("team_name")
         .ok_or("Agent name is missing")?;
     Ok(root
         .join("agents")
@@ -266,8 +253,7 @@ fn request_user_id(request: &ExecutionRequest) -> Option<String> {
 fn request_backend(request: &ExecutionRequest) -> Option<&str> {
     request
         .extra
-        .get("authenticated_backend_url")
-        .and_then(Value::as_str)
+        .get_str("authenticated_backend_url")
         .or(request.backend_url.as_deref())
 }
 
@@ -302,8 +288,7 @@ fn request_identity(request: &ExecutionRequest) -> Result<Value, String> {
     path_component(
         request
             .extra
-            .get("team_name")
-            .and_then(Value::as_str)
+            .get_str("team_name")
             .ok_or("Agent name is missing")?,
     )?;
     identity["team_namespace"] = json!(request.team_namespace);
@@ -571,9 +556,7 @@ fn verified_legacy_home(
         } else {
             identity["task_id"] = json!(request.task_id);
         }
-        if marker.get("schema_version").and_then(Value::as_u64) != Some(schema)
-            || !marker_matches(&marker, &identity)
-        {
+        if marker.get_u64("schema_version") != Some(schema) || !marker_matches(&marker, &identity) {
             return Err("Legacy agent Home identity does not match the execution".to_owned());
         }
         return Ok(Some((home, lock)));

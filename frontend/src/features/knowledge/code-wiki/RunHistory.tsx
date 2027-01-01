@@ -18,13 +18,8 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Spinner } from '@/components/ui/spinner'
 import { useTranslation } from '@/hooks/useTranslation'
 import { formatRelativeTime } from '@/utils/dateTime'
@@ -306,20 +301,16 @@ function RunRow({
               {t('codeWiki.history.viewFailure')}
             </button>
             <Dialog open={showingFailure} onOpenChange={setShowingFailure}>
-              <DialogContent
+              <DialogPanel
                 className="max-h-[80vh] overflow-auto"
                 data-testid="code-wiki-run-error-details"
+                heading={t('codeWiki.history.failureDetailsTitle')}
+                description={t('codeWiki.history.failureDetailsDescription')}
               >
-                <DialogHeader>
-                  <DialogTitle>{t('codeWiki.history.failureDetailsTitle')}</DialogTitle>
-                  <DialogDescription>
-                    {t('codeWiki.history.failureDetailsDescription')}
-                  </DialogDescription>
-                </DialogHeader>
                 <pre className="whitespace-pre-wrap break-words text-sm text-amber-500">
                   {reason}
                 </pre>
-              </DialogContent>
+              </DialogPanel>
             </Dialog>
           </>
         )}

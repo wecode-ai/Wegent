@@ -6,7 +6,6 @@ use crate::{
     CallFailure, RuntimeWorkState, auth::SessionUser, http_compat::FastApiError,
     runtime_work_http::services,
 };
-use brz_http_server::StatusCode;
 use serde_json::{Value, json};
 
 #[brz_http_server::get("/api/devices/:device_id/runtime-settings")]
@@ -27,7 +26,7 @@ async fn get_runtime_settings(
     )
     .await
     .map_err(|e| match e {
-        CallFailure::Rpc(e) => FastApiError::detail(StatusCode::SERVICE_UNAVAILABLE, e.message),
+        CallFailure::Rpc(e) => FastApiError::service_unavailable(e.message),
         CallFailure::Internal => FastApiError::unhandled(),
     })?;
     settings(&device_id, &result)
@@ -56,8 +55,7 @@ fn settings(device: &str, result: &Value) -> Result<Value, FastApiError> {
             continue;
         }
         if !v.as_i64().is_some_and(|n| (1..=20).contains(&n)) {
-            return Err(FastApiError::detail(
-                StatusCode::BAD_GATEWAY,
+            return Err(FastApiError::bad_gateway(
                 "Device returned invalid runtime settings",
             ));
         }

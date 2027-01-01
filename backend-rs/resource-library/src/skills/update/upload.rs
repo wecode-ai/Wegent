@@ -77,12 +77,9 @@ pub(super) async fn create(
     }
     // Bound CPU and expanded archive memory even if a request is cancelled.
     static UPLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-    let permit = UPLOADS.try_acquire().map_err(|_| {
-        FastApiError::detail(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Skill upload capacity exhausted",
-        )
-    })?;
+    let permit = UPLOADS
+        .try_acquire()
+        .map_err(|_| FastApiError::service_unavailable("Skill upload capacity exhausted"))?;
     let bytes = file.bytes.clone();
     let zip_name = filename.to_owned();
     let mut package = tokio::task::spawn_blocking(move || {

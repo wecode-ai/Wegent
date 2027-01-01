@@ -4,7 +4,6 @@
 //! Activate a deployment-owned profile. No client-supplied URL, credentials,
 //! action definitions or headers enter the shared system catalog.
 
-use brz_http_server::StatusCode;
 use brz_mysql::{Mysql, MysqlTransaction, RequestMysql};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -140,17 +139,11 @@ impl Profile {
 }
 
 fn conflict() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::CONFLICT,
-        "Connector profile has changed or the name is in use",
-    )
+    FastApiError::conflict("Connector profile has changed or the name is in use")
 }
 
 fn invalid() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "Invalid connector release selection",
-    )
+    FastApiError::unprocessable_entity("Invalid connector release selection")
 }
 
 #[brz_http_server::get("/api/admin/connector-profiles")]
@@ -255,12 +248,8 @@ async fn activate(
     body: &[u8],
 ) -> Result<Summary, FastApiError> {
     ensure_admin(&admin)?;
-    let change: Activation = serde_json::from_slice(body).map_err(|_| {
-        FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid connector profile change",
-        )
-    })?;
+    let change: Activation = serde_json::from_slice(body)
+        .map_err(|_| FastApiError::unprocessable_entity("Invalid connector profile change"))?;
     let service = deployment()?;
     let imported = db::projected_app_by_slug(&mysql, &slug, db::SUMMARY_COLUMNS)
         .await

@@ -208,8 +208,7 @@ impl Bridge {
         input: BridgeInput<'_>,
     ) -> Result<Self, FastApiError> {
         let url = input.target_url.ok_or_else(|| {
-            FastApiError::detail(
-                brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
+            FastApiError::internal_server_error(
                 "LLM request failed: Chat Shell SSE dispatch requires a target URL",
             )
         })?;

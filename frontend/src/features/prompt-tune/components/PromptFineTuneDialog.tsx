@@ -5,14 +5,8 @@
 'use client'
 
 import { useState, useCallback } from 'react'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-  DialogFooter,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { Wand2 } from 'lucide-react'
@@ -137,19 +131,19 @@ export default function PromptFineTuneDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent
+      <DialogPanel
         className={`${isMobile ? 'max-w-[95vw] h-[90vh]' : 'max-w-[900px] h-[700px]'} flex flex-col p-0 gap-0`}
-      >
-        <DialogHeader className="px-4 py-3 border-b border-border flex-shrink-0">
-          <DialogTitle className="flex items-center gap-2 text-lg">
+        heading={
+          <>
             <Wand2 className="w-5 h-5 text-primary" />
             {t('dialog.title')}
-          </DialogTitle>
-          <DialogDescription className="text-sm text-text-muted">
-            {t('dialog.description')}
-          </DialogDescription>
-        </DialogHeader>
-
+          </>
+        }
+        headerClassName="px-4 py-3 border-b border-border flex-shrink-0"
+        headingClassName="flex items-center gap-2 text-lg"
+        description={t('dialog.description')}
+        descriptionClassName="text-sm text-text-muted"
+      >
         <div className={`flex-1 min-h-0 flex ${isMobile ? 'flex-col' : 'flex-row'}`}>
           <div className={`${isMobile ? 'h-1/2' : 'w-1/2'} border-r border-border overflow-hidden`}>
             <PromptTestPanel
@@ -199,7 +193,7 @@ export default function PromptFineTuneDialog({
             </div>
           </div>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

@@ -30,7 +30,7 @@ use wegent_execution_knowledge::kb_context_creation::KbToolRef;
 use std::io;
 use std::pin::Pin;
 
-use brz_http_server::{Bytes, HttpResponse, StatusCode};
+use brz_http_server::{Bytes, HttpResponse};
 use serde_json::Value;
 
 use crate::http_compat::FastApiError;
@@ -367,7 +367,7 @@ pub async fn dispatch_create(
                 .await
                 .map_err(|error| {
                     if error == wegent_responses_streaming::streaming_bridge::SUBTASK_NOT_DISPATCHABLE {
-                        FastApiError::detail(StatusCode::CONFLICT, error)
+                        FastApiError::conflict(error)
                     } else {
                         tracing::error!(%error, task_id = request.task_id, "embedded Chat dispatch claim failed");
                         FastApiError::internal()
@@ -404,8 +404,7 @@ pub async fn dispatch_create(
     // or terminal failure renders the source's
     // `500 {"detail": "LLM request failed: <message>"}`.
     let Some(url) = target.url.as_deref() else {
-        return Err(FastApiError::detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        return Err(FastApiError::internal_server_error(
             "LLM request failed: Chat Shell SSE dispatch requires a target URL",
         ));
     };
@@ -425,10 +424,7 @@ pub async fn dispatch_create(
             subtask_id = request.subtask_id,
             "responses synchronous Chat Shell stream failed"
         );
-        FastApiError::detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("LLM request failed: {message}"),
-        )
+        FastApiError::internal_server_error(format!("LLM request failed: {message}"))
     })?;
 
     // `_query_subtasks` + `_filter_current_assistant_turn`: only the assistant
@@ -610,8 +606,7 @@ pub(crate) async fn mark_subtask_running(
     })? {
         Ok(())
     } else {
-        Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        Err(FastApiError::conflict(
             wegent_responses_streaming::streaming_bridge::SUBTASK_NOT_DISPATCHABLE,
         ))
     }
@@ -676,10 +671,7 @@ pub(crate) async fn recover_before_dispatch(
         subtask_id = request.subtask_id,
         "executor recovery failure handled"
     );
-    Err(FastApiError::detail(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        message,
-    ))
+    Err(FastApiError::internal_server_error(message))
 }
 
 /// `_dispatch_http_callback`: admit the fire-and-forget executor-manager
@@ -892,10 +884,7 @@ mod tests {
     fn the_persisted_message_is_the_raised_detail() {
         // `_persist_terminal_failure` writes `str(e)` / the HTTPException
         // detail, which is the same message the client receives.
-        let error = FastApiError::detail(
-            brz_http_server::StatusCode::BAD_REQUEST,
-            "Model sample-model not found",
-        );
+        let error = FastApiError::bad_request("Model sample-model not found");
         assert_eq!(
             build_failure_message(&error),
             "Model sample-model not found"

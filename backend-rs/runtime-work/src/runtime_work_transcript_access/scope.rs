@@ -47,10 +47,7 @@ pub(super) async fn require_project_scope<M: Mysql>(
             .await
             .map_err(mysql_failure)?
     else {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::NOT_FOUND,
-            "Cloud project not found",
-        ));
+        return Err(FastApiError::not_found("Cloud project not found"));
     };
     // `db.get(CloudProject, str(cloud_project_id))` — a request-owned read
     // whose entity supplies the projection used by the access helpers.
@@ -61,10 +58,7 @@ pub(super) async fn require_project_scope<M: Mysql>(
         return Err(FastApiError::unhandled());
     };
     if !has_permission(role, "Viewer") {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::FORBIDDEN,
-            "Insufficient permission",
-        ));
+        return Err(FastApiError::forbidden("Insufficient permission"));
     }
     let task = task_item(mysql, scope.issue_id, project_id)
         .await
@@ -86,10 +80,7 @@ pub(super) async fn require_project_scope<M: Mysql>(
             // in the source; the caller's role is the only local authority.
             return Ok(project_id);
         }
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::NOT_FOUND,
-            "Project task not found",
-        ));
+        return Err(FastApiError::not_found("Project task not found"));
     };
     // `loop_item_service._require_item_access(db, task, user_id)` re-runs
     // `require_cloud_project_role(Viewer)`: the second point-access statement
@@ -115,16 +106,10 @@ pub(super) async fn require_project_scope<M: Mysql>(
         .await
         .map_err(mysql_failure)?
     {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::NOT_FOUND,
-            hidden_issue_detail,
-        ));
+        return Err(FastApiError::not_found(hidden_issue_detail));
     }
     if !has_permission(item_role, "Viewer") {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::FORBIDDEN,
-            "Insufficient permission",
-        ));
+        return Err(FastApiError::forbidden("Insufficient permission"));
     }
     Ok(project_id)
 }
@@ -394,7 +379,7 @@ fn local_scope_error(project_id: &str, item: Option<IssueProject>) -> FastApiErr
         // A matching local ID alone does not authorize cloud transcript access.
         Some(_) => "Cloud project not found",
     };
-    FastApiError::detail(brz_http_server::StatusCode::NOT_FOUND, detail)
+    FastApiError::not_found(detail)
 }
 
 #[cfg(test)]

@@ -9,6 +9,7 @@ use std::{
     io::{Cursor, Read, Write},
     path::{Path, PathBuf},
 };
+use wegent_protocol::JsonFields;
 
 use crate::mcp_response::{error_response, result_response, McpResponse};
 use base64::{engine::general_purpose, Engine as _};
@@ -65,10 +66,7 @@ pub async fn run() -> Result<(), String> {
 
 async fn handle_request(request: &Value) -> Option<McpResponse> {
     let id = request.get("id").cloned();
-    let method = request
-        .get("method")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let method = request.get_str("method").unwrap_or_default();
     match method {
         "notifications/initialized" => None,
         "initialize" => id.map(|id| {
@@ -129,8 +127,7 @@ async fn handle_request(request: &Value) -> Option<McpResponse> {
 
 pub(crate) fn mcp_tools(value: &Value) -> Vec<Value> {
     value
-        .get("tools")
-        .and_then(Value::as_array)
+        .get_array("tools")
         .into_iter()
         .flatten()
         .filter_map(|tool| {
@@ -151,8 +148,7 @@ pub(crate) fn mcp_tools(value: &Value) -> Vec<Value> {
         })
         .chain(
             value
-                .get("deferred_tools")
-                .and_then(Value::as_array)
+                .get_array("deferred_tools")
                 .into_iter()
                 .flatten()
                 .cloned(),
@@ -161,7 +157,7 @@ pub(crate) fn mcp_tools(value: &Value) -> Vec<Value> {
 }
 
 fn mcp_tool_input_schema(tool: &Value) -> Value {
-    match tool.get("name").and_then(Value::as_str) {
+    match tool.get_str("name") {
         Some(WEGENT_SITES_SAVE_SOURCE_REVISION) => json!({
             "type": "object",
             "additionalProperties": false,
@@ -255,20 +251,15 @@ fn mcp_tool_input_schema(tool: &Value) -> Value {
 fn normalize_tool_arguments(name: &str, arguments: Value) -> Result<Value, String> {
     match name {
         WEGENT_SITES_SAVE_SOURCE_REVISION => {
-            let Some(source_directory) = arguments
-                .get("source_directory")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
+            let Some(source_directory) = arguments.get_str("source_directory").map(str::to_owned)
             else {
                 return Ok(arguments);
             };
             prepare_wegent_sites_source_revision(arguments, &source_directory)
         }
         WEGENT_SITES_SUBMIT_MINIAPP_VERSION => {
-            let Some(source_archive_path) = arguments
-                .get("source_archive_path")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
+            let Some(source_archive_path) =
+                arguments.get_str("source_archive_path").map(str::to_owned)
             else {
                 return Ok(arguments);
             };
@@ -307,13 +298,13 @@ fn prepare_wegent_sites_source_revision(
         .pointer("/validation/passed")
         .and_then(Value::as_bool)
         != Some(true)
-        || manifest.get("source_sha256").and_then(Value::as_str) != Some(source_sha256)
+        || manifest.get_str("source_sha256") != Some(source_sha256)
     {
         return Err(
             "The requested source digest does not match a successful build manifest.".to_owned(),
         );
     }
-    if contract.get("project_id").and_then(Value::as_str) != Some(project_id) {
+    if contract.get_str("project_id") != Some(project_id) {
         return Err("Hosting Contract project_id does not match the selected Project.".to_owned());
     }
 
@@ -368,8 +359,7 @@ fn prepare_wegent_sites_miniapp_version(
     }
 
     let size_bytes = arguments
-        .get("size_bytes")
-        .and_then(Value::as_u64)
+        .get_u64("size_bytes")
         .ok_or_else(|| "size_bytes is required.".to_owned())?;
 
     let expected_archive_digest = string_argument(&arguments, "source_archive_sha256")?;
@@ -552,10 +542,7 @@ fn sha256_digest(bytes: &[u8]) -> String {
 
 pub(crate) fn tool_result(value: &Value) -> Value {
     let content = value.get("content").cloned().unwrap_or(Value::Null);
-    let is_error = value
-        .get("is_error")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let is_error = value.get_bool("is_error").unwrap_or(false);
     let mut result = if is_mcp_content(&content) {
         json!({ "content": content, "isError": is_error })
     } else if let Some(nested) = content.get("content").filter(|item| is_mcp_content(item)) {
@@ -578,11 +565,9 @@ pub(crate) fn tool_result(value: &Value) -> Value {
 
 fn is_mcp_content(value: &Value) -> bool {
     value.as_array().is_some_and(|items| {
-        items.iter().all(|item| {
-            item.get("type")
-                .and_then(Value::as_str)
-                .is_some_and(|kind| !kind.is_empty())
-        })
+        items
+            .iter()
+            .all(|item| item.get_str("type").is_some_and(|kind| !kind.is_empty()))
     })
 }
 
@@ -776,8 +761,7 @@ mod tests {
 
         assert!(normalized.get("source_directory").is_none());
         assert!(normalized
-            .get("source_archive_base64")
-            .and_then(Value::as_str)
+            .get_str("source_archive_base64")
             .is_some_and(|value| !value.is_empty()));
         assert_eq!(normalized["source_sha256"], json!(source_sha256));
         assert!(normalized["size_bytes"].as_u64().unwrap() > 0);

@@ -9,14 +9,8 @@ import { CheckCircle2, ExternalLink, Loader2 } from 'lucide-react'
 
 import { userApis } from '@/apis/user'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useToast } from '@/hooks/use-toast'
@@ -290,14 +284,11 @@ export function McpProviderConfigDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>{t(`${providerId}.modal.title`)}</DialogTitle>
-          <DialogDescription>
-            {t(`${providerId}.modal.description`, { service: resolvedServiceName })}
-          </DialogDescription>
-        </DialogHeader>
-
+      <DialogPanel
+        className="sm:max-w-lg"
+        heading={t(`${providerId}.modal.title`)}
+        description={t(`${providerId}.modal.description`, { service: resolvedServiceName })}
+      >
         <div className="space-y-4">
           <div className="rounded-md border border-border bg-surface px-4 py-3">
             <p className="text-sm text-text-secondary">{t(`${providerId}.modal.steps_intro`)}</p>
@@ -458,7 +449,7 @@ export function McpProviderConfigDialog({
             </Button>
           </div>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

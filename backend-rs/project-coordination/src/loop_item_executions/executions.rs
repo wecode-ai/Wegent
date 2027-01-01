@@ -26,6 +26,7 @@
 //!    resolves its candidate devices and the eligible-runner wait explanation
 //!    in [`super::runner_annotation`].
 use std::collections::HashMap;
+use wegent_protocol::JsonFields;
 
 use wegent_python_compat::py_str_set_order::PyStrSetOrder;
 
@@ -353,7 +354,7 @@ fn display_state(status: &str, observed_state: Option<&str>, sync_state: Option<
 /// `LoopItemExecution.executor_type`: the configured transport role, otherwise
 /// the persisted assignment shape.
 fn executor_type(selection: &Value, agent_id: Option<&str>, team_id: Option<i64>) -> String {
-    if let Some(kind) = selection.get("executor_kind").and_then(Value::as_str)
+    if let Some(kind) = selection.get_str("executor_kind")
         && matches!(kind, "generic_robot" | "collaboration_group_dispatch")
     {
         return kind.to_string();
@@ -523,14 +524,8 @@ impl ExecutionView {
             runtime_device_id: optional_text(row.runtime_device_id.as_deref()),
             runtime_task_id: optional_text(row.runtime_task_id.as_deref()),
             agent_max_concurrent_executions: agent_max,
-            runtime_profile_id: selection
-                .get("runtime_profile_id")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            runtime_source: selection
-                .get("runtime_source")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            runtime_profile_id: selection.get_str("runtime_profile_id").map(str::to_string),
+            runtime_source: selection.get_str("runtime_source").map(str::to_string),
             can_select_runtime,
             waiting_runtime_reason,
             runtime_payload: None,
@@ -710,10 +705,7 @@ async fn executions(
 
 /// `404 "Cloud project not found"` from `require_cloud_project_role`.
 fn cloud_project_not_found() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::NOT_FOUND,
-        "Cloud project not found",
-    )
+    FastApiError::not_found("Cloud project not found")
 }
 
 /// The source's uncaught exception body for a dependency failure.
@@ -985,13 +977,10 @@ async fn annotate_external_tasks(
         )
         .await
         .map_err(|error| {
-            FastApiError::detail(
-                brz_http_server::StatusCode::BAD_GATEWAY,
-                format!(
-                    "{}{error}",
-                    crate::board_snapshot::external_provider::PROVIDER_REQUEST_FAILED_PREFIX
-                ),
-            )
+            FastApiError::bad_gateway(format!(
+                "{}{error}",
+                crate::board_snapshot::external_provider::PROVIDER_REQUEST_FAILED_PREFIX
+            ))
         })?
     };
 

@@ -30,7 +30,7 @@ pub(super) fn matches(body: &Value) -> bool {
 }
 
 fn invalid() -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid Issue edit")
+    FastApiError::unprocessable_entity("Invalid Issue edit")
 }
 
 pub(super) fn due_at(value: &Value) -> Result<Option<chrono::NaiveDateTime>, FastApiError> {
@@ -62,8 +62,7 @@ fn validate_schedule(
     if let (Some(start), Some(end)) = (effective_start, effective_due)
         && start > end
     {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "start_at cannot be after due_at",
         ));
     }

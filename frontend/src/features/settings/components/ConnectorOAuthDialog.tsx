@@ -8,14 +8,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { Loader2 } from 'lucide-react'
 import { adminApis, type UserConnectorApp } from '@/apis/admin'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Tag } from '@/components/ui/tag'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -119,18 +113,15 @@ function ConnectorOAuthSession({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-testid="connector-oauth-dialog">
-        <DialogHeader>
-          <DialogTitle>
-            {app
-              ? t('common:integrations.connector_apps.dialog_title', { name: app.name })
-              : t('common:integrations.connector_apps.title')}
-          </DialogTitle>
-          <DialogDescription>
-            {t('common:integrations.connector_apps.dialog_description')}
-          </DialogDescription>
-        </DialogHeader>
-
+      <DialogPanel
+        data-testid="connector-oauth-dialog"
+        heading={
+          app
+            ? t('common:integrations.connector_apps.dialog_title', { name: app.name })
+            : t('common:integrations.connector_apps.title')
+        }
+        description={t('common:integrations.connector_apps.dialog_description')}
+      >
         {loading ? (
           <div className="flex justify-center py-6">
             <Loader2 className="h-5 w-5 animate-spin text-text-muted" />
@@ -192,7 +183,7 @@ function ConnectorOAuthSession({
             </Button>
           ) : null}
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

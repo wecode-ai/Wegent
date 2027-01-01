@@ -21,6 +21,7 @@ use brz_mysql::MysqlService;
 use brz_redis::RedisService;
 use std::sync::Arc;
 use std::time::Duration;
+use wegent_protocol::JsonFields;
 
 use brz_mysql::{Json, MysqlResult, MysqlRow, MysqlTransaction as _};
 use brz_socket_io::{ClientError, Reply};
@@ -76,10 +77,7 @@ pub(crate) async fn cancel(
         ))));
     }
     let device_id = info.device_id();
-    let shell_type = data
-        .get("shell_type")
-        .and_then(Value::as_str)
-        .unwrap_or("Chat");
+    let shell_type = data.get_str("shell_type").unwrap_or("Chat");
     if let Some(ack) = access_denied(
         &state.requests.mysql,
         &state.requests.task_store,
@@ -119,10 +117,7 @@ pub(crate) async fn cancel(
     )
     .await?;
     if device_id.is_none() && shell_type == "Chat" {
-        let client_partial_content = data
-            .get("partial_content")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let client_partial_content = data.get_str("partial_content").unwrap_or_default();
         if wait_for_chat_cancellation(
             &state.requests.mysql,
             state.requests.redis.as_ref(),
@@ -218,8 +213,7 @@ async fn stream_alive(
     Ok(status.as_ref().is_some_and(|status| {
         status.get("subtask_id").and_then(python_integer) == Some(subtask_id)
             && status
-                .get("last_activity_at")
-                .and_then(Value::as_str)
+                .get_str("last_activity_at")
                 .and_then(|stamp| chrono::DateTime::parse_from_rfc3339(stamp).ok())
                 .is_some_and(|stamp| {
                     Utc::now().signed_duration_since(stamp).num_seconds()
@@ -537,11 +531,7 @@ pub(crate) async fn guide(
     if inserted {
         emit_guidance_queued(lookup.redis, runtime, payload.task_id, &item).await;
     }
-    let guidance_id = item
-        .get("guidance_id")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
+    let guidance_id = item.get_str("guidance_id").unwrap_or_default().to_string();
     Ok(Reply::payload(guide_ack(Some(guidance_id), None)))
 }
 
@@ -561,14 +551,10 @@ impl GuidePayload {
             subtask_id: data.get("subtask_id").and_then(python_integer)?,
             team_id: data.get("team_id").and_then(python_integer)?,
             message: data
-                .get("message")
-                .and_then(Value::as_str)
+                .get_str("message")
                 .filter(|message| !message.is_empty())?
                 .to_string(),
-            client_guidance_id: data
-                .get("client_guidance_id")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            client_guidance_id: data.get_str("client_guidance_id").map(str::to_string),
         })
     }
 
@@ -677,13 +663,10 @@ async fn team_first_bot_shell_type(
     else {
         return Ok(String::new());
     };
-    let Some(bot_name) = bot_ref.get("name").and_then(Value::as_str) else {
+    let Some(bot_name) = bot_ref.get_str("name") else {
         return Ok(String::new());
     };
-    let bot_namespace = bot_ref
-        .get("namespace")
-        .and_then(Value::as_str)
-        .unwrap_or("default");
+    let bot_namespace = bot_ref.get_str("namespace").unwrap_or("default");
     let statement = format!(
         "SELECT {} \nFROM kinds \nWHERE kinds.kind = 'Bot' AND kinds.name = ? \
          AND kinds.namespace = ? AND kinds.user_id = ? AND kinds.is_active IS true \n LIMIT 1",
@@ -700,11 +683,8 @@ async fn team_first_bot_shell_type(
     let Some(shell_ref) = shell_ref else {
         return Ok(String::new());
     };
-    let shell_name = shell_ref.get("name").and_then(Value::as_str).unwrap_or("");
-    let shell_namespace = shell_ref
-        .get("namespace")
-        .and_then(Value::as_str)
-        .unwrap_or("default");
+    let shell_name = shell_ref.get_str("name").unwrap_or("");
+    let shell_namespace = shell_ref.get_str("namespace").unwrap_or("default");
     let shell = crate::responses::create::shell::resolve_shell(
         lookup.mysql,
         lookup.entity_resolvers,

@@ -142,8 +142,7 @@ async fn list_personal_resources(
             .map_err(|_| FastApiError::unhandled())?,
     };
     if group {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::FORBIDDEN,
+        return Err(FastApiError::forbidden(
             "Personal resource access is unavailable",
         ));
     }

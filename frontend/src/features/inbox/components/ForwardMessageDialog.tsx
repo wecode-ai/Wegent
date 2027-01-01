@@ -11,20 +11,10 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Label } from '@/components/ui/label'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from '@/components/ui/dialog'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -478,14 +468,17 @@ export function ForwardMessageDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg max-h-[85vh] flex flex-col overflow-hidden">
-        <DialogHeader className="flex-shrink-0">
-          <DialogTitle className="flex items-center gap-2">
+      <DialogPanel
+        className="max-w-lg max-h-[85vh] flex flex-col overflow-hidden"
+        heading={
+          <>
             <Send className="h-5 w-5" />
             {t('forward.title')}
-          </DialogTitle>
-        </DialogHeader>
-
+          </>
+        }
+        headerClassName="flex-shrink-0"
+        headingClassName="flex items-center gap-2"
+      >
         <div className="flex-1 min-h-0 overflow-y-auto">
           <div className="space-y-4 py-2 pr-2">
             {/* Forward mode tabs */}
@@ -564,7 +557,7 @@ export function ForwardMessageDialog({
                                       <Loader2 className="h-4 w-4 animate-spin text-text-muted" />
                                     </div>
                                   ) : (
-                                    <Select
+                                    <SelectField
                                       value={recipient.queueId?.toString() || 'default'}
                                       onValueChange={value => {
                                         if (value === 'default') {
@@ -578,27 +571,24 @@ export function ForwardMessageDialog({
                                           )
                                         }
                                       }}
+                                      className="h-8 text-xs"
+                                      placeholder={t('forward.select_queue')}
                                     >
-                                      <SelectTrigger className="h-8 text-xs">
-                                        <SelectValue placeholder={t('forward.select_queue')} />
-                                      </SelectTrigger>
-                                      <SelectContent>
-                                        <SelectItem value="default">
+                                      <SelectItem value="default">
+                                        <div className="flex items-center gap-1.5">
+                                          <Inbox className="h-3 w-3" />
+                                          {t('forward.default_queue')}
+                                        </div>
+                                      </SelectItem>
+                                      {queues.map(queue => (
+                                        <SelectItem key={queue.id} value={queue.id.toString()}>
                                           <div className="flex items-center gap-1.5">
                                             <Inbox className="h-3 w-3" />
-                                            {t('forward.default_queue')}
+                                            {queue.displayName}
                                           </div>
                                         </SelectItem>
-                                        {queues.map(queue => (
-                                          <SelectItem key={queue.id} value={queue.id.toString()}>
-                                            <div className="flex items-center gap-1.5">
-                                              <Inbox className="h-3 w-3" />
-                                              {queue.displayName}
-                                            </div>
-                                          </SelectItem>
-                                        ))}
-                                      </SelectContent>
-                                    </Select>
+                                      ))}
+                                    </SelectField>
                                   )}
                                 </div>
                               )}
@@ -679,29 +669,26 @@ export function ForwardMessageDialog({
                       {t('forward.no_queues')}
                     </div>
                   ) : (
-                    <Select
+                    <SelectField
                       value={selectedSelfQueueId?.toString() || ''}
                       onValueChange={value => setSelectedSelfQueueId(parseInt(value))}
+                      data-testid="forward-self-queue-select"
+                      placeholder={t('forward.select_queue')}
                     >
-                      <SelectTrigger data-testid="forward-self-queue-select">
-                        <SelectValue placeholder={t('forward.select_queue')} />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {selfQueues.map(queue => (
-                          <SelectItem key={queue.id} value={queue.id.toString()}>
-                            <div className="flex items-center gap-1.5">
-                              <Inbox className="h-4 w-4" />
-                              <span>{queue.displayName}</span>
-                              {queue.isDefault && (
-                                <span className="text-xs text-text-muted">
-                                  ({t('queues.default')})
-                                </span>
-                              )}
-                            </div>
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                      {selfQueues.map(queue => (
+                        <SelectItem key={queue.id} value={queue.id.toString()}>
+                          <div className="flex items-center gap-1.5">
+                            <Inbox className="h-4 w-4" />
+                            <span>{queue.displayName}</span>
+                            {queue.isDefault && (
+                              <span className="text-xs text-text-muted">
+                                ({t('queues.default')})
+                              </span>
+                            )}
+                          </div>
+                        </SelectItem>
+                      ))}
+                    </SelectField>
                   )}
                 </div>
                 <p className="text-sm text-text-muted">{t('forward.self_description')}</p>
@@ -819,19 +806,15 @@ export function ForwardMessageDialog({
             {forwardMode !== 'chat' && (
               <div className="space-y-2">
                 <Label>{t('forward.priority')}</Label>
-                <Select
+                <SelectField
                   value={priority}
                   onValueChange={v => setPriority(v as QueueMessagePriority)}
+                  data-testid="forward-priority-select"
                 >
-                  <SelectTrigger data-testid="forward-priority-select">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="low">{t('messages.priority.low')}</SelectItem>
-                    <SelectItem value="normal">{t('messages.priority.normal')}</SelectItem>
-                    <SelectItem value="high">{t('messages.priority.high')}</SelectItem>
-                  </SelectContent>
-                </Select>
+                  <SelectItem value="low">{t('messages.priority.low')}</SelectItem>
+                  <SelectItem value="normal">{t('messages.priority.normal')}</SelectItem>
+                  <SelectItem value="high">{t('messages.priority.high')}</SelectItem>
+                </SelectField>
               </div>
             )}
           </div>
@@ -850,7 +833,7 @@ export function ForwardMessageDialog({
             {getSubmitButtonText()}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

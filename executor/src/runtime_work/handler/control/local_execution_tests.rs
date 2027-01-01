@@ -126,9 +126,8 @@ fn run_native_control(cloud_bound: bool) {
                         }}))
                     }
                 }));
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let backend = format!("http://{}/api", listener.local_addr().unwrap());
-            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let (backend, server) = crate::test_http::serve_http(app).await;
+            let backend = format!("{backend}/api");
             let mut ctx = context("caller");
             ctx.request.backend_url = Some(backend);
             ctx.request.auth_token = Some("synthetic-token".into());

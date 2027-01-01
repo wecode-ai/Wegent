@@ -42,7 +42,7 @@ fn pointer(path: &str) -> bool {
 }
 
 fn upstream_error() -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_GATEWAY, "Connector observation failed")
+    FastApiError::bad_gateway("Connector observation failed")
 }
 
 fn fingerprint(data: &Value, path: &str) -> Result<String, FastApiError> {

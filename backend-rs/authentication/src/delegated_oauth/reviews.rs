@@ -148,10 +148,7 @@ async fn review(mysql: &MysqlService, admin: i32, version: &str, approved: bool)
         AND SHA2(CAST(k.json AS CHAR),256)=a.fingerprint AND k.is_active=1))",
         (status,admin,version,status)).await.map_err(internal)?;
     if result.rows_affected != 1 {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            "Application is no longer current",
-        ));
+        return Err(FastApiError::conflict("Application is no longer current"));
     }
     Ok(())
 }

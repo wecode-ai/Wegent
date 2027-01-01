@@ -4,6 +4,7 @@
 
 //! Resolve terminal assistant text from finalized blocks and legacy stream state.
 use serde_json::Value;
+use wegent_protocol::JsonFields;
 
 /// Prefer complete finalized text, preserving streamed whitespace and explicit
 /// empty replacements. Incomplete blocks retain the available stream aggregate.
@@ -40,18 +41,8 @@ fn extract_text_value_from_blocks(blocks: Option<&Value>) -> Vec<Option<&str>> {
     };
     blocks
         .iter()
-        .filter(|block| {
-            matches!(
-                block.get("type").and_then(Value::as_str),
-                Some("text" | "output_text")
-            )
-        })
-        .map(|block| {
-            block
-                .get("content")
-                .and_then(Value::as_str)
-                .or_else(|| block.get("text").and_then(Value::as_str))
-        })
+        .filter(|block| matches!(block.get_str("type"), Some("text" | "output_text")))
+        .map(|block| block.get_str("content").or_else(|| block.get_str("text")))
         .collect()
 }
 

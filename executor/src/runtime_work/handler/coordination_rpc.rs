@@ -31,10 +31,9 @@ fn context_user(payload: &Value) -> Result<i64, AppIpcError> {
         .strip_prefix(prefix)
         .and_then(|id| id.parse::<i64>().ok())
         .filter(|user| *user >= 0)
-        .ok_or_else(|| AppIpcError::new("bad_request", "Unknown coordination context"))?;
+        .ok_or_else(|| AppIpcError::bad_request("Unknown coordination context"))?;
     if id != format!("{prefix}{user}") {
-        return Err(AppIpcError::new(
-            "bad_request",
+        return Err(AppIpcError::bad_request(
             "Invalid coordination context identity",
         ));
     }
@@ -56,8 +55,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let connection = self.require_runtime_connection()?;
         if Self::local_connection_user(&connection)? != owner {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "The coordination worker belongs to another account",
             ));
         }
@@ -85,8 +83,7 @@ impl RuntimeWorkRpcHandler {
             return self.coordination_rpc(method, payload).await;
         }
         if payload["contextId"] != format!("arrangements:{owner}") {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "The coordination worker can only process its owner's personal intake and memory reviews",
             ));
         }
@@ -163,10 +160,7 @@ impl RuntimeWorkRpcHandler {
             }
             "runtime.coordination.wake" => {
                 if !enabled(&settings) {
-                    return Err(AppIpcError::new(
-                        "bad_request",
-                        "The primary stand-in is paused",
-                    ));
+                    return Err(AppIpcError::bad_request("The primary stand-in is paused"));
                 }
                 self.retry_terminal_assessment(&store, user).await?;
                 let mut state = store
@@ -211,7 +205,7 @@ impl RuntimeWorkRpcHandler {
             .map(|settings| {
                 let user = settings["userId"]
                     .as_i64()
-                    .ok_or_else(|| AppIpcError::new("bad_request", "Invalid stand-in owner"))?;
+                    .ok_or_else(|| AppIpcError::bad_request("Invalid stand-in owner"))?;
                 self.personal_coordination_context(store, user, &settings)
             })
             .collect()
@@ -454,7 +448,7 @@ impl RuntimeWorkRpcHandler {
         let actions = payload["actions"]
             .as_array()
             .filter(|actions| actions.len() <= 100)
-            .ok_or_else(|| AppIpcError::new("bad_request", "Invalid routing actions"))?;
+            .ok_or_else(|| AppIpcError::bad_request("Invalid routing actions"))?;
         let intake = snapshot["intake"]
             .as_array()
             .ok_or_else(|| AppIpcError::new("stale_context", "Missing intake"))?;
@@ -465,7 +459,7 @@ impl RuntimeWorkRpcHandler {
             let ids = action["eventIds"]
                 .as_array()
                 .filter(|ids| !ids.is_empty())
-                .ok_or_else(|| AppIpcError::new("bad_request", "Routing action requires events"))?;
+                .ok_or_else(|| AppIpcError::bad_request("Routing action requires events"))?;
             let selected = ids
                 .iter()
                 .map(|id| {
@@ -474,10 +468,7 @@ impl RuntimeWorkRpcHandler {
                         .find(|event| event["id"] == *id)
                         .cloned()
                         .ok_or_else(|| {
-                            AppIpcError::new(
-                                "permission_denied",
-                                "Event is outside this routing snapshot",
-                            )
+                            AppIpcError::permission_denied("Event is outside this routing snapshot")
                         })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -499,8 +490,7 @@ impl RuntimeWorkRpcHandler {
                     if facts["dispatch"]["roleId"].is_null()
                         || facts["dispatch"]["roleId"] != action["roleId"]
                     {
-                        return Err(AppIpcError::new(
-                            "permission_denied",
+                        return Err(AppIpcError::permission_denied(
                             "Dispatch role is outside this snapshot",
                         ));
                     }
@@ -519,8 +509,7 @@ impl RuntimeWorkRpcHandler {
                     assessment = true;
                     let prompt = required(payload, "assessmentInstructions")?;
                     if prompt.len() > 20_000 {
-                        return Err(AppIpcError::new(
-                            "bad_request",
+                        return Err(AppIpcError::bad_request(
                             "Assessment instructions are too long",
                         ));
                     }
@@ -556,8 +545,7 @@ impl RuntimeWorkRpcHandler {
                             .find(|event| event["id"] == *id)
                             .unwrap();
                         if facts["binding"]["workId"] != work {
-                            return Err(AppIpcError::new(
-                                "permission_denied",
+                            return Err(AppIpcError::permission_denied(
                                 "Work binding is outside this snapshot",
                             ));
                         }
@@ -571,8 +559,7 @@ impl RuntimeWorkRpcHandler {
                     continue;
                 }
                 _ => {
-                    return Err(AppIpcError::new(
-                        "bad_request",
+                    return Err(AppIpcError::bad_request(
                         "Invalid or repeated routing action",
                     ))
                 }

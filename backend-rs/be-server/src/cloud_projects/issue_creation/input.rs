@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use brz_http_server::StatusCode;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -153,8 +152,7 @@ impl Input {
         // An omitted provider is the native board default. Never interpret an
         // unknown provider as native for an explicitly restricted submission.
         if self.require_native_project && !matches!(provider, None | Some("local")) {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
+            return Err(FastApiError::conflict(
                 "This submission requires a native Issue project",
             ));
         }
@@ -241,6 +239,7 @@ fn normalize_tags(tags: &mut Vec<String>) -> Result<bool, FastApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[test]
     fn repeated_classification_labels_do_not_become_authoritative_after_normalization() {

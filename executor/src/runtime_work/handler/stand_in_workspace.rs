@@ -299,7 +299,7 @@ fn resolve_selected_repositories(
         .filter(|rows| {
             !rows.is_empty() && rows.len() <= super::stand_in_role_delegation::MAX_ROLE_TASKS
         })
-        .ok_or_else(|| AppIpcError::new("bad_request", "repositories must be a non-empty list"))?;
+        .ok_or_else(|| AppIpcError::bad_request("repositories must be a non-empty list"))?;
     let project_roots = if project.roots.is_empty() {
         vec![project.workspace_path.clone()]
     } else {
@@ -320,9 +320,7 @@ fn resolve_selected_repositories(
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|path| !path.is_empty())
-            .ok_or_else(|| {
-                AppIpcError::new("bad_request", "Each repository selection requires a path")
-            })?;
+            .ok_or_else(|| AppIpcError::bad_request("Each repository selection requires a path"))?;
         let raw_key = crate::runtime_work::worktrees::association_path_key(raw_path);
         let matched = *project_roots_by_key.get(&raw_key).ok_or_else(|| {
             AppIpcError::new(
@@ -337,8 +335,7 @@ fn resolve_selected_repositories(
             ));
         }
         if !seen_selected.insert(raw_key.clone()) {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "Duplicate repository directory in repositories selection",
             ));
         }
@@ -349,8 +346,7 @@ fn resolve_selected_repositories(
             .filter(|branch| !branch.is_empty())
             .map(ToOwned::to_owned);
         if execution_mode != "git_worktree" && explicit_branch.is_some() {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "Repository branch selection requires git_worktree execution mode",
             ));
         }
@@ -421,15 +417,12 @@ pub(super) fn apply_stand_in_workspace(
     }
     let execution_mode = workspace["executionMode"]
         .as_str()
-        .ok_or_else(|| AppIpcError::new("bad_request", "Invalid Stand-in execution mode"))?;
+        .ok_or_else(|| AppIpcError::bad_request("Invalid Stand-in execution mode"))?;
     let source = match execution_mode {
         "current_workspace" => "local_path",
         "git_worktree" => "git_worktree",
         _ => {
-            return Err(AppIpcError::new(
-                "bad_request",
-                "Invalid Stand-in execution mode",
-            ));
+            return Err(AppIpcError::bad_request("Invalid Stand-in execution mode"));
         }
     };
     let selected = resolve_selected_repositories(project, workspace, execution_mode)?;

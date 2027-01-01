@@ -287,10 +287,7 @@ async fn upgrade_device(
     };
     let Some(device) = device else {
         tracing::warn!(user_id, device_id, "device upgrade: device not found");
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::NOT_FOUND,
-            "Device not found or access denied",
-        ));
+        return Err(FastApiError::not_found("Device not found or access denied"));
     };
 
     let device_type = provider_type(&device)?;
@@ -322,10 +319,7 @@ async fn upgrade_device(
             status = status.status,
             "device upgrade: device is offline"
         );
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::BAD_REQUEST,
-            "Device is offline",
-        ));
+        return Err(FastApiError::bad_request("Device is offline"));
     }
     if status.running_tasks > 0 && !request.force_stop_tasks {
         tracing::warn!(
@@ -334,14 +328,11 @@ async fn upgrade_device(
             running_tasks = status.running_tasks,
             "device upgrade: device has running tasks"
         );
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::BAD_REQUEST,
-            format!(
-                "Device has {} running task(s). Wait for tasks to complete or use \
+        return Err(FastApiError::bad_request(format!(
+            "Device has {} running task(s). Wait for tasks to complete or use \
                  force_stop_tasks=true",
-                status.running_tasks
-            ),
-        ));
+            status.running_tasks
+        )));
     }
 
     // `device_service.get_device_online_info`: the local provider key built
@@ -354,15 +345,13 @@ async fn upgrade_device(
             device_id,
             "device upgrade: online info missing from Redis"
         );
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "Device online information not found",
         ));
     };
     let Some(socket_id) = online.socket_id.filter(|value| !value.is_empty()) else {
         tracing::error!(user_id, device_id, "device upgrade: socket id missing");
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "Device socket information not found",
         ));
     };
@@ -638,10 +627,7 @@ fn upgrade_message(socket_id: &str, request: &DeviceUpgradeRequest) -> String {
 /// `HTTPException(500, detail="Failed to trigger upgrade: 500: Failed to
 /// send upgrade command to device")`.
 fn emit_failed() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
-        TRIGGER_FAILED_DETAIL,
-    )
+    FastApiError::internal_server_error(TRIGGER_FAILED_DETAIL)
 }
 
 /// `python_exception_handler`'s unhandled-exception body.

@@ -10,6 +10,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use wegent_protocol::JsonFields;
 
 use serde_json::{json, Map, Value};
 use tokio::{
@@ -443,7 +444,7 @@ impl LiveTurn {
         builder: &ResponsesEventBuilder,
         notification: Value,
     ) -> Result<Option<Interaction>, String> {
-        if notification.get("method").and_then(Value::as_str) == Some("thread/started") {
+        if notification.get_str("method") == Some("thread/started") {
             if let Some(thread_id) = notification
                 .pointer("/params/thread/id")
                 .and_then(Value::as_str)
@@ -499,7 +500,7 @@ impl LiveTurn {
                     return Err("Codex event projection overflow".to_owned())
                 }
             };
-            let Some(event_type) = event.get("event").and_then(Value::as_str) else {
+            let Some(event_type) = event.get_str("event") else {
                 continue;
             };
             if !event_type.starts_with("response.") {
@@ -566,34 +567,29 @@ impl Interaction {
             .cloned()
             .ok_or("Codex interaction has no request ID")?;
         let raw_questions = payload
-            .get("questions")
-            .and_then(Value::as_array)
+            .get_array("questions")
             .filter(|questions| !questions.is_empty())
             .ok_or("Codex interaction has no questions")?;
         let mut questions = Vec::new();
         let mut question_ids = Vec::new();
         for question in raw_questions {
             let id = question
-                .get("id")
-                .and_then(Value::as_str)
+                .get_str("id")
                 .filter(|id| !id.is_empty())
                 .ok_or("Codex interaction question has no ID")?;
             let text = question
-                .get("question")
-                .and_then(Value::as_str)
+                .get_str("question")
                 .filter(|text| !text.is_empty())
                 .ok_or("Codex interaction question has no text")?;
             let text = approval_question_text(payload, text);
             let options: Vec<Value> = question
-                .get("options")
-                .and_then(Value::as_array)
+                .get_array("options")
                 .into_iter()
                 .flatten()
                 .filter_map(|option| {
-                    option.get("label").and_then(Value::as_str).map(|label| {
+                    option.get_str("label").map(|label| {
                         let description = option
-                            .get("description")
-                            .and_then(Value::as_str)
+                            .get_str("description")
                             .filter(|description| !description.trim().is_empty());
                         let display_label = if payload["interactionKind"] == "approval" {
                             description
@@ -634,10 +630,9 @@ impl Interaction {
     }
 
     fn answer(&self, answer: &Value) -> Result<Value, String> {
-        let cancelled = answer.get("status").and_then(Value::as_str) == Some("cancelled");
+        let cancelled = answer.get_str("status") == Some("cancelled");
         let values = answer
-            .get("answers")
-            .and_then(Value::as_object)
+            .get_object("answers")
             .ok_or("Codex form answers must be an object")?;
         let mut answers = Map::new();
         for id in &self.question_ids {
@@ -720,7 +715,7 @@ fn validate_answer_scope(
     request: &ExecutionRequest,
     answer: &Value,
 ) -> Result<(), String> {
-    if answer.get("tool_use_id").and_then(Value::as_str) != Some(tool_use_id)
+    if answer.get_str("tool_use_id") != Some(tool_use_id)
         || original.user_name != request.user_name
         || original.extra.get("user") != request.extra.get("user")
         || original.backend_url != request.backend_url

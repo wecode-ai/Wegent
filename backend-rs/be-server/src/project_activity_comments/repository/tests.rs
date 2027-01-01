@@ -13,6 +13,13 @@ fn collapse(sql: &str) -> String {
 }
 
 impl MysqlTransaction for RecordingTransaction {
+    wegent_backend_test_support::mysql_read_stubs! {
+        transaction;
+        fetch_one => panic!("unexpected fetch_one"),
+        fetch_all => Ok(Vec::new()),
+        fetch => futures_util::stream::once(async { panic!("unexpected streaming query") }),
+    }
+
     async fn execute<S, A>(&mut self, sql: S, arguments: A) -> MysqlResult<MysqlExecution>
     where
         S: AsRef<str> + Send,
@@ -38,37 +45,6 @@ impl MysqlTransaction for RecordingTransaction {
     {
         self.statements.push(collapse(sql.as_ref()));
         Ok(None)
-    }
-
-    async fn fetch_one<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<T>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        panic!("unexpected fetch_one")
-    }
-
-    async fn fetch_all<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<Vec<T>>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        Ok(Vec::new())
-    }
-
-    fn fetch<'transaction, S, A, T>(
-        &'transaction mut self,
-        _: S,
-        _: A,
-    ) -> impl futures_util::Stream<Item = MysqlResult<T>> + Send + 'transaction
-    where
-        S: AsRef<str> + Send + 'transaction,
-        A: MysqlArgs + Send + 'transaction,
-        T: FromMysqlRow + Send + 'transaction,
-    {
-        futures_util::stream::once(async { panic!("unexpected streaming query") })
     }
 }
 

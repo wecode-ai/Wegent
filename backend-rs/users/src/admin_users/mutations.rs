@@ -10,7 +10,7 @@ use wegent_identity::auth::AdminUser;
 use wegent_identity::user_reader::UserByIdReader;
 
 fn bad(msg: impl Into<String>) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, msg)
+    FastApiError::bad_request(msg)
 }
 
 fn string<'a>(

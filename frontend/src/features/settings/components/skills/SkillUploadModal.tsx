@@ -27,14 +27,8 @@ import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Checkbox } from '@/components/ui/checkbox'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -642,21 +636,14 @@ export default function SkillUploadModal({
   return (
     <>
       <Dialog open={open} onOpenChange={open => !open && handleClose()}>
-        <DialogContent
+        <DialogPanel
           className="max-h-[90vh] w-[calc(100vw-2rem)] min-w-0 overflow-x-hidden overflow-y-auto bg-surface sm:w-full sm:max-w-[600px]"
           data-testid="skill-upload-dialog"
+          heading={isEditMode ? t('skills.update_modal_title') : t('skills.upload_modal_title')}
+          description={
+            isEditMode ? t('skills.update_modal_description') : t('skills.upload_modal_description')
+          }
         >
-          <DialogHeader>
-            <DialogTitle>
-              {isEditMode ? t('skills.update_modal_title') : t('skills.upload_modal_title')}
-            </DialogTitle>
-            <DialogDescription>
-              {isEditMode
-                ? t('skills.update_modal_description')
-                : t('skills.upload_modal_description')}
-            </DialogDescription>
-          </DialogHeader>
-
           <Tabs
             value={activeTab}
             onValueChange={v => setActiveTab(v as 'upload' | 'git')}
@@ -780,7 +767,7 @@ export default function SkillUploadModal({
               )}
             </TabsContent>
           </Tabs>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       {/* Overwrite Confirmation Dialog (Upload) */}

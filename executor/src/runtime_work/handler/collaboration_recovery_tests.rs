@@ -29,9 +29,7 @@ async fn cancelled_member_reaches_manager_and_rejected_resume_remains_recoverabl
             }),
         )
         .with_state(publications.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (address, server) = crate::test_http::serve_socket(app).await;
     let handler = round_handler(root.path(), &format!("http://{address}"));
     let mut command = command();
     command.server_dispatched = true;
@@ -179,9 +177,7 @@ async fn device_key_registers_without_secrets_then_refreshes_through_original_co
             ),
         )
         .with_state(registered.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let backend = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (backend, server) = crate::test_http::serve_http(app).await;
     let handler = round_handler(root.path(), &backend);
     handler
         .backend_connection

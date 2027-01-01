@@ -14,6 +14,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+use wegent_protocol::JsonFields;
 use zip::{result::ZipError, write::FileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 const COMMAND_PREFIX: &str = "plugin-workspace";
@@ -144,8 +145,8 @@ async fn publish(args: &[String]) -> Result<(), String> {
 }
 
 fn publish_route(request: &Value) -> Result<PublishRoute, String> {
-    let intent = request.get("intent").and_then(Value::as_str);
-    let visibility = request.get("visibility").and_then(Value::as_str);
+    let intent = request.get_str("intent");
+    let visibility = request.get_str("visibility");
     match (intent, visibility) {
         (Some("enterprise"), None | Some("workspace")) => Ok(PublishRoute::EnterprisePublication),
         (Some("enterprise"), Some(_)) => {
@@ -244,10 +245,7 @@ async fn publish_legacy_submission(
             .as_slice(),
         None => &[],
     };
-    let allow_copy = request
-        .get("allowCopy")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let allow_copy = request.get_bool("allowCopy").unwrap_or(false);
     let sharing = request["intent"] == "restricted" || !targets.is_empty() || allow_copy;
     if sharing {
         if let Some(outcome) =
@@ -278,12 +276,10 @@ async fn publish_legacy_submission(
     )
     .await?;
     let submission_id = initialized
-        .get("submissionId")
-        .and_then(Value::as_i64)
+        .get_i64("submissionId")
         .ok_or_else(|| "plugin submission response is missing submissionId".to_owned())?;
     let upload_url = initialized
-        .get("uploadUrl")
-        .and_then(Value::as_str)
+        .get_str("uploadUrl")
         .ok_or_else(|| "plugin submission response is missing uploadUrl".to_owned())?;
 
     if let Err(error) = upload_package(client, upload_url, artifact.package).await {
@@ -307,13 +303,9 @@ async fn publish_legacy_submission(
         }
     };
     let submission = completed
-        .get("submission")
-        .and_then(Value::as_object)
+        .get_object("submission")
         .ok_or_else(|| "plugin submission completion is missing submission".to_owned())?;
-    let submission_status = submission
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("pending");
+    let submission_status = submission.get_str("status").unwrap_or("pending");
     let result_status = if submission_status == "approved" {
         "published"
     } else {
@@ -321,7 +313,7 @@ async fn publish_legacy_submission(
     };
     Ok(PublishOutcome {
         status: result_status,
-        plugin_id: submission.get("pluginId").and_then(Value::as_i64),
+        plugin_id: submission.get_i64("pluginId"),
         submission_id: Some(submission_id),
     })
 }
@@ -352,16 +344,14 @@ async fn publish_enterprise_publication(
     )
     .await?;
     let request_id = initialized
-        .get("requestId")
-        .and_then(Value::as_i64)
+        .get_i64("requestId")
         .ok_or_else(|| "plugin publication response is missing requestId".to_owned())?;
     let revision = initialized
         .pointer("/revision/number")
         .and_then(Value::as_i64)
         .ok_or_else(|| "plugin publication response is missing revision number".to_owned())?;
     let upload_url = initialized
-        .get("uploadUrl")
-        .and_then(Value::as_str)
+        .get_str("uploadUrl")
         .ok_or_else(|| "plugin publication response is missing uploadUrl".to_owned())?;
 
     if let Err(error) = upload_package(client, upload_url, artifact.package).await {
@@ -423,21 +413,19 @@ fn enterprise_publication_outcome(
     request_id: i64,
 ) -> Result<PublishOutcome, String> {
     let completed_request_id = completed
-        .get("id")
-        .and_then(Value::as_i64)
+        .get_i64("id")
         .ok_or_else(|| "plugin publication completion is missing id".to_owned())?;
     if completed_request_id != request_id {
         return Err("plugin publication completion returned a different request id".to_owned());
     }
-    let status = if completed.get("status").and_then(Value::as_str) == Some("published") {
+    let status = if completed.get_str("status") == Some("published") {
         "published"
     } else {
         "pending_review"
     };
     let plugin_id = completed
-        .get("pluginId")
-        .and_then(Value::as_i64)
-        .or_else(|| initialized.get("sourcePluginId").and_then(Value::as_i64));
+        .get_i64("pluginId")
+        .or_else(|| initialized.get_i64("sourcePluginId"));
     Ok(PublishOutcome {
         status,
         plugin_id,
@@ -667,22 +655,19 @@ fn plugin_result(
     let name = required_manifest_string(manifest, "name")?;
     let version = required_manifest_string(manifest, "version")?;
     let interface = manifest
-        .get("interface")
-        .and_then(Value::as_object)
+        .get_object("interface")
         .cloned()
         .unwrap_or_else(Map::new);
     let display_name = interface
-        .get("displayName")
-        .and_then(Value::as_str)
+        .get_str("displayName")
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or(name);
     let description = manifest
-        .get("description")
-        .and_then(Value::as_str)
-        .or_else(|| interface.get("shortDescription").and_then(Value::as_str))
+        .get_str("description")
+        .or_else(|| interface.get_str("shortDescription"))
         .unwrap_or("");
-    let logo = interface.get("logo").and_then(Value::as_str).unwrap_or("");
+    let logo = interface.get_str("logo").unwrap_or("");
     Ok(json!({
         "schemaVersion": 1,
         "taskId": task_id,

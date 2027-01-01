@@ -14,6 +14,7 @@ use std::{
     pin::Pin,
     sync::Arc,
 };
+use wegent_protocol::JsonFields;
 
 use axum::body::Bytes;
 use futures_util::{Stream, StreamExt};
@@ -42,16 +43,11 @@ pub(super) struct CodexToolHistory {
 
 impl CodexToolHistory {
     pub(super) async fn record_response(&self, response: &Value) -> usize {
-        let Some(response_id) = response
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-        else {
+        let Some(response_id) = response.get_str("id").filter(|value| !value.is_empty()) else {
             return 0;
         };
         let calls = response
-            .get("output")
-            .and_then(Value::as_array)
+            .get_array("output")
             .into_iter()
             .flatten()
             .filter_map(|item| call_id(item).map(|id| (id, item.clone())))
@@ -65,8 +61,7 @@ impl CodexToolHistory {
 
     pub(super) async fn enrich_request(&self, body: &mut Value) -> usize {
         let previous_response_id = body
-            .get("previous_response_id")
-            .and_then(Value::as_str)
+            .get_str("previous_response_id")
             .filter(|value| !value.is_empty())
             .map(str::to_owned);
         let Some(input) = body.get_mut("input") else {
@@ -158,8 +153,7 @@ impl CodexToolHistory {
 
     pub(super) async fn enhance_native_apply_patch_errors(&self, body: &mut Value) -> usize {
         let previous_response_id = body
-            .get("previous_response_id")
-            .and_then(Value::as_str)
+            .get_str("previous_response_id")
             .filter(|value| !value.is_empty())
             .map(str::to_owned);
         let Some(items) = body.get_mut("input").and_then(Value::as_array_mut) else {
@@ -179,13 +173,13 @@ impl CodexToolHistory {
             let Some(id) = call_id(item) else {
                 continue;
             };
-            let is_apply_patch = cached.call(&id).is_some_and(|call| {
-                call.get("name").and_then(Value::as_str) == Some("apply_patch")
-            });
+            let is_apply_patch = cached
+                .call(&id)
+                .is_some_and(|call| call.get_str("name") == Some("apply_patch"));
             if !is_apply_patch {
                 continue;
             }
-            let Some(output) = item.get("output").and_then(Value::as_str) else {
+            let Some(output) = item.get_str("output") else {
                 continue;
             };
             let friendly = super::chat::friendly_apply_patch_output(output);
@@ -327,7 +321,7 @@ fn call_id(item: &Value) -> Option<String> {
 }
 
 fn item_type(item: &Value) -> Option<&str> {
-    item.get("type").and_then(Value::as_str)
+    item.get_str("type")
 }
 
 fn is_call(item: &Value) -> bool {
@@ -435,7 +429,7 @@ impl<S> HistoryStreamState<S> {
 
 async fn inspect_completed_event(block: &str, history: &CodexToolHistory) {
     if let Some(event) = super::sse::json(block) {
-        if event.get("type").and_then(Value::as_str) == Some("response.completed") {
+        if event.get_str("type") == Some("response.completed") {
             if let Some(response) = event.get("response") {
                 history.record_response(response).await;
             }

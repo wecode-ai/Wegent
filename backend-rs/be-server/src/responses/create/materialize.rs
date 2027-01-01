@@ -3,10 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Compile direct local executor requests without persisting tasks or dispatching RPCs.
-use super::{
-    FastApiError, ModelSelection, StatusCode, bind_workspace, compile_execution,
-    ensure_owned_device,
-};
+use super::{FastApiError, ModelSelection, bind_workspace, compile_execution, ensure_owned_device};
 use crate::auth::ReadOnlyRuntimeAccount;
 use crate::socketio_rpc::SocketIoRpc;
 use brz_mysql::MysqlService;
@@ -15,6 +12,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 use wegent_execution_request::RequestServices;
+use wegent_protocol::JsonFields;
 
 #[path = "materialize_team.rs"]
 mod team;
@@ -111,14 +109,11 @@ fn default_version() -> u8 {
 }
 
 fn invalid() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "Invalid direct runtime intent",
-    )
+    FastApiError::unprocessable_entity("Invalid direct runtime intent")
 }
 
 fn bad_request(detail: &'static str) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, detail)
+    FastApiError::bad_request(detail)
 }
 
 fn valid_provider(provider: &str) -> bool {
@@ -333,8 +328,7 @@ impl Intent {
         }
         let mut options = self.model_options.clone();
         let namespace = options
-            .get("weworkCloudModelNamespace")
-            .and_then(Value::as_str)
+            .get_str("weworkCloudModelNamespace")
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let owner = options
@@ -391,8 +385,7 @@ pub(super) fn resolve_acp_model<'a>(
         && matches!(model_type, Some("public" | "user" | "group")))
     .then(|| {
         options
-            .get("weworkAntigravityModel")
-            .and_then(Value::as_str)
+            .get_str("weworkAntigravityModel")
             .filter(|s| !s.is_empty())
     })
     .flatten();
@@ -415,8 +408,7 @@ pub(super) fn resolve_acp_model<'a>(
         ));
     }
     let native_model_id = options
-        .get("nativeModelId")
-        .and_then(Value::as_str)
+        .get_str("nativeModelId")
         .filter(|s| !s.is_empty())
         .or_else(|| model_id.filter(|s| !s.is_empty()));
     Ok(match native_model_id {
@@ -446,7 +438,7 @@ pub(super) fn delegated_origin(origin: &Map<String, Value>) -> bool {
     .iter()
     .any(|key| origin.get(*key).is_some_and(|v| !v.is_null()))
         || matches!(
-            origin.get("type").and_then(Value::as_str),
+            origin.get_str("type"),
             Some(
                 "connection_work"
                     | "dingtalk_work"
@@ -516,8 +508,7 @@ async fn compile(
         &intent.model_options
     };
     let runner = options
-        .get("runnerModelProvider")
-        .and_then(Value::as_str)
+        .get_str("runnerModelProvider")
         .filter(|s| !s.is_empty());
     let native = intent.native_team_model().filter(|_| !on_device);
     let model = if intent.runtime != "acp" && (runner.is_some() || native.is_some()) {
@@ -620,7 +611,7 @@ async fn compile(
     execution["claude_permission_mode"] = json!(intent.runtime_permission_mode);
     execution["preload_skills"] = json!(intent.additional_skills);
     if !shared && let Some(bot) = intent.bot.first() {
-        execution["bot_name"] = json!(bot.get("name").and_then(Value::as_str).unwrap_or_default());
+        execution["bot_name"] = json!(bot.get_str("name").unwrap_or_default());
         execution["bot_namespace"] = json!(
             bot.get("namespace")
                 .or_else(|| bot.get("bot_namespace"))
@@ -635,11 +626,7 @@ async fn compile(
         .ok_or_else(FastApiError::internal)?;
     ids.extend(attachments.iter().filter_map(|a| a["id"].as_i64()));
     for attachment in &intent.attachments {
-        if attachment
-            .get("id")
-            .and_then(Value::as_i64)
-            .is_none_or(|id| ids.insert(id))
-        {
+        if attachment.get_i64("id").is_none_or(|id| ids.insert(id)) {
             attachments.push(Value::Object(attachment.clone()));
         }
     }
@@ -772,9 +759,7 @@ async fn create_runtime_task(
     )
     .await
     .map_err(|e| match e {
-        wegent_runtime_work::CallFailure::Rpc(error) => {
-            FastApiError::detail(StatusCode::BAD_GATEWAY, error.message)
-        }
+        wegent_runtime_work::CallFailure::Rpc(error) => FastApiError::bad_gateway(error.message),
         wegent_runtime_work::CallFailure::Internal => FastApiError::internal(),
     })?;
     let mut response = create_response(

@@ -10,6 +10,7 @@
 //! `apply_provider_configuration_guidance` appends that text to the request and
 //! Bot system prompts so the model tells the user what to configure.
 use serde_json::Value;
+use wegent_protocol::JsonFields;
 
 use crate::mcp_provider_registry::{McpProviderDefinition, McpProviderServiceDefinition};
 use wegent_protocol::dispatch::ExecutionRequest;
@@ -103,16 +104,8 @@ pub fn apply_provider_configuration_guidance(request: &mut ExecutionRequest) {
         if shell_excluded || !requires_configuration_guidance(config, &active_skills) {
             continue;
         }
-        let name = config
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        let prompt = config
-            .get("prompt")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
+        let name = config.get_str("name").unwrap_or_default().to_string();
+        let prompt = config.get_str("prompt").unwrap_or_default().to_string();
         match guides.iter_mut().find(|(existing, _)| existing == &name) {
             Some(entry) => entry.1 = prompt,
             None => guides.push((name, prompt)),
@@ -134,13 +127,12 @@ pub fn apply_provider_configuration_guidance(request: &mut ExecutionRequest) {
         let Some(config) = bot.as_object_mut() else {
             continue;
         };
-        let bot_guidance = match config.get("shell_type").and_then(Value::as_str) {
+        let bot_guidance = match config.get_str("shell_type") {
             Some(shell_type) if excludes_provider_guidance(shell_type) => String::new(),
             _ => guidance.clone(),
         };
         let prompt = config
-            .get("system_prompt")
-            .and_then(Value::as_str)
+            .get_str("system_prompt")
             .unwrap_or_default()
             .to_string();
         if !bot_guidance.is_empty() || prompt.contains(GUIDANCE_START) {
@@ -158,10 +150,7 @@ fn requires_configuration_guidance(
     config: &serde_json::Map<String, Value>,
     active_skills: &[String],
 ) -> bool {
-    let name = config
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let name = config.get_str("name").unwrap_or_default();
     config.get("configuration_required") == Some(&Value::Bool(true))
         && active_skills.iter().any(|active| active == name)
         && !config

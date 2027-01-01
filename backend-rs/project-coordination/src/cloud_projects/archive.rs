@@ -15,7 +15,7 @@ use crate::{
         loop_repository::{TaskItemFullRow, visible_item_filter_sql},
     },
 };
-use brz_http_server::{Query, StatusCode};
+use brz_http_server::Query;
 use brz_mysql::{FromMysqlRow, Mysql, MysqlRow, RequestMysql};
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
@@ -38,9 +38,10 @@ impl Params {
         let offset = if cursor.is_empty() {
             0
         } else {
-            cursor.trim().parse::<usize>().map_err(|_| {
-                FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid archive cursor")
-            })?
+            cursor
+                .trim()
+                .parse::<usize>()
+                .map_err(|_| FastApiError::unprocessable_entity("Invalid archive cursor"))?
         };
         let limit = self.limit.unwrap_or(50);
         if !(1..=100).contains(&limit) {
@@ -147,10 +148,10 @@ async fn archived_items(
 }
 
 fn provider_failure(message: String) -> FastApiError {
-    FastApiError::detail(
-        StatusCode::BAD_GATEWAY,
-        format!("{}{message}", provider::PROVIDER_REQUEST_FAILED_PREFIX),
-    )
+    FastApiError::bad_gateway(format!(
+        "{}{message}",
+        provider::PROVIDER_REQUEST_FAILED_PREFIX
+    ))
 }
 
 async fn external_archive(

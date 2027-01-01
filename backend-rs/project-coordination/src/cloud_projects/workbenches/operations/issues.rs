@@ -7,8 +7,8 @@
 use super::super::{Member, db};
 use super::cursor::{self, open, seal};
 use super::{
-    FastApiError, Gateway, ProjectState, ResultValue, SessionUser, StatusCode, Value, field, json,
-    page_query, unavailable,
+    FastApiError, Gateway, ProjectState, ResultValue, SessionUser, Value, field, json, page_query,
+    unavailable,
 };
 use crate::board_snapshot::repository::has_permission;
 use crate::cloud_projects::LOOP_ITEMS_COLUMNS;
@@ -52,10 +52,7 @@ pub(super) async fn list(
             let mut page = Gateway::user(authorization)?.get(&path).await?;
             Ok(json!({"items":page["items"].take(),"nextCursor":page["next_cursor"].take()}))
         }
-        Some("dingtalk_aitable") => Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            "Unsupported Issue provider",
-        )),
+        Some("dingtalk_aitable") => Err(FastApiError::conflict("Unsupported Issue provider")),
         _ => {
             let default = metadata.and_then(|m| m.default_issue_security.as_deref());
             let facts = ProjectFacts {

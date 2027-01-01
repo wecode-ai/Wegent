@@ -313,9 +313,7 @@ impl RuntimeWorkRpcHandler {
                 .or_else(|| {
                     string_field(&payload["modelSelection"]["options"], "providerInstanceId")
                 })
-                .ok_or_else(|| {
-                    AppIpcError::new("bad_request", "An ACP provider instance is required")
-                })?;
+                .ok_or_else(|| AppIpcError::bad_request("An ACP provider instance is required"))?;
             let managed = id == ANTIGRAVITY_ID
                 && super::providers::antigravity::catalog::managed_model_name(payload).is_some();
             let revision = if managed {
@@ -814,7 +812,7 @@ fn persist_provider(
 }
 
 fn invalid_provider(message: &'static str) -> AppIpcError {
-    AppIpcError::new("bad_request", message)
+    AppIpcError::bad_request(message)
 }
 
 fn store_error(_: impl std::fmt::Display) -> AppIpcError {

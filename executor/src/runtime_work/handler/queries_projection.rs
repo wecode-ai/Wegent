@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use wegent_protocol::JsonFields;
 
 pub(super) struct TranscriptProjectionInput {
     pub(super) payload: Value,
@@ -115,8 +116,7 @@ impl RuntimeWorkRpcHandler {
             }
         }
         let presentation_page_turn_ids = thread
-            .get("turns")
-            .and_then(Value::as_array)
+            .get_array("turns")
             .into_iter()
             .flatten()
             .filter_map(|turn| string_field(turn, "id"))
@@ -175,7 +175,7 @@ impl RuntimeWorkRpcHandler {
             .as_ref()
             .filter(|_| !direct_thread_override || historical_session)
         {
-            if thread.get("timeline").and_then(Value::as_bool) != Some(true) {
+            if thread.get_bool("timeline") != Some(true) {
                 merge_latest_completed_transcript_messages(
                     &mut messages,
                     link,
@@ -183,7 +183,7 @@ impl RuntimeWorkRpcHandler {
                     after_cursor.as_deref(),
                 );
             }
-            let thread_id_for_filter = thread.get("id").and_then(Value::as_str);
+            let thread_id_for_filter = thread.get_str("id");
             let raw_presentations =
                 native_page_user_presentations(user_message_presentations(link), &thread);
             let mut presentations: Vec<Value> = match thread_id_for_filter {
@@ -220,7 +220,7 @@ impl RuntimeWorkRpcHandler {
             && after_cursor.is_none()
             && !include_full_content
             && !interaction_history_only
-            && thread.get("timeline").and_then(Value::as_bool) != Some(true)
+            && thread.get_bool("timeline") != Some(true)
         {
             use crate::runtime_work::store::transcript_cache::{
                 measure_messages_bytes, measure_messages_bytes_within,
@@ -338,7 +338,7 @@ impl RuntimeWorkRpcHandler {
                     limit.unwrap_or(20).clamp(10, 50),
                 )
             }
-            .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?;
+            .map_err(|error| AppIpcError::storage_error(error.to_string()))?;
             if has_more_frozen {
                 if let Some((earliest_ord, _)) = frozen_rows.first() {
                     frozen_before_cursor = Some(format!(
@@ -350,14 +350,11 @@ impl RuntimeWorkRpcHandler {
             if !frozen_rows.is_empty() {
                 let active_ids: HashSet<String> = messages
                     .iter()
-                    .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_owned))
+                    .filter_map(|m| m.get_str("id").map(str::to_owned))
                     .collect();
                 let mut frozen_only = Vec::with_capacity(frozen_rows.len());
                 for (_, msg) in frozen_rows {
-                    let dominated = msg
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .is_some_and(|id| active_ids.contains(id));
+                    let dominated = msg.get_str("id").is_some_and(|id| active_ids.contains(id));
                     if !dominated {
                         frozen_only.push(msg);
                     }
@@ -366,7 +363,7 @@ impl RuntimeWorkRpcHandler {
                     if let Some(presentations) = handler
                         .store
                         .read_presentations_for_messages(&local_task_id, &frozen_only)
-                        .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?
+                        .map_err(|error| AppIpcError::storage_error(error.to_string()))?
                     {
                         attach_user_message_presentations(&mut frozen_only, presentations);
                     }
@@ -405,9 +402,7 @@ impl RuntimeWorkRpcHandler {
             running,
         });
 
-        if thread.get("timeline").and_then(Value::as_bool) == Some(true)
-            && !conversation_context_only
-        {
+        if thread.get_bool("timeline") == Some(true) && !conversation_context_only {
             // Only active messages can enrich native turns. Frozen segments have
             // their own canonical turns, even when a provider reused an item ID.
             let mut by_id = HashMap::new();

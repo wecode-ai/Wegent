@@ -12,7 +12,7 @@ impl RuntimeWorkRpcHandler {
         let task_id = payload["taskId"]
             .as_str()
             .filter(|id| !id.is_empty() && id.len() <= 128)
-            .ok_or_else(|| AppIpcError::new("bad_request", "A local taskId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("A local taskId is required"))?;
         let store = self.store.clone();
         let lookup_id = task_id.to_owned();
         let (thread_id, runtime, link_state) = tokio::task::spawn_blocking(move || {

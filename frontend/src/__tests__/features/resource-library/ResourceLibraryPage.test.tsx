@@ -897,7 +897,12 @@ describe('ResourceLibraryPage', () => {
     expect(screen.getByTestId('resource-library-team-select')).toHaveTextContent('全部团队')
     expect(screen.getByTestId('resource-library-team-select')).toHaveClass('h-11')
     expect(screen.getByTestId('resource-library-team-select')).not.toHaveClass('lg:h-10')
-    await waitFor(() => expect(mockedListGroups).toHaveBeenCalledWith({ page: 1, limit: 100 }))
+    await waitFor(() =>
+      expect(mockedListGroups).toHaveBeenCalledWith(
+        { page: 1, limit: 100 },
+        expect.any(AbortSignal)
+      )
+    )
     await waitFor(() =>
       expect(screen.getByTestId('installed-resources')).toHaveAttribute(
         'data-group-namespaces',

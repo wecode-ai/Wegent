@@ -79,10 +79,7 @@ pub(super) async fn update_subscription(
         UpdateOutcome::Saved => refresh(state, subscription_id).await,
         UpdateOutcome::NotFound => Err(not_found()),
         UpdateOutcome::Rejected => Err(code_wiki_rejected()),
-        UpdateOutcome::BadRequest(message) => Err(FastApiError::detail(
-            brz_http_server::StatusCode::BAD_REQUEST,
-            message,
-        )),
+        UpdateOutcome::BadRequest(message) => Err(FastApiError::bad_request(message)),
         UpdateOutcome::EncryptionFailed => Err(FastApiError::internal()),
     }
 }

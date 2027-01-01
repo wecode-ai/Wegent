@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{collections::HashMap, path::Path, sync::Arc};
+use wegent_protocol::JsonFields;
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use serde_json::{json, Value};
@@ -525,7 +526,7 @@ impl AppIpcServer {
             Ok(Value::Object(message)) => self.handle_authenticated_message(message, role).await,
             Ok(_) => error_message(
                 None,
-                &AppIpcError::new("invalid_request", "Request must be a JSON object"),
+                &AppIpcError::invalid_request("Request must be a JSON object"),
             )
             .into(),
             Err(error) => {
@@ -613,8 +614,7 @@ impl AppIpcServer {
     ) -> Result<Value, AppIpcError> {
         if let Some(owner) = self.personal_coordination_owner {
             if !PERSONAL_COORDINATION_METHODS.contains(&method) {
-                return Err(AppIpcError::new(
-                    "permission_denied",
+                return Err(AppIpcError::permission_denied(
                     "The worker can only use personal coordination operations",
                 ));
             }
@@ -633,8 +633,7 @@ impl AppIpcServer {
             };
         }
         if self.connection_read_only && !connection_read_scope::allows(method, &params) {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "The connection collector cannot use task, model or shell operations",
             ));
         }
@@ -650,8 +649,7 @@ impl AppIpcServer {
         if self.connection_read_only && method == "runtime.connections.host" {
             // The caller can publish its address, never its own tool authority.
             let Some(object) = params.as_object_mut() else {
-                return Err(AppIpcError::new(
-                    "bad_request",
+                return Err(AppIpcError::bad_request(
                     "Connection host must be an object",
                 ));
             };
@@ -727,12 +725,12 @@ impl AppIpcServer {
 
         if method == "executor.harnesses.list" {
             let request = serde_json::from_value::<ListLocalHarnessesRequest>(params)
-                .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             let harnesses = list_local_harnesses(request)
                 .await
                 .map_err(|error| AppIpcError::new("harness_detection_failed", error.to_string()))?;
             return serde_json::to_value(harnesses)
-                .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()));
+                .map_err(|error| AppIpcError::serialization_failed(error.to_string()));
         }
 
         if method == "executor.codex_home.status" {
@@ -740,7 +738,7 @@ impl AppIpcServer {
                 codex_home_migration_status()
                     .map_err(|error| AppIpcError::new("codex_home_status_failed", error))?,
             )
-            .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()))?;
+            .map_err(|error| AppIpcError::serialization_failed(error.to_string()))?;
             if let Some(handler) = &self.runtime_work_handler {
                 if let Some(readiness) = handler.codex_runtime_readiness().await {
                     status["accountUsageReady"] = json!(readiness.account_usage_ready);
@@ -754,22 +752,22 @@ impl AppIpcServer {
                 read_codex_local_config()
                     .map_err(|error| AppIpcError::new("codex_home_config_read_failed", error))?,
             )
-            .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()));
+            .map_err(|error| AppIpcError::serialization_failed(error.to_string()));
         }
 
         if method == "executor.codex_home.config.update" {
             let request = serde_json::from_value::<CodexLocalConfigUpdateRequest>(params)
-                .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             return serde_json::to_value(
                 update_codex_local_config(request)
                     .map_err(|error| AppIpcError::new("codex_home_config_update_failed", error))?,
             )
-            .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()));
+            .map_err(|error| AppIpcError::serialization_failed(error.to_string()));
         }
 
         if method == "executor.codex_home.initialize" {
             let request = serde_json::from_value::<CodexHomeInitializeRequest>(params)
-                .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             let initialized = tokio::task::spawn_blocking(move || initialize_codex_home(request))
                 .await
                 .map_err(|error| {
@@ -777,12 +775,12 @@ impl AppIpcServer {
                 })?
                 .map_err(|error| AppIpcError::new("codex_home_initialize_failed", error))?;
             return serde_json::to_value(initialized)
-                .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()));
+                .map_err(|error| AppIpcError::serialization_failed(error.to_string()));
         }
 
         if method == "executor.codex_home.import_external_content" {
             let request = serde_json::from_value::<ExternalContentImportRequest>(params)
-                .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             let imported = tokio::task::spawn_blocking(move || import_external_content(request))
                 .await
                 .map_err(|error| {
@@ -790,16 +788,16 @@ impl AppIpcServer {
                 })?
                 .map_err(|error| AppIpcError::new("external_content_import_failed", error))?;
             return serde_json::to_value(imported)
-                .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()));
+                .map_err(|error| AppIpcError::serialization_failed(error.to_string()));
         }
 
         if method == "executor.harnesses.prepare_launch" {
             let request = serde_json::from_value::<PrepareLocalHarnessLaunchRequest>(params)
-                .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             let prepared = prepare_local_harness_launch(request)
                 .map_err(|error| AppIpcError::new("harness_launch_prepare_failed", error))?;
             return serde_json::to_value(prepared)
-                .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()));
+                .map_err(|error| AppIpcError::serialization_failed(error.to_string()));
         }
 
         if method == "executor.plugins.initialize_bundled_marketplace" {
@@ -809,36 +807,36 @@ impl AppIpcServer {
                 .await
                 .map_err(|error| AppIpcError::new("bundled_plugins_initialize_failed", error))?;
             return serde_json::to_value(marketplace)
-                .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()));
+                .map_err(|error| AppIpcError::serialization_failed(error.to_string()));
         }
 
         if method == "executor.plugins.import_package.preview" {
             let request = serde_json::from_value::<PreviewPluginImportRequest>(params)
-                .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             let preview = tokio::task::spawn_blocking(move || preview_plugin_import(request))
                 .await
                 .map_err(|error| AppIpcError::new("plugin_import_task_failed", error.to_string()))?
                 .map_err(|error| AppIpcError::new("plugin_import_preview_failed", error))?;
             return serde_json::to_value(preview)
-                .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()));
+                .map_err(|error| AppIpcError::serialization_failed(error.to_string()));
         }
 
         if method == "executor.plugins.import_package" {
             let request = serde_json::from_value::<ImportPluginPackageRequest>(params)
-                .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             let imported = tokio::task::spawn_blocking(move || import_plugin_package(request))
                 .await
                 .map_err(|error| AppIpcError::new("plugin_import_task_failed", error.to_string()))?
                 .map_err(|error| AppIpcError::new("plugin_import_failed", error))?;
             return serde_json::to_value(imported)
-                .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()));
+                .map_err(|error| AppIpcError::serialization_failed(error.to_string()));
         }
 
         if method == "executor.plugins.import_package.finalize"
             || method == "executor.plugins.import_package.rollback"
         {
             let request = serde_json::from_value::<PluginImportMutationRequest>(params)
-                .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             let rollback = method.ends_with(".rollback");
             tokio::task::spawn_blocking(move || {
                 if rollback {
@@ -855,18 +853,18 @@ impl AppIpcServer {
 
         if method == "executor.plugins.links.list" {
             let request = serde_json::from_value::<ReadPluginCloudLinksRequest>(params)
-                .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             let links = tokio::task::spawn_blocking(move || read_plugin_cloud_links(request))
                 .await
                 .map_err(|error| AppIpcError::new("plugin_links_task_failed", error.to_string()))?
                 .map_err(|error| AppIpcError::new("plugin_links_read_failed", error))?;
             return serde_json::to_value(links)
-                .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()));
+                .map_err(|error| AppIpcError::serialization_failed(error.to_string()));
         }
 
         if method == "executor.plugins.links.link" {
             let request = serde_json::from_value::<LinkPluginReleaseRequest>(params)
-                .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             tokio::task::spawn_blocking(move || link_plugin_release(request))
                 .await
                 .map_err(|error| AppIpcError::new("plugin_links_task_failed", error.to_string()))?
@@ -876,7 +874,7 @@ impl AppIpcServer {
 
         if method == "executor.plugins.links.unlink" {
             let request = serde_json::from_value::<UnlinkPluginReleaseRequest>(params)
-                .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             tokio::task::spawn_blocking(move || unlink_plugin_release(request))
                 .await
                 .map_err(|error| AppIpcError::new("plugin_links_task_failed", error.to_string()))?
@@ -886,17 +884,17 @@ impl AppIpcServer {
 
         if method == "executor.plugins.personal.import_copy" {
             let request = serde_json::from_value::<ImportPersonalPluginCopyRequest>(params)
-                .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             let imported = import_personal_plugin_copy(request)
                 .await
                 .map_err(|error| AppIpcError::new("plugin_personal_copy_import_failed", error))?;
             return serde_json::to_value(imported)
-                .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()));
+                .map_err(|error| AppIpcError::serialization_failed(error.to_string()));
         }
 
         if method == "executor.plugins.personal.rollback_copy" {
             let request = serde_json::from_value::<RollbackPersonalPluginCopyRequest>(params)
-                .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             tokio::task::spawn_blocking(move || rollback_personal_plugin_copy(request))
                 .await
                 .map_err(|error| {
@@ -911,7 +909,7 @@ impl AppIpcServer {
 
         if method == "executor.plugins.personal.list" {
             let request = serde_json::from_value::<ListPersonalPluginsRequest>(params)
-                .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             let plugins = tokio::task::spawn_blocking(move || list_personal_plugins(request))
                 .await
                 .map_err(|error| {
@@ -919,12 +917,12 @@ impl AppIpcServer {
                 })?
                 .map_err(|error| AppIpcError::new("plugin_personal_list_failed", error))?;
             return serde_json::to_value(plugins)
-                .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()));
+                .map_err(|error| AppIpcError::serialization_failed(error.to_string()));
         }
 
         if method == "executor.plugins.personal.ensure" {
             let request = serde_json::from_value::<EnsurePersonalPluginRequest>(params)
-                .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             let ensured = tokio::task::spawn_blocking(move || ensure_personal_plugin(request))
                 .await
                 .map_err(|error| {
@@ -932,12 +930,12 @@ impl AppIpcServer {
                 })?
                 .map_err(|error| AppIpcError::new("plugin_personal_ensure_failed", error))?;
             return serde_json::to_value(ensured)
-                .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()));
+                .map_err(|error| AppIpcError::serialization_failed(error.to_string()));
         }
 
         if method == "executor.plugins.personal.package" {
             let request = serde_json::from_value::<PackagePersonalPluginRequest>(params)
-                .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             let package = tokio::task::spawn_blocking(move || package_personal_plugin(request))
                 .await
                 .map_err(|error| {
@@ -945,12 +943,12 @@ impl AppIpcServer {
                 })?
                 .map_err(|error| AppIpcError::new("plugin_personal_package_failed", error))?;
             return serde_json::to_value(package)
-                .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()));
+                .map_err(|error| AppIpcError::serialization_failed(error.to_string()));
         }
 
         if method == "executor.plugins.personal.package.cleanup" {
             let request = serde_json::from_value::<CleanupPersonalPluginPackageRequest>(params)
-                .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             tokio::task::spawn_blocking(move || cleanup_personal_plugin_package(request))
                 .await
                 .map_err(|error| {
@@ -967,7 +965,7 @@ impl AppIpcServer {
 
         if method == "executor.plugins.personal.delete" {
             let request = serde_json::from_value::<DeletePersonalPluginRequest>(params)
-                .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             tokio::task::spawn_blocking(move || delete_personal_plugin(request))
                 .await
                 .map_err(|error| AppIpcError::new("plugin_delete_task_failed", error.to_string()))?
@@ -983,7 +981,7 @@ impl AppIpcServer {
                 })?
                 .map_err(|error| AppIpcError::new("plugin_store_list_failed", error))?;
             return serde_json::to_value(listed)
-                .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()));
+                .map_err(|error| AppIpcError::serialization_failed(error.to_string()));
         }
 
         if method == "executor.plugins.configuration.open" {
@@ -992,7 +990,7 @@ impl AppIpcServer {
 
         if method == "executor.plugins.manifest.read" {
             let request = serde_json::from_value::<ReadPluginManifestRequest>(params)
-                .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             let manifest = tokio::task::spawn_blocking(move || read_plugin_manifest(request))
                 .await
                 .map_err(|error| {
@@ -1004,7 +1002,7 @@ impl AppIpcServer {
 
         if method == "executor.plugins.image.read" {
             let request = serde_json::from_value::<ReadPluginImageRequest>(params)
-                .map_err(|_| AppIpcError::new("bad_request", "Invalid plugin image request"))?;
+                .map_err(|_| AppIpcError::bad_request("Invalid plugin image request"))?;
             return tokio::task::spawn_blocking(move || read_plugin_image(request))
                 .await
                 .map_err(|_| {
@@ -1017,7 +1015,7 @@ impl AppIpcServer {
 
         if method == "executor.plugins.example.save" {
             let request = serde_json::from_value::<SavePluginExampleRequest>(params)
-                .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             let saved = tokio::task::spawn_blocking(move || save_plugin_example(request))
                 .await
                 .map_err(|error| {
@@ -1063,8 +1061,7 @@ impl AppIpcServer {
 
         if method == "executor.plugins.device_route" {
             let device_id = params
-                .get("device_id")
-                .and_then(Value::as_str)
+                .get_str("device_id")
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .ok_or_else(|| {
@@ -1169,8 +1166,7 @@ impl AppIpcServer {
                 | "runtime.tasks.sync_account_scope"
         ) {
             if role != LocalEndpointRole::Owner || self.private_endpoint_scope().is_some() {
-                return Err(AppIpcError::new(
-                    "permission_denied",
+                return Err(AppIpcError::permission_denied(
                     "Scoped task actions require the desktop owner connection",
                 ));
             }
@@ -1197,22 +1193,19 @@ impl AppIpcServer {
             method,
             ASSISTANT_SCHEDULE_CONFIRMATION | WORKBENCH_SETTINGS | SET_AWAY_MODE
         ) {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "This operation requires the desktop owner stream",
             ));
         }
 
         if method == RESTORE_ACCOUNT_NATIVE {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Native archive restore requires the desktop owner stream",
             ));
         }
 
         if method == "runtime.tasks.project_snapshot" {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "A verified project-session route is required",
             ));
         }
@@ -1677,17 +1670,17 @@ impl AppIpcServer {
                         match method.as_deref() {
                             Some(ASSISTANT_SCHEDULE_CONFIRMATION | WORKBENCH_SETTINGS | SET_AWAY_MODE) => {
                                 let result = serde_json::from_str::<serde_json::Map<String, Value>>(&request_line)
-                                    .map_err(|_| AppIpcError::new("bad_request", "Invalid desktop owner response"))
+                                    .map_err(|_| AppIpcError::bad_request("Invalid desktop owner response"))
                                     .and_then(|message| request_from_message(&message))
                                     .and_then(|(method, params)| {
                                         if method == SET_AWAY_MODE {
                                             let enabled = params["enabled"].as_bool().ok_or_else(||
-                                                AppIpcError::new("bad_request", "Expected a boolean away mode"))?;
+                                                AppIpcError::bad_request("Expected a boolean away mode"))?;
                                             wegent_model_proxy::away_mode::set_enabled(enabled);
                                             return Ok(json!(enabled));
                                         }
                                         let owner = calendar_owner.as_ref()
-                                            .ok_or_else(|| AppIpcError::new("permission_denied", "Desktop owner stream required"))?;
+                                            .ok_or_else(|| AppIpcError::permission_denied("Desktop owner stream required"))?;
                                         if method == WORKBENCH_SETTINGS {
                                             owner.respond_settings(&params)
                                         } else {
@@ -1872,7 +1865,7 @@ impl AppIpcServer {
                         }
 
                         if let Some(AppIpcResponse { header: mut response, serialized }) = outcome {
-                            let ok = response.get("ok").and_then(Value::as_bool);
+                            let ok = response.get_bool("ok");
                             let elapsed_ms = started_at.elapsed().as_millis();
                             let encoded_response = match serialized {
                                 Some(result) => serialize_app_ipc_raw_response(&response, &result),
@@ -2072,7 +2065,7 @@ impl AppIpcServer {
     async fn handle_device_command(&self, params: Value) -> Result<Value, AppIpcError> {
         let command_key = string_field(&params, "command_key")
             .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| AppIpcError::new("bad_request", "command_key is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("command_key is required"))?;
         let command_key = command_key.trim();
 
         if let Some(method) = match command_key {
@@ -2088,9 +2081,7 @@ impl AppIpcServer {
                 .filter(|_| args.len() == 1)
                 .and_then(|value| serde_json::from_str::<Value>(value).ok())
                 .filter(Value::is_object)
-                .ok_or_else(|| {
-                    AppIpcError::new("bad_request", "One observation request is required")
-                })?;
+                .ok_or_else(|| AppIpcError::bad_request("One observation request is required"))?;
             let handler = self
                 .runtime_work_handler
                 .as_ref()
@@ -2123,8 +2114,7 @@ impl AppIpcServer {
         ) {
             let args = string_list(params.get("args"))?;
             if args.len() != 2 {
-                return Err(AppIpcError::new(
-                    "bad_request",
+                return Err(AppIpcError::bad_request(
                     "A conversation and subscription are required",
                 ));
             }
@@ -2148,7 +2138,7 @@ impl AppIpcServer {
         if command_key == "ls_skills" {
             let result = list_local_skills().await;
             return serde_json::to_value(result)
-                .map_err(|error| AppIpcError::new("internal_error", error.to_string()));
+                .map_err(|error| AppIpcError::internal_error(error.to_string()));
         }
 
         // Git queries that used to run through `bash` or `python3` run natively
@@ -2167,11 +2157,11 @@ impl AppIpcServer {
         if super::git_commands::review::supports(command_key) && !native_args.is_empty() {
             let path = native_path
                 .as_deref()
-                .ok_or_else(|| AppIpcError::new("bad_request", "Workspace required"))?;
+                .ok_or_else(|| AppIpcError::bad_request("Workspace required"))?;
             return serde_json::to_value(
                 super::git_commands::review::read(command_key, path, &native_args).await,
             )
-            .map_err(|error| AppIpcError::new("internal_error", error.to_string()));
+            .map_err(|error| AppIpcError::internal_error(error.to_string()));
         }
         let native_result = match command_key {
             "git_clone" => Some(
@@ -2267,7 +2257,7 @@ impl AppIpcServer {
         };
         if let Some(result) = native_result {
             return serde_json::to_value(result)
-                .map_err(|error| AppIpcError::new("internal_error", error.to_string()));
+                .map_err(|error| AppIpcError::internal_error(error.to_string()));
         }
 
         let args = string_list(params.get("args"))?;
@@ -2283,7 +2273,7 @@ impl AppIpcServer {
                 super::linked_change_requests::validate_linked_request(provider, &args, &env).await
             {
                 return serde_json::to_value(CommandResult::error(error, 0.0, false))
-                    .map_err(|error| AppIpcError::new("internal_error", error.to_string()));
+                    .map_err(|error| AppIpcError::internal_error(error.to_string()));
             }
         }
         if is_workspace_file_command(command_key) {
@@ -2293,14 +2283,11 @@ impl AppIpcServer {
                     path,
                     args,
                     // File content must be saved exactly; `string_field` trims it.
-                    params
-                        .get("stdin")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
+                    params.get_str("stdin").map(str::to_owned),
                 )
                 .await,
             )
-            .map_err(|error| AppIpcError::new("internal_error", error.to_string()));
+            .map_err(|error| AppIpcError::internal_error(error.to_string()));
         }
 
         if is_git_workspace_inspection_command(command_key)
@@ -2313,13 +2300,13 @@ impl AppIpcServer {
                 0.0,
                 false,
             ))
-            .map_err(|error| AppIpcError::new("internal_error", error.to_string()));
+            .map_err(|error| AppIpcError::internal_error(error.to_string()));
         }
 
         if let Some((result, post_processor)) = handle_builtin_device_command(command_key, &params)
         {
             return serde_json::to_value(apply_post_processor(result, post_processor))
-                .map_err(|error| AppIpcError::new("internal_error", error.to_string()));
+                .map_err(|error| AppIpcError::internal_error(error.to_string()));
         }
 
         let command = local_app_command(command_key).ok_or_else(|| {
@@ -2353,7 +2340,7 @@ impl AppIpcServer {
 
         let result = self.command_handler.handle_execute_command(request).await;
         serde_json::to_value(apply_post_processor(result, command.post_processor))
-            .map_err(|error| AppIpcError::new("internal_error", error.to_string()))
+            .map_err(|error| AppIpcError::internal_error(error.to_string()))
     }
 }
 
@@ -2474,34 +2461,19 @@ struct LocalEndpointAuthRequest {
 
 fn parse_auth_request(frame: &[u8]) -> Option<LocalEndpointAuthRequest> {
     let value: Value = serde_json::from_slice(frame).ok()?;
-    if value.get("type").and_then(Value::as_str) != Some("authenticate")
-        || value.get("protocol_version").and_then(Value::as_u64) != Some(APP_IPC_PROTOCOL_VERSION)
+    if value.get_str("type") != Some("authenticate")
+        || value.get_u64("protocol_version") != Some(APP_IPC_PROTOCOL_VERSION)
     {
         return None;
     }
-    let token = value
-        .get("token")
-        .and_then(Value::as_str)
-        .map(str::to_owned)?;
+    let token = value.get_str("token").map(str::to_owned)?;
     Some(LocalEndpointAuthRequest {
         away_mode: value["away_mode"] == true,
         token,
-        event_stream: value
-            .get("event_stream")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        after_sequence: value
-            .get("after_sequence")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        replay_existing: value
-            .get("replay_existing")
-            .and_then(Value::as_bool)
-            .unwrap_or(true),
-        receive_events: value
-            .get("receive_events")
-            .and_then(Value::as_bool)
-            .unwrap_or(true),
+        event_stream: value.get_bool("event_stream").unwrap_or(false),
+        after_sequence: value.get_u64("after_sequence").unwrap_or(0),
+        replay_existing: value.get_bool("replay_existing").unwrap_or(true),
+        receive_events: value.get_bool("receive_events").unwrap_or(true),
         assistant_schedule_confirmation: value["assistant_schedule_confirmation"] == true,
     })
 }
@@ -2528,7 +2500,7 @@ fn create_named_pipe_server(endpoint: &str, first: bool) -> Result<NamedPipeServ
 }
 
 fn is_bulk_app_ipc_event(message: &Value) -> bool {
-    match message.get("event").and_then(Value::as_str) {
+    match message.get_str("event") {
         Some("runtime.plan.updated") => true,
         Some("response.block.created") => {
             app_ipc_event_data(message)
@@ -2542,12 +2514,9 @@ fn is_bulk_app_ipc_event(message: &Value) -> bool {
             .is_some_and(|updates| {
                 updates.get("tool_output_delta").is_some()
                     || updates.get("file_changes").is_some()
-                    || ((updates.get("content").and_then(Value::as_str).is_some()
-                        || updates
-                            .get("content_delta")
-                            .and_then(Value::as_str)
-                            .is_some())
-                        && updates.get("status").and_then(Value::as_str) == Some("streaming"))
+                    || ((updates.get_str("content").is_some()
+                        || updates.get_str("content_delta").is_some())
+                        && updates.get_str("status") == Some("streaming"))
             }),
         _ => false,
     }
@@ -2591,7 +2560,7 @@ async fn handle_task_runtime_request(
         }
         "projects.create" => {
             let input = serde_json::from_value::<ProjectCreate>(params)
-                .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             serialize_task_value(runtime.create_project(input).map_err(task_runtime_error)?)
         }
         "milestones.list" => serialize_task_value(
@@ -2616,7 +2585,7 @@ async fn handle_task_runtime_request(
         "milestones.delete" => {
             let version = params["version"]
                 .as_i64()
-                .ok_or_else(|| AppIpcError::new("bad_request", "version is required"))?;
+                .ok_or_else(|| AppIpcError::bad_request("version is required"))?;
             runtime
                 .delete_milestone(
                     required_task_string(&params, "project_id")?,
@@ -2648,9 +2617,8 @@ async fn handle_task_runtime_request(
             let fingerprint = required_task_string(&params, "fingerprint")?;
             let target = required_task_string(&params, "target")?;
             let version = params
-                .get("version")
-                .and_then(Value::as_i64)
-                .ok_or_else(|| AppIpcError::new("bad_request", "version is required"))?;
+                .get_i64("version")
+                .ok_or_else(|| AppIpcError::bad_request("version is required"))?;
             runtime
                 .archive_migrated_project(project_id, version, fingerprint, target)
                 .map_err(task_runtime_error)?;
@@ -2659,9 +2627,8 @@ async fn handle_task_runtime_request(
         "projects.archive" => {
             let project_id = required_task_string(&params, "project_id")?;
             let version = params
-                .get("version")
-                .and_then(Value::as_i64)
-                .ok_or_else(|| AppIpcError::new("bad_request", "version is required"))?;
+                .get_i64("version")
+                .ok_or_else(|| AppIpcError::bad_request("version is required"))?;
             runtime
                 .archive_project(project_id, version)
                 .map_err(task_runtime_error)?;
@@ -2715,14 +2682,14 @@ async fn handle_task_runtime_request(
         }
         "external_projects.retain" => {
             let project_ids = params
-                .get("project_ids")
-                .and_then(Value::as_array)
-                .ok_or_else(|| AppIpcError::new("bad_request", "project_ids must be an array"))?
+                .get_array("project_ids")
+                .ok_or_else(|| AppIpcError::bad_request("project_ids must be an array"))?
                 .iter()
                 .map(|value| {
-                    value.as_str().map(ToOwned::to_owned).ok_or_else(|| {
-                        AppIpcError::new("bad_request", "project_ids must contain strings")
-                    })
+                    value
+                        .as_str()
+                        .map(ToOwned::to_owned)
+                        .ok_or_else(|| AppIpcError::bad_request("project_ids must contain strings"))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             runtime
@@ -2741,10 +2708,10 @@ async fn handle_task_runtime_request(
         }
         "aitable.list_records" => {
             let project_id = required_task_string(&params, "project_id")?;
-            let query = params.get("query").and_then(Value::as_str);
-            let cursor = params.get("cursor").and_then(Value::as_str);
-            let view_id = params.get("view_id").and_then(Value::as_str);
-            let limit = params.get("limit").and_then(Value::as_i64).unwrap_or(100);
+            let query = params.get_str("query");
+            let cursor = params.get_str("cursor");
+            let view_id = params.get_str("view_id");
+            let limit = params.get_i64("limit").unwrap_or(100);
             serialize_task_value(
                 runtime
                     .aitable_list_records(project_id, query, limit, cursor, view_id)
@@ -2765,10 +2732,9 @@ async fn handle_task_runtime_request(
         "aitable.create_record" => {
             let project_id = required_task_string(&params, "project_id")?;
             let cells = params
-                .get("cells")
-                .and_then(Value::as_object)
+                .get_object("cells")
                 .cloned()
-                .ok_or_else(|| AppIpcError::new("bad_request", "cells must be an object"))?;
+                .ok_or_else(|| AppIpcError::bad_request("cells must be an object"))?;
             serialize_task_value(
                 runtime
                     .aitable_create_record(project_id, cells)
@@ -2780,10 +2746,9 @@ async fn handle_task_runtime_request(
             let project_id = required_task_string(&params, "project_id")?;
             let record_id = required_task_string(&params, "record_id")?;
             let cells = params
-                .get("cells")
-                .and_then(Value::as_object)
+                .get_object("cells")
                 .cloned()
-                .ok_or_else(|| AppIpcError::new("bad_request", "cells must be an object"))?;
+                .ok_or_else(|| AppIpcError::bad_request("cells must be an object"))?;
             serialize_task_value(
                 runtime
                     .aitable_update_record(project_id, record_id, cells)
@@ -2820,10 +2785,9 @@ async fn handle_task_runtime_request(
             let project_id = required_task_string(&params, "project_id")?;
             let field_id = required_task_string(&params, "field_id")?;
             let payload = params
-                .get("field")
-                .and_then(Value::as_object)
+                .get_object("field")
                 .cloned()
-                .ok_or_else(|| AppIpcError::new("bad_request", "field must be an object"))?;
+                .ok_or_else(|| AppIpcError::bad_request("field must be an object"))?;
             serialize_task_value(
                 runtime
                     .aitable_update_field(project_id, field_id, payload)
@@ -2986,7 +2950,7 @@ async fn handle_task_runtime_request(
                     .related_issues(project_id, task_id)
                     .map_err(task_runtime_error)?;
             }
-            if let Some(agent) = params.get("comment_agent_id").and_then(Value::as_str) {
+            if let Some(agent) = params.get_str("comment_agent_id") {
                 value["comment_model"] = runtime
                     .comment_model(&task, agent)
                     .map_err(task_runtime_error)?
@@ -3010,7 +2974,7 @@ async fn handle_task_runtime_request(
                     required_task_string(&params, "assignment_id")?,
                     params["user_id"]
                         .as_i64()
-                        .ok_or_else(|| AppIpcError::new("bad_request", "user_id is required"))?,
+                        .ok_or_else(|| AppIpcError::bad_request("user_id is required"))?,
                 )
                 .map_err(task_runtime_error)?;
             Ok(json!({"acknowledged":true}))
@@ -3018,8 +2982,8 @@ async fn handle_task_runtime_request(
         "todos.mark_read" => {
             let project_id = required_task_string(&params, "project_id")?;
             let task_id = required_task_string(&params, "task_id")?;
-            let activity_sequence = params.get("activity_sequence").and_then(Value::as_i64);
-            let content_revision = params.get("content_revision").and_then(Value::as_i64);
+            let activity_sequence = params.get_i64("activity_sequence");
+            let content_revision = params.get_i64("content_revision");
             serialize_task_value(
                 runtime
                     .mark_task_read(project_id, task_id, activity_sequence, content_revision)
@@ -3031,7 +2995,7 @@ async fn handle_task_runtime_request(
             let project_id = required_task_string(&params, "project_id")?;
             let todo = params.get("todo").unwrap_or(&params);
             let input = serde_json::from_value::<TaskCreate>(todo.clone())
-                .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             serialize_task_value(
                 runtime
                     .create_task_with_options(
@@ -3045,7 +3009,7 @@ async fn handle_task_runtime_request(
                                 crate::task_runtime::TaskCreateOptions::parse_assignment_pending(
                                     todo,
                                 )
-                                .map_err(|error| AppIpcError::new("bad_request", error))?,
+                                .map_err(AppIpcError::bad_request)?,
                             request_id: optional_nullable_task_string(todo, "request_id")?
                                 .flatten(),
                         },
@@ -3059,15 +3023,12 @@ async fn handle_task_runtime_request(
             let task_id = required_task_string(&params, "task_id")?;
             let todo = params.get("todo").unwrap_or(&params);
             let input = serde_json::from_value::<TaskUpdate>(todo.clone())
-                .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             let redeliver = match todo.get("redeliver") {
                 None | Some(Value::Null) | Some(Value::Bool(false)) => false,
                 Some(Value::Bool(true)) => true,
                 Some(_) => {
-                    return Err(AppIpcError::new(
-                        "bad_request",
-                        "redeliver must be a boolean",
-                    ));
+                    return Err(AppIpcError::bad_request("redeliver must be a boolean"));
                 }
             };
             let start_at = optional_nullable_task_string(todo, "start_at")?;
@@ -3077,14 +3038,10 @@ async fn handle_task_runtime_request(
                     .get("notify_assignee")
                     .is_some_and(|notify| notify.as_bool() != Some(true))
                 {
-                    return Err(AppIpcError::new(
-                        "bad_request",
-                        "Redelivery requires notification",
-                    ));
+                    return Err(AppIpcError::bad_request("Redelivery requires notification"));
                 }
                 if start_at.is_some() || due_at.is_some() {
-                    return Err(AppIpcError::new(
-                        "bad_request",
+                    return Err(AppIpcError::bad_request(
                         "Redelivery requires only the current human assignee",
                     ));
                 }
@@ -3114,16 +3071,11 @@ async fn handle_task_runtime_request(
         "todos.archived.list" => {
             let project_id = required_task_string(&params, "project_id")?;
             let offset = params
-                .get("cursor")
-                .and_then(Value::as_str)
+                .get_str("cursor")
                 .unwrap_or("0")
                 .parse::<usize>()
-                .map_err(|_| AppIpcError::new("bad_request", "invalid archive cursor"))?;
-            let limit = params
-                .get("limit")
-                .and_then(Value::as_u64)
-                .unwrap_or(50)
-                .clamp(1, 100) as usize;
+                .map_err(|_| AppIpcError::bad_request("invalid archive cursor"))?;
+            let limit = params.get_u64("limit").unwrap_or(50).clamp(1, 100) as usize;
             serialize_task_value(
                 runtime
                     .list_archived_tasks(project_id, offset, limit)
@@ -3155,10 +3107,7 @@ async fn handle_task_runtime_request(
         "todos.comment.list" => {
             let project_id = required_task_string(&params, "project_id")?;
             let task_id = required_task_string(&params, "task_id")?;
-            let after_sequence = params
-                .get("after_sequence")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
+            let after_sequence = params.get_i64("after_sequence").unwrap_or(0);
             if let Some(ids) = params.get("message_ids") {
                 let ids = string_list_field(Some(ids), "message_ids")?;
                 return serialize_task_value(
@@ -3172,7 +3121,7 @@ async fn handle_task_runtime_request(
                 let limit = limit
                     .as_u64()
                     .and_then(|value| usize::try_from(value).ok())
-                    .ok_or_else(|| AppIpcError::new("bad_request", "Invalid comment limit"))?;
+                    .ok_or_else(|| AppIpcError::bad_request("Invalid comment limit"))?;
                 let (comments, _, _) = runtime
                     .stand_in_store()
                     .list_comment_page(project_id, task_id, after_sequence, limit, true)
@@ -3191,7 +3140,7 @@ async fn handle_task_runtime_request(
             } else {
                 vec![params["user_id"]
                     .as_i64()
-                    .ok_or_else(|| AppIpcError::new("bad_request", "user_id is required"))?]
+                    .ok_or_else(|| AppIpcError::bad_request("user_id is required"))?]
             };
             let users = human_request_viewer_ids(&params, "user_ids", &default)?;
             serialize_task_value(
@@ -3270,8 +3219,8 @@ async fn handle_task_runtime_request(
                         trigger_message_id,
                         runtime_device_id,
                         runtime_task_id,
-                        prompt: params.get("prompt").and_then(Value::as_str),
-                        model: params.get("model").and_then(Value::as_str),
+                        prompt: params.get_str("prompt"),
+                        model: params.get_str("model"),
                     })
                     .map_err(task_runtime_error)?,
             )
@@ -3279,8 +3228,7 @@ async fn handle_task_runtime_request(
         "todos.comment.agent.fail" => {
             let message_id = required_task_string(&params, "message_id")?;
             let error = params
-                .get("error")
-                .and_then(Value::as_str)
+                .get_str("error")
                 .unwrap_or("Local runtime run failed");
             serialize_task_value(
                 runtime
@@ -3292,7 +3240,7 @@ async fn handle_task_runtime_request(
             let project_id = required_task_string(&params, "project_id")?;
             let task_id = required_task_string(&params, "task_id")?;
             let agent_id = required_task_string(&params, "agent_id")?;
-            let trigger_message_id = params.get("trigger_message_id").and_then(Value::as_str);
+            let trigger_message_id = params.get_str("trigger_message_id");
             let payload = params.get("payload").cloned().unwrap_or(Value::Null);
             serialize_task_value(
                 runtime
@@ -3302,13 +3250,10 @@ async fn handle_task_runtime_request(
         }
         "executions.list" => {
             let project_id = required_task_string(&params, "project_id")?;
-            let issue_id = params.get("loop_item_id").and_then(Value::as_str);
-            let agent_id = params.get("agent_id").and_then(Value::as_str);
-            let status = params.get("status").and_then(Value::as_str);
-            let include_terminal = params
-                .get("include_terminal")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let issue_id = params.get_str("loop_item_id");
+            let agent_id = params.get_str("agent_id");
+            let status = params.get_str("status");
+            let include_terminal = params.get_bool("include_terminal").unwrap_or(false);
             serialize_task_value(
                 runtime
                     .list_executions(project_id, issue_id, agent_id, status, include_terminal)
@@ -3323,7 +3268,7 @@ async fn handle_task_runtime_request(
                     .cloned()
                     .unwrap_or_else(|| params.clone()),
             )
-            .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+            .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             serialize_task_value(
                 runtime
                     .reorder_tasks(project_id, input)
@@ -3349,14 +3294,14 @@ async fn handle_task_runtime_request(
         }
         "todos.bind" | "projects.bind_task" => {
             let project_id = required_task_string(&params, "project_id")?;
-            let item_id = params.get("item_id").and_then(Value::as_str);
+            let item_id = params.get_str("item_id");
             let input = serde_json::from_value::<RuntimeTaskAddress>(
                 params
                     .get("task")
                     .cloned()
                     .unwrap_or_else(|| params.clone()),
             )
-            .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+            .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
             let dispatch = params.get("dispatch").filter(|value| value.is_object());
             serialize_task_value(
                 runtime
@@ -3395,7 +3340,7 @@ async fn handle_task_runtime_request(
         "runtime_tasks.unbind" => {
             let device_id = required_task_string(&params, "device_id")?;
             let runtime_task_id = required_task_string(&params, "task_id")?;
-            let item_id = params.get("item_id").and_then(Value::as_str);
+            let item_id = params.get_str("item_id");
             let selected = runtime
                 .unbind_task(device_id, runtime_task_id, item_id)
                 .map_err(task_runtime_error)?;
@@ -3451,9 +3396,8 @@ async fn handle_task_runtime_request(
             let project_id = required_task_string(&params, "project_id")?;
             let agent_id = required_task_string(&params, "agent_id")?;
             let version = params
-                .get("version")
-                .and_then(Value::as_i64)
-                .ok_or_else(|| AppIpcError::new("bad_request", "version is required"))?;
+                .get_i64("version")
+                .ok_or_else(|| AppIpcError::bad_request("version is required"))?;
             if method == "chat_agents.delete" {
                 runtime.delete_chat_agent(project_id, agent_id, version)
             } else {
@@ -3464,10 +3408,7 @@ async fn handle_task_runtime_request(
         }
         "executions.approve" | "executions.reject" => {
             let execution_id = required_task_i64(&params, "execution_id")?;
-            let reason = params
-                .get("reason")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
+            let reason = params.get_str("reason").map(ToOwned::to_owned);
             serialize_task_value(if method == "executions.approve" {
                 runtime
                     .approve_execution(execution_id)
@@ -3480,7 +3421,7 @@ async fn handle_task_runtime_request(
         }
         "executions.cancel" => {
             let execution_id = required_task_i64(&params, "execution_id")?;
-            let note = params.get("note").and_then(Value::as_str);
+            let note = params.get_str("note");
             serialize_task_value(
                 runtime
                     .cancel_execution(execution_id, note)
@@ -3489,12 +3430,9 @@ async fn handle_task_runtime_request(
         }
         "executions.heartbeat" => {
             let execution_id = required_task_i64(&params, "execution_id")?;
-            let runtime_device_id = params.get("runtime_device_id").and_then(Value::as_str);
-            let runtime_task_id = params.get("runtime_task_id").and_then(Value::as_str);
-            let lease_seconds = params
-                .get("lease_seconds")
-                .and_then(Value::as_u64)
-                .unwrap_or(300);
+            let runtime_device_id = params.get_str("runtime_device_id");
+            let runtime_task_id = params.get_str("runtime_task_id");
+            let lease_seconds = params.get_u64("lease_seconds").unwrap_or(300);
             serialize_task_value(
                 runtime
                     .heartbeat_execution(
@@ -3512,10 +3450,7 @@ async fn handle_task_runtime_request(
             let execution_id = required_task_i64(&params, "execution_id")?;
             let runtime_device_id = required_task_string(&params, "runtime_device_id")?;
             let runtime_task_id = required_task_string(&params, "runtime_task_id")?;
-            let lease_seconds = params
-                .get("lease_seconds")
-                .and_then(Value::as_u64)
-                .unwrap_or(300);
+            let lease_seconds = params.get_u64("lease_seconds").unwrap_or(300);
             let execution = match method {
                 "executions.start_requested" => runtime.request_runtime_start(
                     execution_id,
@@ -3534,8 +3469,7 @@ async fn handle_task_runtime_request(
                     runtime_device_id,
                     runtime_task_id,
                     params
-                        .get("error")
-                        .and_then(Value::as_str)
+                        .get_str("error")
                         .unwrap_or("Runtime dispatch outcome is unknown"),
                 ),
             }
@@ -3545,8 +3479,7 @@ async fn handle_task_runtime_request(
         "executions.dispatch_failed" => {
             let execution_id = required_task_i64(&params, "execution_id")?;
             let error = params
-                .get("error")
-                .and_then(Value::as_str)
+                .get_str("error")
                 .unwrap_or("Local runtime preflight failed");
             serialize_task_value(
                 runtime
@@ -3570,15 +3503,9 @@ async fn handle_task_runtime_request(
         ),
         "executions.reconcile" => {
             let execution_id = required_task_i64(&params, "execution_id")?;
-            let runtime_status = params
-                .get("runtime_status")
-                .and_then(Value::as_str)
-                .unwrap_or("missing");
-            let running = params
-                .get("running")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let turn_status = params.get("turn_status").and_then(Value::as_str);
+            let runtime_status = params.get_str("runtime_status").unwrap_or("missing");
+            let running = params.get_bool("running").unwrap_or(false);
+            let turn_status = params.get_str("turn_status");
             serialize_task_value(
                 runtime
                     .reconcile_execution_snapshot(
@@ -3609,7 +3536,7 @@ async fn handle_task_runtime_request(
         }
         "files.upload" => {
             let project_id = required_task_string(&params, "project_id")?;
-            let path = params.get("path").and_then(Value::as_str);
+            let path = params.get_str("path");
             let input = task_input::<BinaryInput>(&params, "file")?;
             serialize_task_value(
                 runtime
@@ -3637,10 +3564,7 @@ async fn handle_task_runtime_request(
         }
         "files.delete" => {
             let file_id = required_task_string(&params, "file_id")?;
-            let recursive = params
-                .get("recursive")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let recursive = params.get_bool("recursive").unwrap_or(false);
             runtime
                 .delete_project_file(file_id, recursive)
                 .map_err(task_runtime_error)?;
@@ -3735,10 +3659,7 @@ async fn handle_task_runtime_request(
                 .map(serde_json::from_value::<DeliveryFinalize>)
                 .transpose()
                 .map_err(|error| {
-                    AppIpcError::new(
-                        "invalid_request",
-                        format!("invalid finalize input: {error}"),
-                    )
+                    AppIpcError::invalid_request(format!("invalid finalize input: {error}"))
                 })?
                 .unwrap_or_default();
             serialize_task_value(
@@ -3795,7 +3716,7 @@ fn task_input<T: serde::de::DeserializeOwned>(
             .cloned()
             .unwrap_or_else(|| params.clone()),
     )
-    .map_err(|error| AppIpcError::new("bad_request", error.to_string()))
+    .map_err(|error| AppIpcError::bad_request(error.to_string()))
 }
 
 pub(crate) fn human_request_viewer_ids(
@@ -3807,23 +3728,17 @@ pub(crate) fn human_request_viewer_ids(
         None => default.to_vec(),
         Some(value) => value
             .as_array()
-            .ok_or_else(|| {
-                AppIpcError::new("bad_request", format!("{key} must be an integer array"))
-            })?
+            .ok_or_else(|| AppIpcError::bad_request(format!("{key} must be an integer array")))?
             .iter()
             .map(|value| {
                 value.as_i64().filter(|user| *user >= 0).ok_or_else(|| {
-                    AppIpcError::new(
-                        "bad_request",
-                        format!("{key} must contain non-negative integers"),
-                    )
+                    AppIpcError::bad_request(format!("{key} must contain non-negative integers"))
                 })
             })
             .collect::<Result<Vec<_>, _>>()?,
     };
     if users.iter().any(|user| *user < 0) {
-        return Err(AppIpcError::new(
-            "bad_request",
+        return Err(AppIpcError::bad_request(
             "Question viewer IDs must be non-negative",
         ));
     }
@@ -3837,7 +3752,7 @@ fn required_task_string<'a>(params: &'a Value, key: &str) -> Result<&'a str, App
         .get(key)
         .and_then(Value::as_str)
         .filter(|value| !value.trim().is_empty())
-        .ok_or_else(|| AppIpcError::new("bad_request", format!("{key} is required")))
+        .ok_or_else(|| AppIpcError::bad_request(format!("{key} is required")))
 }
 
 fn optional_nullable_task_string(
@@ -3849,10 +3764,9 @@ fn optional_nullable_task_string(
         Some(Value::Null) => Ok(Some(None)),
         Some(Value::String(value)) if !value.trim().is_empty() => Ok(Some(Some(value.to_owned()))),
         Some(Value::String(_)) => Ok(Some(None)),
-        Some(_) => Err(AppIpcError::new(
-            "bad_request",
-            format!("{key} must be a string or null"),
-        )),
+        Some(_) => Err(AppIpcError::bad_request(format!(
+            "{key} must be a string or null"
+        ))),
     }
 }
 
@@ -3860,7 +3774,7 @@ fn required_task_i64(params: &Value, key: &str) -> Result<i64, AppIpcError> {
     params
         .get(key)
         .and_then(Value::as_i64)
-        .ok_or_else(|| AppIpcError::new("bad_request", format!("{key} is required")))
+        .ok_or_else(|| AppIpcError::bad_request(format!("{key} is required")))
 }
 
 // Local storage keeps tags in metadata. The Issue API also exposes them
@@ -3883,7 +3797,7 @@ fn serialize_todo(task: &crate::task_runtime::LoopItem) -> Result<Value, AppIpcE
 
 fn serialize_task_value(value: impl serde::Serialize) -> Result<Value, AppIpcError> {
     serde_json::to_value(value)
-        .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()))
+        .map_err(|error| AppIpcError::serialization_failed(error.to_string()))
 }
 
 fn task_runtime_error(error: crate::task_runtime::TaskRuntimeError) -> AppIpcError {
@@ -4097,24 +4011,21 @@ fn app_ipc_request_metadata(line: &str) -> AppIpcRequestMetadata {
     match serde_json::from_str::<Value>(line) {
         Ok(Value::Object(message)) => {
             let request_id = message
-                .get("id")
-                .and_then(Value::as_str)
+                .get_str("id")
                 .filter(|value| !value.trim().is_empty())
                 .map(str::to_owned);
             let method = message
-                .get("method")
-                .and_then(Value::as_str)
+                .get_str("method")
                 .map(str::trim)
                 .filter(|value| !value.trim().is_empty())
                 .map(str::to_owned);
             let command_key = message
-                .get("params")
-                .and_then(Value::as_object)
+                .get_object("params")
                 .and_then(|params| params.get("command_key"))
                 .and_then(Value::as_str)
                 .filter(|value| !value.trim().is_empty())
                 .map(str::to_owned);
-            let admissible = message.get("type").and_then(Value::as_str) == Some("request")
+            let admissible = message.get_str("type") == Some("request")
                 && message.get("params").is_none_or(Value::is_object);
             AppIpcRequestMetadata {
                 request_id,
@@ -4174,7 +4085,7 @@ fn log_app_ipc_response_error(
     elapsed_ms: u128,
     response: &Value,
 ) {
-    let error = response.get("error").and_then(Value::as_object);
+    let error = response.get_object("error");
     let code = error
         .and_then(|value| value.get("code"))
         .and_then(Value::as_str)
@@ -4451,25 +4362,22 @@ fn command_definition(
 fn request_from_message(
     message: &serde_json::Map<String, Value>,
 ) -> Result<(String, Value), AppIpcError> {
-    if message.get("type").and_then(Value::as_str) != Some("request") {
-        return Err(AppIpcError::new(
-            "invalid_request",
+    if message.get_str("type") != Some("request") {
+        return Err(AppIpcError::invalid_request(
             "Request type must be 'request'",
         ));
     }
 
     let method = message
-        .get("method")
-        .and_then(Value::as_str)
+        .get_str("method")
         .filter(|method| !method.trim().is_empty())
-        .ok_or_else(|| AppIpcError::new("invalid_request", "Request method is required"))?
+        .ok_or_else(|| AppIpcError::invalid_request("Request method is required"))?
         .trim()
         .to_owned();
 
     let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
     if !params.is_object() {
-        return Err(AppIpcError::new(
-            "invalid_request",
+        return Err(AppIpcError::invalid_request(
             "Request params must be an object",
         ));
     }
@@ -4479,11 +4387,10 @@ fn request_from_message(
 
 fn request_id_from(message: &serde_json::Map<String, Value>) -> Result<String, AppIpcError> {
     message
-        .get("id")
-        .and_then(Value::as_str)
+        .get_str("id")
         .filter(|request_id| !request_id.trim().is_empty())
         .map(str::to_owned)
-        .ok_or_else(|| AppIpcError::new("invalid_request", "Request id is required"))
+        .ok_or_else(|| AppIpcError::invalid_request("Request id is required"))
 }
 
 struct AppIpcResponse {
@@ -4556,17 +4463,14 @@ fn string_list_field(value: Option<&Value>, field: &str) -> Result<Vec<String>, 
         return Ok(Vec::new());
     };
     let Some(items) = value.as_array() else {
-        return Err(AppIpcError::new(
-            "bad_request",
-            format!("{field} must be a list"),
-        ));
+        return Err(AppIpcError::bad_request(format!("{field} must be a list")));
     };
 
     items
         .iter()
         .map(|item| {
             item.as_str().map(str::to_owned).ok_or_else(|| {
-                AppIpcError::new("bad_request", format!("{field} must contain only strings"))
+                AppIpcError::bad_request(format!("{field} must contain only strings"))
             })
         })
         .collect()
@@ -4577,7 +4481,7 @@ fn string_env(value: Option<&Value>) -> Result<HashMap<String, String>, AppIpcEr
         return Ok(HashMap::new());
     };
     let Some(items) = value.as_object() else {
-        return Err(AppIpcError::new("bad_request", "env must be an object"));
+        return Err(AppIpcError::bad_request("env must be an object"));
     };
 
     Ok(items
@@ -4642,8 +4546,7 @@ fn apply_post_processor(
                 Ok(stdout) => {
                     if !result.success && result.error.is_none() {
                         result.error = stdout
-                            .get("error")
-                            .and_then(Value::as_str)
+                            .get_str("error")
                             .filter(|error| !error.trim().is_empty())
                             .map(str::to_owned);
                     }

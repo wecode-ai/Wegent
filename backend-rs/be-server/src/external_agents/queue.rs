@@ -8,7 +8,6 @@ use std::{
     time::Duration,
 };
 
-use brz_http_server::StatusCode;
 use brz_mysql::{Json, MysqlResult, MysqlTransaction};
 use hmac::Mac;
 use serde_json::{Value, json};
@@ -288,10 +287,7 @@ pub(super) async fn reply(
 }
 
 fn stale() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::CONFLICT,
-        "The invocation or delivery is no longer available",
-    )
+    FastApiError::conflict("The invocation or delivery is no longer available")
 }
 
 pub(super) async fn lock_message(

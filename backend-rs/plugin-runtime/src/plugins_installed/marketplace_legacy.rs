@@ -242,8 +242,7 @@ pub(super) fn confirmation(
         {
             Ok(Some(json!({"version":version,"sha256":sha})))
         }
-        _ => Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        _ => Err(FastApiError::unprocessable_entity(
             "Release confirmation requires ID, version and SHA-256",
         )),
     }

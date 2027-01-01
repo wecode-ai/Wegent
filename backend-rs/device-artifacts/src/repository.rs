@@ -105,8 +105,7 @@ pub(super) fn validate_original_source(
             && original.executor_namespace == authoritative.executor_namespace
             && original.workspace_root == authoritative.workspace_root
     }) {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Artifact execution source cannot change",
         ));
     }
@@ -150,8 +149,7 @@ pub(super) async fn declare<M: Mysql>(
                 return Ok(Err(error));
             }
             if existing.as_ref().is_some_and(|context| context.type_data.0.stored_snapshot) && snapshot.is_none() {
-                return Ok(Err(FastApiError::detail(
-                    StatusCode::CONFLICT,
+                return Ok(Err(FastApiError::conflict(
                     "A stored artifact requires a file snapshot",
                 )));
             }
@@ -216,8 +214,5 @@ fn executor_binding_missing() -> FastApiError {
 }
 
 pub(super) fn source_unavailable() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::CONFLICT,
-        "Artifact execution source is unavailable",
-    )
+    FastApiError::conflict("Artifact execution source is unavailable")
 }

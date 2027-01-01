@@ -209,5 +209,5 @@ fn creation_conflicts_preserve_automation_choices() {
     .unwrap();
     assert_eq!(outcome["error"]["candidates"], detail["candidates"]);
     assert_eq!(outcome["error"]["retryable"], false);
-    assert!(result(FastApiError::detail(StatusCode::CONFLICT, "stale")).is_err());
+    assert!(result(FastApiError::conflict("stale")).is_err());
 }

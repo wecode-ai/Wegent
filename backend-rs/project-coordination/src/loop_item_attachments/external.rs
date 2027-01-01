@@ -26,6 +26,7 @@ use base64::Engine as _;
 use brz_http_server::StatusCode;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use wegent_protocol::JsonFields;
 
 use crate::ProjectState;
 use crate::auth::UserRow;
@@ -327,16 +328,14 @@ fn url_encode_path(value: &str) -> String {
 /// `_labels(issue)`: the provider label names.
 fn labels(issue: &Value) -> Vec<String> {
     issue
-        .get("labels")
-        .and_then(Value::as_array)
+        .get_array("labels")
         .map(|items| {
             items
                 .iter()
                 .map(|item| match item {
                     Value::Object(map) => map
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .or_else(|| map.get("title").and_then(Value::as_str))
+                        .get_str("name")
+                        .or_else(|| map.get_str("title"))
                         .unwrap_or("")
                         .to_string(),
                     Value::String(value) => value.clone(),
@@ -362,10 +361,7 @@ fn creator_id(labels: &[String]) -> i32 {
 /// description, in the source's pattern order (all `WEGENT_ATTACHMENT_PATTERN`
 /// matches, then all `LEGACY_WEGENT_ATTACHMENT_PATTERN` matches).
 fn gitlab_attachments(item_id: &str, issue: &Value) -> Result<Vec<AttachmentResponse>, HttpError> {
-    let description = issue
-        .get("description")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let description = issue.get_str("description").unwrap_or("");
     let labels = labels(issue);
     // LoopItemAttachmentResponse validates provider timestamps as datetime,
     // just like the parent issue. Preserve the offset and render microseconds.

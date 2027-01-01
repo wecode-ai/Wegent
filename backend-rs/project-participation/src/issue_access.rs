@@ -38,7 +38,7 @@ pub async fn require_project_issue_read(
     issue
         .project_id
         .map(|_| ())
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Project not found"))
+        .ok_or_else(|| FastApiError::not_found("Project not found"))
 }
 
 /// Verify both local access and any external provider grants before projecting an Issue.
@@ -59,7 +59,7 @@ async fn read_scope(
 ) -> Result<IssueReadScope, FastApiError> {
     let item = load_issue_scope(issues, http, item_id, user_id)
         .await?
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Issue not found"))?;
+        .ok_or_else(|| FastApiError::not_found("Issue not found"))?;
     let Some(project_id) = item.project_id.as_deref() else {
         item.require(issues.mysql, item_id, user_id).await?;
         return Ok(item);
@@ -67,7 +67,7 @@ async fn read_scope(
     let project = assignment_repository::project(issues.mysql, project_id)
         .await
         .map_err(internal)?
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Project not found"))?;
+        .ok_or_else(|| FastApiError::not_found("Project not found"))?;
     // `issue_assignment_service.list`.
     let access = match require_cloud_project_role(issues.mysql, &project.id, user_id).await {
         Ok(access) => access,
@@ -95,10 +95,7 @@ async fn read_scope(
     )
     .await?
     {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Issue not found",
-        ));
+        return Err(FastApiError::not_found("Issue not found"));
     }
 
     Ok(item)

@@ -9,13 +9,8 @@ import { Check, ChevronLeft, Folder, Loader2, RefreshCw } from 'lucide-react'
 
 import { deviceApis } from '@/apis/devices'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { useTranslation } from '@/hooks/useTranslation'
 
 type ProjectDirectoryPickerDialogProps = {
@@ -174,12 +169,12 @@ export function ProjectDirectoryPickerDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[560px]" data-testid="workspace-directory-picker-dialog">
-        <DialogHeader>
-          <DialogTitle>{t('workspace.directoryPicker.title')}</DialogTitle>
-          <DialogDescription>{t('workspace.directoryPicker.description')}</DialogDescription>
-        </DialogHeader>
-
+      <DialogPanel
+        className="sm:max-w-[560px]"
+        data-testid="workspace-directory-picker-dialog"
+        heading={t('workspace.directoryPicker.title')}
+        description={t('workspace.directoryPicker.description')}
+      >
         <div className="space-y-3">
           <div className="flex min-h-10 items-center gap-2 rounded-md border border-border bg-surface px-3 text-sm">
             <Folder className="h-4 w-4 flex-none text-text-muted" />
@@ -287,7 +282,7 @@ export function ProjectDirectoryPickerDialog({
             {t('workspace.directoryPicker.confirm')}
           </Button>
         </div>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

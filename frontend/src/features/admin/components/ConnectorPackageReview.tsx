@@ -14,13 +14,8 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { DialogFooter } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { useTranslation } from '@/hooks/useTranslation'
 import { ConnectorAccessFields, useConnectorAccess } from './ConnectorAccessFields'
 
@@ -469,27 +464,25 @@ export function ConnectorPackageReview({
           <div className="flex flex-wrap items-center gap-2 text-sm text-text-secondary">
             <KeyRound className="h-4 w-4 shrink-0" aria-hidden />
             {choices.length > 1 ? (
-              <Select value={choice} onValueChange={setChoice} disabled={saving}>
-                <SelectTrigger
-                  className="min-w-0 flex-1 max-md:h-11"
-                  data-testid="marketplace-auth"
-                  aria-label={t('connector_apps.fields.auth_type')}
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {choices.map((item, index) => (
-                    <SelectItem
-                      key={index}
-                      value={String(index)}
-                      className="max-md:min-h-11"
-                      data-testid={`marketplace-auth-${index}`}
-                    >
-                      {item.display_name} · {item.type}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SelectField
+                value={choice}
+                onValueChange={setChoice}
+                disabled={saving}
+                className="min-w-0 flex-1 max-md:h-11"
+                data-testid="marketplace-auth"
+                aria-label={t('connector_apps.fields.auth_type')}
+              >
+                {choices.map((item, index) => (
+                  <SelectItem
+                    key={index}
+                    value={String(index)}
+                    className="max-md:min-h-11"
+                    data-testid={`marketplace-auth-${index}`}
+                  >
+                    {item.display_name} · {item.type}
+                  </SelectItem>
+                ))}
+              </SelectField>
             ) : (
               <span className="break-words">
                 {t('connector_apps.profiles.personal_credentials')}
@@ -525,31 +518,25 @@ export function ConnectorPackageReview({
             {remote && (
               <div className="space-y-1.5">
                 <Label htmlFor="marketplace-method">{t('connector_apps.marketplace.method')}</Label>
-                <Select
+                <SelectField
                   disabled={saving}
                   value={method}
                   onValueChange={v => setMethod(v === 'GET' ? 'GET' : 'POST')}
+                  data-testid="marketplace-method"
+                  id="marketplace-method"
+                  className="max-md:h-11"
                 >
-                  <SelectTrigger
-                    data-testid="marketplace-method"
-                    id="marketplace-method"
-                    className="max-md:h-11"
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {['GET', 'POST'].map(v => (
-                      <SelectItem
-                        key={v}
-                        value={v}
-                        className="max-md:min-h-11"
-                        data-testid={`marketplace-method-${v}`}
-                      >
-                        {v}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  {['GET', 'POST'].map(v => (
+                    <SelectItem
+                      key={v}
+                      value={v}
+                      className="max-md:min-h-11"
+                      data-testid={`marketplace-method-${v}`}
+                    >
+                      {v}
+                    </SelectItem>
+                  ))}
+                </SelectField>
               </div>
             )}
           </ConnectorAccessFields>

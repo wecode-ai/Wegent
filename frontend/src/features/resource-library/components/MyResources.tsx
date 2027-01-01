@@ -16,7 +16,7 @@ import dynamic from 'next/dynamic'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { Building2, Check, ChevronDown, Globe2, Layers3, Search, UserRound } from 'lucide-react'
 
-import { listGroups } from '@/apis/groups'
+import type { BaseRole } from '@/types/base-role'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -25,13 +25,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown'
 import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import type { Group } from '@/types/group'
@@ -63,27 +58,9 @@ const resourceLibraryUrlParams = {
   sort: 'sort',
 } as const
 
-const TeamListWithScope = dynamic(
-  () =>
-    import('@/features/settings/components/TeamListWithScope').then(
-      module => module.TeamListWithScope
-    ),
-  { ssr: false }
-)
-const ModelListWithScope = dynamic(
-  () =>
-    import('@/features/settings/components/ModelListWithScope').then(
-      module => module.ModelListWithScope
-    ),
-  { ssr: false }
-)
-const ShellListWithScope = dynamic(
-  () =>
-    import('@/features/settings/components/ShellListWithScope').then(
-      module => module.ShellListWithScope
-    ),
-  { ssr: false }
-)
+const TeamList = dynamic(() => import('@/features/settings/components/TeamList'), { ssr: false })
+const ModelList = dynamic(() => import('@/features/settings/components/ModelList'), { ssr: false })
+const ShellList = dynamic(() => import('@/features/settings/components/ShellList'), { ssr: false })
 const SkillListWithScope = dynamic(
   () =>
     import('@/features/settings/components/SkillListWithScope').then(
@@ -91,13 +68,9 @@ const SkillListWithScope = dynamic(
     ),
   { ssr: false }
 )
-const RetrieverListWithScope = dynamic(
-  () =>
-    import('@/features/settings/components/RetrieverListWithScope').then(
-      module => module.RetrieverListWithScope
-    ),
-  { ssr: false }
-)
+const RetrieverList = dynamic(() => import('@/features/settings/components/RetrieverList'), {
+  ssr: false,
+})
 
 type SearchParamReader = Pick<URLSearchParams, 'get'>
 
@@ -434,25 +407,19 @@ function ResourceSortControls({
   return (
     <div className="flex items-center gap-2" data-testid="managed-resource-sort-control">
       <span className="text-xs font-medium text-text-muted">{t('fields.sort')}</span>
-      <Select
+      <SelectField
         value={value}
         onValueChange={option => onValueChange(option as ResourceLibrarySortMode)}
+        className="h-11 w-32 bg-base lg:h-9"
+        aria-label={t('fields.sort')}
+        data-testid="resource-sort-select"
       >
-        <SelectTrigger
-          className="h-11 w-32 bg-base lg:h-9"
-          aria-label={t('fields.sort')}
-          data-testid="resource-sort-select"
-        >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {options.map(option => (
-            <SelectItem key={option} value={option} data-testid={`resource-sort-${option}-option`}>
-              {t(`sort.${option}`)}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+        {options.map(option => (
+          <SelectItem key={option} value={option} data-testid={`resource-sort-${option}-option`}>
+            {t(`sort.${option}`)}
+          </SelectItem>
+        ))}
+      </SelectField>
     </div>
   )
 }
@@ -468,6 +435,7 @@ function sourceFilterToScope(
 }
 
 interface MyResourcesProps {
+  groups: Group[]
   title?: string
   allowedTypes?: ManagedResourceType[]
   fixedSource?: ManagedResourceSourceFilter
@@ -493,6 +461,7 @@ interface MyResourcesProps {
 }
 
 export function MyResources({
+  groups,
   title,
   allowedTypes = managedResourceTypes,
   fixedSource,
@@ -515,7 +484,7 @@ export function MyResources({
   creationOnly = false,
   leadingFilterControls,
   searchQuery = '',
-}: MyResourcesProps = {}) {
+}: MyResourcesProps) {
   const allowedTypesKey = allowedTypes.join(',')
   const router = useRouter()
   const pathname = usePathname()
@@ -528,7 +497,11 @@ export function MyResources({
   const [sourceFilter, setSourceFilter] = useState<ManagedResourceSourceFilter>(
     () => fixedSource || getInitialSourceFilter()
   )
-  const [groups, setGroups] = useState<Group[]>([])
+  const groupRoleMap = useMemo(() => {
+    const roles = new Map<string, BaseRole>()
+    for (const group of groups) if (group.my_role) roles.set(group.name, group.my_role)
+    return roles
+  }, [groups])
   const [selectedGroup, setSelectedGroup] = useState<string | null>(() =>
     fixedGroup === undefined ? getInitialGroupName() : fixedGroup
   )
@@ -630,24 +603,6 @@ export function MyResources({
     setSortMode(getSortModeFromSearchParams(params))
   }, [allowedTypesKey, fixedGroup, fixedSource, searchParamsSnapshot])
 
-  useEffect(() => {
-    let isMounted = true
-
-    listGroups({ page: 1, limit: 100 })
-      .then(response => {
-        if (!isMounted) return
-        setGroups(response.items || [])
-      })
-      .catch(() => {
-        if (!isMounted) return
-        setGroups([])
-      })
-
-    return () => {
-      isMounted = false
-    }
-  }, [])
-
   const renderManager = (managerType: ManagedResourceType = resourceType) => {
     const managerScope = sourceFilterToScope(sourceFilter)
     const sourceFilterControls = hideSourceControls ? null : (
@@ -671,123 +626,71 @@ export function MyResources({
     )
     const groupName = sourceFilter === 'group' ? selectedGroup : null
 
+    const common = {
+      scope: managerScope,
+      sourceFilter,
+      sourceControls,
+      sortControls,
+      groups,
+      groupFilter,
+      sortMode: effectiveSortMode,
+      createRequest: createRequest?.type === managerType ? createRequest : undefined,
+      creationOnly,
+      onCreateRequestClose,
+      compact: true,
+      hideCreateActions: hideManagerCreateActions,
+      searchQuery,
+    }
+    const scoped = {
+      ...common,
+      groupName: groupName || undefined,
+      groupRoleMap: managerScope === 'personal' ? undefined : groupRoleMap,
+    }
     if (managerType === 'agent') {
       return (
-        <TeamListWithScope
-          scope={managerScope}
-          selectedGroup={groupName}
-          sourceFilter={sourceFilter}
-          sourceControls={sourceControls}
-          sortControls={sortControls}
-          groups={groups}
-          groupFilter={groupFilter}
-          sortMode={effectiveSortMode}
+        <TeamList
+          {...scoped}
           modeFilter={teamModeFilter}
           onModeFilterChange={onTeamModeFilterChange}
           hideModeFilter={hideTeamModeFilter}
-          createRequest={createRequest?.type === 'agent' ? createRequest : undefined}
-          creationOnly={creationOnly}
-          onCreateRequestClose={onCreateRequestClose}
           onSaved={onTeamSaved}
           onCreated={
             createRequest?.type === 'agent'
               ? (team: Team) => onResourceCreated?.('agent', team.id)
               : undefined
           }
-          compact
-          hideCreateActions={hideManagerCreateActions}
-          searchQuery={searchQuery}
         />
       )
     }
     if (managerType === 'model') {
       return (
-        <ModelListWithScope
-          scope={managerScope}
-          selectedGroup={groupName}
-          sourceFilter={sourceFilter}
-          sourceControls={sourceControls}
-          sortControls={sortControls}
-          groups={groups}
-          groupFilter={groupFilter}
-          sortMode={effectiveSortMode}
-          createRequest={createRequest?.type === 'model' ? createRequest : undefined}
-          onCreateRequestClose={onCreateRequestClose}
-          creationOnly={creationOnly}
-          hideCreateActions={hideManagerCreateActions}
+        <ModelList
+          {...scoped}
           categoryFilter={modelCategoryFilter}
           onCategoryFilterChange={onModelCategoryFilterChange}
           hideCategoryFilterControls={hideModelCategoryFilter}
-          compact
-          searchQuery={searchQuery}
         />
       )
     }
     if (managerType === 'shell') {
-      return (
-        <ShellListWithScope
-          scope={managerScope}
-          selectedGroup={groupName}
-          sourceFilter={sourceFilter}
-          sourceControls={sourceControls}
-          sortControls={sortControls}
-          groups={groups}
-          groupFilter={groupFilter}
-          sortMode={effectiveSortMode}
-          createRequest={createRequest?.type === 'shell' ? createRequest : undefined}
-          onCreateRequestClose={onCreateRequestClose}
-          creationOnly={creationOnly}
-          hideCreateActions={hideManagerCreateActions}
-          compact
-          searchQuery={searchQuery}
-        />
-      )
+      return <ShellList {...scoped} />
     }
     if (managerType === 'skill') {
       return (
         <SkillListWithScope
-          scope={managerScope}
+          {...common}
           selectedGroup={groupName}
-          sourceFilter={sourceFilter}
-          sourceControls={sourceControls}
-          sortControls={sortControls}
-          groups={groups}
-          groupFilter={groupFilter}
-          sortMode={effectiveSortMode}
-          createRequest={createRequest?.type === 'skill' ? createRequest : undefined}
-          onCreateRequestClose={onCreateRequestClose}
-          creationOnly={creationOnly}
           showAutoEnabledSkills={sourceFilter === 'all'}
-          hideCreateActions={hideManagerCreateActions}
-          compact
           onCreated={
             createRequest?.type === 'skill'
               ? (skillId?: number) => onResourceCreated?.('skill', skillId)
               : undefined
           }
-          searchQuery={searchQuery}
         />
       )
     }
     if (managerType === 'retriever') {
-      return (
-        <RetrieverListWithScope
-          scope={managerScope}
-          selectedGroup={groupName}
-          sourceFilter={sourceFilter}
-          sourceControls={sourceControls}
-          sortControls={sortControls}
-          groups={groups}
-          groupFilter={groupFilter}
-          sortMode={effectiveSortMode}
-          createRequest={createRequest?.type === 'retriever' ? createRequest : undefined}
-          onCreateRequestClose={onCreateRequestClose}
-          creationOnly={creationOnly}
-          hideCreateActions={hideManagerCreateActions}
-          compact
-          searchQuery={searchQuery}
-        />
-      )
+      return <RetrieverList {...scoped} />
     }
 
     return null

@@ -154,7 +154,7 @@ impl Event {
 }
 
 fn missing() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Event subscription not found")
+    FastApiError::not_found("Event subscription not found")
 }
 
 #[brz_http_server::get("/api/v1/cloud-projects/:project_id/incoming-hooks/:hook_id/events", group = project_coordination)]

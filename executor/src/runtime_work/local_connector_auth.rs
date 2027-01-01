@@ -3,6 +3,7 @@
 //! Executes plugin-declared relative CLI commands and manages immutable CLI
 //! artifacts without sending credentials to the cloud or LLM.
 
+use wegent_protocol::JsonFields;
 mod browser_sessions;
 use browser_sessions::{
     active_browser_auth_state, BrowserAuthKey, BrowserAuthReservation, BrowserAuthSessions,
@@ -423,13 +424,9 @@ pub(super) async fn logout_before_plugin_uninstall(root: &Path, manifest: &Value
         .flatten()
         .filter_map(|connector| {
             let auth = connector["localAuth"].as_object()?;
-            let kind = auth
-                .get("kind")
-                .and_then(Value::as_str)
-                .unwrap_or("local_qr");
+            let kind = auth.get_str("kind").unwrap_or("local_qr");
             let opted_in = auth
-                .get("logoutOnUninstall")
-                .and_then(Value::as_bool)
+                .get_bool("logoutOnUninstall")
                 .unwrap_or(kind == "local_qr");
             connector["slug"].as_str().filter(|slug| !slug.is_empty())?;
             opted_in
@@ -590,11 +587,11 @@ async fn start_browser_auth_prepared(
 ) -> Result<Value, AppIpcError> {
     let plugin_key = string_field(&payload, "pluginKey")
         .or_else(|| string_field(&payload, "plugin_key"))
-        .ok_or_else(|| AppIpcError::new("bad_request", "pluginKey is required"))?;
+        .ok_or_else(|| AppIpcError::bad_request("pluginKey is required"))?;
     let connector_slug = string_field(&payload, "connectorSlug")
         .or_else(|| string_field(&payload, "connector_slug"))
         .or_else(|| string_field(&payload, "slug"))
-        .ok_or_else(|| AppIpcError::new("bad_request", "connectorSlug is required"))?;
+        .ok_or_else(|| AppIpcError::bad_request("connectorSlug is required"))?;
     let marketplace_id = string_field(&payload, "marketplaceId");
     let target = browser_auth_target(&payload, spec.account_auth);
     let session_root = plugin_root.clone();
@@ -718,10 +715,9 @@ async fn start_browser_auth_prepared(
                 return;
             }
         };
-        if started.get("status").and_then(Value::as_str) != Some("ok") {
+        if started.get_str("status") != Some("ok") {
             let hint = started
-                .get("hint")
-                .and_then(Value::as_str)
+                .get_str("hint")
                 .unwrap_or("Browser authorization did not complete");
             *task_state.lock().await = browser_session_state("error", hint, &task_session_id);
             return;
@@ -902,7 +898,7 @@ async fn poll_browser_auth(payload: &Value) -> Result<Value, AppIpcError> {
     drop(sessions);
     let response = state.lock().await.clone();
     if matches!(
-        response.get("status").and_then(Value::as_str),
+        response.get_str("status"),
         Some("ok" | "error" | "expired" | "cancelled")
     ) {
         browser_auth_sessions().lock().await.remove(&session_id);
@@ -913,7 +909,7 @@ async fn poll_browser_auth(payload: &Value) -> Result<Value, AppIpcError> {
 fn request_session_id(payload: &Value) -> Result<String, AppIpcError> {
     string_field(payload, "sessionId")
         .or_else(|| string_field(payload, "session_id"))
-        .ok_or_else(|| AppIpcError::new("bad_request", "sessionId is required"))
+        .ok_or_else(|| AppIpcError::bad_request("sessionId is required"))
 }
 
 fn validate_session_identity(

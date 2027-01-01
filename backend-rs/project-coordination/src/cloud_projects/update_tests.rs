@@ -4,7 +4,7 @@
 
 //! Focused tests for the update transaction body.
 use super::*;
-use brz_mysql::{FromMysqlRow, MysqlArgs, MysqlExecution, MysqlResult, MysqlTransaction};
+use brz_mysql::{MysqlArgs, MysqlExecution, MysqlResult, MysqlTransaction};
 use serde_json::{Map, Value, json};
 
 /// The stored `metadata` document of the representative PATCH case.
@@ -28,6 +28,14 @@ struct WriteLog {
 }
 
 impl MysqlTransaction for WriteLog {
+    wegent_backend_test_support::mysql_read_stubs! {
+        transaction;
+        fetch_optional => Ok(None),
+        fetch_one => panic!("unexpected fetch_one"),
+        fetch_all => Ok(Vec::new()),
+        fetch => futures_util::stream::once(async { panic!("unexpected streaming query") }),
+    }
+
     async fn execute<S, A>(&mut self, sql: S, arguments: A) -> MysqlResult<MysqlExecution>
     where
         S: AsRef<str> + Send,
@@ -47,46 +55,6 @@ impl MysqlTransaction for WriteLog {
             rows_affected: 1,
             last_insert_id: 0,
         })
-    }
-
-    async fn fetch_optional<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<Option<T>>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        Ok(None)
-    }
-
-    async fn fetch_one<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<T>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        panic!("unexpected fetch_one")
-    }
-
-    async fn fetch_all<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<Vec<T>>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        Ok(Vec::new())
-    }
-
-    fn fetch<'transaction, S, A, T>(
-        &'transaction mut self,
-        _: S,
-        _: A,
-    ) -> impl futures_util::Stream<Item = MysqlResult<T>> + Send + 'transaction
-    where
-        S: AsRef<str> + Send + 'transaction,
-        A: MysqlArgs + Send + 'transaction,
-        T: FromMysqlRow + Send + 'transaction,
-    {
-        futures_util::stream::once(async { panic!("unexpected streaming query") })
     }
 }
 

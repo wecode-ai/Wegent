@@ -39,10 +39,7 @@ async fn create_bot_account(
         || name.trim() != name
         || name.chars().any(char::is_control)
     {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Invalid bot username",
-        ));
+        return Err(FastApiError::bad_request("Invalid bot username"));
     }
     // A discarded random password keeps legacy bcrypt-only logins unusable.
     let password_hash = hash(&uuid4_hex()?).await?;
@@ -89,8 +86,7 @@ pub(super) async fn lock_active_human(
         .await
         .map_err(database_error)?;
     if human.is_none() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "An active human account is required",
         ));
     }
@@ -109,7 +105,7 @@ async fn insert_bot(
          VALUES (?, ?, '[]', 1, 'user', 'bot', '{}', NOW(), NOW())",
         (name, password_hash),
     ).await.map_err(|error| match error.database_code() {
-        Some(1062) => FastApiError::detail(StatusCode::CONFLICT, "Username already exists"),
+        Some(1062) => FastApiError::conflict("Username already exists"),
         _ => database_error(error),
     })?;
     let id = i32::try_from(result.last_insert_id).map_err(|_| FastApiError::internal())?;
@@ -138,8 +134,7 @@ pub(super) async fn prepare_delete(
             (user.id,),
         ).await.map_err(database_error)?;
         if bot.is_some() {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
+            return Err(FastApiError::conflict(
                 "This account still owns bot accounts",
             ));
         }

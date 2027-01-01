@@ -1,5 +1,6 @@
 //! Archive validation and safe extraction.
 use super::*;
+use wegent_protocol::JsonFields;
 
 pub(super) fn read_plugin_archive(path: &Path) -> Result<Vec<u8>, String> {
     let metadata = fs::metadata(path)
@@ -77,8 +78,8 @@ pub(super) fn extract_plugin_copy(package: &[u8], destination: &Path) -> Result<
     let manifest = serde_json::from_slice::<Value>(&manifest_bytes)
         .map_err(|error| format!("Local plugin manifest is invalid: {error}"))?;
     if !manifest.is_object()
-        || manifest.get("name").and_then(Value::as_str).is_none()
-        || manifest.get("version").and_then(Value::as_str).is_none()
+        || manifest.get_str("name").is_none()
+        || manifest.get_str("version").is_none()
     {
         return Err("Local plugin manifest requires string name and version fields".to_owned());
     }
@@ -283,8 +284,7 @@ pub(super) fn validate_plugin_import_manifest(
         ));
     }
     if manifest
-        .get("author")
-        .and_then(Value::as_object)
+        .get_object("author")
         .and_then(|author| author.get("name"))
         .and_then(Value::as_str)
         .is_none_or(|name| name.trim().is_empty())
@@ -310,7 +310,7 @@ pub(super) fn validate_plugin_import_manifest(
             ));
         }
     }
-    let interface = manifest.get("interface").and_then(Value::as_object);
+    let interface = manifest.get_object("interface");
     if interface
         .and_then(|value| value.get("capabilities"))
         .is_none_or(|value| !value.is_array())
@@ -482,9 +482,7 @@ pub(super) fn plugin_component_summary(
     let mut executable = Vec::new();
     if let Some(servers) = mcp.as_ref().and_then(Value::as_object) {
         for (name, server) in servers {
-            if server.get("command").is_some()
-                || server.get("type").and_then(Value::as_str) == Some("stdio")
-            {
+            if server.get("command").is_some() || server.get_str("type") == Some("stdio") {
                 executable.push(format!("stdio MCP: {name}"));
             }
         }
@@ -538,8 +536,7 @@ pub(super) fn manifest_string<'a>(manifest: &'a Value, key: &str) -> &'a str {
 
 pub(super) fn plugin_interface_string<'a>(manifest: &'a Value, key: &str) -> &'a str {
     manifest
-        .get("interface")
-        .and_then(Value::as_object)
+        .get_object("interface")
         .and_then(|interface| interface.get(key))
         .and_then(Value::as_str)
         .unwrap_or_default()

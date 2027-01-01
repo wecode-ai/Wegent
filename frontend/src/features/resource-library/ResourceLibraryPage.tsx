@@ -4,7 +4,7 @@
 
 'use client'
 
-import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react'
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import {
   ArrowLeft,
@@ -44,6 +44,7 @@ import { useToast } from '@/hooks/use-toast'
 import { cn } from '@/lib/utils'
 import { canEditContent } from '@/types/base-role'
 import type { Team } from '@/types/api'
+import { useApiScope } from '@/hooks/useApiScope'
 import { getGroup } from '@/apis/groups'
 import { listSkillMarketProviders, type SkillMarketProvider } from '@/apis/skillMarketplace'
 import type { Group } from '@/types/group'
@@ -104,7 +105,12 @@ export function ResourceLibraryPage() {
   const type = useSearchParams().get('type')
   if (type === 'workbench') return <WorkbenchMarketplace />
   if (type === 'template') return <CollaborationTemplateMarketplace />
-  return <ResourceLibraryContent />
+  return <ScopedLibrary />
+}
+
+function ScopedLibrary() {
+  const { key } = useApiScope()
+  return <ResourceLibraryContent key={key} />
 }
 
 /** Resource library body with URL-driven marketplace search state. */
@@ -160,12 +166,20 @@ function ResourceLibraryContent() {
   const selectedGroupName = searchParams.get('group')
   const { user } = useUser()
   const accountId = user?.id
+  const [createRequest, setCreateRequest] = useState<
+    (ResourceCreateRequest & { type: ManagedResourceType }) | null
+  >(null)
+  const needsGroupDirectory = isMineView && !isPublishedView && effectiveSource !== 'installed'
   const teamGroupState = useTeamCapabilityGroups({
-    enabled: accountId !== undefined && isMineView && effectiveSource === 'group',
+    enabled: accountId !== undefined && (needsGroupDirectory || !!createRequest),
     accountId,
     initialGroupName: selectedGroupName || undefined,
   })
-  const groupInCatalog = teamGroupState.groups.find(group => group.name === selectedGroupName)
+  const groupsByName = useMemo(
+    () => new Map(teamGroupState.groups.map(group => [group.name, group])),
+    [teamGroupState.groups]
+  )
+  const groupInCatalog = selectedGroupName ? groupsByName.get(selectedGroupName) : undefined
   const [linkedGroup, setLinkedGroup] = useState<{ accountId: number; group: Group } | null>(null)
   const selectedGroup =
     groupInCatalog ??
@@ -199,10 +213,13 @@ function ResourceLibraryContent() {
     }
   }, [accountId, lookupLinkedGroup])
 
-  const selectableGroups =
-    selectedGroup && !groupInCatalog
-      ? [selectedGroup, ...teamGroupState.groups]
-      : teamGroupState.groups
+  const selectableGroups = useMemo(
+    () =>
+      selectedGroup && !groupInCatalog
+        ? [selectedGroup, ...teamGroupState.groups]
+        : teamGroupState.groups,
+    [selectedGroup, groupInCatalog, teamGroupState.groups]
+  )
   const selectedGroupLabel = selectedGroup
     ? getGroupDisplayName(selectedGroup)
     : selectedGroupName || t('sources.all_groups')
@@ -229,9 +246,6 @@ function ResourceLibraryContent() {
     !isMineView && resourceType === 'skill'
       ? resolveExternalMarketplaceKey(skillMarketProviders, requestedMarketplaceParam)
       : null
-  const [createRequest, setCreateRequest] = useState<
-    (ResourceCreateRequest & { type: ManagedResourceType }) | null
-  >(null)
   const createRequestId = useRef(0)
   const isExternalSkillMarketActive = Boolean(activeSkillMarketProviderKey)
   const headerKeywordParam = isExternalSkillMarketActive ? '' : keywordParam
@@ -691,6 +705,7 @@ function ResourceLibraryContent() {
       if (managedResourceType === 'agent') {
         return (
           <MyResources
+            groups={selectableGroups}
             onTeamSaved={handleTeamSaved}
             key={`${managedRevision}:agent:group:${selectedGroupName || 'all'}`}
             allowedTypes={['agent']}
@@ -725,6 +740,7 @@ function ResourceLibraryContent() {
     const fixedSource = effectiveSource as Exclude<MineSource, 'installed'>
     return (
       <MyResources
+        groups={selectableGroups}
         onTeamSaved={handleTeamSaved}
         key={`${managedRevision}:${managedResourceType}:${effectiveSource}:${selectedGroupName || 'all'}`}
         allowedTypes={[managedResourceType]}
@@ -1022,12 +1038,27 @@ function ResourceLibraryContent() {
           <SharedSkillActionsProvider>
             {usesSharedSkillActions ? renderContent() : null}
           </SharedSkillActionsProvider>
+          {teamGroupState.status === 'error' &&
+            (needsGroupDirectory || createRequest) &&
+            !(effectiveSource === 'group' && supportsInstalledSource) && (
+              <div role="alert">
+                {t('messages.groups_load_failed')}
+                <Button
+                  variant="outline"
+                  data-testid="my-resources-retry-groups"
+                  onClick={() => void teamGroupState.reload()}
+                >
+                  {t('common:actions.retry')}
+                </Button>
+              </div>
+            )}
           {!usesSharedSkillActions && renderContent()}
         </section>
       </div>
 
       {createRequest && (
         <MyResources
+          groups={selectableGroups}
           onTeamSaved={handleTeamSaved}
           allowedTypes={[createRequest.type]}
           fixedSource="personal"

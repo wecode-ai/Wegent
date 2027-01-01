@@ -16,13 +16,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { subscriptionApis } from '@/apis/subscription'
 import type { Subscription, SubscriptionInvitationResponse } from '@/types/subscription'
@@ -139,12 +134,11 @@ export function SubscriptionShareDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
-        <DialogHeader>
-          <DialogTitle>{t('share_dialog_title')}</DialogTitle>
-          <DialogDescription>{t('share_dialog_desc')}</DialogDescription>
-        </DialogHeader>
-
+      <DialogPanel
+        className="max-w-md"
+        heading={t('share_dialog_title')}
+        description={t('share_dialog_desc')}
+      >
         <Tabs defaultValue="invite" className="mt-4">
           <TabsList className="grid w-full grid-cols-2">
             <TabsTrigger value="invite">
@@ -234,7 +228,7 @@ export function SubscriptionShareDialog({
             )}
           </TabsContent>
         </Tabs>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

@@ -8,7 +8,7 @@ use super::{
     summary::{PluginPublicationRequestSummary, iso_datetime},
 };
 use crate::{CatalogState, http_compat::FastApiError};
-use brz_http_server::{Query, StatusCode};
+use brz_http_server::Query;
 use brz_mysql::{FromMysqlRow, Json, MysqlExecutor, MysqlRow, MysqlTransaction};
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
@@ -223,7 +223,7 @@ fn db_error(e: impl std::fmt::Display) -> FastApiError {
     FastApiError::internal()
 }
 fn missing() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Publication revision not found")
+    FastApiError::not_found("Publication revision not found")
 }
 
 #[brz_http_server::get("/api/plugins/publication-requests/:request_id")]
@@ -234,8 +234,7 @@ async fn get_publication_request(
     query: Query<Selection>,
 ) -> Result<Detail, FastApiError> {
     if query.revision.is_some_and(|v| v < 1) {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Input should be greater than or equal to 1",
         ));
     }

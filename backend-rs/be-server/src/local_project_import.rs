@@ -2,7 +2,6 @@
 use brz_mysql::MysqlService;
 use std::collections::HashSet;
 
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, MysqlRow, MysqlTransaction};
 use serde_json::{Value, json};
 
@@ -28,7 +27,7 @@ fn storage(error: brz_mysql::MysqlError) -> FastApiError {
 }
 
 fn invalid(message: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, message)
+    FastApiError::unprocessable_entity(message)
 }
 
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/import-local")]
@@ -46,12 +45,9 @@ async fn import_local_project(
     let access = crate::cloud_projects::authorized_project(mysql, number, user.0.id)
         .await
         .map_err(storage)?
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Project not found"))?;
+        .ok_or_else(|| FastApiError::not_found("Project not found"))?;
     if !matches!(access.1, "Owner" | "Maintainer") {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Project not found",
-        ));
+        return Err(FastApiError::not_found("Project not found"));
     }
     let files = body.validate().map_err(invalid)?;
     let digest = hash(serde_json::to_vec(&body).map_err(|_| invalid("Invalid import"))?);
@@ -62,8 +58,7 @@ async fn import_local_project(
         crate::delivery_storage::write_object(attachment_http, &key, bytes)
             .await
             .map_err(|_| {
-                FastApiError::detail(
-                    StatusCode::SERVICE_UNAVAILABLE,
+                FastApiError::service_unavailable(
                     "Attachment storage unavailable; source project is unchanged",
                 )
             })?;
@@ -95,8 +90,7 @@ async fn import_local_project(
         Ok(true)
     }).await.map_err(storage)?;
     if !imported {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Import target changed or belongs to another source; original local content is unchanged",
         ));
     }
@@ -296,19 +290,16 @@ async fn import_status(
     let access = crate::cloud_projects::authorized_project(mysql, number, user.0.id)
         .await
         .map_err(storage)?
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Project not found"))?;
+        .ok_or_else(|| FastApiError::not_found("Project not found"))?;
     if !matches!(access.1, "Owner" | "Maintainer") {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Project not found",
-        ));
+        return Err(FastApiError::not_found("Project not found"));
     }
     let row:Option<Target>=mysql.fetch_optional("SELECT metadata,created_by_user_id FROM loop_items WHERE id=? AND resource_type='project' AND status='active'",(project_id,)).await.map_err(|_|FastApiError::internal())?;
     let marker = row
         .and_then(|row| row.metadata)
         .map(|json| json.0["local_project_import"].clone())
         .filter(|value| value["actor"] == user.0.id && value["complete"] == true)
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Import not found"))?;
+        .ok_or_else(|| FastApiError::not_found("Import not found"))?;
     Ok(json!({"source":marker["source"],"sha256":marker["sha256"],"complete":true}))
 }
 

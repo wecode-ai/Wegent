@@ -93,6 +93,7 @@ impl RecordingRedis {
 }
 
 impl brz_redis::Redis for RecordingRedis {
+    wegent_backend_test_support::redis_stubs!(pfcount, hget, hmget);
     async fn eval<S, K, A, R>(&self, script: S, keys: K, arguments: A) -> RedisResult<R>
     where
         S: EncodeRedisArg + Send,
@@ -348,33 +349,5 @@ impl brz_redis::Redis for RecordingRedis {
     {
         self.record(format!("RPUSH {}", Self::key(&key)));
         Ok(1)
-    }
-
-    async fn pfcount<K>(&self, _: K) -> RedisResult<i64>
-    where
-        K: EncodeRedisArgs + Send,
-    {
-        Ok(0)
-    }
-
-    async fn hget<K, F, R>(&self, _: K, _: F) -> RedisResult<Option<R>>
-    where
-        K: EncodeRedisArg + Send,
-        F: EncodeRedisArg + Send,
-        R: FromRedisBulk + Send,
-    {
-        Ok(None)
-    }
-
-    async fn hmget<K, F, R>(&self, _: K, _: F) -> RedisResult<brz_redis::RedisValues<R>>
-    where
-        K: EncodeRedisArg + Send,
-        F: EncodeRedisArgs + Send,
-        R: FromRedisBulk + Send,
-    {
-        Err(brz_redis::RedisError::new(
-            brz_redis::ErrorKind::ClientError,
-            "stub does not serve HMGET",
-        ))
     }
 }

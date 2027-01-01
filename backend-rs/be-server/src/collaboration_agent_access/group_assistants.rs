@@ -5,7 +5,7 @@ pub(super) mod directory;
 mod documents;
 mod pulls;
 
-use super::{FastApiError, StatusCode};
+use super::FastApiError;
 use crate::auth::RuntimeAccount;
 use crate::permissions::ResourceLookup;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -29,10 +29,7 @@ pub(super) enum Source {
 }
 
 fn invalid() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "Invalid assistant evidence request",
-    )
+    FastApiError::unprocessable_entity("Invalid assistant evidence request")
 }
 
 pub(super) fn valid_id(id: &str) -> bool {

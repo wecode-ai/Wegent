@@ -84,14 +84,11 @@ impl RuntimeWorkRpcHandler {
             let identity = crate::task_runtime::personal_stand_in::stand_in_identities(&settings)
                 .into_iter()
                 .find(|item| item["id"] == role && settings["primary"]["enabled"] == true)
-                .ok_or_else(|| {
-                    AppIpcError::new("permission_denied", "The planning role is paused")
-                })?;
+                .ok_or_else(|| AppIpcError::permission_denied("The planning role is paused"))?;
             if self.validate_planning_role(&identity, origin)?.mode
                 != wegent_protocol::initiative::InitiativeMode::Autonomous
             {
-                return Err(AppIpcError::new(
-                    "permission_denied",
+                return Err(AppIpcError::permission_denied(
                     "The role cannot start planned work",
                 ));
             }
@@ -178,8 +175,7 @@ impl RuntimeWorkRpcHandler {
         if self.backend_connection_snapshot()?.as_ref() != Some(&connection)
             || self.cloud_device_id()? != device
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Assistant execution account or device changed",
             ));
         }
@@ -201,8 +197,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), AppIpcError> {
         let account = Self::cloud_assistant_account_on(connection, true).await?;
         if self.backend_connection_snapshot()?.as_ref() != Some(connection) {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Assistant execution account changed",
             ));
         }
@@ -298,8 +293,7 @@ impl RuntimeWorkRpcHandler {
                         .as_i64()
                         .filter(|version| *version >= 0)
                         .ok_or_else(|| {
-                            AppIpcError::new(
-                                "bad_request",
+                            AppIpcError::bad_request(
                                 "expectedVersion must be a nonnegative integer for a conditional lifecycle operation",
                             )
                         })?,
@@ -309,8 +303,7 @@ impl RuntimeWorkRpcHandler {
                 (requested_operation, None)
             }
             _ => {
-                return Err(AppIpcError::new(
-                    "bad_request",
+                return Err(AppIpcError::bad_request(
                     "Unknown or invalid lifecycle operation",
                 ));
             }
@@ -376,10 +369,10 @@ impl RuntimeWorkRpcHandler {
         let role = payload["roleId"]
             .as_str()
             .filter(|id| !id.is_empty() && id.len() <= 64)
-            .ok_or_else(|| AppIpcError::new("bad_request", "Assistant ID is required"))?;
-        let revision = payload["accountRevision"].as_str().ok_or_else(|| {
-            AppIpcError::new("bad_request", "Assistant account revision is required")
-        })?;
+            .ok_or_else(|| AppIpcError::bad_request("Assistant ID is required"))?;
+        let revision = payload["accountRevision"]
+            .as_str()
+            .ok_or_else(|| AppIpcError::bad_request("Assistant account revision is required"))?;
         let stopping = payload["operation"] == "stopAssistant";
         let lifecycle = self.task_send_gate(&format!("stand-in-lifecycle:{user}"));
         let _lifecycle = lifecycle.lock().await;
@@ -389,7 +382,7 @@ impl RuntimeWorkRpcHandler {
         }
         let account = Self::cloud_assistant_account_on(&connection, false)
             .await?
-            .ok_or_else(|| AppIpcError::new("not_found", "Assistant account is unavailable"))?;
+            .ok_or_else(|| AppIpcError::not_found("Assistant account is unavailable"))?;
         if self.backend_connection_snapshot()?.as_ref() != Some(&connection) {
             return Err(super::stand_in_role_delegation::denied());
         }

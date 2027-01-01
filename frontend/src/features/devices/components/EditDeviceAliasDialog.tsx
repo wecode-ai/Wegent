@@ -9,14 +9,8 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -75,11 +69,11 @@ export function EditDeviceAliasDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[425px]">
-        <DialogHeader>
-          <DialogTitle>{t('edit_alias_title')}</DialogTitle>
-          <DialogDescription>{t('edit_alias_description')}</DialogDescription>
-        </DialogHeader>
+      <DialogPanel
+        className="sm:max-w-[425px]"
+        heading={t('edit_alias_title')}
+        description={t('edit_alias_description')}
+      >
         <div className="grid gap-4 py-4">
           <div className="grid gap-2">
             <Label htmlFor="alias">{t('alias_label')}</Label>
@@ -107,7 +101,7 @@ export function EditDeviceAliasDialog({
             {isSaving ? t('common:actions.saving') : t('common:actions.save')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

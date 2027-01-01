@@ -352,6 +352,42 @@ impl AppIpcError {
         }
     }
 
+    pub fn bad_request(message: impl Into<String>) -> Self {
+        Self::new("bad_request", message)
+    }
+
+    pub fn permission_denied(message: impl Into<String>) -> Self {
+        Self::new("permission_denied", message)
+    }
+
+    pub fn storage_error(message: impl Into<String>) -> Self {
+        Self::new("storage_error", message)
+    }
+
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::new("not_found", message)
+    }
+
+    pub fn invalid_request(message: impl Into<String>) -> Self {
+        Self::new("invalid_request", message)
+    }
+
+    pub fn internal_error(message: impl Into<String>) -> Self {
+        Self::new("internal_error", message)
+    }
+
+    pub fn serialization_failed(message: impl Into<String>) -> Self {
+        Self::new("serialization_failed", message)
+    }
+
+    pub fn unavailable(message: impl Into<String>) -> Self {
+        Self::new("unavailable", message)
+    }
+
+    pub fn invalid_response(message: impl Into<String>) -> Self {
+        Self::new("invalid_response", message)
+    }
+
     pub fn with_retry_after_ms(mut self, delay: u64) -> Self {
         self.retry_after_ms = Some(delay.clamp(1, 3_600_000));
         self

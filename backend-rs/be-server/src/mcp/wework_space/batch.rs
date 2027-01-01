@@ -187,8 +187,7 @@ impl Caller<'_> {
     }
     fn project(&self, space: &BoardSpace) -> Result<Board<'_>, FastApiError> {
         if space.project_store != "backend" {
-            return Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
+            return Err(FastApiError::unprocessable_entity(
                 "This MCP server cannot access local devices",
             ));
         }

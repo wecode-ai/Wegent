@@ -910,8 +910,7 @@ fn escape_sql_string(value: &str) -> String {
 /// Source `python_exception_handler` 500 response shape.
 fn internal_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "subscriptions executions dependency failure");
-    FastApiError::detail(
-        StatusCode::INTERNAL_SERVER_ERROR,
+    FastApiError::internal_server_error(
         json!({"error_code": 500, "detail": "Internal server error"}).to_string(),
     )
 }

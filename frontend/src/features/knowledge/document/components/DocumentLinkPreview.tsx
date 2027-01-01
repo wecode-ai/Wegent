@@ -8,7 +8,8 @@ import dynamic from 'next/dynamic'
 import { AlertCircle, RefreshCw } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Spinner } from '@/components/ui/spinner'
 import { ImagePreview } from '@/components/common/FilePreview/preview-renderers/ImagePreview'
 import { TextPreview } from '@/components/common/FilePreview/preview-renderers/TextPreview'
@@ -138,14 +139,14 @@ export function DocumentLinkPreview({
 
   return (
     <Dialog open={!!resource} onOpenChange={onOpenChange}>
-      <DialogContent
+      <DialogPanel
         aria-describedby={undefined}
         className="flex h-[82vh] w-[94vw] max-w-6xl flex-col p-4 sm:p-6"
         data-testid="document-link-preview-dialog"
+        heading={resource?.label}
+        headerClassName="shrink-0 pr-8"
+        headingClassName="truncate"
       >
-        <DialogHeader className="shrink-0 pr-8">
-          <DialogTitle className="truncate">{resource?.label}</DialogTitle>
-        </DialogHeader>
         <div className="min-h-0 flex-1 overflow-hidden rounded-lg border border-border">
           <DocumentProtectionBoundary
             enabled={protectedPreview}
@@ -157,7 +158,7 @@ export function DocumentLinkPreview({
             {renderContent()}
           </DocumentProtectionBoundary>
         </div>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

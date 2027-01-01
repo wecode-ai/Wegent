@@ -7,7 +7,6 @@ use super::{
     repository::{access_point_on, record_sources_on, user_name_on},
 };
 use crate::{http_compat::FastApiError, issue_assignment::inbox, issue_notification::Notification};
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlRow, MysqlTransaction};
 use chrono::NaiveDateTime;
 use serde_json::{Value, json};
@@ -22,7 +21,7 @@ use wegent_project_coordination::{
 };
 
 fn invalid(message: &'static str) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, message)
+    FastApiError::unprocessable_entity(message)
 }
 
 pub(super) fn normalized(input: &ActivityCommentCreate) -> Result<Vec<Value>, FastApiError> {
@@ -85,8 +84,7 @@ pub(super) async fn validate_agents(
         unknown |= row.is_none();
     }
     if unknown {
-        return Ok(Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Ok(Err(FastApiError::conflict(
             "Mentioned AI is not a member of this project chat",
         )));
     }
@@ -98,20 +96,14 @@ pub(super) async fn validate_agents(
          AND (loop_items.deleted_at IS NULL OR loop_items.deleted_at IN ('1970-01-01 00:00:00', '1970-01-01 00:00:01')) \
          AND loop_items.resource_type IN ('task') LIMIT 1 FOR UPDATE", mysql_literal(item_id)), ()).await?;
     let Some(task) = task else {
-        return Ok(Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "TODO not found",
-        )));
+        return Ok(Err(FastApiError::not_found("TODO not found")));
     };
     if task
         .get::<String>("loop_items_cloud_project_id")?
         .as_deref()
         != Some(project_id)
     {
-        return Ok(Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Project task not found",
-        )));
+        return Ok(Err(FastApiError::not_found("Project task not found")));
     }
     let Ok(number) = project_id.parse::<i64>() else {
         return Ok(Err(FastApiError::forbidden("Insufficient permission")));
@@ -402,6 +394,7 @@ impl Staged {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[test]
     fn a_public_mention_does_not_grant_execution_of_a_blocking_reply() {

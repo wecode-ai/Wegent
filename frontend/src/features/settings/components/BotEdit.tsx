@@ -16,13 +16,8 @@ import { Switch } from '@/components/ui/switch'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { Loader2, XIcon, SettingsIcon, Edit, Wand2 } from 'lucide-react'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import {
   GroupedModelSelect,
   type ModelCascadeLabels,
@@ -1340,30 +1335,27 @@ const BotEditInner: React.ForwardRefRenderFunction<BotEditRef, BotEditProps> = (
                   </svg>
                 </button>
               </div>
-              <Select
+              <SelectField
                 value={agentName}
                 onValueChange={value => {
                   if (readOnly) return
                   updateAgentName(value)
                 }}
                 disabled={loadingShells || readOnly}
+                className="w-full"
+                placeholder={t('common:bot.agent_select')}
               >
-                <SelectTrigger className="w-full">
-                  <SelectValue placeholder={t('common:bot.agent_select')} />
-                </SelectTrigger>
-                <SelectContent>
-                  {shells.map(shell => (
-                    <SelectItem key={`${shell.name}-${shell.type}`} value={shell.name}>
-                      {shell.displayName || shell.name}
-                      {shell.type === 'user' && (
-                        <span className="ml-1 text-xs text-text-muted">
-                          [{t('common:bot.custom_shell', '自定义')}]
-                        </span>
-                      )}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                {shells.map(shell => (
+                  <SelectItem key={`${shell.name}-${shell.type}`} value={shell.name}>
+                    {shell.displayName || shell.name}
+                    {shell.type === 'user' && (
+                      <span className="ml-1 text-xs text-text-muted">
+                        [{t('common:bot.custom_shell', '自定义')}]
+                      </span>
+                    )}
+                  </SelectItem>
+                ))}
+              </SelectField>
             </div>
           </div>
 

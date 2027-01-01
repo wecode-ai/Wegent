@@ -158,8 +158,7 @@ async fn save_on(
         .map(|r| group_response(r, workspace, &project.to_string()))
         .transpose()?;
     if item.as_ref().is_some_and(|x| x.version != version) {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Collaboration group was updated by another request",
         ));
     }
@@ -270,8 +269,7 @@ async fn owned_group(
         .await
         .map_err(internal_error)?
         .ok_or_else(|| {
-            FastApiError::detail(
-                StatusCode::NOT_FOUND,
+            FastApiError::not_found(
                 "Project-owned collaboration group not found",
             )
         })
@@ -297,8 +295,7 @@ async fn check_available(
         .await
         .map_err(internal_error)?;
     if found.is_some() {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Collaboration group name already exists in this owner scope",
         ));
     }
@@ -306,7 +303,7 @@ async fn check_available(
 }
 
 fn invalid(msg: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, msg)
+    FastApiError::unprocessable_entity(msg)
 }
 fn identity(m: &Member) -> (&str, &str) {
     (&m.kind, &m.id)

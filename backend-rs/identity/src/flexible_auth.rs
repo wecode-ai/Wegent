@@ -158,10 +158,7 @@ fn flexible_rejection(
             challenge: FLEX_INVALID_API_KEY,
         } => crate::http_compat::FastApiError::unauthorized("Invalid or expired API key"),
         brz_http_server::AuthFailure::Internal | brz_http_server::AuthFailure::Unavailable => {
-            crate::http_compat::FastApiError::detail(
-                brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
-                "Internal server error",
-            )
+            crate::http_compat::FastApiError::internal_server_error("Internal server error")
         }
         _ => crate::http_compat::FastApiError::unauthorized("Could not validate credentials"),
     }

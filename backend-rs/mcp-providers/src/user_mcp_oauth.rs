@@ -17,7 +17,6 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use brz_http_server::StatusCode;
 use brz_json::adapters::python_truthy;
 use brz_mysql::{FromMysqlRow, MysqlTransaction};
 use chrono::Utc;
@@ -119,10 +118,7 @@ impl UserMcpAccessTokens for McpOAuthTokenService<'_> {
                         FastApiError::unhandled()
                     })?;
                 let Some(row) = row else {
-                    return Err(FastApiError::detail(
-                        StatusCode::NOT_FOUND,
-                        "User not found",
-                    ));
+                    return Err(FastApiError::not_found("User not found"));
                 };
                 // The configuration is re-read from the locked row, not the
                 // caller's snapshot; a concurrent change requires a retry.
@@ -130,8 +126,7 @@ impl UserMcpAccessTokens for McpOAuthTokenService<'_> {
                 let config =
                     service_config_with(&current, provider_id, service_id, decrypt_with_env)?;
                 if !config.enabled || config.auth_mode != "oauth" || config.url != expected_url {
-                    return Err(FastApiError::detail(
-                        StatusCode::CONFLICT,
+                    return Err(FastApiError::conflict(
                         "MCP configuration changed; please retry",
                     ));
                 }

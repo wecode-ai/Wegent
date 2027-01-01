@@ -22,7 +22,7 @@ fn reserved(name: &str) -> bool {
 }
 
 fn invalid_request() -> AppIpcError {
-    AppIpcError::new("bad_request", "Invalid custom MCP request")
+    AppIpcError::bad_request("Invalid custom MCP request")
 }
 
 /// Called inside the native restart gate. Keep batchWrite private to this adapter.

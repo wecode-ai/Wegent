@@ -8,14 +8,8 @@ import { useMemo, useState, useCallback, useEffect } from 'react'
 import { useTranslation } from '@/hooks/useTranslation'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import {
   Terminal,
   Copy,
@@ -497,11 +491,7 @@ export function LocalExecutorGuide({ backendUrl, authToken, guideUrl }: LocalExe
           }
         }}
       >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t('create_apikey_title')}</DialogTitle>
-            <DialogDescription>{t('create_apikey_desc')}</DialogDescription>
-          </DialogHeader>
+        <DialogPanel heading={t('create_apikey_title')} description={t('create_apikey_desc')}>
           <div className="py-4">
             <label className="text-sm font-medium text-text-primary">{t('apikey_name')}</label>
             <Input
@@ -535,7 +525,7 @@ export function LocalExecutorGuide({ backendUrl, authToken, guideUrl }: LocalExe
               )}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
     </div>
   )

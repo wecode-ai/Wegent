@@ -176,12 +176,9 @@ fn a_failure_carries_its_own_classified_error_type() {
         BridgeFailure::generic("boom".to_string()).error_code,
         Some("generic_error")
     );
-    let settled = FastApiError::detail(
-        brz_http_server::StatusCode::CONFLICT,
-        "Assistant subtask is no longer dispatchable",
-    );
+    let settled = FastApiError::conflict("Assistant subtask is no longer dispatchable");
     assert!(BridgeFailure::dispatch(&settled).terminal_winner);
-    let unrelated = FastApiError::detail(brz_http_server::StatusCode::CONFLICT, "Device busy");
+    let unrelated = FastApiError::conflict("Device busy");
     assert!(!BridgeFailure::dispatch(&unrelated).terminal_winner);
     assert!(!BridgeFailure::network("Connection error.".to_owned()).terminal_winner);
 }
@@ -660,8 +657,7 @@ async fn a_nondispatchable_device_turn_fails_when_no_producer_exists() {
     bridge.callback_dispatch_settled = false;
 
     bridge
-        .fail(BridgeFailure::dispatch(&FastApiError::detail(
-            brz_http_server::StatusCode::CONFLICT,
+        .fail(BridgeFailure::dispatch(&FastApiError::conflict(
             "Assistant subtask is no longer dispatchable",
         )))
         .await;

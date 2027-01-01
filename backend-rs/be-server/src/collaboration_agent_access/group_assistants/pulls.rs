@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::{
-    DateTime, FastApiError, References, RuntimeAccount, StatusCode, Targets, Utc, Value, invalid,
-    json,
+    DateTime, FastApiError, References, RuntimeAccount, Targets, Utc, Value, invalid, json,
 };
 use brz_mysql::MysqlService;
 use brz_mysql::MysqlTransaction;
@@ -55,7 +54,7 @@ fn actor_token(accounts: &Value) -> Option<String> {
 }
 
 fn unavailable() -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_GATEWAY, "GitHub pull requests unavailable")
+    FastApiError::bad_gateway("GitHub pull requests unavailable")
 }
 
 async fn search(

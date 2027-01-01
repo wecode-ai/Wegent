@@ -22,13 +22,8 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { codeWikiApi } from '@/apis/code-wiki'
 import { userApis } from '@/apis/user'
 import { UserSearchSelect } from '@/components/common/UserSearchSelect'
@@ -177,7 +172,7 @@ export function ScheduledUpdateSettings({
           </div>
           <div className="space-y-2">
             <Label>{t('codeWiki.scheduledUpdate.cadence')}</Label>
-            <Select
+            <SelectField
               value={plan.cadence}
               onValueChange={value => {
                 const cadence = value as CodeWikiScheduledUpdate['cadence']
@@ -187,20 +182,14 @@ export function ScheduledUpdateSettings({
                   interval_days: cadence === 'custom' ? plan.interval_days : fixed[cadence],
                 })
               }}
+              data-testid="code-wiki-scheduled-cadence"
             >
-              <SelectTrigger data-testid="code-wiki-scheduled-cadence">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="daily">{t('codeWiki.scheduledUpdate.daily')}</SelectItem>
-                <SelectItem value="weekly">{t('codeWiki.scheduledUpdate.weekly')}</SelectItem>
-                <SelectItem value="biweekly">{t('codeWiki.scheduledUpdate.biweekly')}</SelectItem>
-                <SelectItem value="four_weeks">
-                  {t('codeWiki.scheduledUpdate.four_weeks')}
-                </SelectItem>
-                <SelectItem value="custom">{t('codeWiki.scheduledUpdate.custom')}</SelectItem>
-              </SelectContent>
-            </Select>
+              <SelectItem value="daily">{t('codeWiki.scheduledUpdate.daily')}</SelectItem>
+              <SelectItem value="weekly">{t('codeWiki.scheduledUpdate.weekly')}</SelectItem>
+              <SelectItem value="biweekly">{t('codeWiki.scheduledUpdate.biweekly')}</SelectItem>
+              <SelectItem value="four_weeks">{t('codeWiki.scheduledUpdate.four_weeks')}</SelectItem>
+              <SelectItem value="custom">{t('codeWiki.scheduledUpdate.custom')}</SelectItem>
+            </SelectField>
             {plan.cadence === 'custom' && (
               <Input
                 type="number"
@@ -217,21 +206,17 @@ export function ScheduledUpdateSettings({
             {['weekly', 'biweekly', 'four_weeks'].includes(plan.cadence) && (
               <div className="space-y-2">
                 <Label>{t('codeWiki.scheduledUpdate.weekday')}</Label>
-                <Select
+                <SelectField
                   value={String(plan.weekday)}
                   onValueChange={value => changePlan({ weekday: Number(value) })}
+                  data-testid="code-wiki-scheduled-weekday"
                 >
-                  <SelectTrigger data-testid="code-wiki-scheduled-weekday">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {[0, 1, 2, 3, 4, 5, 6].map(day => (
-                      <SelectItem key={day} value={String(day)}>
-                        {t(`codeWiki.scheduledUpdate.weekdays.${day}`)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  {[0, 1, 2, 3, 4, 5, 6].map(day => (
+                    <SelectItem key={day} value={String(day)}>
+                      {t(`codeWiki.scheduledUpdate.weekdays.${day}`)}
+                    </SelectItem>
+                  ))}
+                </SelectField>
               </div>
             )}
             <div className="space-y-2">

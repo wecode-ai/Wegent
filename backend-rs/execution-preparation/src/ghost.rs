@@ -12,6 +12,7 @@
 //! `plugins` feed `_build_bot_config`'s `metadata.bot` entry.
 use brz_mysql::{Mysql, MysqlResult};
 use serde_json::{Map, Value};
+use wegent_protocol::JsonFields;
 
 use super::resolution::{KIND_COLUMNS, KindRow};
 
@@ -97,12 +98,9 @@ pub async fn load_ghost_chain<M: Mysql, R: brz_redis::Redis>(
         .get("baseGhostRef")
         .filter(|value| !value.is_null())
     {
-        let base_user = base_ref.get("user_id").and_then(Value::as_i64).unwrap_or(0);
-        let base_namespace = base_ref
-            .get("namespace")
-            .and_then(Value::as_str)
-            .unwrap_or("default");
-        let base_name = base_ref.get("name").and_then(Value::as_str).unwrap_or("");
+        let base_user = base_ref.get_i64("user_id").unwrap_or(0);
+        let base_namespace = base_ref.get_str("namespace").unwrap_or("default");
+        let base_name = base_ref.get_str("name").unwrap_or("");
         if base_user == owner_user_id && base_namespace == namespace && base_name == name {
             return Err(GhostChainError::SelfInheritance);
         }
@@ -157,12 +155,7 @@ pub async fn bot_system_prompt<M: Mysql>(
         .map_err(GhostChainError::Dependency)?;
     let system_prompt = ghost
         .as_ref()
-        .and_then(|row| {
-            spec_of(row)
-                .get("systemPrompt")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
+        .and_then(|row| spec_of(row).get_str("systemPrompt").map(str::to_string))
         .unwrap_or_default();
     Ok(super::model_config::wrap_base_prompt(
         &system_prompt,
@@ -225,12 +218,12 @@ pub fn merge_ghost_capabilities(chain: &[GhostNode]) -> MergedGhostCapabilities 
                 .filter(|name| !name.is_empty())
                 .map(str::to_owned),
         );
-        if let Some(servers) = node.spec.get("mcpServers").and_then(Value::as_object) {
+        if let Some(servers) = node.spec.get_object("mcpServers") {
             for (name, config) in servers {
                 merged.mcp_servers.insert(name.clone(), config.clone());
             }
         }
-        if let Some(skills) = node.spec.get("skills").and_then(Value::as_array) {
+        if let Some(skills) = node.spec.get_array("skills") {
             for skill in skills.iter().filter_map(Value::as_str) {
                 if !seen_skills.iter().any(|seen| seen == skill) {
                     seen_skills.push(skill.to_string());
@@ -241,12 +234,12 @@ pub fn merge_ghost_capabilities(chain: &[GhostNode]) -> MergedGhostCapabilities 
                     .insert(skill.to_string(), Value::String(node.namespace.clone()));
             }
         }
-        if let Some(refs) = node.spec.get("skill_refs").and_then(Value::as_object) {
+        if let Some(refs) = node.spec.get_object("skill_refs") {
             for (name, reference) in refs {
                 merged.skill_refs.insert(name.clone(), reference.clone());
             }
         }
-        if let Some(preload) = node.spec.get("preload_skills").and_then(Value::as_array) {
+        if let Some(preload) = node.spec.get_array("preload_skills") {
             for skill in preload.iter().filter_map(Value::as_str) {
                 if !seen_preload.iter().any(|seen| seen == skill) {
                     seen_preload.push(skill.to_string());
@@ -254,18 +247,14 @@ pub fn merge_ghost_capabilities(chain: &[GhostNode]) -> MergedGhostCapabilities 
                 }
             }
         }
-        if let Some(refs) = node
-            .spec
-            .get("preload_skill_refs")
-            .and_then(Value::as_object)
-        {
+        if let Some(refs) = node.spec.get_object("preload_skill_refs") {
             for (name, reference) in refs {
                 merged
                     .preload_skill_refs
                     .insert(name.clone(), reference.clone());
             }
         }
-        if let Some(plugins) = node.spec.get("plugins").and_then(Value::as_array) {
+        if let Some(plugins) = node.spec.get_array("plugins") {
             for plugin in plugins {
                 plugins_by_key.insert(plugin_merge_key(plugin), plugin.clone());
             }

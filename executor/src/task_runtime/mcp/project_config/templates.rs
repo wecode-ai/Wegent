@@ -624,9 +624,8 @@ async fn prebound_cloud_template_reuses_the_catalog_and_surfaces_write_conflicts
             })
             .post(|| async { StatusCode::CONFLICT }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/api/v1", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (url, server) = crate::test_http::serve_http(app).await;
+    let url = format!("{url}/api/v1");
     let project = Project::Backend(BackendToolContext {
         backend_url: &url,
         auth_token: "unit-token",

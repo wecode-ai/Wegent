@@ -23,7 +23,6 @@
 //! endpoints, so the group-name resolution reuses the parent module's
 //! repository probes instead of duplicating them.
 
-use brz_http_server::StatusCode;
 use brz_mysql::{Mysql, MysqlResult};
 use serde::Serialize;
 use serde_json::Value;
@@ -180,7 +179,7 @@ where
         .fetch_optional(source_statement(agent_id), ())
         .await
         .map_err(internal_error)?
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Capability resource not found"))
+        .ok_or_else(|| FastApiError::not_found("Capability resource not found"))
 }
 
 /// The effective group role for a user (`get_effective_role_in_group`),

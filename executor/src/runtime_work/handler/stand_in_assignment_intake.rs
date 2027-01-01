@@ -73,8 +73,7 @@ impl RuntimeWorkRpcHandler {
         match config["handlingPolicy"]["automatic"].as_bool() {
             Some(true) => {}
             Some(false) => {
-                return Err(AppIpcError::new(
-                    "permission_denied",
+                return Err(AppIpcError::permission_denied(
                     "Project source is no longer automatic or connected",
                 ));
             }
@@ -141,8 +140,7 @@ impl RuntimeWorkRpcHandler {
             )
             .is_empty()
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "The Issue no longer belongs to this role or user",
             ));
         }

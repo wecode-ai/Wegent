@@ -44,14 +44,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import {
@@ -61,13 +55,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ExampleConversationsEditor } from '@/features/resource-library/components/ExampleConversationsEditor'
 import { ResourceIcon } from '@/features/resource-library/components/ResourceIcon'
@@ -776,50 +765,44 @@ export default function MarketplaceManagement({ mode = 'wegent' }: MarketplaceMa
                   data-testid="marketplace-smart-app-filter-search"
                 />
               </div>
-              <Select
+              <SelectField
                 value={smartAppListingFilter}
                 onValueChange={value => {
                   setPage(1)
                   setSmartAppListingFilter(value as SmartAppListingFilter)
                 }}
+                className="h-11"
+                data-testid="marketplace-smart-app-filter-listing"
               >
-                <SelectTrigger className="h-11" data-testid="marketplace-smart-app-filter-listing">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">
-                    {t('marketplace_management.smart_app_filters.all_listing_statuses')}
-                  </SelectItem>
-                  <SelectItem value="listed">
-                    {t('marketplace_management.smart_app_filters.listed')}
-                  </SelectItem>
-                  <SelectItem value="unlisted">
-                    {t('marketplace_management.smart_app_filters.unlisted')}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-              <Select
+                <SelectItem value="all">
+                  {t('marketplace_management.smart_app_filters.all_listing_statuses')}
+                </SelectItem>
+                <SelectItem value="listed">
+                  {t('marketplace_management.smart_app_filters.listed')}
+                </SelectItem>
+                <SelectItem value="unlisted">
+                  {t('marketplace_management.smart_app_filters.unlisted')}
+                </SelectItem>
+              </SelectField>
+              <SelectField
                 value={smartAppSourceFilter}
                 onValueChange={value => {
                   setPage(1)
                   setSmartAppSourceFilter(value as SmartAppSourceFilter)
                 }}
+                className="h-11"
+                data-testid="marketplace-smart-app-filter-source"
               >
-                <SelectTrigger className="h-11" data-testid="marketplace-smart-app-filter-source">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">
-                    {t('marketplace_management.smart_app_filters.all_sources')}
-                  </SelectItem>
-                  <SelectItem value="official">
-                    {t('marketplace_management.smart_app_filters.official')}
-                  </SelectItem>
-                  <SelectItem value="user">
-                    {t('marketplace_management.smart_app_filters.user')}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
+                <SelectItem value="all">
+                  {t('marketplace_management.smart_app_filters.all_sources')}
+                </SelectItem>
+                <SelectItem value="official">
+                  {t('marketplace_management.smart_app_filters.official')}
+                </SelectItem>
+                <SelectItem value="user">
+                  {t('marketplace_management.smart_app_filters.user')}
+                </SelectItem>
+              </SelectField>
             </div>
           </Card>
           {!loading && (
@@ -901,24 +884,21 @@ export default function MarketplaceManagement({ mode = 'wegent' }: MarketplaceMa
           if (!open && !savingMetadata) setEditingMetadataItem(null)
         }}
       >
-        <DialogContent
+        <DialogPanel
           className="max-h-[85vh] max-w-2xl overflow-y-auto"
           data-testid="marketplace-smart-app-metadata-dialog"
-        >
-          <DialogHeader>
-            <DialogTitle>
-              {t(
-                editingMetadataItem?.needs_metadata
-                  ? 'marketplace_management.complete_metadata_title'
-                  : 'marketplace_management.edit_metadata_title'
-              )}
-            </DialogTitle>
-            <DialogDescription>
+          heading={t(
+            editingMetadataItem?.needs_metadata
+              ? 'marketplace_management.complete_metadata_title'
+              : 'marketplace_management.edit_metadata_title'
+          )}
+          description={
+            <>
               {editingMetadataItem?.display_name} ·{' '}
               {t('marketplace_management.metadata_description')}
-            </DialogDescription>
-          </DialogHeader>
-
+            </>
+          }
+        >
           <div className="space-y-5">
             <div className="space-y-2">
               <label
@@ -1031,7 +1011,7 @@ export default function MarketplaceManagement({ mode = 'wegent' }: MarketplaceMa
               {t('common.save')}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       <AlertDialog
@@ -1074,15 +1054,17 @@ export default function MarketplaceManagement({ mode = 'wegent' }: MarketplaceMa
           if (!open) setEditingScoreItemId(null)
         }}
       >
-        <DialogContent className="max-w-md" data-testid="marketplace-recommendation-score-dialog">
-          <DialogHeader>
-            <DialogTitle>{t('marketplace_management.edit_recommendation_score')}</DialogTitle>
-            <DialogDescription>
+        <DialogPanel
+          className="max-w-md"
+          data-testid="marketplace-recommendation-score-dialog"
+          heading={t('marketplace_management.edit_recommendation_score')}
+          description={
+            <>
               {editingScoreItem?.display_name} ·{' '}
               {t('marketplace_management.recommendation_score_description')}
-            </DialogDescription>
-          </DialogHeader>
-
+            </>
+          }
+        >
           <div className="space-y-4">
             <div className="grid grid-cols-3 gap-2">
               {[
@@ -1163,7 +1145,7 @@ export default function MarketplaceManagement({ mode = 'wegent' }: MarketplaceMa
               {t('common.save')}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       <Dialog
@@ -1172,18 +1154,17 @@ export default function MarketplaceManagement({ mode = 'wegent' }: MarketplaceMa
           if (!open) setEditingExampleItemId(null)
         }}
       >
-        <DialogContent
+        <DialogPanel
           className="max-h-[85vh] max-w-2xl overflow-y-auto"
           data-testid="marketplace-example-conversations-dialog"
-        >
-          <DialogHeader>
-            <DialogTitle>{t('marketplace_management.edit_example_conversations')}</DialogTitle>
-            <DialogDescription>
+          heading={t('marketplace_management.edit_example_conversations')}
+          description={
+            <>
               {editingExampleItem?.display_name} ·{' '}
               {t('marketplace_management.example_conversation_description')}
-            </DialogDescription>
-          </DialogHeader>
-
+            </>
+          }
+        >
           {editingExampleItem && (
             <ExampleConversationsEditor
               value={exampleConversations[editingExampleItem.id] || []}
@@ -1221,7 +1202,7 @@ export default function MarketplaceManagement({ mode = 'wegent' }: MarketplaceMa
               {t('marketplace_management.save_example_conversation')}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
     </div>
   )

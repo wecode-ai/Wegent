@@ -18,7 +18,7 @@ use brz_mysql::{
     FromMysqlRow, MysqlResult, MysqlRouteKey, MysqlRouteOutput, MysqlRouting, MysqlService,
     MysqlServiceOptions,
 };
-use brz_redis::{EncodeRedisArg, EncodeRedisArgs, FromRedisBulk, Redis, RedisResult, RedisValues};
+use brz_redis::Redis;
 
 #[path = "persist_callback_lifecycle_tests.rs"]
 mod persist_callback_lifecycle_tests;
@@ -53,61 +53,7 @@ impl MysqlRouting for RecordedShard {
 struct NoRedis;
 
 impl Redis for NoRedis {
-    async fn get<K, R>(&self, _: K) -> RedisResult<Option<R>>
-    where
-        K: EncodeRedisArg + Send,
-        R: FromRedisBulk + Send,
-    {
-        unreachable!("the RUNNING read reaches no Redis command")
-    }
-
-    async fn set<K, V>(&self, _: K, _: V) -> RedisResult<()>
-    where
-        K: EncodeRedisArg + Send,
-        V: EncodeRedisArg + Send,
-    {
-        unreachable!("the RUNNING read reaches no Redis command")
-    }
-
-    async fn mget<K, R>(&self, _: K) -> RedisResult<Vec<Option<R>>>
-    where
-        K: EncodeRedisArgs + Send,
-        R: FromRedisBulk + Send,
-    {
-        unreachable!("the RUNNING read reaches no Redis command")
-    }
-
-    async fn del_many<K>(&self, _: K) -> RedisResult<i64>
-    where
-        K: EncodeRedisArgs + Send,
-    {
-        unreachable!("the RUNNING read reaches no Redis command")
-    }
-
-    async fn pfcount<K>(&self, _: K) -> RedisResult<i64>
-    where
-        K: EncodeRedisArgs + Send,
-    {
-        unreachable!("the RUNNING read reaches no Redis command")
-    }
-
-    async fn hget<K, F, R>(&self, _: K, _: F) -> RedisResult<Option<R>>
-    where
-        K: EncodeRedisArg + Send,
-        F: EncodeRedisArg + Send,
-        R: FromRedisBulk + Send,
-    {
-        unreachable!("the RUNNING read reaches no Redis command")
-    }
-
-    async fn hmget<K, F, R>(&self, _: K, _: F) -> RedisResult<RedisValues<R>>
-    where
-        K: EncodeRedisArg + Send,
-        F: EncodeRedisArgs + Send,
-        R: FromRedisBulk + Send,
-    {
-        unreachable!("the RUNNING read reaches no Redis command")
-    }
+    wegent_backend_test_support::redis_stubs!(reject "the RUNNING read reaches no Redis command");
 }
 
 fn tables() -> Tables {

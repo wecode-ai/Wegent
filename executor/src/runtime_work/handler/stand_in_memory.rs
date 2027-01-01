@@ -87,7 +87,7 @@ impl RuntimeWorkRpcHandler {
             .iter()
             .find(|identity| identity["id"] == role)
             .and_then(|identity| identity["executionDeviceId"].as_str())
-            .ok_or_else(|| AppIpcError::new("permission_denied", "Role review is unavailable"))?;
+            .ok_or_else(|| AppIpcError::permission_denied("Role review is unavailable"))?;
         let mut visible = self
             .visible_issue_review_sources(&store, user, role)
             .await?;
@@ -99,10 +99,7 @@ impl RuntimeWorkRpcHandler {
             .configured_personal_stand_in(user, &self.device_id)
             .map_err(settings_error)?;
         if self.local_stand_in_role_device(&settings, role).as_deref() != Some(role_device) {
-            return Err(AppIpcError::new(
-                "permission_denied",
-                "Role review device changed",
-            ));
+            return Err(AppIpcError::permission_denied("Role review device changed"));
         }
         visible.extend(self.visible_identity_tasks(user, &settings, role));
         store
@@ -125,7 +122,7 @@ impl RuntimeWorkRpcHandler {
         let user = payload["userId"]
             .as_i64()
             .filter(|id| *id >= 0)
-            .ok_or_else(|| AppIpcError::new("bad_request", "userId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("userId is required"))?;
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         match action {
             "list_rules" => store
@@ -156,10 +153,10 @@ impl RuntimeWorkRpcHandler {
             "delete" | "delete_rule" => {
                 let id = payload["id"]
                     .as_str()
-                    .ok_or_else(|| AppIpcError::new("bad_request", "Memory id is required"))?;
+                    .ok_or_else(|| AppIpcError::bad_request("Memory id is required"))?;
                 let version = payload["version"]
                     .as_i64()
-                    .ok_or_else(|| AppIpcError::new("bad_request", "Memory version is required"))?;
+                    .ok_or_else(|| AppIpcError::bad_request("Memory version is required"))?;
                 if action == "delete_rule" {
                     store.delete_stand_in_memory_rule(
                         user,
@@ -173,7 +170,7 @@ impl RuntimeWorkRpcHandler {
                 .map_err(settings_error)?;
                 Ok(json!({"success":true}))
             }
-            _ => Err(AppIpcError::new("bad_request", "Unknown memory operation")),
+            _ => Err(AppIpcError::bad_request("Unknown memory operation")),
         }
     }
 

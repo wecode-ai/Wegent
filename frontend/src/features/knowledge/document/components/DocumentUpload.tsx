@@ -19,16 +19,8 @@ import {
   X,
 } from 'lucide-react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -845,29 +837,24 @@ function DocumentUploadSession({
             </TabsContent>
           )}
         </Tabs>
-        <AlertDialog open={showDiscard} onOpenChange={setShowDiscard}>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>{t('document.upload.discardTitle')}</AlertDialogTitle>
-              <AlertDialogDescription>
-                {t('document.upload.discardDescription')}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel className="min-h-11" data-testid="document-upload-keep">
-                {t('document.upload.keepEditing')}
-              </AlertDialogCancel>
-              <AlertDialogAction
-                variant="primary"
-                className="min-h-11"
-                onClick={close}
-                data-testid="document-upload-discard"
-              >
-                {t('document.upload.discard')}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+        <ConfirmationDialog
+          open={showDiscard}
+          onOpenChange={setShowDiscard}
+          title={t('document.upload.discardTitle')}
+          description={t('document.upload.discardDescription')}
+        >
+          <AlertDialogCancel className="min-h-11" data-testid="document-upload-keep">
+            {t('document.upload.keepEditing')}
+          </AlertDialogCancel>
+          <AlertDialogAction
+            variant="primary"
+            className="min-h-11"
+            onClick={close}
+            data-testid="document-upload-discard"
+          >
+            {t('document.upload.discard')}
+          </AlertDialogAction>
+        </ConfirmationDialog>
       </DialogContent>
     </Dialog>
   )

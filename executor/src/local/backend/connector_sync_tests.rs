@@ -7,7 +7,6 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use tokio::net::TcpListener;
 
 use crate::{
     config::device::{ConnectionConfig, DeviceConfig},
@@ -210,11 +209,7 @@ async fn spawn_mock_backend(
         .route("/api/apps/installed", get(mock_installed))
         .route("/api/connector-apps", get(mock_catalog))
         .with_state(state.clone());
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
+    let (addr, server) = crate::test_http::serve_socket(app).await;
     (format!("http://{addr}"), state, server)
 }
 

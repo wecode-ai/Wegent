@@ -5,6 +5,7 @@
 //! Bound outbound image context without changing the stored Codex conversation.
 
 use serde_json::{json, Value};
+use wegent_protocol::JsonFields;
 
 use crate::logging::log_executor_event;
 
@@ -62,14 +63,11 @@ fn request_images(request: &mut Value) -> Vec<RequestImage<'_>> {
     let mut images = Vec::new();
     let mut initial_user_slots = MAX_INITIAL_USER_IMAGES;
     for item in items {
-        let is_user_message = item.get("role").and_then(Value::as_str) == Some("user")
-            && matches!(
-                item.get("type").and_then(Value::as_str),
-                Some("message") | None
-            );
+        let is_user_message = item.get_str("role") == Some("user")
+            && matches!(item.get_str("type"), Some("message") | None);
         if let Some(parts) = image_content(item) {
             for part in parts {
-                if part.get("type").and_then(Value::as_str) != Some("input_image") {
+                if part.get_str("type") != Some("input_image") {
                     continue;
                 }
                 let preserve = is_user_message && initial_user_slots > 0;
@@ -87,7 +85,7 @@ fn request_images(request: &mut Value) -> Vec<RequestImage<'_>> {
 }
 
 fn image_content(item: &mut Value) -> Option<&mut Vec<Value>> {
-    match item.get("type").and_then(Value::as_str) {
+    match item.get_str("type") {
         Some("function_call_output" | "custom_tool_call_output") => {
             let output = item.get_mut("output")?;
             if output.is_array() {

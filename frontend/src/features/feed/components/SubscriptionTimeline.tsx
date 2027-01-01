@@ -33,16 +33,8 @@ import { toast } from 'sonner'
 import { subscriptionApis } from '@/apis/subscription'
 import { useTranslation } from '@/hooks/useTranslation'
 import { Button } from '@/components/ui/button'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { EnhancedMarkdown } from '@/components/common/EnhancedMarkdown'
 import { SmartImage } from '@/components/common/SmartUrlRenderer'
 import { useTheme } from '@/features/theme/ThemeProvider'
@@ -649,28 +641,19 @@ export function SubscriptionTimeline({
       )}
 
       {/* Delete Confirmation Dialog */}
-      <AlertDialog
+      <ConfirmationDialog
         open={pendingDeleteExec !== null}
         onOpenChange={open => {
           if (!open) setPendingDeleteExec(null)
         }}
+        title={t('feed.delete_confirm_title')}
+        description={t('feed.delete_confirm_message')}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('feed.delete_confirm_title')}</AlertDialogTitle>
-            <AlertDialogDescription>{t('feed.delete_confirm_message')}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleConfirmDelete}
-              className="bg-red-500 hover:bg-red-600"
-            >
-              {t('common:actions.delete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+        <AlertDialogAction onClick={handleConfirmDelete} className="bg-red-500 hover:bg-red-600">
+          {t('common:actions.delete')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
     </div>
   )
 }

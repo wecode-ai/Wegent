@@ -185,14 +185,12 @@ fn auth_error_response(
         } => FastApiError::unauthorized("User not found or inactive"),
         AuthFailure::InvalidCredentials {
             challenge: OPEN_USERNAME_REQUIRED,
-        } => FastApiError::detail(
-            StatusCode::BAD_REQUEST,
+        } => FastApiError::bad_request(
             "Username is required for service key authentication (use wegent-username header)",
         ),
         AuthFailure::InvalidCredentials {
             challenge: OPEN_INVALID_USERNAME,
-        } => FastApiError::detail(
-            StatusCode::BAD_REQUEST,
+        } => FastApiError::bad_request(
             "Username can only contain letters, numbers, underscores, and hyphens",
         ),
         AuthFailure::InvalidCredentials {
@@ -205,7 +203,7 @@ fn auth_error_response(
             FastApiError::unauthorized("Invalid authentication credentials")
         }
         AuthFailure::Internal | AuthFailure::Unavailable => {
-            FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+            FastApiError::internal_server_error("Internal server error")
         }
     }
 }
@@ -334,31 +332,24 @@ fn bind_upload_file(multipart: &Multipart) -> Result<(&str, &[u8]), FastApiError
         }])));
     };
     let Some(filename) = file.filename.as_deref().filter(|name| !name.is_empty()) else {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Filename is required",
-        ));
+        return Err(FastApiError::bad_request("Filename is required"));
     };
     let max_file_size = document::max_file_size();
     if file.bytes.len() as i64 > max_file_size {
         let max_size_mb = max_file_size as f64 / BYTES_PER_MIB;
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!("File size exceeds maximum limit ({max_size_mb:.1} MB)"),
-        ));
+        return Err(FastApiError::bad_request(format!(
+            "File size exceeds maximum limit ({max_size_mb:.1} MB)"
+        )));
     }
     Ok((filename, &file.bytes))
 }
 
 fn attachment_not_found() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Attachment not found")
+    FastApiError::not_found("Attachment not found")
 }
 
 fn internal_error() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Failed to upload attachment",
-    )
+    FastApiError::internal_server_error("Failed to upload attachment")
 }
 
 fn dependency_error(error: brz_mysql::MysqlError) -> FastApiError {

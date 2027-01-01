@@ -153,8 +153,7 @@ async fn create_once(
                 .filter(|v| matches!(*v, "github" | "gitlab" | "dingtalk_aitable"))
                 .unwrap_or("local");
             if input.workbench_link.is_some() && provider != "local" {
-                return Err(FastApiError::detail(
-                    StatusCode::CONFLICT,
+                return Err(FastApiError::conflict(
                     "Atomic links require a native Issue",
                 ));
             }
@@ -176,12 +175,9 @@ async fn create_once(
                 .await?
             } else {
                 if provider != "local" {
-                    return Err(FastApiError::detail(
-                        StatusCode::CONFLICT,
-                        format!(
-                            "Project tasks are provided by {provider}; use the local Issue provider"
-                        ),
-                    ));
+                    return Err(FastApiError::conflict(format!(
+                        "Project tasks are provided by {provider}; use the local Issue provider"
+                    )));
                 }
                 let security = if metadata.and_then(|v| v.default_issue_security.as_deref())
                     == Some("related")
@@ -248,7 +244,7 @@ pub(crate) use board::{create_board, create_board_item};
 
 pub(crate) fn issue_number_conflict(error: &brz_mysql::MysqlError) -> Option<FastApiError> {
     matches!(error, brz_mysql::MysqlError::InvalidQuery { reason } if reason == ISSUE_NUMBER_LIMIT)
-        .then(|| FastApiError::detail(StatusCode::CONFLICT, ISSUE_NUMBER_LIMIT))
+        .then(|| FastApiError::conflict(ISSUE_NUMBER_LIMIT))
 }
 
 #[derive(PartialEq)]
@@ -321,8 +317,7 @@ async fn write_issue(
             repository::existing_issue(tx, project_id, user.id, request_id).await?
     {
         if is_deleted(deleted) {
-            return Ok(Err(FastApiError::detail(
-                StatusCode::CONFLICT,
+            return Ok(Err(FastApiError::conflict(
                 "Created TODO has been archived",
             )));
         }
@@ -634,8 +629,7 @@ impl NativeIssue<'_> {
         .await
         {
             Err(error) if error.database_code() == Some(1062) => {
-                return Ok(Err(FastApiError::detail(
-                    StatusCode::SERVICE_UNAVAILABLE,
+                return Ok(Err(FastApiError::service_unavailable(
                     "Could not generate project key",
                 )));
             }
@@ -677,7 +671,7 @@ fn role_at_least(priority: i64, required: &str) -> bool {
 }
 
 fn invalid(detail: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, detail)
+    FastApiError::unprocessable_entity(detail)
 }
 
 fn initial_metadata(

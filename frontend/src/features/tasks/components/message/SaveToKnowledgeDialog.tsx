@@ -9,23 +9,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { knowledgeBaseApi } from '@/apis/knowledge-base'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { useUser } from '@/features/common/UserContext'
 import {
   MAX_KNOWLEDGE_DOCUMENT_CONTENT_LENGTH,
@@ -188,45 +177,37 @@ export function SaveToKnowledgeDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
+      <DialogPanel
         className="flex max-h-[90vh] w-[calc(100vw-2rem)] max-w-4xl flex-col"
         data-testid="save-to-knowledge-dialog"
+        heading={t('saveToKnowledge.title')}
+        description={t('saveToKnowledge.description')}
       >
-        <DialogHeader>
-          <DialogTitle>{t('saveToKnowledge.title')}</DialogTitle>
-          <DialogDescription>{t('saveToKnowledge.description')}</DialogDescription>
-        </DialogHeader>
-
         <div className="flex-1 space-y-4 overflow-y-auto py-2">
           <div className="space-y-1.5">
             <Label htmlFor="save-to-knowledge-target">{t('saveToKnowledge.targetLabel')}</Label>
-            <Select
+            <SelectField
               value={selectedKnowledgeBaseId}
               onValueChange={value => {
                 clearError()
                 setSelectedKnowledgeBaseId(value)
               }}
               disabled={loading || options.length === 0}
+              id="save-to-knowledge-target"
+              className="h-11"
+              data-testid="save-to-knowledge-target-select"
+              placeholder={t('saveToKnowledge.targetPlaceholder')}
             >
-              <SelectTrigger
-                id="save-to-knowledge-target"
-                className="h-11"
-                data-testid="save-to-knowledge-target-select"
-              >
-                <SelectValue placeholder={t('saveToKnowledge.targetPlaceholder')} />
-              </SelectTrigger>
-              <SelectContent>
-                {options.map(option => (
-                  <SelectItem
-                    key={option.knowledgeBase.id}
-                    value={String(option.knowledgeBase.id)}
-                    data-testid={`save-to-knowledge-target-option-${option.knowledgeBase.id}`}
-                  >
-                    {option.scopeLabel} / {option.knowledgeBase.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              {options.map(option => (
+                <SelectItem
+                  key={option.knowledgeBase.id}
+                  value={String(option.knowledgeBase.id)}
+                  data-testid={`save-to-knowledge-target-option-${option.knowledgeBase.id}`}
+                >
+                  {option.scopeLabel} / {option.knowledgeBase.name}
+                </SelectItem>
+              ))}
+            </SelectField>
             {loading && (
               <p className="flex items-center gap-2 text-sm text-text-secondary">
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -312,7 +293,7 @@ export function SaveToKnowledgeDialog({
             {submitting ? t('saveToKnowledge.saving') : t('saveToKnowledge.save')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

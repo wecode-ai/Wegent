@@ -24,6 +24,7 @@ use brz_mysql::MysqlService;
 use brz_redis::RedisService;
 use std::sync::Arc;
 use wegent_project_notifications::IssueImRecipientResolver;
+use wegent_protocol::JsonFields;
 
 use brz_socket_io::{ClientError, Reply};
 use serde_json::{Map, Value, json};
@@ -595,10 +596,7 @@ impl AgentStartRequest {
             runtime_device_id: required_bounded(payload, "runtime_device_id", 1, 255)?,
             runtime_task_id: required_bounded(payload, "runtime_task_id", 1, 255)?,
             _prompt: optional_string(payload, "prompt"),
-            auto_retry: payload
-                .get("auto_retry")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            auto_retry: payload.get_bool("auto_retry").unwrap_or(false),
             model: optional_string(payload, "model"),
         })
     }
@@ -781,11 +779,7 @@ async fn fail_agent(
         load_user_message(mysql, &row.trigger_message_id, user_id).await?
     };
     let started_by_user = row.trigger_message_id.is_empty()
-        && row
-            .metadata()
-            .get("started_by_user_id")
-            .and_then(Value::as_i64)
-            == Some(user_id);
+        && row.metadata().get_i64("started_by_user_id") == Some(user_id);
     if trigger.is_none() && !started_by_user {
         return Err(ack_error(
             "SCOPE_FORBIDDEN",
@@ -885,11 +879,8 @@ pub(crate) async fn comment_execute(
 
 /// `sio.emit(PROJECT_CHAT_CREATED_EVENT, message, room=...)`.
 async fn emit_created(redis: Option<&RedisService>, runtime: &Arc<SocketRuntime>, view: &Value) {
-    let project_id = view
-        .get("projectId")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let task_id = view.get("taskId").and_then(Value::as_str);
+    let project_id = view.get_str("projectId").unwrap_or_default();
+    let task_id = view.get_str("taskId");
     let room = project_chat_room(project_id, task_id);
     let shared = shared_message_payload(view);
     if let Err(error) = runtime

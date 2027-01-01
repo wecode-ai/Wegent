@@ -118,10 +118,7 @@ pub(super) async fn authorize_pipeline_with_admission(
         }
     };
     if team.is_active != 1 || !allowed {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::FORBIDDEN,
-            "Pipeline Team is unavailable",
-        ));
+        return Err(FastApiError::forbidden("Pipeline Team is unavailable"));
     }
     Ok(())
 }

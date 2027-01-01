@@ -14,28 +14,22 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    sync::OnceLock,
 };
 use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use flate2::read::GzDecoder;
 use serde_json::{json, Value};
-use tokio::sync::{Mutex, MutexGuard};
 use wegent_executor::{
     local::app_ipc::{AppIpcServer, RuntimeWorkHandler},
     runtime_work::RuntimeWorkRpcHandler,
 };
 
-async fn env_lock() -> MutexGuard<'static, ()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    let guard = LOCK.get_or_init(|| Mutex::new(())).lock().await;
-    std::env::set_var("WEGENT_DISABLE_CODEX_APP_NOTIFY", "1");
-    guard
-}
-
-fn set_temp_codex_home(prefix: &str) -> EnvGuard {
-    EnvGuard::set("CODEX_HOME", temp_path(prefix, "dir"))
+async fn env_lock() -> runtime_rpc::RuntimeEnv {
+    let mut env = runtime_rpc::RuntimeEnv::isolated().await;
+    env.variables
+        .push(EnvGuard::set("WEGENT_DISABLE_CODEX_APP_NOTIFY", "1"));
+    env
 }
 
 fn set_temp_codex_sqlite_home(prefix: &str) -> (EnvGuard, PathBuf) {
@@ -67,11 +61,6 @@ async fn app_runtime_rejects_unsupported_task_create_schema_version() {
 #[tokio::test]
 async fn app_runtime_lists_codex_threads_through_app_server() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("wegent-app-runtime-list-home", "dir"),
-    );
-    let _codex_home = set_temp_codex_home("wegent-app-runtime-list-codex-home");
     let log_path = temp_path("wegent-app-runtime-list-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let server = AppIpcServer::new()
@@ -111,11 +100,6 @@ async fn app_runtime_lists_codex_threads_through_app_server() {
 #[tokio::test]
 async fn app_runtime_preserves_codex_thread_list_recency_order() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("wegent-app-runtime-list-order-home", "dir"),
-    );
-    let _codex_home = set_temp_codex_home("wegent-app-runtime-list-order-codex-home");
     let log_path = temp_path("wegent-app-runtime-list-order-log", "jsonl");
     let fake_codex = write_fake_codex_recency_order(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -141,11 +125,6 @@ async fn app_runtime_preserves_codex_thread_list_recency_order() {
 #[tokio::test]
 async fn app_runtime_reads_codex_thread_transcript_through_app_server() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("wegent-app-runtime-transcript-home", "dir"),
-    );
-    let _codex_home = set_temp_codex_home("wegent-app-runtime-transcript-codex-home");
     let fake_codex = write_fake_codex(&temp_path("wegent-app-runtime-transcript-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
@@ -204,11 +183,6 @@ async fn app_runtime_reads_codex_thread_transcript_through_app_server() {
 #[tokio::test]
 async fn app_runtime_restores_filtered_legacy_initial_user_message() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("wegent-app-runtime-legacy-preview-home", "dir"),
-    );
-    let _codex_home = set_temp_codex_home("wegent-app-runtime-legacy-preview-codex-home");
     let fake_codex = write_fake_legacy_codex(
         &temp_path("wegent-app-runtime-legacy-preview-log", "jsonl"),
         false,
@@ -242,11 +216,6 @@ async fn app_runtime_restores_filtered_legacy_initial_user_message() {
 #[tokio::test]
 async fn app_runtime_does_not_duplicate_legacy_multimodal_user_message() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("wegent-app-runtime-legacy-user-home", "dir"),
-    );
-    let _codex_home = set_temp_codex_home("wegent-app-runtime-legacy-user-codex-home");
     let fake_codex = write_fake_legacy_codex(
         &temp_path("wegent-app-runtime-legacy-user-log", "jsonl"),
         true,
@@ -284,11 +253,6 @@ async fn app_runtime_does_not_duplicate_legacy_multimodal_user_message() {
 #[tokio::test]
 async fn app_runtime_pages_codex_thread_transcript_from_provider() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("wegent-app-runtime-transcript-page-home", "dir"),
-    );
-    let _codex_home = set_temp_codex_home("wegent-app-runtime-transcript-page-codex-home");
     let log_path = temp_path("wegent-app-runtime-transcript-page-log", "jsonl");
     let fake_codex = write_fake_paginated_codex(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -348,11 +312,6 @@ async fn app_runtime_pages_codex_thread_transcript_from_provider() {
 #[tokio::test]
 async fn app_runtime_pages_codex_turn_items_before_older_turns() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("wegent-app-runtime-item-page-home", "dir"),
-    );
-    let _codex_home = set_temp_codex_home("wegent-app-runtime-item-page-codex-home");
     let log_path = temp_path("wegent-app-runtime-item-page-log", "jsonl");
     let fake_codex = write_fake_incremental_items_codex(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -425,11 +384,6 @@ async fn app_runtime_pages_codex_turn_items_before_older_turns() {
 #[tokio::test]
 async fn app_runtime_loads_full_codex_transcript_across_opaque_pages() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("wegent-app-runtime-full-transcript-home", "dir"),
-    );
-    let _codex_home = set_temp_codex_home("wegent-app-runtime-full-transcript-codex-home");
     let log_path = temp_path("wegent-app-runtime-full-transcript-log", "jsonl");
     let fake_codex = write_fake_paginated_codex(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -476,10 +430,8 @@ async fn app_runtime_loads_full_codex_transcript_across_opaque_pages() {
 #[tokio::test]
 async fn app_runtime_persists_local_task_thread_mapping() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("wegent-app-runtime-store-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let codex_home = temp_path("wegent-app-runtime-store-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
+    let executor_home = _lock.executor_home();
+    let codex_home = _lock.codex_home();
     fs::create_dir_all(&codex_home).unwrap();
     let legacy_path = codex_home.join(".codex-global-state.json");
     fs::write(
@@ -556,11 +508,6 @@ async fn app_runtime_create_standalone_chat_generates_default_workspace() {
     let _lock = env_lock().await;
     let home = temp_path("wegent-app-runtime-chat-home", "dir");
     let _home = EnvGuard::set("HOME", &home);
-    let _executor_home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("wegent-app-runtime-chat-store-home", "dir"),
-    );
-    let _codex_home = set_temp_codex_home("wegent-app-runtime-chat-codex-home");
     let fake_codex = write_fake_codex(&temp_path("wegent-app-runtime-chat-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
@@ -599,11 +546,6 @@ async fn app_runtime_create_standalone_chat_generates_default_workspace() {
 #[tokio::test]
 async fn app_runtime_archives_and_unarchives_codex_threads_through_app_server() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("wegent-app-runtime-archive-home", "dir"),
-    );
-    let _codex_home = set_temp_codex_home("wegent-app-runtime-archive-codex-home");
     let (_sqlite_home_guard, sqlite_home) =
         set_temp_codex_sqlite_home("wegent-app-runtime-archive-sqlite");
     write_codex_state_db_thread(&sqlite_home, CodexStateDbThread::new("Fix CI", "fix ci"));
@@ -678,11 +620,6 @@ async fn app_runtime_archives_and_unarchives_codex_threads_through_app_server() 
 #[tokio::test]
 async fn app_runtime_archive_cleans_codex_threads_with_missing_rollout() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("wegent-app-runtime-missing-rollout-home", "dir"),
-    );
-    let _codex_home = set_temp_codex_home("wegent-app-runtime-missing-rollout-codex-home");
     let log_path = temp_path("wegent-app-runtime-missing-rollout-log", "jsonl");
     let fake_codex = write_fake_codex_missing_rollout_on_archive(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -727,7 +664,6 @@ async fn app_runtime_archive_rejects_when_codex_active_turn_interrupt_fails_with
     let _lock = env_lock().await;
     let root = tempfile::tempdir().unwrap();
     let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
-    let _codex_home = set_temp_codex_home("wegent-app-runtime-archive-interrupt-fail");
     let log_path = root.path().join("calls.jsonl");
     let fail_interrupt_marker = root.path().join("fail-interrupt");
     let fail_read_marker = root.path().join("fail-interrupt.read-fail");
@@ -893,7 +829,6 @@ async fn app_runtime_retries_archived_thread_delete_after_fork_reference_is_rele
     let _lock = env_lock().await;
     let root = tempfile::tempdir().unwrap();
     let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
-    let _codex_home = set_temp_codex_home("archive-fork-retry");
     let log_path = root.path().join("calls.jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let marker = root.path().join("thread-delete-failed-once");
@@ -960,7 +895,6 @@ async fn app_runtime_reports_persistent_fork_reference_after_bounded_retries() {
     let _lock = env_lock().await;
     let root = tempfile::tempdir().unwrap();
     let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", root.path().to_str().unwrap());
-    let _codex_home = set_temp_codex_home("archive-fork-retry-exhausted");
     let log_path = root.path().join("calls.jsonl");
     let fake_codex = write_fake_codex(&log_path);
     set_fake_codex_delete_error(
@@ -1027,11 +961,6 @@ async fn app_runtime_reports_persistent_fork_reference_after_bounded_retries() {
 #[tokio::test]
 async fn app_runtime_deletes_archived_codex_threads_through_app_server() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("wegent-app-runtime-delete-home", "dir"),
-    );
-    let _codex_home = set_temp_codex_home("wegent-app-runtime-delete-codex-home");
     let log_path = temp_path("wegent-app-runtime-delete-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -1070,11 +999,6 @@ async fn app_runtime_deletes_archived_codex_threads_through_app_server() {
 #[tokio::test]
 async fn app_runtime_renames_codex_threads_through_app_server() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("wegent-app-runtime-rename-home", "dir"),
-    );
-    let _codex_home = set_temp_codex_home("wegent-app-runtime-rename-codex-home");
     let (_sqlite_home_guard, sqlite_home) =
         set_temp_codex_sqlite_home("wegent-app-runtime-rename-sqlite");
     write_codex_state_db_thread(&sqlite_home, CodexStateDbThread::new("Fix CI", "fix ci"));
@@ -1131,12 +1055,7 @@ async fn app_runtime_renames_codex_threads_through_app_server() {
 #[tokio::test]
 async fn app_runtime_searches_codex_titles_and_transcripts() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("wegent-app-runtime-search-home", "dir"),
-    );
-    let codex_home = temp_path("wegent-app-runtime-search-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
+    let codex_home = _lock.codex_home();
     fs::create_dir_all(&codex_home).unwrap();
     fs::write(
         codex_home.join(".codex-global-state.json"),
@@ -1213,11 +1132,6 @@ async fn app_runtime_searches_codex_titles_and_transcripts() {
 #[tokio::test]
 async fn app_runtime_search_excludes_archived_threads_by_default() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("wegent-app-runtime-search-archive-home", "dir"),
-    );
-    let _codex_home = set_temp_codex_home("wegent-app-runtime-search-archive-codex-home");
     let (_sqlite_home_guard, sqlite_home) =
         set_temp_codex_sqlite_home("wegent-app-runtime-search-archive-sqlite");
     write_codex_state_db_thread(&sqlite_home, CodexStateDbThread::new("Fix CI", "fix ci"));
@@ -1255,11 +1169,6 @@ async fn app_runtime_search_excludes_archived_threads_by_default() {
 #[tokio::test]
 async fn app_runtime_fork_defers_transcript_to_v2_transport() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("wegent-app-runtime-fork-home", "dir"),
-    );
-    let _codex_home = set_temp_codex_home("wegent-app-runtime-fork-codex-home");
     let log_path = temp_path("wegent-app-runtime-fork-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());

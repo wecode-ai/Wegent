@@ -336,9 +336,7 @@ fn observations_share_collection_and_isolate_provider_accounts() {
                 axum::Json(json!({"ok":true,"result":result}))
             }
         }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (address, server) = crate::test_http::serve_socket(app).await;
         let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
         handler.configure_connection_host(json!({"url":format!("http://{address}/wework/connections/v1/rpc"),"token":"a".repeat(64)})).unwrap();
         let mut source = json!({"providerId":"documents","profile":"account-a","kind":"document","id":"doc","name":"Document","enabledAfter":"2026-11-15T00:00:00Z"});
@@ -750,9 +748,7 @@ fn subscriptions_collect_without_models_and_preserve_pending_events_across_resta
                 axum::Json(json!({"ok":true,"result":result}))
             }
         }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (address, server) = crate::test_http::serve_socket(app).await;
         let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
         handler.configure_connection_host(json!({"url":format!("http://{address}/wework/connections/v1/rpc"),"token":"a".repeat(64)})).unwrap();
         seed(&handler,"caller");

@@ -187,10 +187,7 @@ async fn publish(
                 return Ok(Err(unavailable()));
             };
             if current.instance_id != body.instance_id {
-                return Ok(Err(FastApiError::detail(
-                    StatusCode::CONFLICT,
-                    "Agent instance changed",
-                )));
+                return Ok(Err(FastApiError::conflict("Agent instance changed")));
             }
             if current.instance_id.is_some() == body.enabled {
                 return Ok(Ok(current));

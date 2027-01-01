@@ -141,6 +141,61 @@ impl FastApiError {
         Self::detail(StatusCode::NOT_FOUND, message)
     }
 
+    #[must_use]
+    pub fn bad_request(message: impl Into<String>) -> Self {
+        Self::detail(StatusCode::BAD_REQUEST, message)
+    }
+
+    #[must_use]
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self::detail(StatusCode::CONFLICT, message)
+    }
+
+    #[must_use]
+    pub fn unprocessable_entity(message: impl Into<String>) -> Self {
+        Self::detail(StatusCode::UNPROCESSABLE_ENTITY, message)
+    }
+
+    #[must_use]
+    pub fn internal_server_error(message: impl Into<String>) -> Self {
+        Self::detail(StatusCode::INTERNAL_SERVER_ERROR, message)
+    }
+
+    #[must_use]
+    pub fn bad_gateway(message: impl Into<String>) -> Self {
+        Self::detail(StatusCode::BAD_GATEWAY, message)
+    }
+
+    #[must_use]
+    pub fn service_unavailable(message: impl Into<String>) -> Self {
+        Self::detail(StatusCode::SERVICE_UNAVAILABLE, message)
+    }
+
+    #[must_use]
+    pub fn gateway_timeout(message: impl Into<String>) -> Self {
+        Self::detail(StatusCode::GATEWAY_TIMEOUT, message)
+    }
+
+    #[must_use]
+    pub fn method_not_allowed(message: impl Into<String>) -> Self {
+        Self::detail(StatusCode::METHOD_NOT_ALLOWED, message)
+    }
+
+    #[must_use]
+    pub fn too_many_requests(message: impl Into<String>) -> Self {
+        Self::detail(StatusCode::TOO_MANY_REQUESTS, message)
+    }
+
+    #[must_use]
+    pub fn payload_too_large(message: impl Into<String>) -> Self {
+        Self::detail(StatusCode::PAYLOAD_TOO_LARGE, message)
+    }
+
+    #[must_use]
+    pub fn not_implemented(message: impl Into<String>) -> Self {
+        Self::detail(StatusCode::NOT_IMPLEMENTED, message)
+    }
+
     /// Attaches one extra response header (for example `Allow`) to this
     /// error. Only the platform router's fallback path needs extra headers.
     #[must_use]

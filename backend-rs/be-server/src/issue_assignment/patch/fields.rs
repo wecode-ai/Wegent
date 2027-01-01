@@ -5,7 +5,7 @@ use crate::cloud_projects::issue_creation::workflow;
 use brz_mysql::{MysqlRow, MysqlTransactionService};
 
 pub(in crate::issue_assignment) fn reject(reason: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, reason.to_owned())
+    FastApiError::unprocessable_entity(reason.to_owned())
 }
 
 pub(super) fn priority(value: &Value) -> Result<&str, FastApiError> {

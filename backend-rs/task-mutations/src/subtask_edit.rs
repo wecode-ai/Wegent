@@ -32,7 +32,6 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::TaskMutationsState;
-use brz_http_server::StatusCode;
 use wegent_http_compat::FastApiError;
 use wegent_identity::auth::SessionUser;
 use wegent_task_store::task_store::{
@@ -142,10 +141,7 @@ async fn edit_user_message_inner(
     .map_err(dependency_error)?
     {
         MessageEditCommit::TaskNotFound => {
-            return Err(FastApiError::detail(
-                StatusCode::NOT_FOUND,
-                "Task not found",
-            ));
+            return Err(FastApiError::not_found("Task not found"));
         }
         MessageEditCommit::Deleted(rows, time) => (rows, time),
     };
@@ -265,12 +261,12 @@ fn subtask_column<T: FromMysqlCol>(row: &MysqlRow, column: &str) -> Result<T, Fa
 
 /// `HTTPException(404, "Message not found")`.
 fn message_not_found() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Message not found")
+    FastApiError::not_found("Message not found")
 }
 
 /// `HTTPException(400, detail)`.
 fn bad_request(detail: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, detail)
+    FastApiError::bad_request(detail)
 }
 
 /// The source's unhandled dependency failure renders through the app's
@@ -331,6 +327,7 @@ fn parse_message_edit_request(body: &Value) -> Result<MessageEditRequest, FastAp
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[test]
     fn missing_new_content_is_rejected() {

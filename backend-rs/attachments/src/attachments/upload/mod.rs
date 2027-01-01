@@ -185,10 +185,7 @@ async fn upload_attachment(
 ) -> Result<AttachmentResponse, FastApiError> {
     let storage_purpose = storage_purpose.unwrap_or_else(|| "default".to_string());
     if storage_purpose != "default" && storage_purpose != "video_reference" {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Invalid storage_purpose",
-        ));
+        return Err(FastApiError::bad_request("Invalid storage_purpose"));
     }
 
     let (filename, binary_data) = bind_upload_file(&multipart, overwrite_attachment_id)?;
@@ -208,8 +205,7 @@ async fn upload_attachment(
     let outcome = match overwrite_attachment_id {
         Some(context_id) => {
             if context_id <= 0 {
-                return Err(FastApiError::detail(
-                    StatusCode::BAD_REQUEST,
+                return Err(FastApiError::bad_request(
                     "overwrite_attachment_id must be positive",
                 ));
             }
@@ -282,23 +278,16 @@ fn bind_upload_file(
         }])));
     };
     let Some(filename) = file.filename.as_deref().filter(|name| !name.is_empty()) else {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Filename is required",
-        ));
+        return Err(FastApiError::bad_request("Filename is required"));
     };
     if file.bytes.is_empty() && overwrite_attachment_id.is_none() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "File is empty",
-        ));
+        return Err(FastApiError::bad_request("File is empty"));
     }
     if !document::validate_file_size(file.bytes.len() as i64) {
         let max_size_mb = document::max_file_size() as f64 / (1024.0 * 1024.0);
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!("File size exceeds maximum limit ({max_size_mb:.1} MB)"),
-        ));
+        return Err(FastApiError::bad_request(format!(
+            "File size exceeds maximum limit ({max_size_mb:.1} MB)"
+        )));
     }
     Ok((filename, &file.bytes))
 }
@@ -866,17 +855,15 @@ fn validate_input(
 ) -> Result<(String, &'static str), FastApiError> {
     let extension = document::extension_of(filename);
     if !document::is_supported_extension(&extension) {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!("Unsupported file type: {extension}"),
-        ));
+        return Err(FastApiError::bad_request(format!(
+            "Unsupported file type: {extension}"
+        )));
     }
     if !document::validate_file_size(binary_data.len() as i64) {
         let max_size_mb = document::max_file_size() as f64 / (1024.0 * 1024.0);
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!("File size exceeds maximum limit ({max_size_mb:.1} MB)"),
-        ));
+        return Err(FastApiError::bad_request(format!(
+            "File size exceeds maximum limit ({max_size_mb:.1} MB)"
+        )));
     }
     Ok((extension.clone(), document::mime_type(&extension)))
 }
@@ -904,14 +891,11 @@ fn parse_error_value(error: &document::DocumentParseError) -> Value {
 }
 
 fn attachment_not_found() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Attachment not found")
+    FastApiError::not_found("Attachment not found")
 }
 
 fn internal_error() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Failed to upload attachment",
-    )
+    FastApiError::internal_server_error("Failed to upload attachment")
 }
 
 fn dependency_error(error: brz_mysql::MysqlError) -> FastApiError {
@@ -924,7 +908,7 @@ fn upload_dependency_error(
     validation_error: Option<String>,
 ) -> FastApiError {
     match validation_error {
-        Some(message) => FastApiError::detail(StatusCode::BAD_REQUEST, message),
+        Some(message) => FastApiError::bad_request(message),
         None => dependency_error(error),
     }
 }

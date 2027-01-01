@@ -33,8 +33,7 @@ pub(super) async fn read(
         "runtime.connections.cli" => {
             super::connection_cli::request(payload, grant["cliReadTools"].clone(), account()).await
         }
-        _ => Err(AppIpcError::new(
-            "permission_denied",
+        _ => Err(AppIpcError::permission_denied(
             "Only verified connection reads are allowed",
         )),
     }

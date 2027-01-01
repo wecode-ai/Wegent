@@ -5,6 +5,7 @@
 //! `_convert_to_subscription_in_db` and the subscription-JSON helpers for
 //! `GET /api/subscriptions`.
 use std::collections::{HashMap, HashSet};
+use wegent_protocol::JsonFields;
 
 use chrono::{DateTime, FixedOffset, NaiveDateTime};
 use serde::{Deserialize, Serialize};
@@ -225,8 +226,7 @@ pub(crate) fn convert_to_subscription_in_db(
             .clone()
             .unwrap_or_else(|| "private".to_string()),
         trigger_type: internal
-            .get("trigger_type")
-            .and_then(Value::as_str)
+            .get_str("trigger_type")
             .unwrap_or("cron")
             .to_string(),
         trigger_config,
@@ -305,10 +305,7 @@ fn decrypt_webhook_secrets(webhooks: Value) -> Value {
             let Value::Object(mut object) = entry else {
                 return entry;
             };
-            let raw = object
-                .get("secret")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            let raw = object.get_str("secret").map(str::to_owned);
             if let Some(raw) = raw
                 && let Some(encrypted) = raw.strip_prefix("ENC:")
                 && let Ok(decrypted) =
@@ -375,20 +372,13 @@ pub(crate) fn validated_trigger_config(trigger: &Option<Value>) -> (Value, bool,
     let Some(trigger) = trigger else {
         return (json!({}), true, None);
     };
-    let trigger_type = trigger.get("type").and_then(Value::as_str).unwrap_or("");
+    let trigger_type = trigger.get_str("type").unwrap_or("");
     match trigger_type {
         "cron" => {
             let cron = trigger.get("cron").cloned().unwrap_or_else(|| json!({}));
-            let expression = cron.get("expression").and_then(Value::as_str).unwrap_or("");
-            let timezone = cron
-                .get("timezone")
-                .and_then(Value::as_str)
-                .unwrap_or("UTC")
-                .to_string();
-            let workday_only = cron
-                .get("workday_only")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let expression = cron.get_str("expression").unwrap_or("");
+            let timezone = cron.get_str("timezone").unwrap_or("UTC").to_string();
+            let workday_only = cron.get_bool("workday_only").unwrap_or(false);
             // `Cron interval must be at least N minutes` for `*/N` minute
             // steps below the minimum; fixed to `*/N_min` for display.
             let mut valid = true;
@@ -424,12 +414,8 @@ pub(crate) fn validated_trigger_config(trigger: &Option<Value>) -> (Value, bool,
                 .get("interval")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let value = interval.get("value").and_then(Value::as_i64).unwrap_or(0);
-            let unit = interval
-                .get("unit")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+            let value = interval.get_i64("value").unwrap_or(0);
+            let unit = interval.get_str("unit").unwrap_or("").to_string();
             let valid = !(unit == "minutes" && value < MIN_INTERVAL_MINUTES);
             let value = if unit == "minutes" && value < MIN_INTERVAL_MINUTES {
                 MIN_INTERVAL_MINUTES

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{collections::BTreeMap, env, fs, io::Write as _, path::PathBuf, process::Stdio};
+use wegent_protocol::JsonFields;
 
 use base64::{engine::general_purpose, Engine as _};
 use serde_json::Value;
@@ -249,8 +250,7 @@ pub(crate) fn uses_device_local_git_credentials(request: &ExecutionRequest) -> b
 fn user_git_token(request: &ExecutionRequest) -> Option<String> {
     request
         .extra
-        .get("user")
-        .and_then(Value::as_object)
+        .get_object("user")
         .and_then(|user| user.get("git_token").or_else(|| user.get("gitToken")))
         .and_then(value_string)
 }
@@ -258,8 +258,7 @@ fn user_git_token(request: &ExecutionRequest) -> Option<String> {
 fn user_git_domain(request: &ExecutionRequest) -> Option<String> {
     request
         .extra
-        .get("user")
-        .and_then(Value::as_object)
+        .get_object("user")
         .and_then(|user| user.get("git_domain").or_else(|| user.get("gitDomain")))
         .and_then(value_string)
 }
@@ -267,8 +266,7 @@ fn user_git_domain(request: &ExecutionRequest) -> Option<String> {
 pub fn user_git_login(request: &ExecutionRequest) -> Option<String> {
     request
         .extra
-        .get("user")
-        .and_then(Value::as_object)
+        .get_object("user")
         .and_then(|user| user.get("git_login").or_else(|| user.get("gitLogin")))
         .and_then(value_string)
 }

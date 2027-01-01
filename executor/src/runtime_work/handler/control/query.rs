@@ -58,8 +58,7 @@ impl RuntimeWorkRpcHandler {
                 .as_str()
                 .is_some_and(|id| id != self.device_id)
             {
-                return Err(AppIpcError::new(
-                    "bad_request",
+                return Err(AppIpcError::bad_request(
                     "device_id conflicts with current_device scope",
                 ));
             }
@@ -420,7 +419,7 @@ fn page(mut items: Vec<Value>, args: &Value) -> Result<Value, AppIpcError> {
             .decode(after)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .ok_or_else(|| AppIpcError::new("bad_request", "Invalid conversation cursor"))?;
+            .ok_or_else(|| AppIpcError::bad_request("Invalid conversation cursor"))?;
         items.retain(|item| key(item) < bound);
     }
     let limit = args["count"].as_u64().unwrap_or(20) as usize;
@@ -467,7 +466,7 @@ fn matches_filters(item: &Value, args: &Value) -> Result<bool, AppIpcError> {
     for (name, lower) in [("updated_after", true), ("updated_before", false)] {
         if let Some(time) = args[name].as_str() {
             let time = chrono::DateTime::parse_from_rfc3339(time)
-                .map_err(|_| AppIpcError::new("bad_request", "Invalid time filter"))?
+                .map_err(|_| AppIpcError::bad_request("Invalid time filter"))?
                 .timestamp_millis();
             if (lower && key(item).0 < time) || (!lower && key(item).0 >= time) {
                 return Ok(false);

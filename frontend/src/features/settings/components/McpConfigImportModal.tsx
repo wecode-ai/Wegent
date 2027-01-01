@@ -3,13 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import React, { useState, useCallback } from 'react'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -99,10 +94,7 @@ const McpConfigImportModal: React.FC<McpConfigImportModalProps> = ({
 
   return (
     <Dialog open={visible} onOpenChange={open => !open && handleCancel()}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{t('bot.import_mcp_title')}</DialogTitle>
-        </DialogHeader>
+      <DialogPanel heading={t('bot.import_mcp_title')}>
         <div className="mb-2">
           <p>{t('bot.import_mcp_desc')}</p>
           {!appendOnly && (
@@ -171,7 +163,7 @@ const McpConfigImportModal: React.FC<McpConfigImportModalProps> = ({
             {t('actions.confirm')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

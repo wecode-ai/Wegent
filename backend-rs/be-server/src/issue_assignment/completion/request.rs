@@ -4,7 +4,7 @@
 //! Completion accepts a partial schedule. Missing fields retain their values
 //! while explicit nulls clear the respective endpoint.
 use super::super::content::due_at;
-use super::{FastApiError, LoopNodeSchema, StatusCode, Value, quote_sql_literal};
+use super::{FastApiError, LoopNodeSchema, Value, quote_sql_literal};
 use chrono::NaiveDateTime;
 use wegent_project_coordination::loop_node_storage::MYSQL_UNSET_DATETIME_SQL;
 
@@ -66,11 +66,10 @@ impl Request {
         {
             return Ok(None);
         }
-        let version = body["version"].as_i64().ok_or_else(|| {
-            FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Missing version")
-        })?;
-        let invalid =
-            || FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid issue position");
+        let version = body["version"]
+            .as_i64()
+            .ok_or_else(|| FastApiError::unprocessable_entity("Missing version"))?;
+        let invalid = || FastApiError::unprocessable_entity("Invalid issue position");
         let position = match &body["position"] {
             Value::Null => None,
             value
@@ -111,8 +110,7 @@ impl Request {
         let next_start = self.start.unwrap_or(start);
         let next_due = self.due.unwrap_or(due);
         if matches!((next_start,next_due),(Some(a),Some(b)) if a>b) {
-            return Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
+            return Err(FastApiError::unprocessable_entity(
                 "start_at cannot be after due_at",
             ));
         }

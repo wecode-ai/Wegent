@@ -14,7 +14,7 @@ interface Resource<T> {
 }
 
 // Each owner is keyed by account and resource. Only a same-scope reload keeps the old data.
-export function useConnectorResource<T>(
+export function useScopedResource<T>(
   load: (signal: AbortSignal) => Promise<T>,
   isCurrent: () => boolean
 ) {

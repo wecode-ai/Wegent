@@ -180,10 +180,9 @@ async fn callback_response_with_state(
                 &claims.frontend_base_path,
             ))
         }
-        Err(ExchangeError::Metadata(detail)) => Err(crate::http_compat::FastApiError::detail(
-            brz_http_server::StatusCode::BAD_GATEWAY,
-            detail,
-        )),
+        Err(ExchangeError::Metadata(detail)) => {
+            Err(crate::http_compat::FastApiError::bad_gateway(detail))
+        }
         Err(ExchangeError::AuthenticationFailed(message)) => {
             let path = format!("/login?error=authentication_failed&message={message}");
             Ok(redirect_with_base_path(

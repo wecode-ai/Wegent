@@ -4,7 +4,7 @@
 
 #[path = "support/runtime_rpc.rs"]
 mod runtime_rpc;
-use runtime_rpc::{temp_path, RuntimeRpc};
+use runtime_rpc::{temp_path, RuntimeEnv, RuntimeRpc};
 
 #[path = "support/codex_state.rs"]
 mod codex_state;
@@ -13,22 +13,11 @@ use codex_state::{write_codex_state_db_thread, CodexStateDbThread};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::OnceLock,
 };
 use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 use serde_json::json;
-use tokio::sync::{Mutex, MutexGuard};
 use wegent_executor::{local::app_ipc::RuntimeWorkHandler, runtime_work::RuntimeWorkRpcHandler};
-
-async fn env_lock() -> MutexGuard<'static, ()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(())).lock().await
-}
-
-fn set_temp_codex_home(prefix: &str) -> EnvGuard {
-    EnvGuard::set("CODEX_HOME", temp_path(prefix, "dir"))
-}
 
 fn set_temp_codex_sqlite_home(prefix: &str) -> (EnvGuard, PathBuf) {
     let sqlite_home = temp_path(prefix, "dir");
@@ -38,12 +27,7 @@ fn set_temp_codex_sqlite_home(prefix: &str) -> (EnvGuard, PathBuf) {
 
 #[tokio::test]
 async fn runtime_prepare_fork_transfer_returns_git_workspace_package_metadata() {
-    let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-fork-prepare-home", "dir"),
-    );
-    let _codex_home = set_temp_codex_home("runtime-fork-prepare-codex-home");
+    let _lock = RuntimeEnv::isolated().await;
     let (_sqlite_home_guard, sqlite_home) =
         set_temp_codex_sqlite_home("runtime-fork-prepare-sqlite");
     write_codex_state_db_thread(&sqlite_home, CodexStateDbThread::new("Fork source", "fork"));
@@ -88,12 +72,7 @@ async fn runtime_prepare_fork_transfer_returns_git_workspace_package_metadata() 
 
 #[tokio::test]
 async fn runtime_import_fork_rejects_codex_packages_for_runtime_index() {
-    let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-fork-reject-home", "dir"),
-    );
-    let _codex_home = set_temp_codex_home("runtime-fork-reject-codex-home");
+    let _lock = RuntimeEnv::isolated().await;
     let fake_codex = write_fake_codex_empty(&temp_path("runtime-fork-reject-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
@@ -130,12 +109,7 @@ async fn runtime_import_fork_rejects_codex_packages_for_runtime_index() {
 
 #[tokio::test]
 async fn runtime_import_fork_persists_parent_runtime_handle_and_recent_messages() {
-    let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-fork-import-home", "dir"),
-    );
-    let _codex_home = set_temp_codex_home("runtime-fork-import-codex-home");
+    let _lock = RuntimeEnv::isolated().await;
     let fake_codex = write_fake_codex_empty(&temp_path("runtime-fork-import-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 

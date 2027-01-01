@@ -183,14 +183,12 @@ async fn change(
             if let Change::Transfer(expected) = action
                 && expected != owner_id
             {
-                return Err(FastApiError::detail(
-                    StatusCode::CONFLICT,
+                return Err(FastApiError::conflict(
                     "Bot ownership has changed",
                 ));
             }
             if owner_id == user_id {
-                return Err(FastApiError::detail(
-                    StatusCode::BAD_REQUEST,
+                return Err(FastApiError::bad_request(
                     "Already the bot owner",
                 ));
             }

@@ -7,14 +7,8 @@
 import { useEffect, useState } from 'react'
 import { useSearchParams, useRouter } from 'next/navigation'
 import { Users, Bot } from 'lucide-react'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-  DialogDescription,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { useToast } from '@/hooks/use-toast'
@@ -82,12 +76,11 @@ export function InviteJoinHandler() {
 
   return (
     <Dialog open={true} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>{t('chat:groupChat.invite.title')}</DialogTitle>
-          <DialogDescription>{t('chat:groupChat.invite.description')}</DialogDescription>
-        </DialogHeader>
-
+      <DialogPanel
+        className="sm:max-w-md"
+        heading={t('chat:groupChat.invite.title')}
+        description={t('chat:groupChat.invite.description')}
+      >
         {loading ? (
           <div className="flex justify-center py-8">
             <Spinner />
@@ -139,7 +132,7 @@ export function InviteJoinHandler() {
             </div>
           )
         )}
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

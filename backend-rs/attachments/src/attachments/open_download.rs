@@ -6,7 +6,7 @@
 
 use std::{sync::Arc, time::Duration};
 
-use brz_http_server::{HttpResponse, StatusCode};
+use brz_http_server::HttpResponse;
 
 use super::context_store::SubtaskContextRow;
 use super::download_token::DownloadPurpose;
@@ -25,7 +25,7 @@ pub(super) async fn download_attachment_open(
 ) -> Result<AttachmentDownload, FastApiError> {
     let user_id = i32::try_from(user.id).map_err(|_| handler::internal_error())?;
     let context = handler::authorized_context(state, attachment_id, user_id, || {
-        FastApiError::detail(StatusCode::FORBIDDEN, "Access denied")
+        FastApiError::forbidden("Access denied")
     })
     .await?;
     handler::stream_attachment(state, &context, DownloadPurpose::Open, range).await
@@ -51,10 +51,7 @@ pub(super) async fn generated_video(
     range: Option<&str>,
 ) -> Result<AttachmentDownload, FastApiError> {
     if !wegent_network_policy::url_ssrf::validate_url_for_ssrf(url).await {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_GATEWAY,
-            "Invalid remote media URL",
-        ));
+        return Err(FastApiError::bad_gateway("Invalid remote media URL"));
     }
     let mut request = state
         .generated_video_http

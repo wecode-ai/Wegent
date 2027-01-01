@@ -6,14 +6,8 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { useTranslation } from '@/hooks/useTranslation'
 import { isVideoFileName, isImageExtension } from '@/apis/attachments'
 import { reindexDocument } from '@/apis/knowledge'
@@ -103,20 +97,15 @@ export function ReanalyzeMultimodalDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>{t('document.multimodal.reanalyzeTitle')}</DialogTitle>
-          <DialogDescription>
-            {t('document.multimodal.reanalyzeDescription', {
-              name: doc.name,
-              type:
-                mediaType === 'video'
-                  ? t('document.multimodal.video')
-                  : t('document.multimodal.image'),
-            })}
-          </DialogDescription>
-        </DialogHeader>
-
+      <DialogPanel
+        className="max-w-2xl"
+        heading={t('document.multimodal.reanalyzeTitle')}
+        description={t('document.multimodal.reanalyzeDescription', {
+          name: doc.name,
+          type:
+            mediaType === 'video' ? t('document.multimodal.video') : t('document.multimodal.image'),
+        })}
+      >
         <div className="max-h-[55vh] overflow-y-auto py-2">
           <MultimodalPromptEditor
             mediaType={mediaType}
@@ -146,7 +135,7 @@ export function ReanalyzeMultimodalDialog({
             {submitting ? t('document.multimodal.reanalyzing') : t('document.multimodal.reanalyze')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

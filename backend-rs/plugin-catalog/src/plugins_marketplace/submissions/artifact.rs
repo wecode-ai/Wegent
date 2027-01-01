@@ -30,26 +30,19 @@ async fn upload_plugin_artifact(
     let user = ticket::verify(&token, submission_id)?;
     let bytes = body.0;
     if bytes.len() > wegent_plugin_package::MAXIMUM {
-        return Err(FastApiError::detail(
-            StatusCode::PAYLOAD_TOO_LARGE,
+        return Err(FastApiError::payload_too_large(
             "Plugin package is too large",
         ));
     }
     if bytes.is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Plugin package is empty",
-        ));
+        return Err(FastApiError::bad_request("Plugin package is empty"));
     }
     transaction_outcome::run(
         &state.mysql,
         async |tx| {
             let row = owned(tx, submission_id, user).await?;
             if row.status != "uploading" {
-                return Err(FastApiError::detail(
-                    StatusCode::CONFLICT,
-                    "Submission is not uploading",
-                ));
+                return Err(FastApiError::conflict("Submission is not uploading"));
             }
             let release = release(tx, row.release_id).await?;
             validate(bytes, release.size_bytes, &release.sha256)?;

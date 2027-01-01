@@ -171,13 +171,10 @@ fn write(
     }
     let content = output.finish().map_err(|_| corrupt())?.into_inner();
     if content.len() > MAX_PACKAGE {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::PAYLOAD_TOO_LARGE,
-            format!(
-                "Skill '{skill}' package size ({} bytes) exceeds maximum allowed size ({MAX_PACKAGE} bytes / 10MB)",
-                content.len()
-            ),
-        ));
+        return Err(FastApiError::payload_too_large(format!(
+            "Skill '{skill}' package size ({} bytes) exceeds maximum allowed size ({MAX_PACKAGE} bytes / 10MB)",
+            content.len()
+        )));
     }
     Ok(content)
 }

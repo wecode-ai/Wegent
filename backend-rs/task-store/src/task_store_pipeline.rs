@@ -5,6 +5,7 @@
 //! Atomic automatic pipeline advancement, shared by single-table and sharded stores.
 use brz_mysql::{FromMysqlCol, Json, MysqlResult, MysqlRow, MysqlService, MysqlTransaction};
 use serde_json::{Value, json};
+use wegent_protocol::JsonFields;
 
 use crate::json_compat::python_json_value;
 use crate::legacy_pipeline_recovery::{self, LegacyIntent, Verification};
@@ -510,10 +511,7 @@ async fn insert_handoff<T: MysqlTransaction>(
     let result = subtask_column::<Json<Value>>(completed, "result")
         .map(|json| json.0)
         .unwrap_or(Value::Null);
-    let context_mode = previous_member
-        .get("contextPassing")
-        .and_then(Value::as_str)
-        .unwrap_or("none");
+    let context_mode = previous_member.get_str("contextPassing").unwrap_or("none");
     let original =
         crate::prompt::extract_display_prompt(first_prompt.as_deref()).unwrap_or_default();
     let message = handoff_message(context_mode, &original, &result);
@@ -602,16 +600,11 @@ async fn load_team<T: MysqlTransaction>(
     let Some(reference) = task.pointer("/spec/teamRef") else {
         return Ok(None);
     };
-    let (Some(owner), Some(name)) = (
-        reference.get("user_id").and_then(Value::as_i64),
-        reference.get("name").and_then(Value::as_str),
-    ) else {
+    let (Some(owner), Some(name)) = (reference.get_i64("user_id"), reference.get_str("name"))
+    else {
         return Ok(None);
     };
-    let namespace = reference
-        .get("namespace")
-        .and_then(Value::as_str)
-        .unwrap_or("default");
+    let namespace = reference.get_str("namespace").unwrap_or("default");
     transaction
         .fetch_optional(
             wegent_resource_store::kind_rows::team_by_owner_statement(),
@@ -720,26 +713,24 @@ pub fn handoff_message(mode: &str, original: &str, result: &Value) -> String {
 
 fn previous_output(result: &Value) -> String {
     if let Some(value) = result
-        .get("value")
-        .and_then(Value::as_str)
+        .get_str("value")
         .filter(|text| !text.trim().is_empty())
     {
         return value.trim().to_owned();
     }
     result
-        .get("messages_chain")
-        .and_then(Value::as_array)
+        .get_array("messages_chain")
         .into_iter()
         .flatten()
         .rev()
-        .filter(|message| message.get("role").and_then(Value::as_str) == Some("assistant"))
+        .filter(|message| message.get_str("role") == Some("assistant"))
         .find_map(|message| {
             let content = message.get("content")?;
             let text = match content {
                 Value::String(text) => text.trim().to_owned(),
                 Value::Array(blocks) => blocks
                     .iter()
-                    .filter_map(|block| block.get("text").and_then(Value::as_str))
+                    .filter_map(|block| block.get_str("text"))
                     .map(str::trim)
                     .filter(|text| !text.is_empty())
                     .collect::<Vec<_>>()

@@ -12,6 +12,7 @@ use std::{
     sync::{atomic::AtomicBool, atomic::Ordering, Arc, Mutex as StdMutex, OnceLock, Weak},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use wegent_protocol::JsonFields;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::future::BoxFuture;
@@ -709,7 +710,7 @@ impl CodexAppServerClient {
                     .degrade_auth_after_cloud_config_failure(
                         method,
                         error,
-                        params.get("threadId").and_then(Value::as_str),
+                        params.get_str("threadId"),
                         None,
                         false,
                     )
@@ -735,8 +736,7 @@ impl CodexAppServerClient {
         params: Value,
     ) -> Result<Value, String> {
         let thread_id = params
-            .get("threadId")
-            .and_then(Value::as_str)
+            .get_str("threadId")
             .ok_or("Goal mutation requires a thread ID")?;
         let gate = self.thread_lifecycle_gate(thread_id).await;
         let _guard = gate.lock().await;
@@ -2864,7 +2864,7 @@ async fn read_persistent_codex_app_server_stdout(
 }
 
 fn log_codex_mcp_startup_status(message: &Value, process_generation: u64) {
-    if message.get("method").and_then(Value::as_str) != Some("mcpServer/startupStatus/updated") {
+    if message.get_str("method") != Some("mcpServer/startupStatus/updated") {
         return;
     }
     let params = message.get("params").unwrap_or(message);
@@ -2874,27 +2874,15 @@ fn log_codex_mcp_startup_status(message: &Value, process_generation: u64) {
             ("process_generation", process_generation.to_string()),
             (
                 "thread_id",
-                params
-                    .get("threadId")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
+                params.get_str("threadId").unwrap_or_default().to_owned(),
             ),
             (
                 "server_name",
-                params
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
+                params.get_str("name").unwrap_or_default().to_owned(),
             ),
             (
                 "status",
-                params
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
+                params.get_str("status").unwrap_or_default().to_owned(),
             ),
             (
                 "error_present",
@@ -3038,7 +3026,7 @@ fn thread_id_to_activate_before_start(thread_plan: &CodexThreadPlan) -> Option<&
         CodexThreadStart::Request {
             operation: "thread/resume",
             params,
-        } => params.get("threadId").and_then(Value::as_str),
+        } => params.get_str("threadId"),
         CodexThreadStart::Request { .. } => None,
     }
 }
@@ -3154,7 +3142,7 @@ impl<'a> CodexTurnConnection<'a> {
         let supervisor = supervisor_review::applies(&request);
         if super::instance_home::request_home(&request).is_some()
             || coordinate_team(&request)
-            || request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false)
+            || request.extra.get_bool("enable_tools") == Some(false)
             || investigation(&request)
             || memory_review::applies(&request)
             || supervisor
@@ -3724,8 +3712,7 @@ async fn drive_codex_turn(
 
 fn mcp_thread_config_fields(params: &Value) -> Vec<(&'static str, String)> {
     let space_routing_instructions = params
-        .get("developerInstructions")
-        .and_then(Value::as_str)
+        .get_str("developerInstructions")
         .is_some_and(|instructions| instructions.contains("Wework 项目空间 routing:"));
     let reasoning_effort = params
         .get("config")
@@ -3733,7 +3720,7 @@ fn mcp_thread_config_fields(params: &Value) -> Vec<(&'static str, String)> {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    let Some(config) = params.get("config").and_then(Value::as_object) else {
+    let Some(config) = params.get_object("config") else {
         return vec![
             ("mcp_config_key_count", "0".to_owned()),
             ("mcp_server_names", String::new()),
@@ -3744,7 +3731,7 @@ fn mcp_thread_config_fields(params: &Value) -> Vec<(&'static str, String)> {
             ),
         ];
     };
-    let servers = config.get("mcp_servers").and_then(Value::as_object);
+    let servers = config.get_object("mcp_servers");
     let server_names = servers
         .into_iter()
         .flat_map(|servers| servers.keys().cloned())
@@ -4060,7 +4047,7 @@ async fn read_shared_turn_notifications(
                 return Ok(outcome);
             }
         };
-        if message.get("method").and_then(Value::as_str) == Some("codex/app-server/exited") {
+        if message.get_str("method") == Some("codex/app-server/exited") {
             return stopped_shared_turn_outcome(
                 last_outcome,
                 client.executor_shutdown_requested(),
@@ -4130,11 +4117,7 @@ async fn read_shared_turn_notifications(
                             ("notification_turn_id", notification_turn_id.to_owned()),
                             (
                                 "method",
-                                message
-                                    .get("method")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("<none>")
-                                    .to_owned(),
+                                message.get_str("method").unwrap_or("<none>").to_owned(),
                             ),
                         ],
                     );
@@ -4312,8 +4295,7 @@ async fn read_shared_turn_notifications(
             });
         }
         if message
-            .get("method")
-            .and_then(Value::as_str)
+            .get_str("method")
             .is_some_and(|method| method == "item/tool/requestUserInput")
         {
             spawn_shared_request_user_input_response(
@@ -4327,8 +4309,7 @@ async fn read_shared_turn_notifications(
         }
 
         if message
-            .get("method")
-            .and_then(Value::as_str)
+            .get_str("method")
             .is_some_and(is_codex_approval_request_method)
         {
             spawn_shared_approval_response(
@@ -4345,8 +4326,7 @@ async fn read_shared_turn_notifications(
         }
 
         if message
-            .get("method")
-            .and_then(Value::as_str)
+            .get_str("method")
             .is_some_and(|method| method == "mcpServer/elicitation/request")
         {
             if elicitation::drops_test_approval(&message) {
@@ -4457,14 +4437,12 @@ fn latest_in_progress_turn_id(response: &Value) -> Option<String> {
         .flatten()
         .rev()
         .find(|turn| {
-            turn.get("status")
-                .and_then(Value::as_str)
-                .is_some_and(|status| {
-                    matches!(
-                        status.replace(['_', '-'], "").to_ascii_lowercase().as_str(),
-                        "inprogress" | "running" | "active"
-                    )
-                })
+            turn.get_str("status").is_some_and(|status| {
+                matches!(
+                    status.replace(['_', '-'], "").to_ascii_lowercase().as_str(),
+                    "inprogress" | "running" | "active"
+                )
+            })
         })
         .and_then(|turn| turn.get("id"))
         .and_then(Value::as_str)
@@ -4486,7 +4464,7 @@ fn codex_notification_has_initial_progress(message: &Value, state: &CodexRunStat
     if state.is_subagent_message(params) {
         return false;
     }
-    let Some(method) = message.get("method").and_then(Value::as_str) else {
+    let Some(method) = message.get_str("method") else {
         return false;
     };
     if matches!(method, "turn/completed" | "mcpServer/elicitation/request") {
@@ -4498,8 +4476,7 @@ fn codex_notification_has_initial_progress(message: &Value, state: &CodexRunStat
 
     let item = params.get("item").unwrap_or(params);
     let item_type = item
-        .get("type")
-        .and_then(Value::as_str)
+        .get_str("type")
         .unwrap_or("")
         .replace('_', "")
         .to_ascii_lowercase();
@@ -4750,8 +4727,7 @@ fn codex_approval_result(message: &Value, response: &Value) -> Result<Value, Str
         answer
     };
     let method = message
-        .get("method")
-        .and_then(Value::as_str)
+        .get_str("method")
         .ok_or_else(|| "approval request is missing method".to_owned())?;
     match method {
         "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => Ok(json!({
@@ -4955,7 +4931,7 @@ fn observed_active_turn_id(
     message: &Value,
     state: &CodexRunState,
 ) -> Option<(String, &'static str)> {
-    let method = message.get("method").and_then(Value::as_str);
+    let method = message.get_str("method");
     let source = match method {
         Some("turn/started") => "turn_started_notification",
         Some("item/started") => {
@@ -5563,7 +5539,7 @@ fn build_codex_launch_config_with_route_scope(
 
     if investigation(request) {
         text_generation::configure_investigation(&mut launch_config);
-    } else if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false) {
+    } else if request.extra.get_bool("enable_tools") == Some(false) {
         configure_text_generation(&mut launch_config);
     } else {
         external_work::configure(request, &mut launch_config, &codex_home)?;
@@ -5571,7 +5547,7 @@ fn build_codex_launch_config_with_route_scope(
 
     memory_review::configure(request, &mut launch_config)?;
     supervisor_review::configure(request, &mut launch_config)?;
-    if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false)
+    if request.extra.get_bool("enable_tools") == Some(false)
         || memory_review::applies(request)
         || supervisor_review::applies(request)
     {
@@ -5733,16 +5709,14 @@ fn configure_codex_router_registration(
 fn request_model_switched(request: &ExecutionRequest) -> bool {
     request
         .extra
-        .get("wework_model_switched")
-        .and_then(Value::as_bool)
+        .get_bool("wework_model_switched")
         .unwrap_or(false)
 }
 
 fn request_model_provider_switched(request: &ExecutionRequest) -> bool {
     request
         .extra
-        .get("wework_model_provider_switched")
-        .and_then(Value::as_bool)
+        .get_bool("wework_model_provider_switched")
         .unwrap_or(false)
 }
 
@@ -6669,14 +6643,14 @@ fn normalize_reasoning(value: Option<&Value>) -> NormalizedReasoning {
                 .get("effort")
                 .or_else(|| object.get("reasoning"))
                 .and_then(Value::as_str);
-            let mut summary = object.get("summary").and_then(Value::as_str);
+            let mut summary = object.get_str("summary");
             if effort.is_none() {
                 if let Some(Value::Object(nested)) = object.get("effort") {
                     effort = nested
                         .get("effort")
                         .or_else(|| nested.get("reasoning"))
                         .and_then(Value::as_str);
-                    summary = summary.or_else(|| nested.get("summary").and_then(Value::as_str));
+                    summary = summary.or_else(|| nested.get_str("summary"));
                 }
             }
             (effort, summary)
@@ -6769,8 +6743,7 @@ pub(super) fn global_mcp_templates(
         .filter(|(name, _)| !requested.contains_key(name))
         .filter_map(|(name, record)| {
             record
-                .get("server")
-                .and_then(Value::as_object)
+                .get_object("server")
                 .map(|server| (name, Value::Object(server.clone())))
         })
         .collect::<BTreeMap<_, _>>();
@@ -7332,8 +7305,7 @@ fn attachment_ids(attachments: &[AttachmentRecord]) -> String {
 fn attachment_records(request: &ExecutionRequest) -> Vec<AttachmentRecord> {
     request
         .extra
-        .get("attachments")
-        .and_then(Value::as_array)
+        .get_array("attachments")
         .into_iter()
         .flatten()
         .filter_map(attachment_record)
@@ -7453,13 +7425,9 @@ fn prompt_with_codex_local_images(
             let mut output_images = Vec::new();
             let mut local_image_index = 0;
             for block in blocks {
-                match block
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                {
+                match block.get_str("type").unwrap_or_default() {
                     "input_text" | "text" => {
-                        if let Some(text) = block.get("text").and_then(Value::as_str) {
+                        if let Some(text) = block.get_str("text") {
                             text_parts.push(text.to_owned());
                         }
                     }
@@ -7542,15 +7510,11 @@ fn append_context_to_first_text_block(blocks: &mut [Value], context: &str) -> bo
         let Some(object) = block.as_object_mut() else {
             continue;
         };
-        let block_type = object.get("type").and_then(Value::as_str).unwrap_or("");
+        let block_type = object.get_str("type").unwrap_or("");
         if !matches!(block_type, "input_text" | "text") {
             continue;
         }
-        let Some(text) = object
-            .get("text")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-        else {
+        let Some(text) = object.get_str("text").map(str::to_owned) else {
             continue;
         };
         object.insert("text".to_owned(), Value::String(format!("{text}{context}")));
@@ -7936,15 +7900,12 @@ fn validate_codex_model_provider(
     let Some(expected_provider) = expected_provider else {
         return Ok(());
     };
-    let applied_provider = response
-        .get("modelProvider")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            response
-                .get("thread")
-                .and_then(|thread| thread.get("modelProvider"))
-                .and_then(Value::as_str)
-        });
+    let applied_provider = response.get_str("modelProvider").or_else(|| {
+        response
+            .get("thread")
+            .and_then(|thread| thread.get("modelProvider"))
+            .and_then(Value::as_str)
+    });
 
     match applied_provider {
         Some(applied_provider) if applied_provider == expected_provider => Ok(()),
@@ -7985,9 +7946,7 @@ fn thread_start_params(request: &ExecutionRequest, launch_config: &CodexLaunchCo
     if request.uses_ephemeral_codex_thread() {
         params.insert("ephemeral".to_owned(), Value::Bool(true));
     }
-    if !investigation(request)
-        && request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false)
-    {
+    if !investigation(request) && request.extra.get_bool("enable_tools") == Some(false) {
         params.insert("environments".to_owned(), json!([]));
     }
     Value::Object(params)
@@ -8112,8 +8071,7 @@ fn initial_goal_params(
     goal: &Value,
 ) -> Result<(Value, Option<Value>), String> {
     let objective = goal
-        .get("objective")
-        .and_then(Value::as_str)
+        .get_str("objective")
         .map(str::trim)
         .filter(|objective| !objective.is_empty())
         .ok_or_else(|| "initial goal objective is required".to_owned())?;
@@ -8121,8 +8079,7 @@ fn initial_goal_params(
     params.insert("threadId".to_owned(), Value::String(thread_id.to_owned()));
     params.insert("objective".to_owned(), Value::String(objective.to_owned()));
     if let Some(status) = goal
-        .get("status")
-        .and_then(Value::as_str)
+        .get_str("status")
         .map(str::trim)
         .filter(|status| !status.is_empty())
     {
@@ -8245,9 +8202,7 @@ fn turn_start_params(
         params.insert("cwd".to_owned(), Value::String(cwd.to_owned()));
     }
     insert_runtime_workspace_roots(&mut params, request);
-    if !investigation(request)
-        && request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false)
-    {
+    if !investigation(request) && request.extra.get_bool("enable_tools") == Some(false) {
         // A per-turn cwd must not restore environment tools on an auxiliary turn.
         params.insert("environments".to_owned(), json!([]));
     }
@@ -8364,28 +8319,21 @@ fn turn_input_with_plugin_skills(
 }
 
 fn turn_input_item(item: &Value, plugin_skills: &PluginSkillResolver) -> Vec<Value> {
-    let Some(kind) = item.get("type").and_then(Value::as_str) else {
+    let Some(kind) = item.get_str("type") else {
         return Vec::new();
     };
     match kind {
         "input_text" | "text" => item
-            .get("text")
-            .and_then(Value::as_str)
+            .get_str("text")
             .map(|text| text_input_with_structured_mentions(text.to_owned(), plugin_skills)),
         "input_image" | "image" | "localImage" | "local_image" => {
             turn_image_input(item).map(|item| vec![item])
         }
-        "skill" => match (
-            item.get("name").and_then(Value::as_str),
-            item.get("path").and_then(Value::as_str),
-        ) {
+        "skill" => match (item.get_str("name"), item.get_str("path")) {
             (Some(name), Some(path)) => Some(vec![skill_input(name, path)]),
             _ => None,
         },
-        "mention" => match (
-            item.get("name").and_then(Value::as_str),
-            item.get("path").and_then(Value::as_str),
-        ) {
+        "mention" => match (item.get_str("name"), item.get_str("path")) {
             (Some(name), Some(path)) if github_cli::is_mention(name, path) => {
                 Some(vec![text_input("GitHub (gh)".to_owned())])
             }
@@ -8393,15 +8341,14 @@ fn turn_input_item(item: &Value, plugin_skills: &PluginSkillResolver) -> Vec<Val
             _ => None,
         },
         _ => item
-            .get("text")
-            .and_then(Value::as_str)
+            .get_str("text")
             .map(|text| text_input_with_structured_mentions(text.to_owned(), plugin_skills)),
     }
     .unwrap_or_default()
 }
 
 fn turn_image_input(item: &Value) -> Option<Value> {
-    match item.get("type").and_then(Value::as_str)? {
+    match item.get_str("type")? {
         "input_image" => item
             .get("image_url")
             .or_else(|| item.get("url"))
@@ -8409,23 +8356,19 @@ fn turn_image_input(item: &Value) -> Option<Value> {
             .map(|url| json!({"type": "image", "url": url})),
         "image" => image_input(item),
         "localImage" | "local_image" => item
-            .get("path")
-            .and_then(Value::as_str)
+            .get_str("path")
             .map(|path| json!({"type": "localImage", "path": path})),
         _ => None,
     }
 }
 
 fn image_input(item: &Value) -> Option<Value> {
-    if let Some(url) = item.get("url").and_then(Value::as_str) {
+    if let Some(url) = item.get_str("url") {
         return Some(json!({"type": "image", "url": url}));
     }
     let source = item.get("source")?;
-    let data = source.get("data").and_then(Value::as_str)?;
-    let media_type = source
-        .get("media_type")
-        .and_then(Value::as_str)
-        .unwrap_or("image/png");
+    let data = source.get_str("data")?;
+    let media_type = source.get_str("media_type").unwrap_or("image/png");
     Some(json!({
         "type": "image",
         "url": format!("data:{media_type};base64,{data}"),
@@ -8584,14 +8527,13 @@ fn normalize_skill_path(path: &str) -> String {
 }
 
 fn response_id(message: &Value) -> Option<u64> {
-    message.get("id").and_then(Value::as_u64)
+    message.get_u64("id")
 }
 
 fn response_result(mut message: Value) -> Result<Value, String> {
     if let Some(error) = message.get("error") {
         let message = error
-            .get("message")
-            .and_then(Value::as_str)
+            .get_str("message")
             .map(str::to_owned)
             .unwrap_or_else(|| error.to_string());
         // Startup failures can replace the bundle wording with an auth error.
@@ -8627,7 +8569,7 @@ const MCP_TOOL_CALL_APPROVAL_QUESTION_ID_PREFIX: &str = "mcp_tool_call_approval_
 
 /// Automatic approvals have already been filtered before runtime delivery.
 pub(crate) fn codex_notification_requires_user_input(message: &Value) -> bool {
-    match message.get("method").and_then(Value::as_str) {
+    match message.get_str("method") {
         Some(
             "item/tool/requestUserInput"
             | "item/commandExecution/requestApproval"
@@ -8642,7 +8584,7 @@ pub(crate) fn codex_notification_requires_user_input(message: &Value) -> bool {
 }
 
 fn is_mcp_tool_call_approval_request(message: &Value) -> bool {
-    match message.get("method").and_then(Value::as_str) {
+    match message.get_str("method") {
         Some("item/tool/requestUserInput") => {
             mcp_tool_call_request_user_input_response(message_params(message)).is_some()
         }
@@ -8684,12 +8626,11 @@ fn mcp_server_tool_call_approval_response(message: &Value) -> Result<Value, Stri
 }
 
 fn is_mcp_tool_call_approval(params: &Value) -> bool {
-    if params.get("mode").and_then(Value::as_str) == Some("url") {
+    if params.get_str("mode") == Some("url") {
         return false;
     }
     params
-        .get("_meta")
-        .and_then(Value::as_object)
+        .get_object("_meta")
         .and_then(|meta| meta.get("codex_approval_kind"))
         .and_then(Value::as_str)
         == Some("mcp_tool_call")
@@ -8700,7 +8641,7 @@ fn mcp_server_elicitation_response(
     response: Option<&Value>,
 ) -> Result<Value, String> {
     let params = message_params(message);
-    let mode = params.get("mode").and_then(Value::as_str).unwrap_or("");
+    let mode = params.get_str("mode").unwrap_or("");
     if !matches!(mode, "form" | "openai/form" | "url") {
         log_executor_event(
             "codex mcp elicitation declined",
@@ -8741,7 +8682,7 @@ fn mcp_server_elicitation_response(
 }
 
 pub(crate) fn mcp_server_elicitation_request_user_input_params(params: &Value) -> Option<Value> {
-    let mode = params.get("mode").and_then(Value::as_str)?;
+    let mode = params.get_str("mode")?;
     if mode == "url" {
         return url_elicitation::request_params(params).map(|mut payload| {
             elicitation::copy_lifecycle(params, &mut payload);
@@ -8752,8 +8693,8 @@ pub(crate) fn mcp_server_elicitation_request_user_input_params(params: &Value) -
         return None;
     }
     let schema = params.get("requestedSchema")?;
-    let properties = schema.get("properties").and_then(Value::as_object)?;
-    let meta = params.get("_meta").and_then(Value::as_object);
+    let properties = schema.get_object("properties")?;
+    let meta = params.get_object("_meta");
     let is_tool_approval = is_mcp_tool_call_approval(params);
     let mut questions = Vec::new();
 
@@ -8780,8 +8721,8 @@ pub(crate) fn mcp_server_elicitation_request_user_input_params(params: &Value) -
         }));
         questions.push(json!({
             "id": MCP_ELICITATION_APPROVAL_QUESTION_ID,
-            "header": params.get("serverName").and_then(Value::as_str).unwrap_or("MCP"),
-            "question": params.get("message").and_then(Value::as_str).unwrap_or("Allow this MCP request?"),
+            "header": params.get_str("serverName").unwrap_or("MCP"),
+            "question": params.get_str("message").unwrap_or("Allow this MCP request?"),
             "options": options,
         }));
     } else {
@@ -8829,13 +8770,7 @@ fn mcp_elicitation_question(id: &str, property: &Value) -> Value {
     question.insert("id".to_owned(), Value::String(id.to_owned()));
     question.insert(
         "header".to_owned(),
-        Value::String(
-            property
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or(id)
-                .to_owned(),
-        ),
+        Value::String(property.get_str("title").unwrap_or(id).to_owned()),
     );
     question.insert(
         "question".to_owned(),
@@ -8856,24 +8791,24 @@ fn mcp_elicitation_question(id: &str, property: &Value) -> Value {
 }
 
 fn mcp_elicitation_property_options(property: &Value) -> Vec<Value> {
-    if property.get("type").and_then(Value::as_str) == Some("boolean") {
+    if property.get_str("type") == Some("boolean") {
         return vec![
             json!({"label": "true", "description": "Yes"}),
             json!({"label": "false", "description": "No"}),
         ];
     }
-    if let Some(options) = property.get("oneOf").and_then(Value::as_array) {
+    if let Some(options) = property.get_array("oneOf") {
         return options
             .iter()
             .filter_map(|option| {
-                let value = option.get("const").and_then(Value::as_str)?;
-                let label = option.get("title").and_then(Value::as_str).unwrap_or(value);
+                let value = option.get_str("const")?;
+                let label = option.get_str("title").unwrap_or(value);
                 Some(json!({"label": label, "description": value}))
             })
             .collect();
     }
-    if let Some(values) = property.get("enum").and_then(Value::as_array) {
-        let names = property.get("enumNames").and_then(Value::as_array);
+    if let Some(values) = property.get_array("enum") {
+        let names = property.get_array("enumNames");
         return values
             .iter()
             .enumerate()
@@ -8891,10 +8826,10 @@ fn mcp_elicitation_property_options(property: &Value) -> Vec<Value> {
 }
 
 fn mcp_server_elicitation_result(params: &Value, response: &Value) -> Value {
-    if params.get("mode").and_then(Value::as_str) == Some("url") {
+    if params.get_str("mode") == Some("url") {
         return url_elicitation::response_result(response);
     }
-    let answers = response.get("answers").and_then(Value::as_object);
+    let answers = response.get_object("answers");
     if answers.is_none_or(serde_json::Map::is_empty) {
         return mcp_server_elicitation_cancel_result();
     }
@@ -8917,19 +8852,11 @@ fn mcp_server_elicitation_result(params: &Value, response: &Value) -> Value {
     }
 
     let schema = params.get("requestedSchema").unwrap_or(&Value::Null);
-    let properties = schema
-        .get("properties")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+    let properties = schema.get_object("properties").cloned().unwrap_or_default();
     let mut content = serde_json::Map::new();
     if let Some(answers) = answers {
         for (id, answer) in answers {
-            let values = answer
-                .get("answers")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+            let values = answer.get_array("answers").cloned().unwrap_or_default();
             let Some(property) = properties.get(id) else {
                 continue;
             };
@@ -8943,7 +8870,7 @@ fn mcp_server_elicitation_result(params: &Value, response: &Value) -> Value {
 
 fn mcp_elicitation_answer_value(property: &Value, values: &[Value]) -> Option<Value> {
     let strings = values.iter().filter_map(Value::as_str).collect::<Vec<_>>();
-    if property.get("type").and_then(Value::as_str) == Some("array") {
+    if property.get_str("type") == Some("array") {
         return Some(Value::Array(
             strings
                 .into_iter()
@@ -8952,7 +8879,7 @@ fn mcp_elicitation_answer_value(property: &Value, values: &[Value]) -> Option<Va
         ));
     }
     let value = strings.first().copied()?;
-    match property.get("type").and_then(Value::as_str) {
+    match property.get_str("type") {
         Some("boolean") => value.parse::<bool>().ok().map(Value::Bool),
         Some("integer") => value
             .parse::<i64>()
@@ -8966,19 +8893,18 @@ fn mcp_elicitation_answer_value(property: &Value, values: &[Value]) -> Option<Va
 }
 
 fn mcp_elicitation_enum_value(property: &Value, label: &str) -> String {
-    if let Some(options) = property.get("oneOf").and_then(Value::as_array) {
+    if let Some(options) = property.get_array("oneOf") {
         if let Some(value) = options.iter().find_map(|option| {
-            (option.get("title").and_then(Value::as_str) == Some(label))
-                .then(|| option.get("const").and_then(Value::as_str))
+            (option.get_str("title") == Some(label))
+                .then(|| option.get_str("const"))
                 .flatten()
         }) {
             return value.to_owned();
         }
     }
-    if let (Some(values), Some(names)) = (
-        property.get("enum").and_then(Value::as_array),
-        property.get("enumNames").and_then(Value::as_array),
-    ) {
+    if let (Some(values), Some(names)) =
+        (property.get_array("enum"), property.get_array("enumNames"))
+    {
         if let Some(index) = names.iter().position(|name| name.as_str() == Some(label)) {
             if let Some(value) = values.get(index).and_then(Value::as_str) {
                 return value.to_owned();
@@ -9017,22 +8943,18 @@ fn message_params(message: &Value) -> &Value {
 fn codex_error_message(params: &Value) -> String {
     let nested_error = params.get("error");
     let message = params
-        .get("message")
-        .and_then(Value::as_str)
+        .get_str("message")
         .or_else(|| {
             nested_error
                 .and_then(|error| error.get("message"))
                 .and_then(Value::as_str)
         })
         .or_else(|| nested_error.and_then(Value::as_str));
-    let details = params
-        .get("additionalDetails")
-        .and_then(Value::as_str)
-        .or_else(|| {
-            nested_error
-                .and_then(|error| error.get("additionalDetails"))
-                .and_then(Value::as_str)
-        });
+    let details = params.get_str("additionalDetails").or_else(|| {
+        nested_error
+            .and_then(|error| error.get("additionalDetails"))
+            .and_then(Value::as_str)
+    });
 
     match (
         message.filter(|value| !value.trim().is_empty()),
@@ -9049,15 +8971,14 @@ fn codex_error_message(params: &Value) -> String {
 }
 
 fn extract_text(item: &Value) -> Option<String> {
-    if let Some(text) = item.get("text").and_then(Value::as_str) {
+    if let Some(text) = item.get_str("text") {
         return Some(text.to_owned());
     }
-    if let Some(content) = item.get("content").and_then(Value::as_str) {
+    if let Some(content) = item.get_str("content") {
         return Some(content.to_owned());
     }
     let text = item
-        .get("content")
-        .and_then(Value::as_array)
+        .get_array("content")
         .into_iter()
         .flatten()
         .filter_map(|part| {

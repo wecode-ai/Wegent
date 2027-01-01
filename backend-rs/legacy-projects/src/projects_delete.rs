@@ -62,10 +62,7 @@ pub(super) async fn delete_project(
                     .await
                     .map_err(delete_project_error)?;
                 if row.is_some() {
-                    return Err(FastApiError::detail(
-                        StatusCode::CONFLICT,
-                        "Project still contains tasks",
-                    ));
+                    return Err(FastApiError::conflict("Project still contains tasks"));
                 }
             }
             let update = format!(
@@ -101,7 +98,7 @@ impl Deletion {
             .await
             .map_err(delete_project_error)?;
         row.map(|_| ())
-            .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Project not found"))
+            .ok_or_else(|| FastApiError::not_found("Project not found"))
     }
 
     async fn detach(
@@ -198,10 +195,12 @@ async fn detach_matching(
             },
         ) = (bulk, &error)
         {
-            return FastApiError::detail(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                scope.lock_error(table, now, i64::from(*code), message),
-            );
+            return FastApiError::internal_server_error(scope.lock_error(
+                table,
+                now,
+                i64::from(*code),
+                message,
+            ));
         }
         delete_project_error(error)
     })?;

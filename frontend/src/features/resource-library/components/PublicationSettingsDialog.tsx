@@ -7,14 +7,8 @@
 import { useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { Group } from '@/types/group'
 import type {
@@ -88,15 +82,12 @@ export function PublicationSettingsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
+      <DialogPanel
         className="max-h-[85vh] overflow-y-auto sm:max-w-[560px]"
         data-testid="publication-settings-dialog"
+        heading={t('publication.edit_scope')}
+        description={t('publication.edit_scope_description')}
       >
-        <DialogHeader>
-          <DialogTitle>{t('publication.edit_scope')}</DialogTitle>
-          <DialogDescription>{t('publication.edit_scope_description')}</DialogDescription>
-        </DialogHeader>
-
         <CapabilityScopeSelector
           value={target}
           groups={groups}
@@ -152,7 +143,7 @@ export function PublicationSettingsDialog({
             {t('actions.save')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

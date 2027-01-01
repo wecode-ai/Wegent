@@ -11,7 +11,7 @@ mod source;
 #[cfg(test)]
 mod tests;
 
-use brz_http_server::{Binary, HttpResponse, StatusCode};
+use brz_http_server::{Binary, HttpResponse};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -140,15 +140,12 @@ async fn download_artifact(
 }
 
 fn not_found() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Artifact not found")
+    FastApiError::not_found("Artifact not found")
 }
 
 fn internal(error: impl std::fmt::Display) -> FastApiError {
     tracing::error!(%error, "artifact metadata operation failed");
-    FastApiError::detail(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Artifact operation failed",
-    )
+    FastApiError::internal_server_error("Artifact operation failed")
 }
 
 use std::sync::Arc;

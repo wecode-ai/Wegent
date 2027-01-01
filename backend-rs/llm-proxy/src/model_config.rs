@@ -11,8 +11,8 @@
 //! consumes are projected; the optional capability/codex-catalog fields the
 //! source logs are not read on this path.
 
-use brz_http_server::StatusCode;
 use serde_json::{Map, Value};
+use wegent_protocol::JsonFields;
 
 use crate::ModelLookup;
 use crate::auth::UserRow;
@@ -84,34 +84,24 @@ fn select_model_interface(
     let protocol = match interface {
         "openai-responses" | "openai-chat-completions" | "anthropic-messages" => interface,
         _ => {
-            return Err(FastApiError::detail(
-                StatusCode::BAD_REQUEST,
-                "Unknown model interface",
-            ));
+            return Err(FastApiError::bad_request("Unknown model interface"));
         }
     };
     let endpoint = spec["modelConfig"]["interfaces"][protocol]
         .as_object()
-        .ok_or_else(|| {
-            FastApiError::detail(StatusCode::BAD_REQUEST, "Model interface is unavailable")
-        })?;
+        .ok_or_else(|| FastApiError::bad_request("Model interface is unavailable"))?;
     if endpoint
         .keys()
         .any(|key| !matches!(key.as_str(), "base_url" | "model_id"))
     {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Invalid model interface fields",
-        ));
+        return Err(FastApiError::bad_request("Invalid model interface fields"));
     }
     for (key, value) in endpoint {
         let value = value
             .as_str()
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid model interface value")
-            })?;
+            .ok_or_else(|| FastApiError::bad_request("Invalid model interface value"))?;
         config.insert(key.clone(), Value::String(value.to_owned()));
     }
     config.insert("protocol".into(), Value::String(protocol.to_owned()));
@@ -136,7 +126,7 @@ pub fn processed_model_config(
 /// `with_model_api_key_template` appends. The source dict is built in
 /// declaration order and the template is inserted last.
 fn extract_model_config_value(spec: &Value) -> Result<Map<String, Value>, FastApiError> {
-    let model_config = spec.get("modelConfig").and_then(Value::as_object);
+    let model_config = spec.get_object("modelConfig");
     let env = model_config
         .and_then(|config| config.get("env"))
         .and_then(Value::as_object)
@@ -157,7 +147,7 @@ fn extract_model_config_value(spec: &Value) -> Result<Map<String, Value>, FastAp
         .into_iter()
         .map(|(name, value)| (name, Value::String(value)))
         .collect();
-    if let Some(custom) = env.get("custom_headers").and_then(Value::as_object) {
+    if let Some(custom) = env.get_object("custom_headers") {
         for (name, value) in custom {
             let Some(value) = value.as_str() else {
                 continue;
@@ -236,29 +226,13 @@ fn extract_model_config_value(spec: &Value) -> Result<Map<String, Value>, FastAp
 /// Project the resolved dict onto the proxy's typed subset.
 fn model_config_from_value(config: &Map<String, Value>) -> ModelConfig {
     ModelConfig {
-        api_key: config
-            .get("api_key")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        api_key_template: config
-            .get("_api_key_template")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        base_url: config
-            .get("base_url")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
-        model_id: config
-            .get("model_id")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string(),
+        api_key: config.get_str("api_key").unwrap_or("").to_string(),
+        api_key_template: config.get_str("_api_key_template").map(str::to_string),
+        base_url: config.get_str("base_url").unwrap_or("").to_string(),
+        model_id: config.get_str("model_id").unwrap_or("").to_string(),
         context_window: positive_token_limit(config.get("context_window")),
         default_headers: config
-            .get("default_headers")
-            .and_then(Value::as_object)
+            .get_object("default_headers")
             .map(|headers| {
                 headers
                     .iter()
@@ -266,14 +240,8 @@ fn model_config_from_value(config: &Map<String, Value>) -> ModelConfig {
                     .collect()
             })
             .unwrap_or_default(),
-        api_format: config
-            .get("api_format")
-            .and_then(Value::as_str)
-            .map(str::to_string),
-        protocol: config
-            .get("protocol")
-            .and_then(Value::as_str)
-            .map(str::to_string),
+        api_format: config.get_str("api_format").map(str::to_string),
+        protocol: config.get_str("protocol").map(str::to_string),
     }
 }
 
@@ -284,8 +252,7 @@ fn resolve_value_format(
     env: &Map<String, Value>,
 ) -> (Option<String>, Option<String>) {
     let api_format = spec
-        .get("apiFormat")
-        .and_then(Value::as_str)
+        .get_str("apiFormat")
         .map(str::to_string)
         .or_else(|| {
             model_config
@@ -295,8 +262,7 @@ fn resolve_value_format(
         })
         .filter(|value| !value.is_empty());
     let mut protocol = spec
-        .get("protocol")
-        .and_then(Value::as_str)
+        .get_str("protocol")
         .map(str::to_string)
         .or_else(|| {
             model_config
@@ -436,8 +402,7 @@ fn decrypt_model_api_key(raw: &str) -> Result<String, FastApiError> {
 
 /// `CryptoConfigurationError` mapping in `resolve_llm_proxy_model_config`.
 fn credentials_unavailable() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::SERVICE_UNAVAILABLE,
+    FastApiError::service_unavailable(
         "Cloud model credentials are unavailable; check the encryption configuration",
     )
 }
@@ -451,8 +416,7 @@ pub fn validate_wework_model_config_options(
     config: &ModelConfig,
 ) -> Result<(), FastApiError> {
     let mode = spec
-        .get("modelConfig")
-        .and_then(Value::as_object)
+        .get_object("modelConfig")
         .and_then(|model_config| model_config.get("codex_request_mode"))
         .filter(|value| !value.is_null());
     let Some(mode) = mode else {
@@ -470,8 +434,7 @@ pub fn validate_wework_model_config_options(
             if protocol == Protocol::OpenAiResponses {
                 Ok(())
             } else {
-                Err(FastApiError::detail(
-                    StatusCode::BAD_REQUEST,
+                Err(FastApiError::bad_request(
                     "Codex passthrough requires an OpenAI Responses model",
                 ))
             }
@@ -482,10 +445,7 @@ pub fn validate_wework_model_config_options(
 
 /// `wework_model_config_options`' `ValueError` for an unsupported mode.
 fn codex_request_mode_error() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::BAD_REQUEST,
-        "codex_request_mode must be auto, standard or passthrough",
-    )
+    FastApiError::bad_request("codex_request_mode must be auto, standard or passthrough")
 }
 
 /// `_process_model_config_placeholders` for `api_key` and `default_headers`.
@@ -493,8 +453,7 @@ fn process_value_placeholders(config: &mut Map<String, Value>, user_id: i64, use
     // `data_sources["env"]` captures the raw `default_headers` object before
     // the processed map replaces it.
     let raw_headers = config
-        .get("default_headers")
-        .and_then(Value::as_object)
+        .get_object("default_headers")
         .cloned()
         .unwrap_or_default();
     if let Some(Value::String(api_key)) = config.get("api_key").cloned()
@@ -512,11 +471,7 @@ fn process_value_placeholders(config: &mut Map<String, Value>, user_id: i64, use
         return;
     }
     // The header pass sees the already-updated `api_key`.
-    let api_key = config
-        .get("api_key")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
+    let api_key = config.get_str("api_key").unwrap_or("").to_string();
     let processed: Map<String, Value> = raw_headers
         .iter()
         .map(|(name, value)| {
@@ -749,24 +704,18 @@ pub fn resolve_llm_proxy_protocol(
     let is_responses = api_format == "responses" || protocol == "openai-responses";
 
     if protocol == "openai-responses" && api_format == "chat/completions" {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!(
-                "Model '{model_name}' has conflicting protocol/apiFormat: \
+        return Err(FastApiError::bad_request(format!(
+            "Model '{model_name}' has conflicting protocol/apiFormat: \
                  protocol={protocol:?}, api_format={api_format:?}. \
                  Use protocol 'openai-responses' with apiFormat 'responses'."
-            ),
-        ));
+        )));
     }
     if is_anthropic && api_format == "responses" {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!(
-                "Model '{model_name}' has conflicting protocol/apiFormat: \
+        return Err(FastApiError::bad_request(format!(
+            "Model '{model_name}' has conflicting protocol/apiFormat: \
                  protocol={protocol:?}, api_format={api_format:?}. \
                  Anthropic Messages does not support apiFormat 'responses'."
-            ),
-        ));
+        )));
     }
     if is_anthropic {
         return Ok(Protocol::AnthropicMessages);
@@ -777,17 +726,14 @@ pub fn resolve_llm_proxy_protocol(
     if is_chat_completions {
         return Ok(Protocol::OpenAiChatCompletions);
     }
-    Err(FastApiError::detail(
-        StatusCode::BAD_REQUEST,
-        format!(
-            "Model '{model_name}' has an unsupported or ambiguous protocol/apiFormat \
+    Err(FastApiError::bad_request(format!(
+        "Model '{model_name}' has an unsupported or ambiguous protocol/apiFormat \
              configuration: protocol={protocol:?}, api_format={api_format:?}. \
              Please update the Model CRD: use protocol 'openai-responses' with \
              apiFormat 'responses' for OpenAI Responses, protocol 'openai' with \
              apiFormat 'chat/completions' for OpenAI Chat Completions, or protocol \
              'claude'/'anthropic-messages' for Anthropic Messages."
-        ),
-    ))
+    )))
 }
 
 /// `_resolve_upstream_target`: `(endpoint path, authentication headers)`.
@@ -857,10 +803,9 @@ pub(super) async fn validate_model_access(
     resource_user_id: i64,
 ) -> Result<(), FastApiError> {
     if !super::SUPPORTED_MODEL_TYPES.contains(&model_type) {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!("Unsupported cloud model type: {model_type}"),
-        ));
+        return Err(FastApiError::bad_request(format!(
+            "Unsupported cloud model type: {model_type}"
+        )));
     }
     let current_user_id = i64::from(user.id);
     let allowed = match model_type {
@@ -875,10 +820,7 @@ pub(super) async fn validate_model_access(
         }
     };
     if !allowed {
-        return Err(FastApiError::detail(
-            StatusCode::FORBIDDEN,
-            "Cloud model access denied",
-        ));
+        return Err(FastApiError::forbidden("Cloud model access denied"));
     }
     Ok(())
 }
@@ -936,6 +878,7 @@ fn string_or(value: Option<&Value>, default: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
     use serde_json::json;
 
     fn config(protocol: Option<&str>, api_format: Option<&str>) -> ModelConfig {

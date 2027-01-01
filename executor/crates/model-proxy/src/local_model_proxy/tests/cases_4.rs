@@ -1,6 +1,7 @@
 use super::*;
 use axum::http::Request;
 use tower::ServiceExt;
+use wegent_protocol::JsonFields;
 
 #[tokio::test]
 async fn text_only_lite_disables_parallel_calls_and_removes_discovered_tools_upstream() {
@@ -75,15 +76,15 @@ async fn native_responses_tool_search_passes_through_end_to_end() {
                     async move {
                         let has_app_result = body["input"].as_array().is_some_and(|items| {
                             items.iter().any(|item| {
-                                item.get("type").and_then(Value::as_str)
+                                item.get_str("type")
                                     == Some("function_call_output")
-                                    && item.get("call_id").and_then(Value::as_str)
+                                    && item.get_str("call_id")
                                         == Some("app_1")
                             })
                         });
                         let loaded_app = body["input"].as_array().is_some_and(|items| {
                             items.iter().any(|item| {
-                                item.get("type").and_then(Value::as_str)
+                                item.get_str("type")
                                     == Some("tool_search_output")
                             })
                         });
@@ -204,8 +205,8 @@ async fn native_responses_tool_search_passes_through_end_to_end() {
             .expect("third input")
             .iter()
             .find(|item| {
-                item.get("type").and_then(Value::as_str) == Some("function_call_output")
-                    && item.get("call_id").and_then(Value::as_str) == Some("app_1")
+                item.get_str("type") == Some("function_call_output")
+                    && item.get_str("call_id") == Some("app_1")
             })
             .expect("App result")["output"]["structuredContent"],
         json!({"id": 42, "url": "https://github.example/issues/42"})
@@ -235,11 +236,9 @@ async fn anthropic_bridge_loads_apps_on_demand_and_preserves_results_end_to_end(
                                 messages.iter().any(|message| {
                                     message["content"].as_array().is_some_and(|content| {
                                         content.iter().any(|block| {
-                                            block.get("type").and_then(Value::as_str)
+                                            block.get_str("type")
                                                 == Some("tool_result")
-                                                && block
-                                                    .get("tool_use_id")
-                                                    .and_then(Value::as_str)
+                                                && block.get_str("tool_use_id")
                                                     == Some("app_1")
                                         })
                                     })
@@ -247,7 +246,7 @@ async fn anthropic_bridge_loads_apps_on_demand_and_preserves_results_end_to_end(
                             });
                         let loaded_app = body["tools"].as_array().is_some_and(|tools| {
                             tools.iter().any(|tool| {
-                                tool.get("name").and_then(Value::as_str) == Some("create_issue")
+                                tool.get_str("name") == Some("create_issue")
                             })
                         });
                         request_tx.send(body).expect("request receiver");
@@ -370,8 +369,8 @@ async fn anthropic_bridge_loads_apps_on_demand_and_preserves_results_end_to_end(
         .iter()
         .flat_map(|message| message["content"].as_array().into_iter().flatten())
         .find(|block| {
-            block.get("type").and_then(Value::as_str) == Some("tool_result")
-                && block.get("tool_use_id").and_then(Value::as_str) == Some("app_1")
+            block.get_str("type") == Some("tool_result")
+                && block.get_str("tool_use_id") == Some("app_1")
         })
         .and_then(|block| block.get("content"))
         .and_then(Value::as_str)
@@ -468,24 +467,20 @@ async fn anthropic_messages_bridge_preserves_mixed_assistant_tool_turns_end_to_e
     let assistant = messages
         .iter()
         .find(|message| {
-            message.get("role").and_then(Value::as_str) == Some("assistant")
-                && message
-                    .get("content")
-                    .and_then(Value::as_array)
-                    .is_some_and(|content| {
-                        content.iter().any(|block| {
-                            block.get("type").and_then(Value::as_str) == Some("text")
-                                && block.get("text").and_then(Value::as_str)
-                                    == Some("I will inspect it.")
-                        })
+            message.get_str("role") == Some("assistant")
+                && message.get_array("content").is_some_and(|content| {
+                    content.iter().any(|block| {
+                        block.get_str("type") == Some("text")
+                            && block.get_str("text") == Some("I will inspect it.")
                     })
+                })
         })
         .expect("assistant tool turn");
     let content = assistant["content"].as_array().expect("assistant content");
 
     assert!(content
         .iter()
-        .any(|block| block.get("type").and_then(Value::as_str) == Some("tool_use")));
+        .any(|block| block.get_str("type") == Some("tool_use")));
     assert!(!messages
         .windows(2)
         .any(|pair| pair[0]["role"] == "assistant" && pair[1]["role"] == "assistant"));

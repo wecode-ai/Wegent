@@ -9,6 +9,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+use wegent_protocol::JsonFields;
 
 use chrono::Local;
 use serde_json::{json, Value};
@@ -185,10 +186,7 @@ pub(crate) async fn handle_request_with_context(
     started: Instant,
 ) -> Option<McpResponse> {
     let id = request.get("id").cloned();
-    let method = request
-        .get("method")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let method = request.get_str("method").unwrap_or_default();
     match method {
         "notifications/initialized" => None,
         "initialize" => id.map(|id| {
@@ -559,10 +557,9 @@ async fn call_bridge(
         started,
         None,
     );
-    if body.get("ok").and_then(Value::as_bool) == Some(false) {
+    if body.get_bool("ok") == Some(false) {
         return Err(body
-            .get("error")
-            .and_then(Value::as_str)
+            .get_str("error")
             .unwrap_or("Embedded browser tool failed")
             .to_owned());
     }
@@ -631,7 +628,7 @@ async fn send_bridge_request(
 fn bridge_request_timeout(payload: &Value) -> Duration {
     // Reading a document can require origin approval, independently of replay safety.
     let approval_seconds = if matches!(
-        payload.get("action").and_then(Value::as_str),
+        payload.get_str("action"),
         Some("status" | "tabs" | "capabilities" | "nativeInputProbe" | "hidePanel" | "finishTabs")
     ) {
         0
@@ -643,7 +640,7 @@ fn bridge_request_timeout(payload: &Value) -> Duration {
 
 fn bridge_payload_is_read_only(payload: &Value) -> bool {
     matches!(
-        payload.get("action").and_then(Value::as_str),
+        payload.get_str("action"),
         Some(
             "status"
                 | "locate"
@@ -687,10 +684,7 @@ fn browser_session_id() -> String {
 }
 
 fn request_method(request: &Value) -> &str {
-    request
-        .get("method")
-        .and_then(Value::as_str)
-        .unwrap_or("<missing>")
+    request.get_str("method").unwrap_or("<missing>")
 }
 
 fn request_tool(request: &Value) -> Option<&str> {

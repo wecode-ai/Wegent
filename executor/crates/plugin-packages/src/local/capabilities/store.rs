@@ -1,5 +1,6 @@
 //! Capability storage layout and materialization.
 use super::*;
+use wegent_protocol::JsonFields;
 
 impl GlobalCapabilityStore {
     pub fn new(manifest_path: impl Into<PathBuf>, skills_dir: impl Into<PathBuf>) -> Self {
@@ -145,7 +146,7 @@ impl GlobalCapabilityStore {
         let mut restored = Vec::new();
         let plugins = object_map(manifest.get("plugins")).unwrap_or_default();
         for (key, plugin) in plugins {
-            if plugin.get("managed").and_then(Value::as_bool) != Some(true) {
+            if plugin.get_bool("managed") != Some(true) {
                 continue;
             }
             if plugin["connection_bundle"] == true {
@@ -276,7 +277,7 @@ impl GlobalCapabilityStore {
         let mut restored = Vec::new();
         let plugins = object_map(manifest.get("plugins")).unwrap_or_default();
         for (key, plugin) in plugins {
-            if plugin.get("managed").and_then(Value::as_bool) != Some(true) {
+            if plugin.get_bool("managed") != Some(true) {
                 continue;
             }
             let managed_runtime = plugin
@@ -347,11 +348,7 @@ impl GlobalCapabilityStore {
             return Ok(manifest);
         }
 
-        let revision = manifest
-            .get("revision")
-            .and_then(Value::as_i64)
-            .unwrap_or_default()
-            + 1;
+        let revision = manifest.get_i64("revision").unwrap_or_default() + 1;
         manifest["revision"] = json!(revision);
         write_plugin_manifest_atomic(&self.manifest.path, &manifest)?;
 
@@ -691,7 +688,7 @@ fn rewrite_managed_plugin_store_paths(
     let mut migrated_paths = BTreeSet::new();
     let entries = ensure_object_field(manifest, "plugins");
     for entry in entries.values_mut() {
-        if entry.get("managed").and_then(Value::as_bool) != Some(true) {
+        if entry.get_bool("managed") != Some(true) {
             continue;
         }
         let Some(legacy_path) = value_string(entry.get("store_path")).map(PathBuf::from) else {

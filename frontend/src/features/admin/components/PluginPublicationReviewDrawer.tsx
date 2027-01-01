@@ -39,14 +39,8 @@ import {
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import {
   Drawer,
   DrawerClose,
@@ -1126,15 +1120,12 @@ export default function PluginPublicationReviewDrawer({
       </Drawer>
 
       <Dialog open={returnDialogOpen} onOpenChange={setReturnDialogOpen}>
-        <DialogContent className="max-w-lg" data-testid="plugin-publication-return-dialog">
-          <DialogHeader>
-            <DialogTitle>
-              {t('marketplace_management.plugin_publications.return_dialog.title')}
-            </DialogTitle>
-            <DialogDescription>
-              {t('marketplace_management.plugin_publications.return_dialog.description')}
-            </DialogDescription>
-          </DialogHeader>
+        <DialogPanel
+          className="max-w-lg"
+          data-testid="plugin-publication-return-dialog"
+          heading={t('marketplace_management.plugin_publications.return_dialog.title')}
+          description={t('marketplace_management.plugin_publications.return_dialog.description')}
+        >
           <div className="space-y-4">
             <div className="space-y-2">
               <Label htmlFor="plugin-publication-return-reason">
@@ -1226,7 +1217,7 @@ export default function PluginPublicationReviewDrawer({
               {t('marketplace_management.plugin_publications.actions.confirm_return')}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       <AlertDialog open={acceptDialogOpen} onOpenChange={setAcceptDialogOpen}>

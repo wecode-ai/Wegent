@@ -5,7 +5,6 @@
 //! Shared traditional-device routing, executor binding and turn dispatch.
 
 use crate::task_store::TaskStore;
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 use brz_redis::RedisService;
 use serde_json::Value;
@@ -164,10 +163,7 @@ pub(super) async fn dispatch_device_turn(
                         FastApiError::internal()
                     })?;
                 if bound.is_none() {
-                    return Err(FastApiError::detail(
-                        StatusCode::CONFLICT,
-                        "Subscription turn superseded",
-                    ));
+                    return Err(FastApiError::conflict("Subscription turn superseded"));
                 }
                 publish_device(redis, request.task_id, fence_key, &message).await?;
                 delivered = true;
@@ -203,8 +199,7 @@ async fn publish_device(
         .await;
     match published {
         Ok(1) => Ok(()),
-        Ok(_) => Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        Ok(_) => Err(FastApiError::conflict(
             "Task deletion prevents device execution",
         )),
         Err(error) => {
@@ -276,10 +271,7 @@ async fn set_subtask_executor(
             if !registration.is_some_and(|device| {
                 crate::device_identity::device_connection_route_id(&device) == runtime_device_id
             }) {
-                return Err(FastApiError::detail(
-                    StatusCode::BAD_REQUEST,
-                    "Selected device is offline",
-                ));
+                return Err(FastApiError::bad_request("Selected device is offline"));
             }
             if !turn
                 .bind(transaction, &tables, runtime_device_id)
@@ -289,10 +281,7 @@ async fn set_subtask_executor(
                     FastApiError::internal()
                 })?
             {
-                return Err(FastApiError::detail(
-                    StatusCode::CONFLICT,
-                    SUBTASK_NOT_DISPATCHABLE,
-                ));
+                return Err(FastApiError::conflict(SUBTASK_NOT_DISPATCHABLE));
             }
             Ok(crate::transaction_outcome::Completion::Commit(()))
         },
@@ -307,10 +296,7 @@ async fn set_subtask_executor(
             FastApiError::internal()
         })?
     {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            SUBTASK_NOT_DISPATCHABLE,
-        ));
+        return Err(FastApiError::conflict(SUBTASK_NOT_DISPATCHABLE));
     }
     Ok(tables)
 }
@@ -400,8 +386,7 @@ pub(crate) fn enqueue_responses_device(
         return Ok(());
     }
     tracing::error!(task_id, subtask_id, "device dispatch queue unavailable");
-    Err(FastApiError::detail(
-        StatusCode::SERVICE_UNAVAILABLE,
+    Err(FastApiError::service_unavailable(
         "Device dispatch queue unavailable",
     ))
 }

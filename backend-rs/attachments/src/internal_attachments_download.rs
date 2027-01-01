@@ -23,7 +23,7 @@
 //! Unlike the user-facing `GET /api/attachments/{id}/download`, this endpoint
 //! has no user session, no access chain, and no download policy: the
 //! internal-service token is the only authorization.
-use brz_http_server::{Binary, HttpResponse, StatusCode};
+use brz_http_server::{Binary, HttpResponse};
 
 use crate::AttachmentState;
 use crate::attachments::context_store::SubtaskContextRow;
@@ -36,7 +36,7 @@ const CONTEXT_TYPE_ATTACHMENT: &str = "attachment";
 
 /// 404 `{"detail": ...}` body used by the source `HTTPException`s.
 fn not_found(detail: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, detail)
+    FastApiError::not_found(detail)
 }
 
 /// The application's `python_exception_handler` body: the source route has no
@@ -48,7 +48,7 @@ fn internal_unhandled() -> FastApiError {
 
 /// Maps a response-header construction failure to a 500.
 fn header_error(error: brz_http_server::HeaderBlockError) -> FastApiError {
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+    FastApiError::internal_server_error(error.to_string())
 }
 
 /// The `Content-Disposition` of `download_attachment`: the RFC 5987 encoded

@@ -18,7 +18,7 @@ use super::{
 };
 use crate::http_compat::FastApiError;
 use crate::teams::teams_repository::KIND_COLUMNS;
-use brz_http_server::{Query, StatusCode};
+use brz_http_server::Query;
 use brz_mysql::MysqlTransaction;
 use brz_redis::Redis;
 use serde::Deserialize;
@@ -31,7 +31,7 @@ struct Confirmation {
 }
 
 fn bad(message: impl Into<String>) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, message)
+    FastApiError::bad_request(message)
 }
 fn internal(error: impl std::fmt::Debug) -> FastApiError {
     super::internal(format!("{error:?}")).into()
@@ -184,8 +184,7 @@ async fn authorize(
     }
     if query.force_identity_change != Some(true) || query.confirm_name.as_ref() != Some(&team.name)
     {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Changing the agent technical name or namespace requires force_identity_change=true and the current technical name",
         ));
     }
@@ -381,6 +380,7 @@ async fn save(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
     use serde_json::json;
 
     #[test]

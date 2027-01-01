@@ -9,7 +9,6 @@
 //! builder `convert_to_task_dict`
 //! (`app/services/adapters/task_kinds/converters.py:106`).
 
-use brz_http_server::StatusCode;
 use brz_json::FieldState as _;
 use serde_json::Value;
 use tracing::warn;
@@ -68,7 +67,7 @@ pub async fn update_task(
         .owned_task_for_edit(task_id, user_id, client_origin)
         .await
         .map_err(|error| internal(&error))?
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Task not found"))?;
+        .ok_or_else(|| FastApiError::not_found("Task not found"))?;
 
     let mut task_json = edit_task_column::<brz_mysql::Json<Value>>(&row, "json")
         .map_err(|error| internal(&error))?
@@ -79,8 +78,7 @@ pub async fn update_task(
     if let Some(prompt) = update.prompt.value()
         && prompt.len() > PROMPT_MAX_BYTES
     {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "Prompt content is too long. Maximum allowed size is 60000 bytes in UTF-8 encoding.",
         ));
     }
@@ -142,9 +140,7 @@ pub async fn update_task(
         .refresh_task(task_id, user_id)
         .await
         .map_err(|error| internal(&error))?
-        .ok_or_else(|| {
-            FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
-        })?;
+        .ok_or_else(|| FastApiError::internal_server_error("Internal server error"))?;
     let refreshed_json = refreshed
         .get_required::<brz_mysql::Json<Value>>("json")
         .map_err(|error| internal(&error))?
@@ -384,7 +380,7 @@ async fn resolve_team_id(
             .await
             .map_err(|error| {
                 warn!(?error, "[update_task] team resolution failed");
-                FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+                FastApiError::internal_server_error("Internal server error")
             })
     } else {
         // An explicit owner (including 0) queries the kinds table directly
@@ -405,7 +401,7 @@ async fn resolve_team_id(
             .map(|team| team.map(|team| team.id))
             .map_err(|error| {
                 warn!(?error, "[update_task] team resolution failed");
-                FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+                FastApiError::internal_server_error("Internal server error")
             })
     }
 }
@@ -444,10 +440,10 @@ fn row_datetime(row: &brz_mysql::MysqlRow, column: &str) -> OpaqueJson {
 
 fn internal(error: &impl std::fmt::Display) -> FastApiError {
     warn!(%error, "[update_task] database error");
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 fn anyhow_internal(error: &impl std::fmt::Display) -> FastApiError {
     warn!(%error, "[update_task] dependency error");
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }

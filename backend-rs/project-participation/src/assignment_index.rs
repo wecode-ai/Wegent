@@ -1,5 +1,4 @@
 //! Current assignment nodes reuse the existing loop_items parent/type index.
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, MysqlResult, MysqlService, MysqlTransaction};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -43,10 +42,7 @@ pub async fn ensure_active_index(mysql: &MysqlService, item_id: &str) -> Result<
     if exists {
         Ok(())
     } else {
-        Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Issue not found",
-        ))
+        Err(FastApiError::not_found("Issue not found"))
     }
 }
 

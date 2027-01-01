@@ -1,13 +1,13 @@
 //! Automatic input stays in the native durable queue until human participation ends.
 use super::stand_in_role_grant::RoleGrant;
 use super::*;
+use wegent_protocol::JsonFields;
 
 pub(super) fn is_automatic_input(request: &ExecutionRequest) -> bool {
     request.extra.get("standInAutomatic") == Some(&Value::Bool(true))
         || request
             .extra
-            .get("resource_event_keys")
-            .and_then(Value::as_array)
+            .get_array("resource_event_keys")
             .is_some_and(|keys| !keys.is_empty())
 }
 
@@ -24,8 +24,7 @@ impl RuntimeWorkRpcHandler {
         let task = task.to_owned();
         let source_input = request
             .extra
-            .get("resource_event_keys")
-            .and_then(Value::as_array)
+            .get_array("resource_event_keys")
             .is_some_and(|keys| !keys.is_empty());
         let operation = request
             .extra
@@ -97,13 +96,9 @@ impl RuntimeWorkRpcHandler {
         request: &ExecutionRequest,
         execution: u64,
     ) -> Result<bool, AppIpcError> {
-        let id = request
-            .extra
-            .get("runtime_command_id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                AppIpcError::new("command_missing", "Automatic input has no durable command")
-            })?;
+        let id = request.extra.get_str("runtime_command_id").ok_or_else(|| {
+            AppIpcError::new("command_missing", "Automatic input has no durable command")
+        })?;
         let turn = {
             let commands = self
                 .command_journal
@@ -204,7 +199,7 @@ impl RuntimeWorkRpcHandler {
         mut turn: SpawnTurnRequest,
         permit: Option<tokio::sync::OwnedSemaphorePermit>,
     ) -> bool {
-        let user = turn.request.extra.get("user_id").and_then(Value::as_i64);
+        let user = turn.request.extra.get_i64("user_id");
         let gate = self.task_send_gate(&format!("stand-in-processing:{}", user.unwrap_or(-1)));
         let (guard, connection) = match super::dispatch::boxed_rpc(|| {
             self.automatic_source_admission(&turn, &gate)
@@ -279,14 +274,10 @@ impl RuntimeWorkRpcHandler {
         let user = turn
             .request
             .extra
-            .get("user_id")
-            .and_then(Value::as_i64)
+            .get_i64("user_id")
             .filter(|user| *user >= 0)
             .ok_or_else(|| {
-                AppIpcError::new(
-                    "permission_denied",
-                    "Automatic work has no execution identity",
-                )
+                AppIpcError::permission_denied("Automatic work has no execution identity")
             })?;
         if self.backend_connection_snapshot()?.is_some() {
             // A durable completion carries the model selection without its bearer.
@@ -317,14 +308,13 @@ impl RuntimeWorkRpcHandler {
         if turn.request.extra.get("issueFeedbackId").is_some()
             || turn.request.extra.get("dingtalkInquiryFeedback").is_some()
         {
-            let link = self.local_task_link(&turn.local_task_id).ok_or_else(|| {
-                AppIpcError::new("not_found", "Feedback conversation is unavailable")
-            })?;
+            let link = self
+                .local_task_link(&turn.local_task_id)
+                .ok_or_else(|| AppIpcError::not_found("Feedback conversation is unavailable"))?;
             if link.runtime_handle["executionRequest"]["user_id"] != user
                 && link.runtime_handle["origin"]["userId"] != user
             {
-                return Err(AppIpcError::new(
-                    "permission_denied",
+                return Err(AppIpcError::permission_denied(
                     "Feedback belongs to another user",
                 ));
             }
@@ -354,8 +344,7 @@ impl RuntimeWorkRpcHandler {
                 &settings
             )))
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Automatic input configuration changed before execution",
             ));
         }
@@ -365,8 +354,7 @@ impl RuntimeWorkRpcHandler {
             None => false,
         };
         if !source_authorized && settings["primary"]["enabled"] == false {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "The primary stand-in was paused before execution",
             ));
         }
@@ -380,20 +368,17 @@ impl RuntimeWorkRpcHandler {
                 || state["batchId"].is_null()
                 || state["batchId"] != origin["batchId"]
             {
-                return Err(AppIpcError::new(
-                    "permission_denied",
+                return Err(AppIpcError::permission_denied(
                     "The coordination batch was revoked before execution",
                 ));
             }
             return Ok(());
         }
-        let link =
-            link.ok_or_else(|| AppIpcError::new("not_found", "Automatic work no longer exists"))?;
+        let link = link.ok_or_else(|| AppIpcError::not_found("Automatic work no longer exists"))?;
         if link.runtime_handle["executionRequest"]["user_id"] != user
             && link.runtime_handle["origin"]["userId"] != user
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Automatic work belongs to another user",
             ));
         }

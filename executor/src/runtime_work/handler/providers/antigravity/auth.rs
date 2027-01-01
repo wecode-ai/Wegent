@@ -87,9 +87,7 @@ impl RuntimeWorkRpcHandler {
                 .as_str()
                 .map(str::trim)
                 .filter(|value| !value.is_empty() && !value.contains('\0'))
-                .ok_or_else(|| {
-                    AppIpcError::new("bad_request", "Antigravity executable is required")
-                })?;
+                .ok_or_else(|| AppIpcError::bad_request("Antigravity executable is required"))?;
             provider.executable = executable.to_owned();
         } else if let Ok(saved) = self.resolve_acp_provider(ANTIGRAVITY_ID) {
             provider.executable = saved.executable;

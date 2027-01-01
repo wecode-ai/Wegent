@@ -15,6 +15,7 @@ use brz_redis::RedisService;
 use chrono::{DateTime, Duration, NaiveDateTime, Utc};
 use serde_json::{Map, Value, json};
 use wegent_project_notifications::IssueImRecipientResolver;
+use wegent_protocol::JsonFields;
 
 use crate::background_jobs::project::completion::Message;
 use crate::device_identity::{device_identity_ids, resolve_owned_device_alias_on};
@@ -177,8 +178,7 @@ fn parse_turn(value: &Value) -> Result<TurnSnapshot, SnapshotError> {
         }
     };
     let status = object
-        .get("status")
-        .and_then(Value::as_str)
+        .get_str("status")
         .ok_or_else(|| invalid("turns.status: Input should be a string"))?
         .to_owned();
     if !TURN_STATUSES.contains(&status.as_str()) {
@@ -345,9 +345,7 @@ pub(crate) async fn reconcile(
     let mut rows = chat_rows(transaction, &device_ids, &snapshot.task_id)
         .await
         .map_err(mysql_error)?;
-    rows.retain(|row| {
-        row.metadata.0.get("kind").and_then(Value::as_str) != Some("task_ai_subagent")
-    });
+    rows.retain(|row| row.metadata.0.get_str("kind") != Some("task_ai_subagent"));
     let single_execution = rows.len() == 1;
     let mut candidates = Vec::new();
     for row in &rows {
@@ -606,13 +604,10 @@ async fn persist_outcome(
             .and_then(Value::as_object)
             .cloned()
             .unwrap_or_default();
-        let owns = ai_state
-            .get("project_chat_message_id")
-            .and_then(Value::as_str)
-            == Some(row.message_id.as_str())
+        let owns = ai_state.get_str("project_chat_message_id") == Some(row.message_id.as_str())
             && ai_state.get("run_id") == metadata.get("run_id")
             && matches!(
-                ai_state.get("status").and_then(Value::as_str),
+                ai_state.get_str("status"),
                 Some("running" | "pending" | "queued")
             );
         if owns {
@@ -721,8 +716,7 @@ async fn update_task_ai_state<T: MysqlTransaction>(
         .cloned()
         .unwrap_or_default();
     let run_id = metadata
-        .get("run_id")
-        .and_then(Value::as_str)
+        .get_str("run_id")
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(super::project_chat_messages::uuid4);
@@ -771,10 +765,7 @@ async fn update_task_ai_state<T: MysqlTransaction>(
     next.insert("heartbeat_at".into(), Value::Null);
     next.insert("lease_expires_at".into(), Value::Null);
     if status == "failed" && next.get("auto_retry") == Some(&Value::Bool(true)) {
-        let previous_attempts = previous
-            .get("auto_retry_count")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
+        let previous_attempts = previous.get_i64("auto_retry_count").unwrap_or(0);
         next.insert("auto_retry_count".into(), json!(previous_attempts + 1));
     }
     if let Some((_, execution_state)) = EXECUTION_STATE_FROM_AI_STATUS
@@ -787,7 +778,7 @@ async fn update_task_ai_state<T: MysqlTransaction>(
             json!(now.format("%Y-%m-%dT%H:%M:%S%.6f").to_string()),
         );
     }
-    if previous.get("status").and_then(Value::as_str) != Some(status) {
+    if previous.get_str("status") != Some(status) {
         advance_content_revision(&mut task_metadata, 0);
     }
     task_metadata.insert(TASK_AI_STATE_KEY.into(), Value::Object(next));
@@ -958,11 +949,8 @@ pub(crate) async fn handle(
         Err(_) => return SnapshotError::Http(500, "Internal Server Error".into()).ack(),
     };
     for message in &reconciled.messages {
-        let project_id = message
-            .get("projectId")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let task_id = message.get("taskId").and_then(Value::as_str);
+        let project_id = message.get_str("projectId").unwrap_or_default();
+        let task_id = message.get_str("taskId");
         let room = project_chat_room(project_id, task_id);
         if let Err(error) = runtime
             .emitters()

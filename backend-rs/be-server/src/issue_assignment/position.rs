@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, MysqlResult, MysqlTransaction};
 use wegent_backend_persistence::sql_support::quote_sql_literal;
 use wegent_project_coordination::loop_tasks::{
@@ -90,8 +89,7 @@ async fn prepare_inner(
             || row.cloud_project_id != scope.project
             || row.parent_id.as_deref().unwrap_or_default() != parent_id
         {
-            return Ok(Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
+            return Ok(Err(FastApiError::unprocessable_entity(
                 "Position anchor is not an active sibling",
             )));
         }

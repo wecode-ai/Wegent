@@ -78,11 +78,8 @@ impl brz_http_server::Authenticator<AttachmentUser> for crate::auth::AppAuthenti
         arena: &brz_http_server::EphemeralBytesArena,
     ) -> brz_http_server::Response {
         use brz_http_server::IntoHttpError as _;
-        crate::http_compat::FastApiError::detail(
-            brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
-            "Internal Server Error",
-        )
-        .into_http_error(arena)
+        crate::http_compat::FastApiError::internal_server_error("Internal Server Error")
+            .into_http_error(arena)
     }
 }
 

@@ -5,7 +5,6 @@
 //! Device chat REST transport. Only the persisted turn and AI dispatch are shared with Socket.IO.
 use super::*;
 use crate::task_store::TaskStore;
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 use brz_redis::RedisService;
 use std::sync::Arc;
@@ -68,12 +67,12 @@ fn http_error(ack: Value) -> FastApiError {
         return FastApiError::internal();
     }
     if let Some(detail) = message.strip_prefix("409: ") {
-        return FastApiError::detail(StatusCode::CONFLICT, detail);
+        return FastApiError::conflict(detail);
     }
     if message.ends_with(" not found") {
         return FastApiError::not_found(message);
     }
-    FastApiError::detail(StatusCode::BAD_REQUEST, message)
+    FastApiError::bad_request(message)
 }
 
 // Whitelist the REST fields so socket-only actions, workspace settings and
@@ -341,6 +340,7 @@ pub(super) async fn save_memory(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
     #[test]
     fn device_rest_aliases_and_isolation() {
         let (parsed, echo) = parse(&json!({"teamId":"3","device_id":"local","message":"hello","modelId":"m","action":"pipeline:confirm","is_group_chat":true,"echoUserMessage":true})).unwrap();

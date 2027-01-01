@@ -23,7 +23,6 @@
 //!    `member_capabilities`);
 //! 4. [`crate::cloud_projects::members::list_project_members`] — the roster,
 //!    per-member permission sources, direct-grant id and capabilities.
-use brz_http_server::StatusCode;
 use brz_mysql::Mysql;
 
 use crate::ProjectState;
@@ -105,12 +104,12 @@ pub(crate) async fn list_members<M: Mysql>(
 /// `404 "Cloud project not found"` raised by `require_cloud_project_role`
 /// when no permission source resolves the project.
 fn cloud_project_not_found() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Cloud project not found")
+    FastApiError::not_found("Cloud project not found")
 }
 
 /// The source's unhandled failure path mapped to FastAPI's generic 500.
 fn internal_error_detail() -> FastApiError {
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 fn internal_error(error: brz_mysql::MysqlError) -> FastApiError {
@@ -122,6 +121,7 @@ fn internal_error(error: brz_mysql::MysqlError) -> FastApiError {
 mod tests {
     use super::*;
     use crate::sql_test_support::KindQueryCapture;
+    use brz_http_server::StatusCode;
 
     #[tokio::test]
     async fn invalid_project_id_is_rejected_before_querying_permissions() {

@@ -4,13 +4,8 @@
 import { Building2, Trash2, User, Users } from 'lucide-react'
 import { KnowledgeMemberName } from '@extensions/knowledge-permissions'
 import { Button } from '@/components/ui/button'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { useTranslation } from '@/hooks/useTranslation'
 import { ASSIGNABLE_ROLES } from '@/types/base-role'
 import type { MemberRole } from '@/types/knowledge'
@@ -62,28 +57,22 @@ export function KnowledgeAuthorizationRow({
       </td>
       <td className="px-3 py-3">
         {editable ? (
-          <Select
+          <SelectField
             value={row.role ?? undefined}
             disabled={loading}
             onValueChange={value => {
               if (row.memberId !== undefined) onRole(row.memberId, value as MemberRole)
             }}
+            className="min-h-11 min-w-28"
+            data-testid={`permission-role-${row.memberId}`}
+            aria-label={t(`${text}.objectPermission`, { name: row.name })}
           >
-            <SelectTrigger
-              className="min-h-11 min-w-28"
-              data-testid={`permission-role-${row.memberId}`}
-              aria-label={t(`${text}.objectPermission`, { name: row.name })}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {ASSIGNABLE_ROLES.map(role => (
-                <SelectItem key={role} value={role} className="min-h-11">
-                  {t(`document.permission.role.${role}`)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            {ASSIGNABLE_ROLES.map(role => (
+              <SelectItem key={role} value={role} className="min-h-11">
+                {t(`document.permission.role.${role}`)}
+              </SelectItem>
+            ))}
+          </SelectField>
         ) : (
           label
         )}

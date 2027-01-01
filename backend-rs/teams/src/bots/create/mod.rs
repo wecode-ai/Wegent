@@ -17,7 +17,7 @@ use crate::{
     http_compat::FastApiError,
     teams::team_detail::get_shell_by_name,
 };
-use brz_http_server::{Response, StatusCode};
+use brz_http_server::Response;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use wegent_resource_store::owned_kind::{KIND_COLUMNS, OwnedKindRow};
@@ -300,8 +300,7 @@ async fn create_bot(
         suffix += 1;
     }
     if body.execution_policy.is_some() != body.model_policy.is_some() {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Environment and model policies must be configured together",
         ));
     }

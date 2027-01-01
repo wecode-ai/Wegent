@@ -65,7 +65,7 @@ async fn mark_read_body(
         body.filter(|v| !v.is_null())
             .unwrap_or_else(|| serde_json::json!({})),
     )
-    .map_err(|error| FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, error.to_string()))?;
+    .map_err(|error| FastApiError::unprocessable_entity(error.to_string()))?;
     let (actor, external, count) = run(
         mysql,
         async |tx| {

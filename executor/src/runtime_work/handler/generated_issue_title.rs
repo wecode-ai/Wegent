@@ -27,8 +27,7 @@ impl RuntimeWorkRpcHandler {
             origin["cloudProjectId"].as_str(),
             origin["loopItemId"].as_str(),
         ) else {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "Generated Issue title has no Issue identity",
             ));
         };
@@ -45,7 +44,7 @@ impl RuntimeWorkRpcHandler {
                 }
                 let input =
                     serde_json::from_value(json!({"version":current.version,"title":title}))
-                        .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+                        .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
                 match store.update_task(project, issue, input) {
                     Err(TaskRuntimeError::VersionConflict)
                         if attempt < ISSUE_TITLE_WRITE_ATTEMPTS =>
@@ -67,8 +66,7 @@ impl RuntimeWorkRpcHandler {
             for attempt in 1..=ISSUE_TITLE_WRITE_ATTEMPTS {
                 let current = self.runtime_http(reqwest::Method::GET, &path, None).await?;
                 if current["cloud_project_id"].as_str() != Some(project) {
-                    return Err(AppIpcError::new(
-                        "permission_denied",
+                    return Err(AppIpcError::permission_denied(
                         "Issue project identity changed",
                     ));
                 }

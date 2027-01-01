@@ -10,13 +10,8 @@ import { ActionButton } from '@/components/ui/action-button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import {
   ModelCascadeContent,
   type ModelCascadeLabels,
@@ -155,12 +150,11 @@ export default function CorrectionModeToggle({
 
   const modelSelectionDialog = (
     <Dialog open={showModelSelector} onOpenChange={handleDialogClose}>
-      <DialogContent className="sm:max-w-3xl">
-        <DialogHeader>
-          <DialogTitle>{t('chat:correction.select_model')}</DialogTitle>
-          <DialogDescription>{t('chat:correction.select_model_desc')}</DialogDescription>
-        </DialogHeader>
-
+      <DialogPanel
+        className="sm:max-w-3xl"
+        heading={t('chat:correction.select_model')}
+        description={t('chat:correction.select_model_desc')}
+      >
         {isLoading ? (
           <div className="flex h-[320px] items-center justify-center">
             <div className="h-6 w-6 animate-spin rounded-full border-b-2 border-primary" />
@@ -183,7 +177,7 @@ export default function CorrectionModeToggle({
             )}
           />
         )}
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 

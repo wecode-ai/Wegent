@@ -6,14 +6,8 @@
 
 import { WysiwygEditor } from '@/components/common/WysiwygEditor'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
@@ -61,14 +55,12 @@ export function ArtifactSaveDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
+      <DialogPanel
         className="flex h-[85vh] max-w-5xl flex-col"
         data-testid="artifact-save-dialog"
+        heading={t('artifact.saveToKnowledge')}
+        description={t('artifact.saveToKnowledgeHint')}
       >
-        <DialogHeader>
-          <DialogTitle>{t('artifact.saveToKnowledge')}</DialogTitle>
-          <DialogDescription>{t('artifact.saveToKnowledgeHint')}</DialogDescription>
-        </DialogHeader>
         <div className="space-y-1.5">
           <Label htmlFor="artifact-save-title">{t('artifact.titleLabel')}</Label>
           <Input
@@ -101,7 +93,7 @@ export function ArtifactSaveDialog({
             {isSaving ? t('artifact.saving') : t('artifact.save')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

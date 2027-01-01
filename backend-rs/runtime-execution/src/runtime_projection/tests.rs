@@ -199,6 +199,12 @@ impl RecordingTransaction {
 }
 
 impl MysqlTransaction for RecordingTransaction {
+    wegent_backend_test_support::mysql_read_stubs! {
+        transaction;
+        fetch_one => Err(MysqlError::RowNotFound),
+        fetch => futures_util::stream::empty(),
+    }
+
     async fn execute<S, A>(&mut self, sql: S, args: A) -> MysqlResult<MysqlExecution>
     where
         S: AsRef<str> + Send,
@@ -221,28 +227,6 @@ impl MysqlTransaction for RecordingTransaction {
     {
         self.record(sql, &args);
         Ok(None)
-    }
-
-    async fn fetch_one<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<T>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        Err(MysqlError::RowNotFound)
-    }
-
-    fn fetch<'a, S, A, T>(
-        &'a mut self,
-        _: S,
-        _: A,
-    ) -> impl futures_util::Stream<Item = MysqlResult<T>> + Send + 'a
-    where
-        S: AsRef<str> + Send + 'a,
-        A: MysqlArgs + Send + 'a,
-        T: FromMysqlRow + Send + 'a,
-    {
-        futures_util::stream::empty()
     }
 
     async fn fetch_all<S, A, T>(&mut self, sql: S, args: A) -> MysqlResult<Vec<T>>

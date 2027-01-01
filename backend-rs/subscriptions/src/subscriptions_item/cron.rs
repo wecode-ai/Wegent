@@ -12,6 +12,7 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
 use chrono_tz::Tz;
 use serde_json::Value;
 use std::str::FromStr;
+use wegent_protocol::JsonFields;
 
 /// The China statutory calendar cannot classify a date, so planning must stop
 /// instead of silently treating the occurrence as a workday.
@@ -50,26 +51,14 @@ pub fn calculate_next_execution_time_checked(
 ) -> Result<Option<NaiveDateTime>, WorkdayCalendarUnavailable> {
     Ok(match trigger_type {
         "cron" => {
-            let expression = config
-                .get("expression")
-                .and_then(Value::as_str)
-                .unwrap_or("0 9 * * *");
-            let timezone = config
-                .get("timezone")
-                .and_then(Value::as_str)
-                .unwrap_or("UTC");
-            let workday_only = config
-                .get("workday_only")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let expression = config.get_str("expression").unwrap_or("0 9 * * *");
+            let timezone = config.get_str("timezone").unwrap_or("UTC");
+            let workday_only = config.get_bool("workday_only").unwrap_or(false);
             next_cron_utc(expression, timezone, now_utc, workday_only)?
         }
         "interval" => {
-            let value = config.get("value").and_then(Value::as_i64).unwrap_or(1);
-            let unit = config
-                .get("unit")
-                .and_then(Value::as_str)
-                .unwrap_or("hours");
+            let value = config.get_i64("value").unwrap_or(1);
+            let unit = config.get_str("unit").unwrap_or("hours");
             match unit {
                 "minutes" => Some(now_utc + chrono::Duration::minutes(value)),
                 "hours" => Some(now_utc + chrono::Duration::hours(value)),
@@ -78,9 +67,8 @@ pub fn calculate_next_execution_time_checked(
             }
         }
         "one_time" => config
-            .get("execute_at")
-            .and_then(Value::as_str)
-            .and_then(|raw| one_time_utc(raw, config.get("timezone").and_then(Value::as_str))),
+            .get_str("execute_at")
+            .and_then(|raw| one_time_utc(raw, config.get_str("timezone"))),
         _ => None,
     })
 }

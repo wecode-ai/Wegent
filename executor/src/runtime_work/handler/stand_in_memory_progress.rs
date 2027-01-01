@@ -57,8 +57,7 @@ impl RuntimeWorkRpcHandler {
         args: &Value,
     ) -> Result<Value, AppIpcError> {
         if !identity.memory_review || identity.review || identity.readonly_worker {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Memory review identity required",
             ));
         }
@@ -137,13 +136,13 @@ impl RuntimeWorkRpcHandler {
         let _guard = gate.lock().await;
         let actor = self
             .local_task_link(&identity.task_id)
-            .ok_or_else(|| AppIpcError::new("permission_denied", "Memory review is unavailable"))?;
+            .ok_or_else(|| AppIpcError::permission_denied("Memory review is unavailable"))?;
         let through = self
             .scheduled_review_run_end(&actor, identity.user, true)?
             .timestamp_millis();
         let run = actor.runtime_handle["executionRequest"]["standInSchedule"]["runId"]
             .as_str()
-            .ok_or_else(|| AppIpcError::new("permission_denied", "Missing memory review run"))?;
+            .ok_or_else(|| AppIpcError::permission_denied("Missing memory review run"))?;
         let state = store
             .memory_review_progress(identity.user, source)
             .map_err(super::stand_in::settings_error)?;
@@ -184,7 +183,7 @@ impl RuntimeWorkRpcHandler {
             let writes = state["pendingWrites"].as_array().map_or(0, Vec::len);
             let link = self
                 .local_task_link(source)
-                .ok_or_else(|| AppIpcError::new("permission_denied", "Source is unavailable"))?;
+                .ok_or_else(|| AppIpcError::permission_denied("Source is unavailable"))?;
             self.validate_history_delivery(identity, &link, &store)?;
             return Ok(
                 json!({"readyToComplete":writes == 0,"historyReadComplete":true,"pendingWriteCount":writes,"taskId":source,"version":version}),

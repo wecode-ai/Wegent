@@ -4,7 +4,7 @@
 
 //! Metadata for previewing or copying a shared task, without loading its history.
 
-use brz_http_server::{Query, StatusCode};
+use brz_http_server::Query;
 use brz_mysql::{Json, MysqlService};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -61,7 +61,7 @@ async fn get_task_share_info(
 }
 
 fn invalid_token() -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid share token")
+    FastApiError::bad_request("Invalid share token")
 }
 
 fn forbidden() -> FastApiError {
@@ -83,8 +83,7 @@ async fn share_info(
         .map_err(internal)?
         .ok_or_else(invalid_token)?;
     if link.expired != 0 {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "Share link has expired or is inactive",
         ));
     }
@@ -209,6 +208,7 @@ async fn repository_info(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
     use wegent_backend_test_support::mysql_rows::{
         MysqlRows,
         Value::{I32, I64, Text},

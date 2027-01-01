@@ -64,8 +64,7 @@ async fn synchronize_gitlab_event(
     let expected = crate::config::env_or_dotenv("WEWORK_PLUGIN_PUBLICATION_GITLAB_WEBHOOK_SECRET")
         .unwrap_or_default();
     if expected.is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::SERVICE_UNAVAILABLE,
+        return Err(FastApiError::service_unavailable(
             "Plugin publication GitLab webhook is not configured",
         ));
     }
@@ -81,14 +80,12 @@ async fn synchronize_gitlab_event(
     }
     let project = settings::gitlab_project_id();
     if project.is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::SERVICE_UNAVAILABLE,
+        return Err(FastApiError::service_unavailable(
             "Plugin publication GitLab project is not configured",
         ));
     }
     if !matches_project(&payload, &project) {
-        return Err(FastApiError::detail(
-            StatusCode::FORBIDDEN,
+        return Err(FastApiError::forbidden(
             "GitLab event project is not allowed",
         ));
     }

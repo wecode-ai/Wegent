@@ -1,5 +1,6 @@
 //! Local executions own a persisted activity card and a runtime task binding.
 use super::*;
+use wegent_protocol::JsonFields;
 
 type RuntimeCommentContext = (String, Option<String>, String, Option<String>);
 
@@ -63,11 +64,7 @@ pub(super) fn create_scoped_local_execution(
         payload["collaboration_model"] = metadata["collaboration_model"].clone();
         payload["teamRef"] = json!(agent.id);
     }
-    if metadata
-        .get("routing_configuration_required")
-        .and_then(Value::as_bool)
-        == Some(true)
-    {
+    if metadata.get_bool("routing_configuration_required") == Some(true) {
         return Err(TaskRuntimeError::Invalid(
             "RUNNER_CONFIGURATION_REQUIRED: review the migrated agent policies".into(),
         ));
@@ -82,14 +79,8 @@ pub(super) fn create_scoped_local_execution(
         payload["runnerPolicy"] = json!({"execution_policy":metadata["execution_policy"], "model_policy":metadata["model_policy"], "runtime":metadata["runtime"]});
     }
 
-    let mode = metadata
-        .get("execution_mode")
-        .and_then(Value::as_str)
-        .unwrap_or("auto");
-    let environment = metadata
-        .get("execution_environment")
-        .and_then(Value::as_str)
-        .unwrap_or("local");
+    let mode = metadata.get_str("execution_mode").unwrap_or("auto");
+    let environment = metadata.get_str("execution_environment").unwrap_or("local");
     let now = now();
     let status = if mode == "manual_approval" {
         "pending_approval"
@@ -120,7 +111,7 @@ pub(super) fn create_scoped_local_execution(
             {
                 None
             } else {
-                metadata.get("execution_device_id").and_then(Value::as_str)
+                metadata.get_str("execution_device_id")
             },
             status,
             priority_weight(priority),
@@ -151,10 +142,9 @@ pub(super) fn create_scoped_local_execution(
 }
 
 fn local_execution_scope(item_id: &str, payload: &Value) -> String {
-    if payload.get("dispatch_role").and_then(Value::as_str) == Some("member")
+    if payload.get_str("dispatch_role") == Some("member")
         && payload
-            .get("coordination_round_id")
-            .and_then(Value::as_str)
+            .get_str("coordination_round_id")
             .is_some_and(|round_id| !round_id.trim().is_empty())
     {
         return String::new();
@@ -201,10 +191,9 @@ pub(super) fn create_execution_comment(
 ) -> Result<LocalComment, TaskRuntimeError> {
     let execution = execution_row(connection, execution_id)?;
     let payload = execution.execution_payload.as_ref().unwrap_or(&Value::Null);
-    let trigger = payload.get("trigger_message_id").and_then(Value::as_str);
+    let trigger = payload.get_str("trigger_message_id");
     let workflow_task_title = payload
-        .get("workflow_task_title")
-        .and_then(Value::as_str)
+        .get_str("workflow_task_title")
         .filter(|title| !title.trim().is_empty())
         .unwrap_or(&execution.task_title);
     let mut metadata = json!({

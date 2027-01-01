@@ -8,14 +8,8 @@ import { useId } from 'react'
 import { AlertTriangle } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Input } from '@/components/ui/input'
 
 interface TeamIdentityConfirmDialogProps {
@@ -56,20 +50,20 @@ export function TeamIdentityConfirmDialog({
 
   return (
     <Dialog open={open} onOpenChange={nextOpen => !busy && onOpenChange(nextOpen)}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
-          <DialogDescription
-            className={
-              highlightDescription
-                ? 'flex items-start gap-3 rounded-lg border border-error/30 bg-error/10 p-3 text-left text-error'
-                : undefined
-            }
-          >
+      <DialogPanel
+        heading={title}
+        description={
+          <>
             {highlightDescription && <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />}
             <span className="leading-relaxed">{description}</span>
-          </DialogDescription>
-        </DialogHeader>
+          </>
+        }
+        descriptionClassName={
+          highlightDescription
+            ? 'flex items-start gap-3 rounded-lg border border-error/30 bg-error/10 p-3 text-left text-error'
+            : undefined
+        }
+      >
         <div className="space-y-2">
           <p id={inputLabelId} className="select-text text-sm font-medium">
             {confirmationLabel}
@@ -96,7 +90,7 @@ export function TeamIdentityConfirmDialog({
             {confirmLabel}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

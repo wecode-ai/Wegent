@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use brz_http_server::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use wegent_http_compat::FastApiError;
@@ -86,15 +85,12 @@ impl DeclareRequest {
 }
 
 pub(super) fn invalid(message: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, message)
+    FastApiError::unprocessable_entity(message)
 }
 
 pub(super) fn normalize_relative_path(value: &str) -> Result<String, FastApiError> {
     if value.chars().any(char::is_control) {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Invalid artifact path",
-        ));
+        return Err(FastApiError::bad_request("Invalid artifact path"));
     }
     let value = value.trim();
     if value.is_empty()
@@ -103,10 +99,7 @@ pub(super) fn normalize_relative_path(value: &str) -> Result<String, FastApiErro
         || (value.as_bytes().get(1) == Some(&b':') && value.as_bytes().get(2) == Some(&b'/'))
         || value.split('/').any(|part| part == "..")
     {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Invalid artifact path",
-        ));
+        return Err(FastApiError::bad_request("Invalid artifact path"));
     }
     let normalized = value
         .split('/')
@@ -114,10 +107,7 @@ pub(super) fn normalize_relative_path(value: &str) -> Result<String, FastApiErro
         .collect::<Vec<_>>()
         .join("/");
     if normalized.is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Invalid artifact path",
-        ));
+        return Err(FastApiError::bad_request("Invalid artifact path"));
     }
     Ok(normalized)
 }

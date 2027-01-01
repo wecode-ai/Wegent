@@ -16,6 +16,7 @@
 use crate::task_store::TaskStore;
 use brz_mysql::MysqlService;
 use std::sync::Arc;
+use wegent_protocol::JsonFields;
 
 use brz_http_server::{Bytes, Response, ResponseStream, StatusCode};
 use brz_mysql::MysqlRow;
@@ -113,7 +114,7 @@ fn database_error(error: brz_mysql::MysqlError) -> FastApiError {
 }
 
 fn task_not_found() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Task not found")
+    FastApiError::not_found("Task not found")
 }
 
 /// `POST /api/tasks/{task_id}/prompt-drafts/generate/stream`.
@@ -172,8 +173,7 @@ async fn stream_events(
         prepare_context(&mysql, &task_store, task_id, user_id, &user_name, &request).await?;
     let model_id = context
         .model_config
-        .get("model_id")
-        .and_then(Value::as_str)
+        .get_str("model_id")
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or(&context.selected_model)
@@ -301,12 +301,11 @@ fn output_text_delta(line: &[u8]) -> Option<String> {
         return None;
     }
     let event: Value = serde_json::from_str(payload).ok()?;
-    if event.get("type").and_then(Value::as_str) != Some("response.output_text.delta") {
+    if event.get_str("type") != Some("response.output_text.delta") {
         return None;
     }
     event
-        .get("delta")
-        .and_then(Value::as_str)
+        .get_str("delta")
         .filter(|delta| !delta.is_empty())
         .map(str::to_string)
 }
@@ -330,16 +329,14 @@ async fn prepare_context(
     }
     let blocks = collect_conversation_blocks(mysql, task_store, task_id).await?;
     if blocks.len() < 2 {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "Conversation is too short to generate prompt",
         ));
     }
     let (model_config, selected_model) =
         resolve_model_config(mysql, user_id, user_name, request.model.as_deref()).await?;
     let Some(model_config) = model_config else {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "No available model for prompt draft generation",
         ));
     };
@@ -490,7 +487,7 @@ fn extract_assistant_turn_blocks(result: &Value) -> Vec<(String, String)> {
     let mut blocks: Vec<(String, String)> = Vec::new();
     let mut response_texts: Vec<String> = Vec::new();
     let mut attempt_notes: Vec<String> = Vec::new();
-    if let Some(skills) = object.get("loaded_skills").and_then(Value::as_array) {
+    if let Some(skills) = object.get_array("loaded_skills") {
         for skill in skills {
             let name = python_str(skill).trim().to_string();
             if !name.is_empty() {
@@ -498,16 +495,16 @@ fn extract_assistant_turn_blocks(result: &Value) -> Vec<(String, String)> {
             }
         }
     }
-    if let Some(chain) = object.get("messages_chain").and_then(Value::as_array)
+    if let Some(chain) = object.get_array("messages_chain")
         && !chain.is_empty()
     {
         for message in chain {
             let Some(message) = message.as_object() else {
                 continue;
             };
-            match message.get("role").and_then(Value::as_str) {
+            match message.get_str("role") {
                 Some("assistant") => {
-                    if let Some(tool_calls) = message.get("tool_calls").and_then(Value::as_array) {
+                    if let Some(tool_calls) = message.get_array("tool_calls") {
                         for tool_call in tool_calls {
                             if let Some(note) = summarize_tool_call(tool_call) {
                                 attempt_notes.push(note);
@@ -579,7 +576,7 @@ fn extract_text_blocks(content: Option<&Value>) -> Vec<String> {
         }
         Value::Array(blocks) => blocks
             .iter()
-            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .filter_map(|block| block.get_str("text"))
             .map(str::trim)
             .filter(|text| !text.is_empty())
             .map(str::to_string)
@@ -602,8 +599,7 @@ fn summarize_tool_call(tool_call: &Value) -> Option<String> {
     }
     if name == "load_skill" {
         let arguments = function
-            .get("arguments")
-            .and_then(Value::as_str)
+            .get_str("arguments")
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
         let skill_name = arguments
             .as_ref()
@@ -675,10 +671,7 @@ async fn resolve_model_config(
             .await
             .map_err(database_error)?;
         let Some(row) = row else {
-            return Err(FastApiError::detail(
-                StatusCode::BAD_REQUEST,
-                "Model not found",
-            ));
+            return Err(FastApiError::bad_request("Model not found"));
         };
         Some(row)
     } else {
@@ -740,8 +733,7 @@ async fn generate_prompt_text(
     };
     let prompt = normalize_prompt_markdown(chat_shell::complete_text(&completion).await?.trim());
     if prompt.is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        return Err(FastApiError::internal_server_error(
             "Prompt draft generation failed",
         ));
     }
@@ -761,15 +753,11 @@ async fn generate_prompt_text(
             let retry_prompt =
                 normalize_prompt_markdown(chat_shell::complete_text(&completion).await?.trim());
             validate_prompt_contract(&retry_prompt).map_err(|_| {
-                FastApiError::detail(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Prompt draft generation failed",
-                )
+                FastApiError::internal_server_error("Prompt draft generation failed")
             })?;
             Ok(retry_prompt)
         }
-        Err(ContractError::InvalidContract) => Err(FastApiError::detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        Err(ContractError::InvalidContract) => Err(FastApiError::internal_server_error(
             "Prompt draft generation failed",
         )),
     }

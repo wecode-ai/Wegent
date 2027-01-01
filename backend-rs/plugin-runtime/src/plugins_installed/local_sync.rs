@@ -51,8 +51,7 @@ fn valid_id(value: &str) -> bool {
 }
 fn validate(version: u32, instance: &str) -> Result<(), FastApiError> {
     if version != 1 || !valid_id(instance) {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "LOCAL_SYNC_PROTOCOL_UNSUPPORTED",
         ));
     }
@@ -87,16 +86,10 @@ async fn local_sync(
     }
     validate(body.protocol_version, &body.instance_id)?;
     if body.installed_plugin_id.is_some_and(|id| id <= 0) {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "INVALID_INSTALLED_ID",
-        ));
+        return Err(FastApiError::unprocessable_entity("INVALID_INSTALLED_ID"));
     }
     if body.operation_id.as_deref().is_some_and(|id| !valid_id(id)) {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "INVALID_OPERATION_ID",
-        ));
+        return Err(FastApiError::unprocessable_entity("INVALID_OPERATION_ID"));
     }
     if body.probe_only {
         return Ok(

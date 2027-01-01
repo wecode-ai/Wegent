@@ -90,10 +90,7 @@ impl TaskAttachmentShareAccess for ShareAccess {
             .await
             .map_err(|error| {
                 tracing::error!(%error, "share-token link lookup failed");
-                FastApiError::detail(
-                    brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
-                    "Internal Server Error",
-                )
+                FastApiError::internal_server_error("Internal Server Error")
             })?;
         let Some(link) = link else {
             return Ok(None);

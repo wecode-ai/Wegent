@@ -6,6 +6,7 @@
 
 use chrono::{Local, NaiveDateTime, TimeDelta, Timelike};
 use serde_json::{Map, Value, json};
+use wegent_protocol::JsonFields;
 use wegent_python_compat::{json_compat::python_repr, py_json::python_dumps_utf8};
 
 use crate::subscription_read::describe_trigger;
@@ -47,8 +48,7 @@ fn trigger(args: &Map<String, Value>) -> Result<Value, String> {
         }
         Some("interval") => {
             let value = args
-                .get("interval_value")
-                .and_then(Value::as_i64)
+                .get_i64("interval_value")
                 .ok_or_else(|| error("interval_value is required for interval trigger type"))?;
             let unit = text(args, "interval_unit")
                 .ok_or_else(|| error("interval_unit is required for interval trigger type"))?;
@@ -86,14 +86,9 @@ fn expiration(args: &Map<String, Value>) -> Result<Option<String>, String> {
             Ok(Some(at.to_owned()))
         }
         Some("duration_days") => {
-            let days = args
-                .get("expiration_duration_days")
-                .and_then(Value::as_i64)
-                .ok_or_else(|| {
-                    error(
-                        "expiration_duration_days is required when expiration_type='duration_days'",
-                    )
-                })?;
+            let days = args.get_i64("expiration_duration_days").ok_or_else(|| {
+                error("expiration_duration_days is required when expiration_type='duration_days'")
+            })?;
             let at = TimeDelta::try_days(days)
                 .and_then(|span| Local::now().naive_local().checked_add_signed(span))
                 .ok_or_else(|| error("date value out of range"))?;
@@ -137,10 +132,10 @@ pub(super) fn plan(
         "trigger_type": args["trigger_type"],
         "trigger_config": config,
         "prompt_template": args["prompt_template"],
-        "preserve_history": args.get("preserve_history").and_then(Value::as_bool).unwrap_or(false),
-        "history_message_count": args.get("history_message_count").and_then(Value::as_i64).unwrap_or(10),
-        "retry_count": args.get("retry_count").and_then(Value::as_i64).unwrap_or(1),
-        "timeout_seconds": args.get("timeout_seconds").and_then(Value::as_i64).unwrap_or(600),
+        "preserve_history": args.get_bool("preserve_history").unwrap_or(false),
+        "history_message_count": args.get_i64("history_message_count").unwrap_or(10),
+        "retry_count": args.get_i64("retry_count").unwrap_or(1),
+        "timeout_seconds": args.get_i64("timeout_seconds").unwrap_or(600),
         "expires_at": expires_at,
         "user_id": token["user_id"],
         "team_id": context["team_id"],

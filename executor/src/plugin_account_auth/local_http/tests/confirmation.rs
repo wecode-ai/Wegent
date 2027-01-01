@@ -28,7 +28,7 @@ async fn an_idempotent_result_can_replay_after_the_contention_window_closes() {
             }
         }),
     );
-    let (base, server) = serve(app).await;
+    let (base, server) = crate::test_http::serve_http(app).await;
     let context = context(&base);
     configure(&context, 1, &base);
     let payload = json!({"operation_id":"same-operation","credential":"same-result"});
@@ -70,7 +70,7 @@ async fn a_silent_completion_leaves_time_to_confirm_the_same_result() {
             }
         }),
     );
-    let (base, server) = serve(app).await;
+    let (base, server) = crate::test_http::serve_http(app).await;
     let context = context(&base);
     configure(&context, 1, &base);
     let payload = json!({"operation_id":"same-operation","credential":"same-result"});
@@ -129,7 +129,7 @@ async fn a_busy_confirmation_does_not_discard_the_live_original_receipt() {
             }
         }),
     );
-    let (base, server) = serve(app).await;
+    let (base, server) = crate::test_http::serve_http(app).await;
     let context = context(&base);
     configure(&context, 1, &base);
     let scoped = context.for_plugin(42, true);
@@ -274,7 +274,7 @@ async fn a_lost_result_after_lease_timeout_requires_confirmation_in_the_original
                 }
             }),
         );
-        let (base, server) = serve(app).await;
+        let (base, server) = crate::test_http::serve_http(app).await;
         let context = context(&base);
         let identity = (7, "account-a");
         let token = configure_owner(&context, 1, &base, identity, "device-a");

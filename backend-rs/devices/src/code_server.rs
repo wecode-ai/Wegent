@@ -6,7 +6,6 @@
 //! from the logical device used for access checks and browser links.
 use std::time::Duration;
 
-use brz_http_server::StatusCode;
 use brz_redis::{Redis as _, SetExpiration, SetOptions};
 use chrono::{SecondsFormat, Utc};
 use serde_json::{Value, json};
@@ -28,7 +27,7 @@ use crate::{
 };
 
 fn denied(reason: impl Into<String>) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, reason.into())
+    FastApiError::bad_request(reason.into())
 }
 
 fn not_found() -> FastApiError {

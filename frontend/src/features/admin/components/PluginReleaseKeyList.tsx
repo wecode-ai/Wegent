@@ -13,14 +13,8 @@ import UnifiedAddButton from '@/components/common/UnifiedAddButton'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
@@ -271,11 +265,11 @@ const PluginReleaseKeyList: React.FC<{ showHeader?: boolean }> = ({ showHeader =
       </div>
 
       <Dialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
-        <DialogContent data-testid="plugin-release-key-create-dialog">
-          <DialogHeader>
-            <DialogTitle>{t('plugin_release_keys.create')}</DialogTitle>
-            <DialogDescription>{t('plugin_release_keys.description')}</DialogDescription>
-          </DialogHeader>
+        <DialogPanel
+          data-testid="plugin-release-key-create-dialog"
+          heading={t('plugin_release_keys.create')}
+          description={t('plugin_release_keys.description')}
+        >
           <div className="py-4 space-y-4">
             <div>
               <label className="text-sm font-medium text-text-primary" htmlFor="release-key-name">
@@ -360,17 +354,16 @@ const PluginReleaseKeyList: React.FC<{ showHeader?: boolean }> = ({ showHeader =
               )}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       <Dialog open={showCreatedDialog} onOpenChange={handleCloseCreatedDialog}>
-        <DialogContent data-testid="plugin-release-key-created-dialog">
-          <DialogHeader>
-            <DialogTitle>{t('plugin_release_keys.create_success')}</DialogTitle>
-            <DialogDescription className="text-warning font-medium">
-              {t('plugin_release_keys.warning_save_key')}
-            </DialogDescription>
-          </DialogHeader>
+        <DialogPanel
+          data-testid="plugin-release-key-created-dialog"
+          heading={t('plugin_release_keys.create_success')}
+          description={t('plugin_release_keys.warning_save_key')}
+          descriptionClassName="text-warning font-medium"
+        >
           <div className="py-4">
             <label className="text-sm font-medium text-text-primary">
               {t('plugin_release_keys.key')}
@@ -402,7 +395,7 @@ const PluginReleaseKeyList: React.FC<{ showHeader?: boolean }> = ({ showHeader =
               {t('common:actions.close')}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
     </div>
   )

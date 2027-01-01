@@ -98,8 +98,7 @@ impl RuntimeWorkRpcHandler {
                     != super::runtime_owner::connection_owner_key(connection)
             })
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "The connected account changed",
             ));
         }

@@ -16,7 +16,7 @@ pub(super) fn app_prediction_request(
     if config["wework_model_kind"] != "cloud" {
         return Ok(request);
     }
-    let invalid = || AppIpcError::new("bad_request", "Prediction model identity changed");
+    let invalid = || AppIpcError::bad_request("Prediction model identity changed");
     let selection = source
         .runtime_handle
         .get("modelSelection")
@@ -75,9 +75,10 @@ impl RuntimeWorkRpcHandler {
         task_id: String,
     ) -> Result<(TextGenerationGuard, oneshot::Receiver<()>), AppIpcError> {
         let (cancel_tx, cancel_rx) = oneshot::channel();
-        let mut active = self.active_text_generations.lock().map_err(|_| {
-            AppIpcError::new("internal_error", "text generation registry unavailable")
-        })?;
+        let mut active = self
+            .active_text_generations
+            .lock()
+            .map_err(|_| AppIpcError::internal_error("text generation registry unavailable"))?;
         if active.contains_key(&task_id) {
             return Err(AppIpcError::new(
                 "generation_busy",
@@ -115,12 +116,12 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn predict_reply(&self, payload: Value) -> Result<Value, AppIpcError> {
         let request_id = string_field(&payload, "requestId")
             .filter(|id| !id.trim().is_empty())
-            .ok_or_else(|| AppIpcError::new("bad_request", "requestId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("requestId is required"))?;
         let remote_app =
             request_id.starts_with(super::super::remote_task_access::APP_PREDICTION_PREFIX);
         let (_guard, mut cancellation) = self.register_text_generation(request_id)?;
         let task_id = runtime_task_id(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?;
         self.require_device_task_address(
             &task_id,
             runtime_session_id_from_payload(&payload).as_deref(),
@@ -253,13 +254,11 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) fn cancel_text_generation(&self, payload: Value) -> Result<Value, AppIpcError> {
         let task_id = runtime_task_id(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?;
         let sender = self
             .active_text_generations
             .lock()
-            .map_err(|_| {
-                AppIpcError::new("internal_error", "text generation registry unavailable")
-            })?
+            .map_err(|_| AppIpcError::internal_error("text generation registry unavailable"))?
             .get_mut(&task_id)
             .and_then(Option::take);
         let cancelled = sender.is_some_and(|sender| sender.send(()).is_ok());
@@ -268,7 +267,7 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn generate_text(&self, payload: Value) -> Result<Value, AppIpcError> {
         let request = execution_request(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "executionRequest is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("executionRequest is required"))?;
         self.generate_text_for_request(request, true)
             .await
             .map(|content| json!({"content": content}))

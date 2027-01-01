@@ -10,7 +10,7 @@
 //! lookup (`user_id=0`, `kind='Skill'`, active), the `skill_binaries` row
 //! fetch, and the ZIP response with the plain
 //! `Content-Disposition: attachment; filename=<name>.zip` header.
-use brz_http_server::{Binary, HttpResponse, IntoHttpError, Response, StatusCode};
+use brz_http_server::{Binary, HttpResponse, IntoHttpError, Response};
 use brz_mysql::{Mysql, MysqlResult};
 
 use super::skill_download::{KindRow, SkillBinaryRow};
@@ -25,8 +25,7 @@ enum InternalSkillBinaryError {
 impl From<brz_mysql::MysqlError> for InternalSkillBinaryError {
     fn from(error: brz_mysql::MysqlError) -> Self {
         tracing::error!(%error, "internal skills binary database dependency failure");
-        Self::Error(crate::http_compat::FastApiError::detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        Self::Error(crate::http_compat::FastApiError::internal_server_error(
             "Internal server error",
         ))
     }
@@ -48,12 +47,12 @@ impl IntoHttpError for InternalSkillBinaryError {
 
 /// 404 `{"detail": ...}` body used by the source `HTTPException`s.
 fn not_found(detail: &str) -> crate::http_compat::FastApiError {
-    crate::http_compat::FastApiError::detail(StatusCode::NOT_FOUND, detail)
+    crate::http_compat::FastApiError::not_found(detail)
 }
 
 /// Maps a response-header construction failure to a 500.
 fn header_error(error: brz_http_server::HeaderBlockError) -> crate::http_compat::FastApiError {
-    crate::http_compat::FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+    crate::http_compat::FastApiError::internal_server_error(error.to_string())
 }
 
 /// GET /api/internal/skills/{skill_id}/binary: the internal skills binary

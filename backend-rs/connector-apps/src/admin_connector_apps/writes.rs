@@ -91,7 +91,7 @@ pub(crate) async fn create(
             format!("SELECT id FROM kinds WHERE {APP} AND name = ? LIMIT 1 FOR UPDATE"), (slug.as_str(),)
         ).await.map_err(internal)?;
         if existing.is_some() {
-            return Err(FastApiError::detail(StatusCode::CONFLICT,"Connector slug already exists"));
+            return Err(FastApiError::conflict("Connector slug already exists"));
         }
         let inserted = tx.execute(
             "INSERT INTO kinds (user_id, kind, name, namespace, json, is_active, created_at, updated_at) \
@@ -112,8 +112,7 @@ async fn ordinary_app(tx: &mut impl MysqlTransaction, id: i64) -> Result<KindRow
     // Pre-existing ordinary apps can have a reserved slug. Their original
     // administrator must still be able to edit or remove them.
     if profiles::managed(&row_to_app(&row)) {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Managed connector apps must be changed through their profile",
         ));
     }

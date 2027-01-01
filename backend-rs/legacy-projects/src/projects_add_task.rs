@@ -172,10 +172,7 @@ async fn add_project_task(
 /// exception as `500 {"detail": "Failed to add task to project: <error>"}`.
 fn add_task_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "add task to project dependency failure");
-    FastApiError::detail(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        format!("Failed to add task to project: {error}"),
-    )
+    FastApiError::internal_server_error(format!("Failed to add task to project: {error}"))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -186,13 +183,10 @@ pub(super) enum Link {
 
 impl Link {
     fn missing(self) -> FastApiError {
-        FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            match self {
-                Self::Add => "Task not found",
-                Self::Remove => "Task not found in project",
-            },
-        )
+        FastApiError::not_found(match self {
+            Self::Add => "Task not found",
+            Self::Remove => "Task not found in project",
+        })
     }
 
     fn accepts(
@@ -224,7 +218,7 @@ async fn check_project(
     }
     let row: Option<MysqlRow> = tx.fetch_optional(sql, ()).await.map_err(dependency_error)?;
     row.map(|_| ())
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Project not found"))
+        .ok_or_else(|| FastApiError::not_found("Project not found"))
 }
 
 /// Return the physical table for the refresh after commit.

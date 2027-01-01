@@ -8,14 +8,8 @@ import { useEffect, useRef, useState } from 'react'
 
 import { resourceLibraryApi } from '@/apis/resourceLibrary'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
 import { MarketplaceTagSelector } from './MarketplaceTagSelector'
@@ -95,12 +89,11 @@ export function MarketplaceTagsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-testid="marketplace-tags-dialog">
-        <DialogHeader>
-          <DialogTitle>{t('marketplace_tags.edit_title')}</DialogTitle>
-          <DialogDescription>{t('marketplace_tags.edit_description')}</DialogDescription>
-        </DialogHeader>
-
+      <DialogPanel
+        data-testid="marketplace-tags-dialog"
+        heading={t('marketplace_tags.edit_title')}
+        description={t('marketplace_tags.edit_description')}
+      >
         {loading ? (
           <p className="text-sm text-text-muted">{t('marketplace_tags.loading')}</p>
         ) : (
@@ -126,7 +119,7 @@ export function MarketplaceTagsDialog({
             {t('actions.save')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

@@ -152,10 +152,7 @@ fn scoped_session_error(slug: &str, error: apps::SessionError) -> FastApiError {
         apps::SessionError::AuthorizationRequired => {
             FastApiError::unauthorized(format!("Connector '{slug}' requires authorization"))
         }
-        other => FastApiError::detail(
-            brz_http_server::StatusCode::SERVICE_UNAVAILABLE,
-            other.to_string(),
-        ),
+        other => FastApiError::service_unavailable(other.to_string()),
     }
 }
 

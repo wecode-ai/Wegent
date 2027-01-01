@@ -616,8 +616,7 @@ async fn submit(
         && request["method"] == "SendMessage"
         && sent.context_id.is_some()
     {
-        return Err(AppIpcError::new(
-            "not_found",
+        return Err(AppIpcError::not_found(
             "Recipient or context unavailable. A context is valid only for unchanged targets, capabilities and peers. A different authorized route requires a new requestId without contextId.",
         ));
     }

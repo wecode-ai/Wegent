@@ -77,9 +77,7 @@ async fn assignment_report_backend_with_status(
             ),
         )
         .with_state(reports.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (address, server) = crate::test_http::serve_socket(router).await;
     (format!("http://{address}"), reports, server)
 }
 
@@ -100,9 +98,7 @@ async fn recovered_manager_publishes_its_issue_session_before_clearing_the_round
             }
         }),
     );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (address, server) = crate::test_http::serve_socket(app).await;
     let handler = round_handler(root.path(), &format!("http://{address}"));
     let mut command = command();
     command.human_assignment_ids.clear();
@@ -162,9 +158,7 @@ async fn rejected_manager_publication_keeps_the_round_without_starting_a_hidden_
             ),
         )
         .with_state(requests.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (address, server) = crate::test_http::serve_socket(app).await;
     let handler = round_handler(root.path(), &format!("http://{address}"));
     let command = command();
     handler.store.upsert_task(source_link());

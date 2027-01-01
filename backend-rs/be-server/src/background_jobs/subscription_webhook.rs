@@ -73,7 +73,7 @@ fn internal<E: std::fmt::Display>(e: E) -> FastApiError {
 
 fn creation_error(error: anyhow::Error) -> FastApiError {
     if error.is::<super::context::Permanent>() {
-        return FastApiError::detail(StatusCode::CONFLICT, "Rental source unavailable");
+        return FastApiError::conflict("Rental source unavailable");
     }
     internal(error)
 }
@@ -149,8 +149,7 @@ fn allow_manual(document: &Value) -> Result<(), FastApiError> {
         .as_u64()
         .is_some_and(|id| id > 0)
     {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Code Wiki scheduled updates must be managed from the Code Wiki",
         ));
     }

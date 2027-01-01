@@ -8,6 +8,7 @@ use std::{
     io::{BufRead, BufReader, Seek},
     sync::{Arc, OnceLock},
 };
+use wegent_protocol::JsonFields;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -497,18 +498,14 @@ impl LegacyProjection {
                 self.finish_current();
                 if let Some(id) = string_field(payload, "turn_id") {
                     let index = self.open(Some(id), true);
-                    self.turns[index].started_at =
-                        payload.get("started_at").and_then(Value::as_i64);
+                    self.turns[index].started_at = payload.get_i64("started_at");
                 }
             }
             "task_complete" | "turn_complete" => self.complete(payload, false),
             "turn_aborted" => self.complete(payload, true),
             "thread_rolled_back" => {
                 self.finish_current();
-                let remove = payload
-                    .get("num_turns")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0) as usize;
+                let remove = payload.get_u64("num_turns").unwrap_or(0) as usize;
                 let retained = self.turns.len().saturating_sub(remove);
                 for turn in self.turns.drain(retained..) {
                     self.by_id.remove(&turn.id);
@@ -527,10 +524,7 @@ impl LegacyProjection {
                 };
             }
             "agent_reasoning" | "agent_reasoning_raw_content"
-                if payload
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .is_some_and(|text| !text.is_empty()) =>
+                if payload.get_str("text").is_some_and(|text| !text.is_empty()) =>
             {
                 let index = self.current();
                 if !self.turns[index].last_reasoning {
@@ -574,11 +568,7 @@ impl LegacyProjection {
 
     fn message(&mut self, payload: &Value, offset: u64) -> Option<ProjectedText> {
         let user = string_field(payload, "type").as_deref() == Some("user_message");
-        let text = payload
-            .get("message")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
+        let text = payload.get_str("message").unwrap_or_default().to_owned();
         if !user && text.is_empty() {
             return None;
         }
@@ -640,8 +630,8 @@ impl LegacyProjection {
             } else if matches!(turn.status, "completed" | "inProgress") {
                 turn.status = "completed";
             }
-            turn.completed_at = payload.get("completed_at").and_then(Value::as_i64);
-            turn.duration_ms = payload.get("duration_ms").and_then(Value::as_i64);
+            turn.completed_at = payload.get_i64("completed_at");
+            turn.duration_ms = payload.get_i64("duration_ms");
             if !aborted && self.active == Some(index) {
                 self.finish_current();
             }
@@ -663,12 +653,7 @@ impl LegacyProjection {
         let Some(item) = payload.get("item") else {
             return Reduction::default();
         };
-        if item_type(item) == "plan"
-            && item
-                .get("text")
-                .and_then(Value::as_str)
-                .is_none_or(str::is_empty)
-        {
+        if item_type(item) == "plan" && item.get_str("text").is_none_or(str::is_empty) {
             return Reduction::default();
         }
         let Some(id) = string_field(item, "id") else {
@@ -717,20 +702,13 @@ impl LegacyProjection {
         {
             return;
         }
-        let hook = payload
-            .get("content")
-            .and_then(Value::as_array)
-            .is_some_and(|parts| {
-                !parts.is_empty()
-                    && parts.iter().all(|part| {
-                        let text = part
-                            .get("text")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .trim();
-                        item_type(part) == "inputtext" && hook_prompt_fragment(text)
-                    })
-            });
+        let hook = payload.get_array("content").is_some_and(|parts| {
+            !parts.is_empty()
+                && parts.iter().all(|part| {
+                    let text = part.get_str("text").unwrap_or_default().trim();
+                    item_type(part) == "inputtext" && hook_prompt_fragment(text)
+                })
+        });
         if hook {
             let id = string_field(payload, "id")
                 .unwrap_or_else(|| format!("hook-{}", self.current_rollout_index));
@@ -781,8 +759,7 @@ fn user_inputs(payload: &Value) -> Vec<Value> {
     };
     let mut content = Vec::new();
     if let Some(text) = payload
-        .get("message")
-        .and_then(Value::as_str)
+        .get_str("message")
         .filter(|text| !text.trim().is_empty())
     {
         content.push(json!({"type":"text", "text":text,

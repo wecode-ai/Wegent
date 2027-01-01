@@ -5,13 +5,8 @@ import { Plus, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { Switch } from '@/components/ui/switch'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { NotificationWebhook, NotificationWebhookType } from '@/types/subscription'
@@ -67,7 +62,7 @@ export function WebhookListEditor({
             >
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
-                  <Select
+                  <SelectField
                     value={webhook.type}
                     onValueChange={(value: NotificationWebhookType) => {
                       setNotificationWebhooks(prev =>
@@ -76,22 +71,18 @@ export function WebhookListEditor({
                         )
                       )
                     }}
+                    className="h-9 w-[120px]"
                   >
-                    <SelectTrigger className="h-9 w-[120px]">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="dingtalk">
-                        {t('notification_settings.webhook_type_dingtalk')}
-                      </SelectItem>
-                      <SelectItem value="feishu">
-                        {t('notification_settings.webhook_type_feishu')}
-                      </SelectItem>
-                      <SelectItem value="custom">
-                        {t('notification_settings.webhook_type_custom')}
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
+                    <SelectItem value="dingtalk">
+                      {t('notification_settings.webhook_type_dingtalk')}
+                    </SelectItem>
+                    <SelectItem value="feishu">
+                      {t('notification_settings.webhook_type_feishu')}
+                    </SelectItem>
+                    <SelectItem value="custom">
+                      {t('notification_settings.webhook_type_custom')}
+                    </SelectItem>
+                  </SelectField>
                   <div className="flex items-center gap-2 rounded-lg border border-border px-3 py-2">
                     <Switch
                       checked={webhook.enabled}

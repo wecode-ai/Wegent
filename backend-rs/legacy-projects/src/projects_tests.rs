@@ -4,6 +4,7 @@
 
 use super::*;
 use brz_http_server::Response;
+use brz_http_server::StatusCode;
 
 use super::add_task::{add_task_to_project, parse_project_task_create, with_task_project_label};
 
@@ -560,6 +561,14 @@ impl WriteCapture {
 }
 
 impl brz_mysql::Mysql for WriteCapture {
+    wegent_backend_test_support::mysql_read_stubs! {
+        shared;
+        fetch_optional => panic!("unexpected fetch_optional"),
+        fetch_all => panic!("unexpected fetch_all"),
+        fetch_one => panic!("unexpected fetch_one"),
+        fetch => futures_util::stream::once(async { panic!("unexpected streaming query") }),
+    }
+
     type Transaction = brz_mysql::MysqlTransactionService;
 
     fn with_route<R: brz_mysql::MysqlRouting + 'static>(&self, _: R) -> brz_mysql::MysqlService {
@@ -586,46 +595,6 @@ impl brz_mysql::Mysql for WriteCapture {
             rows_affected: 0,
             last_insert_id: 0,
         })
-    }
-
-    async fn fetch_optional<S, A, T>(&self, _: S, _: A) -> MysqlResult<Option<T>>
-    where
-        S: AsRef<str> + Send,
-        A: brz_mysql::MysqlArgs + Send,
-        T: brz_mysql::FromMysqlRow + Send,
-    {
-        panic!("unexpected fetch_optional")
-    }
-
-    async fn fetch_all<S, A, T>(&self, _: S, _: A) -> MysqlResult<Vec<T>>
-    where
-        S: AsRef<str> + Send,
-        A: brz_mysql::MysqlArgs + Send,
-        T: brz_mysql::FromMysqlRow + Send,
-    {
-        panic!("unexpected fetch_all")
-    }
-
-    async fn fetch_one<S, A, T>(&self, _: S, _: A) -> MysqlResult<T>
-    where
-        S: AsRef<str> + Send,
-        A: brz_mysql::MysqlArgs + Send,
-        T: brz_mysql::FromMysqlRow + Send,
-    {
-        panic!("unexpected fetch_one")
-    }
-
-    fn fetch<'a, S, A, T>(
-        &'a self,
-        _: S,
-        _: A,
-    ) -> impl futures_util::Stream<Item = MysqlResult<T>> + Send + 'a
-    where
-        S: AsRef<str> + Send + 'a,
-        A: brz_mysql::MysqlArgs + Send + 'a,
-        T: brz_mysql::FromMysqlRow + Send + 'a,
-    {
-        futures_util::stream::once(async { panic!("unexpected streaming query") })
     }
 
     async fn with_transaction<T, F>(&self, _: F) -> MysqlResult<T>

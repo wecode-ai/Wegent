@@ -6,6 +6,7 @@ use crate::auth::UserRow;
 use crate::flexible_auth::SessionOrApiKeyUser;
 use crate::sql_test_support::mysql_rows::{MysqlRows, Value as Cell};
 use crate::task_store::DefaultTaskStore;
+use brz_http_server::StatusCode;
 
 fn user() -> SessionOrApiKeyUser {
     SessionOrApiKeyUser(UserRow {

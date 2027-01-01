@@ -121,6 +121,12 @@ impl RecordingMysql {
 }
 
 impl Mysql for RecordingMysql {
+    wegent_backend_test_support::mysql_read_stubs! {
+        shared;
+        fetch_one => Err(brz_mysql::MysqlError::RowNotFound),
+        fetch => futures_util::stream::empty(),
+    }
+
     type Transaction = RecordingTransaction;
 
     fn with_route<R: MysqlRouting + 'static>(&self, _: R) -> MysqlService {
@@ -161,28 +167,6 @@ impl Mysql for RecordingMysql {
             rows_affected: 1,
             last_insert_id: 0,
         })
-    }
-
-    async fn fetch_one<S, A, T>(&self, _: S, _: A) -> MysqlResult<T>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        Err(brz_mysql::MysqlError::RowNotFound)
-    }
-
-    fn fetch<'a, S, A, T>(
-        &'a self,
-        _: S,
-        _: A,
-    ) -> impl futures_util::Stream<Item = MysqlResult<T>> + Send + 'a
-    where
-        S: AsRef<str> + Send + 'a,
-        A: MysqlArgs + Send + 'a,
-        T: FromMysqlRow + Send + 'a,
-    {
-        futures_util::stream::empty()
     }
 
     async fn with_transaction<T, F>(&self, operation: F) -> MysqlResult<T>
@@ -291,6 +275,12 @@ pub(super) struct RecordingTransaction {
 }
 
 impl MysqlTransaction for RecordingTransaction {
+    wegent_backend_test_support::mysql_read_stubs! {
+        transaction;
+        fetch_one => Err(brz_mysql::MysqlError::RowNotFound),
+        fetch => futures_util::stream::empty(),
+    }
+
     async fn execute<S, A>(&mut self, sql: S, _: A) -> MysqlResult<MysqlExecution>
     where
         S: AsRef<str> + Send,
@@ -349,15 +339,6 @@ impl MysqlTransaction for RecordingTransaction {
         Ok(None)
     }
 
-    async fn fetch_one<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<T>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        Err(brz_mysql::MysqlError::RowNotFound)
-    }
-
     async fn fetch_all<S, A, T>(&mut self, sql: S, _: A) -> MysqlResult<Vec<T>>
     where
         S: AsRef<str> + Send,
@@ -375,18 +356,5 @@ impl MysqlTransaction for RecordingTransaction {
                 .collect();
         }
         Ok(Vec::new())
-    }
-
-    fn fetch<'a, S, A, T>(
-        &'a mut self,
-        _: S,
-        _: A,
-    ) -> impl futures_util::Stream<Item = MysqlResult<T>> + Send + 'a
-    where
-        S: AsRef<str> + Send + 'a,
-        A: MysqlArgs + Send + 'a,
-        T: FromMysqlRow + Send + 'a,
-    {
-        futures_util::stream::empty()
     }
 }

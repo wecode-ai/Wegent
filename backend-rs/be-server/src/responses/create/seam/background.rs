@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{DispatchResources, ExecutionRequest, FastApiError, StatusCode, persist_build_failure};
+use super::{DispatchResources, ExecutionRequest, FastApiError, persist_build_failure};
 use crate::responses::dispatch::{ChatShellJob, ConsumerState, DefaultDispatchJob};
 use std::sync::Arc;
 
@@ -22,10 +22,7 @@ pub(super) async fn enqueue_chat_shell(
             Some("dispatch_error"),
         )
         .await;
-        return Err(FastApiError::detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            message,
-        ));
+        return Err(FastApiError::internal_server_error(message));
     };
     let job = DefaultDispatchJob::ChatShell(Box::new(ChatShellJob {
         task_id,
@@ -64,10 +61,7 @@ pub(super) async fn enqueue(
             Some("dispatch_error"),
         )
         .await;
-        return Err(FastApiError::detail(
-            StatusCode::SERVICE_UNAVAILABLE,
-            message,
-        ));
+        return Err(FastApiError::service_unavailable(message));
     }
     Ok(())
 }
@@ -124,10 +118,7 @@ pub(crate) async fn dispatch_scheduled_executor(
     let job = prepared.and_then(|request| {
         let target = super::chat_target(&request, &routing::shell_type(&request), None);
         if target.mode != CommunicationMode::HttpCallback {
-            return Err(FastApiError::detail(
-                StatusCode::BAD_REQUEST,
-                "Expected a coding executor",
-            ));
+            return Err(FastApiError::bad_request("Expected a coding executor"));
         }
         let url = target.url.as_deref().ok_or_else(FastApiError::internal)?;
         Ok(super::chat::executor_job(

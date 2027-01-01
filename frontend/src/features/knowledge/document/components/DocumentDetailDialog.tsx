@@ -20,16 +20,8 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { Dialog, DialogContent, DialogHeader } from '@/components/ui/dialog'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Spinner } from '@/components/ui/spinner'
@@ -793,22 +785,17 @@ export function DocumentDetailDialog({
       </Dialog>
 
       {/* Discard Changes Confirmation Dialog */}
-      <AlertDialog open={showDiscardDialog} onOpenChange={setShowDiscardDialog}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('document.document.detail.discardChanges')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('document.document.detail.unsavedChanges')}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction onClick={handleDiscardChanges}>
-              {t('document.document.detail.discardChanges')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmationDialog
+        open={showDiscardDialog}
+        onOpenChange={setShowDiscardDialog}
+        title={t('document.document.detail.discardChanges')}
+        description={t('document.document.detail.unsavedChanges')}
+      >
+        <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+        <AlertDialogAction onClick={handleDiscardChanges}>
+          {t('document.document.detail.discardChanges')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
     </>
   )
 }

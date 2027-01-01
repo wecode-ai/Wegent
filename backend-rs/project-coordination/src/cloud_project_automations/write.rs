@@ -148,10 +148,7 @@ async fn mutate(
                 Operation::Patch(id, _) => {
                     let rule = locked_rule(tx, project, id).await?;
                     if values["version"] != rule.version {
-                        return Err(FastApiError::detail(
-                            StatusCode::CONFLICT,
-                            "Automation version conflict",
-                        ));
+                        return Err(FastApiError::conflict("Automation version conflict"));
                     }
                     Some(
                         mutation::save(
@@ -216,10 +213,10 @@ async fn promote_workflow(
         let user=session_user_in_transaction(tx,&principal).await.map_err(session_auth_error)?;
         let access=require_role(&TransactionView::new(tx,&state.mysql),project,user.id,"Maintainer").await?;
         let parent=project_row(tx,project,true).await?;
-        if parent.version!=version{return Err(FastApiError::detail(StatusCode::CONFLICT,"Cloud project changed"));}
+        if parent.version!=version{return Err(FastApiError::conflict("Cloud project changed"));}
         if let Some(previous)=super::text(&parent.metadata.0["workflow_automation_id"]){
             let active:Option<(i32,)>=tx.fetch_optional(format!("SELECT 1 FROM loop_items WHERE id=? AND resource_type='automation_rule' AND {} FOR UPDATE",crate::project_store::LIVE),(previous,)).await.map_err(internal_error)?;
-            if active.is_some(){return Err(FastApiError::detail(StatusCode::CONFLICT,"Project workflow has already been promoted"));}
+            if active.is_some(){return Err(FastApiError::conflict("Project workflow has already been promoted"));}
         }
         let id=mutation::save(tx,state,project,&access.project,&user,values,None).await?;
         let reset=json!({"version":workflow["version"],"stage_mode":"none","advancement_policy":"manual","coordinator_prompt":"","approval_policy":"required","ai_automation_rule_id":null,"execution_config":null,"nodes":[]});

@@ -32,8 +32,7 @@ pub(in crate::runtime_work::handler) fn projection_error() -> AppIpcError {
 }
 
 pub(super) fn denied() -> AppIpcError {
-    AppIpcError::new(
-        "permission_denied",
+    AppIpcError::permission_denied(
         "CI waits require an authorized task and its delegated PR/MR or a Git resource in its workspace",
     )
 }

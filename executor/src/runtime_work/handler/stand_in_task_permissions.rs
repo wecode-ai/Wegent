@@ -493,8 +493,7 @@ impl RuntimeWorkRpcHandler {
             _ => return Ok(None),
         };
         connection.map(Some).ok_or_else(|| {
-            AppIpcError::new(
-                "permission_denied",
+            AppIpcError::permission_denied(
                 "Sign in with the account that granted these task permissions",
             )
         })
@@ -995,7 +994,7 @@ impl RuntimeWorkRpcHandler {
         self.verify_local_stand_in_owner(user)?;
         let task = super::stand_in_tasks::required(&payload, "taskId")?;
         let permissions = StandInTaskPermissions::deserialize(&payload[TASK_PERMISSIONS])
-            .map_err(|_| AppIpcError::new("bad_request", "Invalid Stand-in task permissions"))?;
+            .map_err(|_| AppIpcError::bad_request("Invalid Stand-in task permissions"))?;
         let gate = self.task_send_gate(task);
         let _guard = gate.lock().await;
         let permission_connection = self.backend_connection_snapshot()?;

@@ -37,10 +37,11 @@ export function useTeamCapabilityGroups({
       ? { all: false, groupNames: [initialGroupName] }
       : { all: true, groupNames: [] }
   )
-  const loadStateRef = useRef<{ accountId?: number } | null>(null)
+  const loadStateRef = useRef<{ accountId?: number; controller: AbortController } | null>(null)
 
   const reload = useCallback(async () => {
-    const request = { accountId }
+    loadStateRef.current?.controller.abort()
+    const request = { accountId, controller: new AbortController() }
     loadStateRef.current = request
     setDirectory(current => ({
       accountId,
@@ -48,7 +49,7 @@ export function useTeamCapabilityGroups({
       status: 'loading',
     }))
     try {
-      const response = await listGroups({ page: 1, limit: 100 })
+      const response = await listGroups({ page: 1, limit: 100 }, request.controller.signal)
       if (loadStateRef.current !== request) return
       setDirectory({ accountId, groups: response.items, status: 'ready' })
       setSelection(current => {
@@ -71,11 +72,22 @@ export function useTeamCapabilityGroups({
   }, [accountId])
 
   useEffect(() => {
-    if (loadStateRef.current?.accountId !== accountId) loadStateRef.current = null
+    if (loadStateRef.current?.accountId !== accountId) {
+      loadStateRef.current?.controller.abort()
+      loadStateRef.current = null
+    }
     if (enabled && !loadStateRef.current) {
       void reload()
     }
   }, [accountId, enabled, reload])
+
+  useEffect(
+    () => () => {
+      loadStateRef.current?.controller.abort()
+      loadStateRef.current = null
+    },
+    []
+  )
 
   useEffect(() => {
     if (initialGroupName) {

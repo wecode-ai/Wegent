@@ -13,7 +13,7 @@ use codex_state::{write_codex_state_db_thread, CodexStateDbThread};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::OnceLock,
 };
 use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
@@ -22,7 +22,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use rusqlite::Connection;
 use serde_json::{json, Value};
-use tokio::sync::{broadcast, mpsc, Mutex as AsyncMutex, OwnedMutexGuard};
+use tokio::sync::{broadcast, mpsc};
 use wegent_executor::{
     agents::{
         run_codex_app_server_turn_with_cancel, CodexAppServerClient, CodexAppServerTurnOptions,
@@ -54,41 +54,23 @@ mod runtime_capability_startup;
 #[path = "support/runtime_temporary_chat_persistence.rs"]
 mod runtime_temporary_chat_persistence;
 
-struct EnvLockGuard {
-    // Restore the environment before deleting fixtures and releasing the lock.
-    _environment: Vec<EnvGuard>,
-    _root: tempfile::TempDir,
-    _guard: OwnedMutexGuard<()>,
-}
-
-async fn env_lock() -> EnvLockGuard {
-    static LOCK: OnceLock<Arc<AsyncMutex<()>>> = OnceLock::new();
-    let guard = LOCK
-        .get_or_init(|| Arc::new(AsyncMutex::new(())))
-        .clone()
-        .lock_owned()
-        .await;
-    let root = tempfile::tempdir().unwrap();
-    let mut environment = Vec::new();
+async fn env_lock() -> runtime_rpc::RuntimeEnv {
+    let mut env = runtime_rpc::RuntimeEnv::isolated().await;
     for (key, directory) in [
         ("HOME", "home"),
-        ("CODEX_HOME", "codex"),
-        ("WEGENT_EXECUTOR_HOME", "executor"),
         ("WEGENT_WORKBENCH_HOME", "workbench"),
         ("WEGENT_CAPABILITIES_HOME", "capabilities"),
     ] {
-        let path = root.path().join(directory);
+        let path = env.root.path().join(directory);
         fs::create_dir_all(&path).unwrap();
-        environment.push(EnvGuard::set(key, &path));
+        env.variables.push(EnvGuard::set(key, &path));
     }
-    environment.push(EnvGuard::remove("WEGENT_CODEX_HOME"));
-    environment.push(EnvGuard::remove("CODEX_SQLITE_HOME"));
-    environment.push(EnvGuard::set("WEWORK_CODEX_SUBSCRIPTION_ENABLED", "false"));
-    EnvLockGuard {
-        _environment: environment,
-        _root: root,
-        _guard: guard,
-    }
+    env.variables.extend([
+        EnvGuard::remove("WEGENT_CODEX_HOME"),
+        EnvGuard::remove("CODEX_SQLITE_HOME"),
+        EnvGuard::set("WEWORK_CODEX_SUBSCRIPTION_ENABLED", "false"),
+    ]);
+    env
 }
 
 fn codex_execution_request(prompt: &str, workspace_path: &str, model_id: &str) -> Value {
@@ -217,12 +199,6 @@ fn turn_start_input_text(call: &Value) -> String {
 #[tokio::test]
 async fn runtime_task_forwards_all_local_project_roots_to_codex() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-multi-root-home", "dir"),
-    );
-    let codex_home = temp_path("runtime-multi-root-codex-home", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
     let first_root = temp_path("runtime-multi-root-web", "dir");
     let second_root = temp_path("runtime-multi-root-api", "dir");
     fs::create_dir_all(&first_root).unwrap();
@@ -319,13 +295,13 @@ async fn runtime_task_forwards_all_local_project_roots_to_codex() {
 #[tokio::test]
 async fn claude_runtime_task_uses_conversation_events_and_resumes_follow_up() {
     let _lock = env_lock().await;
-    let claude_home = _lock._root.path().join("claude");
+    let claude_home = _lock.root.path().join("claude");
     let _claude_home = EnvGuard::set("WEGENT_CLAUDE_HOME", &claude_home);
     let _claude_config = EnvGuard::set("CLAUDE_CONFIG_DIR", &claude_home);
     let _file_edit_hook = EnvGuard::remove("WEGENT_FILE_EDIT_HOOK_COMMAND");
-    let workspace = _lock._root.path().join("workspace");
+    let workspace = _lock.root.path().join("workspace");
     fs::create_dir_all(&workspace).unwrap();
-    let log_path = _lock._root.path().join("claude-args.jsonl");
+    let log_path = _lock.root.path().join("claude-args.jsonl");
     let fake_claude = write_fake_claude_runtime(&log_path);
     let (event_tx, mut events) = broadcast::channel(32);
     let handler = RuntimeWorkRpcHandler::with_event_sender("device-1", "/bin/false", event_tx);
@@ -468,11 +444,6 @@ async fn claude_runtime_task_uses_conversation_events_and_resumes_follow_up() {
 #[tokio::test]
 async fn runtime_tasks_send_accepts_address_content_source_and_attachments() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-send-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set("CODEX_HOME", temp_path("runtime-send-codex-home", "dir"));
     let sqlite_home = temp_path("runtime-send-sqlite", "dir");
     let _sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", &sqlite_home);
     write_codex_state_db_thread(
@@ -796,14 +767,6 @@ async fn runtime_tasks_send_accepts_address_content_source_and_attachments() {
 #[tokio::test]
 async fn runtime_tasks_create_uses_goal_started_turn_without_explicit_turn_start() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-create-goal-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-create-goal-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-create-goal-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -867,14 +830,6 @@ async fn runtime_tasks_create_uses_goal_started_turn_without_explicit_turn_start
 #[tokio::test]
 async fn runtime_tasks_send_goal_does_not_start_a_second_overlapping_turn() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-send-goal-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-send-goal-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-send-goal-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -943,14 +898,6 @@ async fn runtime_tasks_send_goal_does_not_start_a_second_overlapping_turn() {
 #[tokio::test]
 async fn runtime_tasks_reject_side_source_workspace_conflicts() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-side-workspace-conflict-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-side-workspace-conflict-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-side-workspace-conflict-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -1003,14 +950,6 @@ async fn runtime_tasks_reject_side_source_workspace_conflicts() {
 #[tokio::test]
 async fn runtime_tasks_reject_side_source_without_parent_workspace() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-side-missing-workspace-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-side-missing-workspace-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-side-missing-workspace-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -1068,14 +1007,6 @@ async fn runtime_tasks_fork_cloud_model_without_a_registered_source_route() {
 
 async fn assert_runtime_tasks_fork_completed_turn(cloud_model: bool) {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-fork-turn-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-fork-turn-codex-home", "dir"),
-    );
     let _wework_codex_home = EnvGuard::set(
         "WEGENT_CODEX_HOME",
         temp_path("runtime-fork-wework-codex-home", "dir"),
@@ -1239,12 +1170,7 @@ async fn assert_runtime_tasks_fork_completed_turn(cloud_model: bool) {
 #[tokio::test]
 async fn runtime_tasks_send_ephemeral_codex_thread_uses_loaded_thread_directly() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-ephemeral-follow-up-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-ephemeral-follow-up-codex-home", "dir"),
-    );
+    let executor_home = _lock.executor_home();
     let log_path = temp_path("runtime-ephemeral-follow-up-log", "jsonl");
     let fake_codex = write_fake_codex_ephemeral_two_turns(&log_path);
     seed_persisted_runtime_task(&executor_home, "side-chat-follow-up", "thread-ephemeral");
@@ -1429,14 +1355,6 @@ async fn runtime_tasks_send_ephemeral_codex_thread_uses_loaded_thread_directly()
 #[tokio::test]
 async fn runtime_tasks_keep_subscription_between_turns_and_release_it_on_archive() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-persistent-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-persistent-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-persistent-log", "jsonl");
     let fake_codex = write_fake_codex_persistent_two_turns(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -1542,14 +1460,6 @@ async fn runtime_tasks_keep_subscription_between_turns_and_release_it_on_archive
 #[tokio::test]
 async fn runtime_tasks_reload_a_generic_codex_thread_when_project_space_is_bound() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-project-space-upgrade-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-project-space-upgrade-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-project-space-upgrade-log", "jsonl");
     let fake_codex = write_fake_codex_persistent_two_turns(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -1644,14 +1554,6 @@ async fn runtime_tasks_reload_a_generic_codex_thread_when_project_space_is_bound
 #[tokio::test]
 async fn runtime_tasks_share_one_codex_app_server_across_handlers() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-shared-handlers-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-shared-handlers-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-shared-handlers-log", "jsonl");
     let fake_codex = write_fake_codex_persistent_two_turns(&log_path);
     let codex_binary = fake_codex.display().to_string();
@@ -1682,14 +1584,6 @@ async fn runtime_tasks_share_one_codex_app_server_across_handlers() {
 #[tokio::test]
 async fn runtime_proxy_applies_before_auxiliary_rpc_and_task_share_app_server() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-shared-proxy-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-shared-proxy-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-shared-proxy-log", "jsonl");
     let fake_codex = write_fake_codex_auxiliary_rpc_then_turn(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -1750,14 +1644,6 @@ async fn runtime_proxy_applies_before_auxiliary_rpc_and_task_share_app_server() 
 #[tokio::test]
 async fn duplicate_runtime_proxy_update_does_not_wait_for_stalled_codex_startup() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-duplicate-proxy-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-duplicate-proxy-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-duplicate-proxy-log", "jsonl");
     let fake_codex = write_fake_codex_hanging_initialize(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -1794,14 +1680,6 @@ async fn duplicate_runtime_proxy_update_does_not_wait_for_stalled_codex_startup(
 #[tokio::test]
 async fn runtime_tasks_do_not_restart_shared_codex_app_server_after_turn_failure() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-turn-failure-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-turn-failure-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-turn-failure-log", "jsonl");
     let fake_codex = write_fake_codex_failed_first_turn_stays_alive(&log_path);
     let (event_tx, mut events) = broadcast::channel(64);
@@ -1886,14 +1764,6 @@ async fn runtime_tasks_do_not_restart_shared_codex_app_server_after_turn_failure
 #[tokio::test]
 async fn runtime_tasks_route_interleaved_codex_notifications_by_thread_id() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-interleaved-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-interleaved-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-interleaved-log", "jsonl");
     let fake_codex = write_fake_codex_interleaved_threads(&log_path);
     let (event_tx, mut events) = broadcast::channel(128);
@@ -2007,14 +1877,6 @@ async fn runtime_tasks_route_interleaved_codex_notifications_by_thread_id() {
 #[tokio::test]
 async fn runtime_tasks_keep_shared_codex_alive_for_goal_continuation() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-goal-continuation-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-goal-continuation-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-goal-continuation-log", "jsonl");
     let fake_codex = write_fake_codex_goal_continuation(&log_path);
     let (event_tx, mut events) = broadcast::channel(64);
@@ -2105,14 +1967,6 @@ async fn runtime_tasks_keep_shared_codex_alive_for_goal_continuation() {
 #[tokio::test]
 async fn runtime_tasks_send_answers_pending_request_user_input_while_running() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-request-user-input-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-request-user-input-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-request-user-input-log", "jsonl");
     let fake_codex = write_fake_codex_request_user_input(&log_path);
     let (event_tx, mut events) = broadcast::channel(32);
@@ -2205,14 +2059,6 @@ async fn runtime_tasks_send_answers_pending_request_user_input_while_running() {
 #[tokio::test]
 async fn runtime_tasks_forward_and_accept_mcp_form_elicitation() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-mcp-elicitation-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-mcp-elicitation-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-mcp-elicitation-log", "jsonl");
     let fake_codex = write_fake_codex_mcp_elicitation(&log_path);
     let (event_tx, mut events) = broadcast::channel(32);
@@ -2331,14 +2177,6 @@ async fn runtime_tasks_forward_and_accept_mcp_form_elicitation() {
 #[tokio::test]
 async fn runtime_tasks_auto_approve_mcp_tool_calls_with_full_access() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-mcp-tool-approval-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-mcp-tool-approval-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-mcp-tool-approval-log", "jsonl");
     let fake_codex = write_fake_codex_mcp_tool_approval(&log_path);
     let (event_tx, mut events) = broadcast::channel(32);
@@ -2836,14 +2674,6 @@ async fn assert_no_mcp_approval_history(handler: &RuntimeWorkRpcHandler, task_id
 #[tokio::test]
 async fn runtime_tasks_auto_approve_legacy_mcp_tool_prompts_with_full_access() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-mcp-tool-prompt-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-mcp-tool-prompt-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-mcp-tool-prompt-log", "jsonl");
     let fake_codex = write_fake_codex_mcp_tool_request_user_input(&log_path);
     let (event_tx, mut events) = broadcast::channel(32);
@@ -2903,14 +2733,6 @@ async fn runtime_tasks_auto_approve_legacy_mcp_tool_prompts_with_full_access() {
 #[tokio::test]
 async fn runtime_tasks_interrupt_and_send_unblocks_pending_request_user_input() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-interrupt-input-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-interrupt-input-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-interrupt-input-log", "jsonl");
     let fake_codex = write_fake_codex_request_user_input(&log_path);
     let (event_tx, mut events) = broadcast::channel(32);
@@ -2982,14 +2804,6 @@ async fn runtime_tasks_interrupt_and_send_unblocks_pending_request_user_input() 
 #[tokio::test]
 async fn runtime_tasks_send_includes_local_text_attachment_content() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-send-text-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-send-text-codex-home", "dir"),
-    );
     let sqlite_home = temp_path("runtime-send-text-sqlite", "dir");
     let _sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", &sqlite_home);
     write_codex_state_db_thread(
@@ -3089,14 +2903,6 @@ async fn runtime_tasks_send_includes_local_text_attachment_content() {
 #[tokio::test]
 async fn runtime_tasks_create_rejects_missing_execution_request() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-create-missing-request-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-create-missing-request-codex-home", "dir"),
-    );
     let handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
 
     let error = handler
@@ -3119,14 +2925,6 @@ async fn runtime_tasks_create_rejects_missing_execution_request() {
 #[tokio::test]
 async fn runtime_tasks_send_rejects_missing_execution_request() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-send-missing-request-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-send-missing-request-codex-home", "dir"),
-    );
     let handler = RuntimeWorkRpcHandler::new("device-1", "/bin/false");
 
     let error = handler
@@ -3149,14 +2947,6 @@ async fn runtime_tasks_send_rejects_missing_execution_request() {
 #[tokio::test]
 async fn runtime_tasks_send_queues_running_local_task_only_when_requested() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-send-cancel-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-send-cancel-codex-home", "dir"),
-    );
     let fake_codex = write_fake_codex_hanging_turn(&temp_path("runtime-send-cancel-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
@@ -3263,12 +3053,7 @@ async fn runtime_tasks_send_queues_running_local_task_only_when_requested() {
 #[tokio::test]
 async fn runtime_tasks_send_delegates_provider_turn_admission_to_codex() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-send-provider-active-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-send-provider-active-codex-home", "dir"),
-    );
+    let executor_home = _lock.executor_home();
     seed_persisted_runtime_task(&executor_home, "local-task-1", "thread-1");
     let log_path = temp_path("runtime-send-provider-active-log", "jsonl");
     let fake_codex = write_fake_codex_hanging_turn(&log_path);
@@ -3332,12 +3117,7 @@ async fn runtime_tasks_send_delegates_provider_turn_admission_to_codex() {
 #[tokio::test]
 async fn runtime_tasks_send_keeps_the_persisted_workspace_when_payload_project_changes() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-send-workspace-authority-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-send-workspace-authority-codex-home", "dir"),
-    );
+    let executor_home = _lock.executor_home();
     seed_persisted_runtime_task_at_workspace(
         &executor_home,
         "local-task-1",
@@ -3393,12 +3173,7 @@ async fn runtime_tasks_send_keeps_the_persisted_workspace_when_payload_project_c
 #[tokio::test]
 async fn concurrent_runtime_task_sends_start_only_one_turn() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-concurrent-send-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-concurrent-send-codex-home", "dir"),
-    );
+    let executor_home = _lock.executor_home();
     seed_persisted_runtime_task(&executor_home, "local-task-1", "thread-1");
     let log_path = temp_path("runtime-concurrent-send-log", "jsonl");
     let fake_codex = write_fake_codex_concurrent_send(&log_path);
@@ -3467,16 +3242,10 @@ async fn concurrent_runtime_task_sends_start_only_one_turn() {
 #[tokio::test]
 async fn queued_worktree_task_does_not_create_worktree_before_slot_is_available() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-queued-worktree-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
     let workspace_root = temp_path("runtime-queued-worktree-workspace", "dir");
     let _workspace = EnvGuard::set("WORKSPACE_ROOT", &workspace_root);
     let _device_type = EnvGuard::set("DEVICE_TYPE", "cloud");
     let _persistent_storage = EnvGuard::set("WEGENT_WORKTREE_PERSISTENT_STORAGE_VERIFIED", "true");
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-queued-worktree-codex-home", "dir"),
-    );
     let source = temp_path("runtime-queued-worktree-source", "dir");
     initialize_git_repository(&source);
     let log_path = temp_path("runtime-queued-worktree-log", "jsonl");
@@ -3587,14 +3356,6 @@ async fn queued_worktree_task_does_not_create_worktree_before_slot_is_available(
 #[tokio::test]
 async fn runtime_tasks_guidance_steers_running_codex_turn() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-guidance-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-guidance-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-guidance-log", "jsonl");
     let attachments_dir = tempfile::tempdir().unwrap();
     let attachment_path = attachments_dir.path().join("notes.txt");
@@ -3709,14 +3470,6 @@ async fn runtime_tasks_guidance_steers_running_codex_turn() {
 #[tokio::test]
 async fn runtime_tasks_guidance_corrects_a_stale_turn_id_and_retries_once() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-guidance-retry-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-guidance-retry-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-guidance-retry-log", "jsonl");
     let fake_codex = write_fake_codex_hanging_turn_with_steer_mismatch(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -3768,14 +3521,6 @@ async fn runtime_tasks_guidance_corrects_a_stale_turn_id_and_retries_once() {
 #[tokio::test]
 async fn completed_turn_accepts_follow_up_after_late_guidance_response() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-guidance-completion-race-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-guidance-completion-race-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-guidance-completion-race-log", "jsonl");
     let steer_release_path = temp_path("runtime-guidance-completion-race-release", "flag");
     let fake_codex = write_fake_codex_turn_completes_during_steer(&log_path, &steer_release_path);
@@ -3852,14 +3597,6 @@ async fn completed_turn_accepts_follow_up_after_late_guidance_response() {
 #[tokio::test]
 async fn refreshed_transcript_resumes_the_thread_before_reading_its_snapshot() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-transcript-refresh-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-transcript-refresh-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-transcript-refresh-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -3913,14 +3650,6 @@ async fn refreshed_transcript_resumes_the_thread_before_reading_its_snapshot() {
 #[tokio::test]
 async fn refreshed_transcript_reads_without_resuming_an_active_thread() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-active-transcript-refresh-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-active-transcript-refresh-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-active-transcript-refresh-log", "jsonl");
     let fake_codex = write_fake_codex_hanging_turn(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -3967,14 +3696,6 @@ async fn refreshed_transcript_reads_without_resuming_an_active_thread() {
 #[tokio::test]
 async fn active_transcript_without_a_snapshot_reads_provider_history() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-active-transcript-no-snapshot-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-active-transcript-no-snapshot-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-active-transcript-no-snapshot-log", "jsonl");
     let fake_codex = write_fake_codex_hanging_turn(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -4020,14 +3741,6 @@ async fn active_transcript_without_a_snapshot_reads_provider_history() {
 #[tokio::test]
 async fn runtime_tasks_interrupt_and_send_starts_a_new_turn_after_interrupting() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-interrupt-send-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-interrupt-send-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-interrupt-send-log", "jsonl");
     let fake_codex = write_fake_codex_hanging_turn(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -4087,12 +3800,7 @@ async fn runtime_tasks_interrupt_and_send_starts_a_new_turn_after_interrupting()
 #[tokio::test]
 async fn runtime_tasks_interrupt_and_send_interrupts_a_provider_only_active_turn() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-provider-interrupt-send-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-provider-interrupt-send-codex-home", "dir"),
-    );
+    let executor_home = _lock.executor_home();
     seed_persisted_runtime_task(&executor_home, "local-task-1", "thread-1");
     let log_path = temp_path("runtime-provider-interrupt-send-log", "jsonl");
     let fake_codex = write_fake_codex_hanging_turn(&log_path);
@@ -4135,14 +3843,6 @@ async fn runtime_tasks_interrupt_and_send_interrupts_a_provider_only_active_turn
 #[tokio::test]
 async fn runtime_tasks_cancel_interrupts_running_codex_turn_without_killing_app_server() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-cancel-kill-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-cancel-kill-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-cancel-kill-log", "jsonl");
     let fake_codex = write_fake_codex_interruptible_turn(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -4189,14 +3889,6 @@ async fn runtime_tasks_cancel_interrupts_running_codex_turn_without_killing_app_
 #[tokio::test]
 async fn runtime_tasks_cancel_uses_startup_interrupt_before_first_turn_progress() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-cancel-startup-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-cancel-startup-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-cancel-startup-log", "jsonl");
     let fake_codex = write_fake_codex_startup_interrupt_race(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -4238,14 +3930,6 @@ async fn runtime_tasks_cancel_uses_startup_interrupt_before_first_turn_progress(
 #[tokio::test]
 async fn runtime_tasks_cancel_does_not_kill_shared_app_server_process_group() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-cancel-group-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-cancel-group-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-cancel-group-log", "jsonl");
     let fake_codex = write_fake_codex_spawns_worker(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -4286,14 +3970,6 @@ async fn runtime_tasks_cancel_does_not_kill_shared_app_server_process_group() {
 #[tokio::test]
 async fn runtime_tasks_send_after_cancel_resumes_started_thread_not_local_task_id() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-send-guide-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-send-guide-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-send-guide-log", "jsonl");
     let fake_codex = write_fake_codex_slow_first_turn(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -4348,12 +4024,7 @@ async fn runtime_tasks_send_after_cancel_resumes_started_thread_not_local_task_i
 #[tokio::test]
 async fn runtime_tasks_cancel_rejects_the_matching_pre_dispatch_send() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-cancel-pre-dispatch-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-cancel-pre-dispatch-codex-home", "dir"),
-    );
+    let executor_home = _lock.executor_home();
     seed_persisted_runtime_task(&executor_home, "local-task-1", "thread-1");
     let log_path = temp_path("runtime-cancel-pre-dispatch-log", "jsonl");
     let fake_codex = write_fake_codex_concurrent_send(&log_path);
@@ -4491,12 +4162,7 @@ async fn runtime_tasks_cancel_rejects_the_matching_pre_dispatch_send() {
 #[tokio::test]
 async fn runtime_tasks_cancel_preserves_a_completed_terminal_turn() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-cancel-completed-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-cancel-completed-codex-home", "dir"),
-    );
+    let executor_home = _lock.executor_home();
     seed_persisted_runtime_task(&executor_home, "local-task-1", "thread-1");
     let log_path = temp_path("runtime-cancel-completed-log", "jsonl");
     let fake_codex = write_fake_codex_concurrent_send(&log_path);
@@ -4537,14 +4203,6 @@ async fn runtime_tasks_cancel_preserves_a_completed_terminal_turn() {
 #[tokio::test]
 async fn runtime_tasks_send_uses_nested_address_runtime_handle_without_local_index() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-send-address-handle-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-send-address-handle-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-send-address-handle-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -4585,14 +4243,6 @@ async fn runtime_tasks_send_uses_nested_address_runtime_handle_without_local_ind
 #[tokio::test]
 async fn runtime_tasks_send_recovers_thread_from_unique_workspace_when_visible_task_id_is_stale() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-send-stale-visible-id-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-send-stale-visible-id-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-send-stale-visible-id-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -4641,14 +4291,6 @@ async fn runtime_tasks_rollback_restores_the_api_provider_after_cold_control_res
 
 async fn verify_rollback_inference_context(native: bool) {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-rollback-address-handle-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-rollback-address-handle-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-rollback-address-handle-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     std::fs::write(format!("{}.paginated-thread", log_path.display()), "").unwrap();
@@ -4730,14 +4372,6 @@ async fn verify_rollback_inference_context(native: bool) {
 #[tokio::test]
 async fn runtime_tasks_rollback_keeps_replacement_turn_for_legacy_threads() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-rollback-legacy-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-rollback-legacy-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-rollback-legacy-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -4784,12 +4418,7 @@ async fn runtime_tasks_rollback_keeps_replacement_turn_for_legacy_threads() {
 #[tokio::test]
 async fn runtime_tasks_rollback_reverts_persisted_temporary_threads() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-rollback-temporary-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-rollback-temporary-codex-home", "dir"),
-    );
+    let executor_home = _lock.executor_home();
     seed_runtime_task(
         &executor_home,
         "temporary-task",
@@ -4849,12 +4478,7 @@ async fn runtime_tasks_rollback_reverts_persisted_temporary_threads() {
 #[tokio::test]
 async fn runtime_tasks_rollback_keeps_ephemeral_threads_direct() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-rollback-ephemeral-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-rollback-ephemeral-codex-home", "dir"),
-    );
+    let executor_home = _lock.executor_home();
     seed_runtime_task(
         &executor_home,
         "ephemeral-task",
@@ -4916,14 +4540,9 @@ async fn runtime_tasks_rollback_keeps_ephemeral_threads_direct() {
 #[tokio::test]
 async fn runtime_tasks_rollback_uses_the_task_agent_home() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-rollback-agent-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
+    let executor_home = _lock.executor_home();
     let workbench_home = temp_path("runtime-rollback-workbench-home", "dir");
     let _workbench_home = EnvGuard::set("WEGENT_WORKBENCH_HOME", &workbench_home);
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-rollback-agent-default-home", "dir"),
-    );
     seed_runtime_task(
         &executor_home,
         "agent-home-task",
@@ -4985,12 +4604,7 @@ async fn runtime_tasks_rollback_uses_the_task_agent_home() {
 #[tokio::test]
 async fn runtime_tasks_rollback_serializes_with_concurrent_send() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-edit-send-race-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-edit-send-race-codex-home", "dir"),
-    );
+    let executor_home = _lock.executor_home();
     seed_persisted_runtime_task(&executor_home, "local-edit-race", "thread-1");
     let log_path = temp_path("runtime-edit-send-race-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
@@ -5142,12 +4756,7 @@ async fn runtime_tasks_rollback_serializes_with_concurrent_send() {
 #[tokio::test]
 async fn runtime_tasks_rollback_serializes_concurrent_edits() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-edit-edit-race-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-edit-edit-race-codex-home", "dir"),
-    );
+    let executor_home = _lock.executor_home();
     seed_persisted_runtime_task(&executor_home, "local-edit-race", "thread-1");
     let log_path = temp_path("runtime-edit-edit-race-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
@@ -5268,14 +4877,6 @@ async fn runtime_tasks_rollback_serializes_concurrent_edits() {
 #[tokio::test]
 async fn runtime_tasks_rollback_does_not_send_after_a_failed_revert() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-rollback-failure-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-rollback-failure-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-rollback-failure-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     std::fs::write(format!("{}.paginated-thread", log_path.display()), "").unwrap();

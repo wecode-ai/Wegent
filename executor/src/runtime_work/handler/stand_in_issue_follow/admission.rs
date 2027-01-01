@@ -1,11 +1,11 @@
 //! An accepted automatic message remains bound to its current follow grant.
 use super::*;
+use wegent_protocol::JsonFields;
 
 fn binding_id(request: &ExecutionRequest) -> Result<&str, AppIpcError> {
     request
         .extra
-        .get("issueFeedbackId")
-        .and_then(Value::as_str)
+        .get_str("issueFeedbackId")
         .ok_or_else(|| denied("Missing Issue feedback receipt"))
 }
 
@@ -54,8 +54,7 @@ impl RuntimeWorkRpcHandler {
         let id = binding_id(request)?;
         let user = request
             .extra
-            .get("user_id")
-            .and_then(Value::as_i64)
+            .get_i64("user_id")
             .filter(|user| *user >= 0)
             .ok_or_else(|| denied("Missing Issue feedback owner"))?;
         self.verify_local_stand_in_owner(user)?;
@@ -63,8 +62,7 @@ impl RuntimeWorkRpcHandler {
         let role_id = origin["standInId"].as_str().unwrap_or("@primary");
         let task = request
             .extra
-            .get("runtimeLocalTaskId")
-            .and_then(Value::as_str)
+            .get_str("runtimeLocalTaskId")
             .or_else(|| origin["runtimeTaskId"].as_str())
             .unwrap_or(&request.task_id);
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;

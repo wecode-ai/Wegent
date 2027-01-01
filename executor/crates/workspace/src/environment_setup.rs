@@ -7,8 +7,8 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+use wegent_protocol::JsonFields;
 
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::{process::Command, time::timeout};
 
@@ -30,8 +30,7 @@ pub async fn prepare_execution_environment(request: &ExecutionRequest) -> Result
         .ok_or_else(|| "Execution environment setup requires a workspace path".to_owned())?;
     let environment_root = request
         .extra
-        .get("environment_root")
-        .and_then(Value::as_str)
+        .get_str("environment_root")
         .map(PathBuf::from)
         .unwrap_or_else(|| cwd.clone());
     let marker = setup_marker_path(&environment_root, &setup.fingerprint);
@@ -155,14 +154,12 @@ fn setup_definition(request: &ExecutionRequest) -> Result<SetupDefinition, Strin
         .iter()
         .map(|value| {
             let command = value
-                .get("command")
-                .and_then(Value::as_str)
+                .get_str("command")
                 .map(str::trim)
                 .filter(|command| !command.is_empty())
                 .ok_or_else(|| "Execution environment setup step command is required".to_owned())?;
             let working_directory = value
-                .get("workingDirectory")
-                .and_then(Value::as_str)
+                .get_str("workingDirectory")
                 .map(str::trim)
                 .unwrap_or_default();
             let working_directory = PathBuf::from(working_directory);
@@ -184,8 +181,7 @@ fn setup_definition(request: &ExecutionRequest) -> Result<SetupDefinition, Strin
     Ok(SetupDefinition {
         steps,
         fingerprint: setup
-            .get("fingerprint")
-            .and_then(Value::as_str)
+            .get_str("fingerprint")
             .map(str::trim)
             .unwrap_or_default()
             .to_owned(),

@@ -13,16 +13,8 @@ import {
   DialogDescription,
   DialogFooter,
 } from '@/components/ui/dialog'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { Button } from '@/components/ui/button'
 import { Loader2 } from 'lucide-react'
 import { CheckCircleIcon } from '@heroicons/react/24/outline'
@@ -236,34 +228,29 @@ const GlobalAdminSetupWizard: React.FC = () => {
       </Dialog>
 
       {/* Skip Confirmation Dialog */}
-      <AlertDialog open={isSkipDialogOpen} onOpenChange={setIsSkipDialogOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('setup_wizard.skip_confirm_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('setup_wizard.skip_confirm_message')}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogAction onClick={handleSkip} disabled={completing}>
-              {completing ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  {t('common.loading')}
-                </>
-              ) : (
-                t('setup_wizard.skip_confirm_yes')
-              )}
-            </AlertDialogAction>
-            <AlertDialogCancel
-              disabled={completing}
-              className="bg-primary text-white hover:bg-primary/90"
-            >
-              {t('setup_wizard.skip_confirm_no')}
-            </AlertDialogCancel>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmationDialog
+        open={isSkipDialogOpen}
+        onOpenChange={setIsSkipDialogOpen}
+        title={t('setup_wizard.skip_confirm_title')}
+        description={t('setup_wizard.skip_confirm_message')}
+      >
+        <AlertDialogAction onClick={handleSkip} disabled={completing}>
+          {completing ? (
+            <>
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              {t('common.loading')}
+            </>
+          ) : (
+            t('setup_wizard.skip_confirm_yes')
+          )}
+        </AlertDialogAction>
+        <AlertDialogCancel
+          disabled={completing}
+          className="bg-primary text-white hover:bg-primary/90"
+        >
+          {t('setup_wizard.skip_confirm_no')}
+        </AlertDialogCancel>
+      </ConfirmationDialog>
     </>
   )
 }

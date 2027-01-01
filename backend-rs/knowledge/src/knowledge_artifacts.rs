@@ -9,7 +9,7 @@ use crate::http_compat::FastApiError;
 use brz_mysql::FromMysqlRow;
 
 fn not_found(detail: &str) -> FastApiError {
-    FastApiError::detail(brz_http_server::StatusCode::NOT_FOUND, detail)
+    FastApiError::not_found(detail)
 }
 
 pub async fn resolve_node_scope(
@@ -42,7 +42,7 @@ pub async fn resolve_node_scope(
         "SELECT artifact_type, status, content, source_document_ids FROM knowledge_artifacts WHERE knowledge_base_id=? AND artifact_id=?",
         (knowledge_base_id, artifact_id),
     ).await.map_err(internal)?.ok_or_else(|| not_found("Artifact not found"))?;
-    let invalid = |message| FastApiError::detail(brz_http_server::StatusCode::BAD_REQUEST, message);
+    let invalid = |message| FastApiError::bad_request(message);
     if artifact.status != "succeeded" || artifact.artifact_type != "mind_map" {
         return Err(invalid("Interactive mind map is not available"));
     }
@@ -86,10 +86,7 @@ pub async fn resolve_node_scope(
 
 fn internal(error: impl std::fmt::Debug) -> FastApiError {
     tracing::error!(?error, "knowledge artifacts dependency failure");
-    FastApiError::detail(
-        brz_http_server::StatusCode::SERVICE_UNAVAILABLE,
-        "Artifact generation is unavailable",
-    )
+    FastApiError::service_unavailable("Artifact generation is unavailable")
 }
 
 /// Return the active, indexed subset of the requested knowledge-base documents.

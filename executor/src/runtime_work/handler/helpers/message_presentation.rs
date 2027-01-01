@@ -5,7 +5,7 @@ fn normalize_user_message_presentation(payload: &mut Value) -> Result<(), AppIpc
         return Ok(());
     };
     let invalid = || {
-        AppIpcError::new("bad_request", "An explicit message presentation requires visible content and a stable client message ID")
+        AppIpcError::bad_request("An explicit message presentation requires visible content and a stable client message ID")
     };
     let content = presentation
         .get("content")

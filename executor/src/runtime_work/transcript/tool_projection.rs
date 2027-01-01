@@ -5,6 +5,7 @@
 use super::*;
 use crate::runtime_work::codex_user_input::async_question_render_payload;
 use sha2::{Digest, Sha256};
+use wegent_protocol::JsonFields;
 
 fn command_block(item: &Value, timestamp: i64, options: TranscriptBuildOptions) -> Value {
     let mut block = new_tool_block(
@@ -89,7 +90,7 @@ fn merge_tool_timing(object: &mut Map<String, Value>, item: &Value) {
         return;
     }
     // Acknowledging a question does not change when the tool originally raised it.
-    if object.get("tool_name").and_then(Value::as_str) != Some("request_user_input") {
+    if object.get_str("tool_name") != Some("request_user_input") {
         if let Some(timestamp) = item_timestamp(item) {
             object.insert("timestamp".to_owned(), json!(timestamp));
         }
@@ -235,12 +236,9 @@ fn insert_request_user_input_render_payload(object: &mut Map<String, Value>, ite
         let call_id = tool_call_id(item);
         let async_payload = (tool_name(item) == "request_user_input_async")
             .then(|| {
-                payload
-                    .get("questions")
-                    .and_then(Value::as_array)
-                    .and_then(|questions| {
-                        async_question_render_payload(call_id.as_str(), questions)
-                    })
+                payload.get_array("questions").and_then(|questions| {
+                    async_question_render_payload(call_id.as_str(), questions)
+                })
             })
             .flatten();
         let render_payload = async_payload.unwrap_or_else(|| {
@@ -263,15 +261,13 @@ fn insert_request_user_input_render_payload(object: &mut Map<String, Value>, ite
     let Some(payload) = object
         .get_mut("render_payload")
         .and_then(Value::as_object_mut)
-        .filter(|payload| {
-            payload.get("kind").and_then(Value::as_str) == Some("request_user_input")
-        })
+        .filter(|payload| payload.get_str("kind") == Some("request_user_input"))
     else {
         return;
     };
     // Async questions are answered by the next user message, so the tool output
     // ("accepted") is never the answer.
-    if payload.get("delivery").and_then(Value::as_str) == Some("async") {
+    if payload.get_str("delivery") == Some("async") {
         return;
     }
     let Some(response) = output_payload_text(item)
@@ -359,11 +355,7 @@ pub(super) fn limit_content_field(value: &mut Value, max_chars: usize) {
     let Some(object) = value.as_object_mut() else {
         return;
     };
-    let Some(content) = object
-        .get("content")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-    else {
+    let Some(content) = object.get_str("content").map(str::to_owned) else {
         return;
     };
     let original_chars = content.chars().count();

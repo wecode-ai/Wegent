@@ -27,7 +27,7 @@
 
 use std::time::{Duration, Instant};
 
-use brz_http_server::{Context, ContextBinding, StatusCode};
+use brz_http_server::{Context, ContextBinding};
 use brz_mysql::RequestMysql;
 use brz_redis::RequestRedis;
 use chrono::{SecondsFormat, Timelike, Utc};
@@ -126,8 +126,7 @@ pub fn require_personal_control(
     }) {
         return Ok(true);
     }
-    Err(FastApiError::detail(
-        StatusCode::FORBIDDEN,
+    Err(FastApiError::forbidden(
         "A personal execution for the connected account is required",
     ))
 }
@@ -251,8 +250,7 @@ async fn get_runtime_transcript(
                 device_id = request.device_id,
                 "runtime transcript transfer timed out"
             );
-            Err(FastApiError::detail(
-                StatusCode::BAD_GATEWAY,
+            Err(FastApiError::bad_gateway(
                 "Runtime transcript transfer timed out",
             ))
         }
@@ -334,10 +332,7 @@ async fn read_complete_transcript(
 /// `HTTPException(502, "Runtime returned an invalid conversation response")`.
 fn invalid_transcript_transfer(reason: &'static str) -> FastApiError {
     tracing::warn!(reason, "runtime transcript transfer rejected");
-    FastApiError::detail(
-        StatusCode::BAD_GATEWAY,
-        "Runtime returned an invalid conversation response",
-    )
+    FastApiError::bad_gateway("Runtime returned an invalid conversation response")
 }
 
 /// One authorized packet read: address resolution, the owned device RPC, and
@@ -433,15 +428,11 @@ async fn read_packet(
                 local_task_id = address.task_id,
                 "invalid runtime transcript chunk response"
             );
-            FastApiError::detail(
-                StatusCode::BAD_GATEWAY,
-                "Runtime returned an invalid conversation response",
-            )
+            FastApiError::bad_gateway("Runtime returned an invalid conversation response")
         });
     }
     if !matches!(result.get("turns"), Some(Value::Array(_))) {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_GATEWAY,
+        return Err(FastApiError::bad_gateway(
             "Runtime transcript response is missing canonical turns",
         ));
     }
@@ -454,10 +445,7 @@ async fn read_packet(
                 local_task_id = address.task_id,
                 "invalid runtime transcript response"
             );
-            FastApiError::detail(
-                StatusCode::BAD_GATEWAY,
-                "Runtime returned an invalid conversation response",
-            )
+            FastApiError::bad_gateway("Runtime returned an invalid conversation response")
         })
 }
 
@@ -471,10 +459,7 @@ pub(crate) async fn ensure_owned_device(
 ) -> Result<(), FastApiError> {
     match resolve_session_device(&state.devices.mysql, user_id, device_id).await {
         Ok(Some(_)) => Ok(()),
-        Ok(None) => Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Device not found or access denied",
-        )),
+        Ok(None) => Err(FastApiError::not_found("Device not found or access denied")),
         Err(error) => {
             tracing::error!(%error, user_id, device_id, "device identity lookup failed");
             Err(FastApiError::unhandled())
@@ -756,7 +741,7 @@ fn transcript_rpc_error(error: RuntimeCallError, logical_device_id: &str) -> Fas
 }
 
 fn rpc_failure(message: impl Into<String>) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_GATEWAY, message)
+    FastApiError::bad_gateway(message)
 }
 
 /// `_raise_runtime_rpc_failure`: only the literal `false` sentinel fails.
@@ -773,7 +758,7 @@ fn raise_runtime_rpc_failure(result: &Value) -> Result<(), FastApiError> {
         .filter(|value| brz_json::adapters::python_truthy(value))
         .map(crate::device_commands::python_str)
         .unwrap_or_else(|| "Runtime RPC failed".to_string());
-    Err(FastApiError::detail(StatusCode::BAD_GATEWAY, detail))
+    Err(FastApiError::bad_gateway(detail))
 }
 
 /// `RuntimeTranscriptResponse`: the source model's field order, aliases and
@@ -781,6 +766,7 @@ fn raise_runtime_rpc_failure(result: &Value) -> Result<(), FastApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
     use serde_json::json;
 
     #[test]

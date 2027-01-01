@@ -1,5 +1,4 @@
 //! Explicit project coordination ownership; a binding never grants execution rights.
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
 use brz_redis::RedisService;
@@ -41,14 +40,11 @@ fn group_error(error: anyhow::Error) -> FastApiError {
 }
 
 fn conflict(message: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::CONFLICT, message)
+    FastApiError::conflict(message)
 }
 
 fn not_found() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::NOT_FOUND,
-        "Project coordination context not found",
-    )
+    FastApiError::not_found("Project coordination context not found")
 }
 
 fn canonical_id(value: &str) -> Result<i64, FastApiError> {
@@ -115,25 +111,19 @@ async fn set_project_coordinator_binding(
             "Project execution permission is required",
         ));
     }
-    let enabled = body["enabled"].as_bool().ok_or_else(|| {
-        FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "An explicit enabled state is required",
-        )
-    })?;
+    let enabled = body["enabled"]
+        .as_bool()
+        .ok_or_else(|| FastApiError::bad_request("An explicit enabled state is required"))?;
     let device = if enabled {
         let submitted = body["deviceId"]
             .as_str()
             .filter(|id| !id.is_empty())
-            .ok_or_else(|| {
-                FastApiError::detail(StatusCode::BAD_REQUEST, "A running device is required")
-            })?;
+            .ok_or_else(|| FastApiError::bad_request("A running device is required"))?;
         let group = groups::authorize(mysql, project_id, group_id, i64::from(actor.id))
             .await
             .map_err(group_error)?;
         if group["leader"]["kind"] != "agent" {
-            return Err(FastApiError::detail(
-                StatusCode::BAD_REQUEST,
+            return Err(FastApiError::bad_request(
                 "Configure an AI group leader before enabling automatic coordination",
             ));
         }

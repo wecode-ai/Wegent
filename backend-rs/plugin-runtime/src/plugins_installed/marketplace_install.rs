@@ -140,14 +140,12 @@ fn validate_local_request(
         return Ok(false);
     };
     if mode != LOCAL_DELIVERY_MODE {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "LOCAL_SYNC_PROTOCOL_UNSUPPORTED",
         ));
     }
     if !(instance.is_some_and(valid_identifier) && operation.is_some_and(valid_identifier)) {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "INVALID_LOCAL_SYNC_IDENTITY",
         ));
     }
@@ -343,21 +341,16 @@ async fn local_install(
         .operation_id
         .as_deref()
         .expect("local request has an operation id");
-    let intent_order = params.local_intent_order.ok_or_else(|| {
-        FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "INVALID_LOCAL_INTENT_ORDER",
-        )
-    })?;
+    let intent_order = params
+        .local_intent_order
+        .ok_or_else(|| FastApiError::unprocessable_entity("INVALID_LOCAL_INTENT_ORDER"))?;
     if intent_order <= 0 {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "INVALID_LOCAL_INTENT_ORDER",
         ));
     }
     if !valid_source_device(params.source_device_id.as_deref()) {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "INVALID_SOURCE_DEVICE_ID",
         ));
     }
@@ -902,7 +895,7 @@ fn map_local_error(error: MysqlError) -> FastApiError {
                 | "LOCAL_SYNC_DISABLED"
         )
     {
-        return FastApiError::detail(StatusCode::CONFLICT, reason);
+        return FastApiError::conflict(reason);
     }
     install_rejection(&error).unwrap_or_else(|| http_error(error))
 }
@@ -914,17 +907,15 @@ fn install_rejection(error: &MysqlError) -> Option<FastApiError> {
     Some(match reason.as_str() {
         "PRIVATE_FIRST_INSTALL_CONFLICT" => crate::plugins_marketplace::private_install_conflict(),
         "PLUGIN_RELEASE_CONFIRMATION_CHANGED" | "PLUGIN_RELEASE_CONFIRMATION_REQUIRED" => {
-            FastApiError::detail(StatusCode::CONFLICT, reason)
+            FastApiError::conflict(reason)
         }
-        legacy::UPGRADE | legacy::LATEST => FastApiError::detail(StatusCode::BAD_REQUEST, reason),
+        legacy::UPGRADE | legacy::LATEST => FastApiError::bad_request(reason),
         "BUILTIN_PACKAGE_MISSING" => {
             FastApiError::not_found("Marketplace plugin package not found")
         }
-        "INVALID_BUILTIN_ZIP" => {
-            FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid plugin ZIP")
-        }
+        "INVALID_BUILTIN_ZIP" => FastApiError::bad_request("Invalid plugin ZIP"),
         detail if detail.starts_with("Built-in plugin is unavailable: ") => {
-            FastApiError::detail(StatusCode::SERVICE_UNAVAILABLE, detail)
+            FastApiError::service_unavailable(detail)
         }
         "MARKETPLACE_PLUGIN_NOT_FOUND" => FastApiError::not_found("Marketplace plugin not found"),
         "INSTALLABLE_RELEASE_NOT_FOUND" => FastApiError::not_found("Installable release not found"),

@@ -5,6 +5,7 @@
 //! Incremental filesystem observer projecting Antigravity subagents and Swarm workers
 //! into Wework's standard `type: "subagent"` response blocks.
 
+use wegent_protocol::JsonFields;
 #[path = "subagent_observer/core.rs"]
 mod core;
 #[path = "subagent_observer/parsing.rs"]
@@ -112,17 +113,17 @@ pub(in crate::runtime_work::handler) fn coordination_tool_name(
     update: &Value,
 ) -> Option<&'static str> {
     let candidates = [
-        update.get("name").and_then(Value::as_str),
+        update.get_str("name"),
         update.pointer("/_meta/toolName").and_then(Value::as_str),
         update.pointer("/_meta/tool_name").and_then(Value::as_str),
-        update.get("title").and_then(Value::as_str),
+        update.get_str("title"),
     ];
     for raw in candidates.into_iter().flatten() {
         if let Some(matched) = match_coordination_name(raw) {
             return Some(matched);
         }
     }
-    let input = update.get("rawInput").and_then(Value::as_object)?;
+    let input = update.get_object("rawInput")?;
     if input.contains_key("TypeName") && input.contains_key("Role") && input.contains_key("Prompt")
     {
         return Some("invoke_subagent");
@@ -192,24 +193,21 @@ pub(super) fn extract_coordination_hint(
             Some(CoordinationHint::Subagent { role, prompt })
         }
         "swarm" => {
-            if raw_input.get("action").and_then(Value::as_str) != Some("add") {
+            if raw_input.get_str("action") != Some("add") {
                 return None;
             }
             let name = raw_input
-                .get("name")
-                .and_then(Value::as_str)
+                .get_str("name")
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(|value| truncate_utf8(value, 128))?;
             let brief = raw_input
-                .get("brief")
-                .and_then(Value::as_str)
+                .get_str("brief")
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(|value| truncate_utf8(value, MAX_CHILD_TEXT_BYTES));
             let tasks = raw_input
-                .get("tasks")
-                .and_then(Value::as_array)
+                .get_array("tasks")
                 .map(|items| {
                     items
                         .iter()
@@ -223,7 +221,7 @@ pub(super) fn extract_coordination_hint(
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let count = raw_input.get("n").and_then(Value::as_u64).unwrap_or(1);
+            let count = raw_input.get_u64("n").unwrap_or(1);
             Some(CoordinationHint::SwarmAdd {
                 name,
                 brief,

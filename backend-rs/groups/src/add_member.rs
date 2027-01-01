@@ -138,8 +138,7 @@ pub(super) async fn add_member(
         .await?
         .is_some()
     {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "User is already a member of this group",
         ));
     }

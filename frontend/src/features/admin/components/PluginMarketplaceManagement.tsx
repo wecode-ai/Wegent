@@ -35,13 +35,8 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import {
   Table,
   TableBody,
@@ -433,53 +428,44 @@ export default function PluginMarketplaceManagement() {
                   data-testid="plugin-management-search"
                 />
               </div>
-              <Select
+              <SelectField
                 value={source}
                 onValueChange={value => {
                   setPage(1)
                   setSource(value as SourceFilter)
                 }}
+                className="h-11"
+                data-testid="plugin-management-source-filter"
               >
-                <SelectTrigger className="h-11" data-testid="plugin-management-source-filter">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all" data-testid="plugin-management-source-all">
-                    {t('marketplace_management.plugins.filters.all_sources')}
-                  </SelectItem>
-                  <SelectItem
-                    value="wework-official"
-                    data-testid="plugin-management-source-official"
-                  >
-                    {t('marketplace_management.plugins.sources.wework-official')}
-                  </SelectItem>
-                  <SelectItem value="enterprise" data-testid="plugin-management-source-enterprise">
-                    {t('marketplace_management.plugins.sources.enterprise')}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-              <Select
+                <SelectItem value="all" data-testid="plugin-management-source-all">
+                  {t('marketplace_management.plugins.filters.all_sources')}
+                </SelectItem>
+                <SelectItem value="wework-official" data-testid="plugin-management-source-official">
+                  {t('marketplace_management.plugins.sources.wework-official')}
+                </SelectItem>
+                <SelectItem value="enterprise" data-testid="plugin-management-source-enterprise">
+                  {t('marketplace_management.plugins.sources.enterprise')}
+                </SelectItem>
+              </SelectField>
+              <SelectField
                 value={listingStatus}
                 onValueChange={value => {
                   setPage(1)
                   setListingStatus(value as ListingFilter)
                 }}
+                className="h-11"
+                data-testid="plugin-management-status-filter"
               >
-                <SelectTrigger className="h-11" data-testid="plugin-management-status-filter">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all" data-testid="plugin-management-status-all">
-                    {t('marketplace_management.plugins.filters.all_statuses')}
-                  </SelectItem>
-                  <SelectItem value="listed" data-testid="plugin-management-status-listed">
-                    {t('marketplace_management.plugins.statuses.listed')}
-                  </SelectItem>
-                  <SelectItem value="unlisted" data-testid="plugin-management-status-unlisted">
-                    {t('marketplace_management.plugins.statuses.unlisted')}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
+                <SelectItem value="all" data-testid="plugin-management-status-all">
+                  {t('marketplace_management.plugins.filters.all_statuses')}
+                </SelectItem>
+                <SelectItem value="listed" data-testid="plugin-management-status-listed">
+                  {t('marketplace_management.plugins.statuses.listed')}
+                </SelectItem>
+                <SelectItem value="unlisted" data-testid="plugin-management-status-unlisted">
+                  {t('marketplace_management.plugins.statuses.unlisted')}
+                </SelectItem>
+              </SelectField>
               <Button
                 type="button"
                 variant="outline"
