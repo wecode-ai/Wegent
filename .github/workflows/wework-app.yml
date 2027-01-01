@@ -986,7 +986,36 @@ jobs:
           set -euo pipefail
           title="Wework $RELEASE_VERSION"
           [[ "$RELEASE_CHANNEL" == "beta" ]] && title="$title Beta"
-          notes="$RUNNER_TEMP/wework-release-notes.md"
+          notes="$RUNNER_TEMP/wework-github-release.md"
+          downloads="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
+          installer_row() {
+            local installer="WeWork_${RELEASE_VERSION}_$3"
+            if [[ ! -f "release-assets/$installer" ]]; then
+              echo "::error::Missing installer for release notes: $installer" >&2
+              return 1
+            fi
+            printf '| %s | %s | [下载 / Download %s](%s/%s) |\n' "$1" "$2" "$4" "$downloads" "$installer"
+          }
+
+          changes="$RUNNER_TEMP/wework-release-notes.md"
+          {
+            echo '## 下载安装 / Download'
+            echo
+            echo '| 系统 / OS | 处理器 / Processor | 安装包 / Installer |'
+            echo '| --- | --- | --- |'
+            installer_row macOS 'Apple 芯片 / Apple silicon (M 系列 / M series)' macos_arm64.dmg DMG
+            installer_row macOS Intel macos_x64.dmg DMG
+            installer_row Windows 'x64 (Intel / AMD)' windows_x64-setup.exe EXE
+            installer_row Linux 'x86_64 (Intel / AMD)' linux_x86_64.AppImage AppImage
+            echo
+            echo '> 已安装 WeWork？可在应用内检查更新。无需下载 Assets 中的其他文件。'
+            echo '>'
+            echo '> Already have WeWork? Check for updates in the app. You can ignore the other files under Assets.'
+            if [[ -s "$changes" ]]; then
+              printf "\n## 本次更新 / What's new\n\n"
+              cat "$changes"
+            fi
+          } > "$notes"
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release edit "$RELEASE_TAG" \
               --target "$RELEASE_SHA" \
