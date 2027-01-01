@@ -201,11 +201,6 @@ export function conversationExecutionTools(
     if (active) active.label = subscription?.label ?? 'Antigravity'
     if (active && active === appKey) {
       active.managed_model_available = subscription?.managed_model_available
-      active.installed = subscription?.installed ?? active.installed
-      if (active.installed === false) {
-        active.providerAvailable = false
-        active.available = false
-      }
     }
   }
   const { groups } = indexedToolModels(models)

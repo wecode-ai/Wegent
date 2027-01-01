@@ -117,16 +117,31 @@ pub(in crate::runtime_work::handler) fn add_managed_installation(
     installations: &mut Value,
 ) -> Result<(), AppIpcError> {
     let path = provider_db_path();
-    let saved = if path.try_exists().map_err(store_error)? {
-        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(store_error)?;
-        stored_provider(&db, ANTIGRAVITY_ID)?
-    } else {
-        None
-    };
-    let provider = saved.unwrap_or_else(AcpProvider::antigravity);
-    installations[ANTIGRAVITY_ID] = json!(ANTIGRAVITY.find(&provider.executable).is_some());
-    Ok(())
+    let db = path
+        .try_exists()
+        .map_err(store_error)?
+        .then(|| Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY))
+        .transpose()
+        .map_err(store_error)?;
+    let mut paths = Installations::default();
+    let mut result = Ok(());
+    for id in [ANTIGRAVITY_ID, app_key::ID] {
+        if id == app_key::ID && !cfg!(target_os = "macos") {
+            continue;
+        }
+        let saved = db.as_ref().map_or(Ok(None), |db| stored_provider(db, id));
+        let provider = match saved {
+            Ok(Some(provider)) => provider,
+            Ok(None) if id == ANTIGRAVITY_ID => AcpProvider::antigravity(),
+            Ok(None) => continue,
+            Err(error) => {
+                result = Err(error);
+                continue;
+            }
+        };
+        installations[id] = json!(paths.find(ANTIGRAVITY, &provider.executable).is_some());
+    }
+    result
 }
 
 pub(in crate::runtime_work::handler) fn read_catalog(
@@ -198,6 +213,11 @@ fn collect_catalog(
     let invalid = inventory::visit(&tx, include_models, |provider, discovery, generation| {
         let mut descriptor = provider.descriptor(&discovery, include_config, &mut installations);
         if provider.id == app_key::ID {
+            if include_presets && !include_config {
+                descriptor["installed"] = json!(installations
+                    .find(ANTIGRAVITY, &provider.executable)
+                    .is_some());
+            }
             disconnected = discovery.error.is_some();
             match app_key::billing(&tx) {
                 Ok((enabled, _)) => descriptor["use_for_new_chats"] = json!(enabled),

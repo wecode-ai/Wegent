@@ -424,6 +424,22 @@ describe('runtimeModelSelection', () => {
     const merged = conversationExecutionTools(combined, inventory, true)
     expect(merged.size).toBe(1)
     expect(merged.get(selected.id)?.models).toEqual([models[1], managed])
+    const appOnly = conversationExecutionTools(
+      combined,
+      [
+        { ...sub, managed_model_available: false },
+        { ...app, installed: true },
+      ],
+      true
+    )
+    expect(appOnly.get(selected.id)?.models).toEqual([models[1]])
+    expect(appOnly.get(selected.id)?.preferredModel).toBe(models[1])
+    const managedOnly = conversationExecutionTools(
+      combined,
+      [inventory[0], { ...app, installed: false }],
+      true
+    )
+    expect(managedOnly.get(selected.id)?.models).toEqual([managed])
     const picker = conversationPickerIds(merged, selected.id, managed, 'acp:antigravity', true)
     expect(picker).toMatchObject({
       modelToolId: selected.id,
