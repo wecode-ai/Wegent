@@ -330,6 +330,30 @@ runs:
         done
         exit "$result"
 
+    # The installed binary is outside executor/target. Save compiler outputs
+    # before Electron packaging and OCI publication consume the warmup budget.
+    # A local crate can change without changing Cargo.lock. Refill this cache
+    # independently, once per dependency tree, never once per Executor source edit.
+    - name: Save macOS Executor incremental objects
+      if: inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && inputs.include-backend == 'true' && steps.macos-executor-incremental.outputs.cache-primary-key != '' && steps.macos-executor-incremental.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: executor/target/aarch64-apple-darwin/release/incremental
+        key: ${{ steps.macos-executor-incremental.outputs.cache-primary-key }}
+
+    - name: Keep only dependencies in the shared Cargo target
+      if: steps.missing-runtimes.outputs.executor == 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.macos-executor-target-cache.outputs.cache-hit != 'true'
+      id: clean-executor
+      shell: bash
+      run: .github/actions/build-wework-macos-e2e/clean-executor.sh
+
+    - name: Save macOS Executor build dependencies
+      if: steps.clean-executor.outcome == 'success' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: executor/target
+        key: ${{ steps.macos-executor-target-cache.outputs.cache-primary-key }}
+
     - name: Save shared macOS pnpm store
       if: steps.macos-build.outputs.cache-hit != 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.macos-pnpm-cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
@@ -451,28 +475,6 @@ runs:
       with:
         path: ~/.cache/wegent/wework-macos-e2e-runtimes/wegent-backend-rs
         key: ${{ steps.macos-backend-rs-runtime-cache.outputs.cache-primary-key }}
-
-    # A local crate can change without changing Cargo.lock. Refill this cache
-    # independently, once per dependency tree, never once per Executor source edit.
-    - name: Save macOS Executor incremental objects
-      if: inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && inputs.include-backend == 'true' && steps.macos-executor-incremental.outputs.cache-primary-key != '' && steps.macos-executor-incremental.outputs.cache-hit != 'true'
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-      with:
-        path: executor/target/aarch64-apple-darwin/release/incremental
-        key: ${{ steps.macos-executor-incremental.outputs.cache-primary-key }}
-
-    - name: Keep only dependencies in the shared Cargo target
-      if: steps.missing-runtimes.outputs.executor == 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.macos-executor-target-cache.outputs.cache-hit != 'true'
-      id: clean-executor
-      shell: bash
-      run: .github/actions/build-wework-macos-e2e/clean-executor.sh
-
-    - name: Save macOS Executor build dependencies
-      if: steps.clean-executor.outcome == 'success' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main'
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-      with:
-        path: executor/target
-        key: ${{ steps.macos-executor-target-cache.outputs.cache-primary-key }}
 
     - name: Save macOS Backend build dependencies
       if: inputs.include-backend == 'true' && steps.missing-runtimes.outputs.backend-rs == 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.macos-backend-target-cache.outputs.cache-hit != 'true'
