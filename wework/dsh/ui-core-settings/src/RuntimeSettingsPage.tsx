@@ -40,6 +40,39 @@ interface RuntimeSettingsPageProps {
   modelApi?: Pick<NonNullable<WorkbenchServices['modelApi']>, 'listModels'>
 }
 
+type ProfileApi = NonNullable<RuntimeSettingsPageProps['runtimeProfileApi']>
+
+// A settings route can reopen before the previous instance finishes saving.
+function createWriteTracker() {
+  const pending = new WeakMap<ProfileApi, Promise<void>>()
+  return {
+    track<T>(api: ProfileApi, request: Promise<T>) {
+      const previous = pending.get(api)
+      const settled = Promise.allSettled([previous, request]).then(() => {
+        if (pending.get(api) === settled) pending.delete(api)
+      })
+      pending.set(api, settled)
+      return request
+    },
+    beforeRead(api: ProfileApi, signal: AbortSignal) {
+      return pending.get(api)?.then(() => signal.throwIfAborted())
+    },
+  }
+}
+
+const defaultWrites = createWriteTracker()
+const profileWrites = createWriteTracker()
+
+function useActiveResource<T>(
+  resource: ReturnType<typeof createAsyncResource<T>>,
+  active: boolean
+) {
+  return useSyncExternalStore(
+    active ? resource.subscribe : subscribeIdleResource,
+    active ? resource.getSnapshot : getIdleResourceSnapshot
+  )
+}
+
 const noProfiles: RuntimeProfile[] = []
 const noDevices: DeviceInfo[] = []
 const noProjects = { projects: [], projectDefaults: {} as Record<string, string> }
@@ -51,42 +84,63 @@ function createRuntimeSettingsResources({
 }: RuntimeSettingsPageProps & {
   runtimeProfileApi: NonNullable<RuntimeSettingsPageProps['runtimeProfileApi']>
 }) {
+  // Release snapshots on detach so a retained tab never revives stale rows.
+  const activeOnly = { release: () => {} }
   return {
-    profiles: createAsyncResource('settings/runtime-profiles', signal =>
-      runtimeProfileApi.list(signal)
+    profiles: createAsyncResource(
+      'settings/runtime-profiles',
+      async signal => {
+        const pending = profileWrites.beforeRead(runtimeProfileApi, signal)
+        if (pending) await pending
+        return runtimeProfileApi.list(signal)
+      },
+      activeOnly
     ),
-    projects: createAsyncResource('settings/runtime-project-defaults', async signal => {
-      const projects = await runtimeProfileApi.listProjectDefaults(signal)
-      const projectDefaults = Object.fromEntries(
-        projects.map(project => [project.id, project.runtimeProfileId ?? ''])
-      )
-      return { projects, projectDefaults }
-    }),
+    projects: createAsyncResource(
+      'settings/runtime-project-defaults',
+      async signal => {
+        const pending = defaultWrites.beforeRead(runtimeProfileApi, signal)
+        if (pending) await pending
+        const projects = await runtimeProfileApi.listProjectDefaults(signal)
+        const projectDefaults = Object.fromEntries(
+          projects.map(project => [project.id, project.runtimeProfileId ?? ''])
+        )
+        return { projects, projectDefaults }
+      },
+      activeOnly
+    ),
     devices: createAsyncResource(
       'settings/runtime-devices',
-      () => deviceApi?.listDevices() ?? Promise.resolve([])
+      signal => deviceApi?.listDevices({ signal }) ?? Promise.resolve([]),
+      activeOnly
     ),
-    models: createAsyncResource('settings/runtime-models', async () => {
-      const response = await (modelApi?.listModels() ?? Promise.resolve({ data: [] }))
-      return response.data.filter(isSupportedModelFamily)
-    }),
+    models: createAsyncResource(
+      'settings/runtime-models',
+      async signal => {
+        const response = await (modelApi?.listModels({ signal }) ?? Promise.resolve({ data: [] }))
+        return response.data.filter(isSupportedModelFamily)
+      },
+      activeOnly
+    ),
   }
 }
 
 export function RuntimeSettingsPage(props: RuntimeSettingsPageProps) {
   const { t } = useTranslation('common')
-  const [source, setSource] = useState({ ...props, revision: 0 })
   const owner = useContext(WorkspaceTabPortalOwnerContext)
   const workspace = useOptionalWorkspaceTabs()
-  // Retained tabs observe the same settings URL. Only the active tab owns this list.
-  if (owner && workspace && owner !== workspace.activeTabId) return null
+  const active = !owner || !workspace || owner === workspace.activeTabId
+  const [source, setSource] = useState({ ...props, revision: 0, visited: active })
   if (
     source.runtimeProfileApi !== props.runtimeProfileApi ||
     source.deviceApi !== props.deviceApi ||
     source.modelApi !== props.modelApi
   ) {
-    setSource({ ...props, revision: source.revision + 1 })
+    setSource({ ...props, revision: source.revision + 1, visited: active })
+  } else if (active && !source.visited) {
+    setSource({ ...source, visited: true })
   }
+  if (!active && (!source.visited || !props.runtimeProfileApi)) return null
   if (!props.runtimeProfileApi)
     return (
       <SettingsPage data-testid="runtime-settings-page">
@@ -99,6 +153,7 @@ export function RuntimeSettingsPage(props: RuntimeSettingsPageProps) {
   return (
     <RuntimeSettingsContent
       key={source.revision}
+      active={active}
       {...props}
       runtimeProfileApi={props.runtimeProfileApi}
     />
@@ -107,29 +162,18 @@ export function RuntimeSettingsPage(props: RuntimeSettingsPageProps) {
 
 function RuntimeSettingsContent(
   props: RuntimeSettingsPageProps & {
-    runtimeProfileApi: NonNullable<RuntimeSettingsPageProps['runtimeProfileApi']>
+    active: boolean
+    runtimeProfileApi: ProfileApi
   }
 ) {
-  const { runtimeProfileApi } = props
+  const { runtimeProfileApi, active } = props
   const { t, i18n } = useTranslation('common')
   const [resources] = useState(() => createRuntimeSettingsResources(props))
   const [creating, setCreating] = useState(false)
-  const snapshot = useSyncExternalStore(
-    resources.profiles.subscribe,
-    resources.profiles.getSnapshot
-  )
-  const projectSnapshot = useSyncExternalStore(
-    resources.projects.subscribe,
-    resources.projects.getSnapshot
-  )
-  const deviceSnapshot = useSyncExternalStore(
-    resources.devices.subscribe,
-    resources.devices.getSnapshot
-  )
-  const modelSnapshot = useSyncExternalStore(
-    creating ? resources.models.subscribe : subscribeIdleResource,
-    creating ? resources.models.getSnapshot : getIdleResourceSnapshot
-  )
+  const snapshot = useActiveResource(resources.profiles, active)
+  const projectSnapshot = useActiveResource(resources.projects, active)
+  const deviceSnapshot = useActiveResource(resources.devices, active)
+  const modelSnapshot = useActiveResource(resources.models, active && creating)
   const profiles = snapshot.data ?? noProfiles
   const { projects, projectDefaults } = projectSnapshot.data ?? noProjects
   const devices = deviceSnapshot.data ?? noDevices
@@ -261,14 +305,17 @@ function RuntimeSettingsContent(
   const create = async () => {
     if (!name.trim() || !deviceId) return
     await perform('create', async () => {
-      await runtimeProfileApi.create({
-        name: name.trim(),
-        executionEnvironment: environment,
-        executionDeviceId: deviceId,
-        model,
-      })
-      if (!resources.profiles.hasSubscribers()) return
+      await profileWrites.track(
+        runtimeProfileApi,
+        runtimeProfileApi.create({
+          name: name.trim(),
+          executionEnvironment: environment,
+          executionDeviceId: deviceId,
+          model,
+        })
+      )
       setCreating(false)
+      if (!resources.profiles.hasSubscribers()) return
       await Promise.all([resources.profiles.reload(), resources.projects.reload()])
     })
   }
@@ -296,10 +343,11 @@ function RuntimeSettingsContent(
                     value={projectDefaults[String(project.id)] ?? ''}
                     onChange={profileId => {
                       void perform(`default:${project.id}`, async () => {
-                        const receipt = await runtimeProfileApi.setProjectDefault(
-                          project.id,
-                          profileId
+                        const receipt = await defaultWrites.track(
+                          runtimeProfileApi,
+                          runtimeProfileApi.setProjectDefault(project.id, profileId)
                         )
+                        if (!resources.projects.getSnapshot().data) return
                         resources.projects.update(
                           current =>
                             current && {
@@ -333,6 +381,7 @@ function RuntimeSettingsContent(
       t,
     ]
   )
+  if (!active) return null
   const failures = (
     [
       ['profiles', resources.profiles, snapshot],
@@ -451,7 +500,7 @@ function RuntimeSettingsContent(
             const { id, version } = deleting.profile
             void perform(`delete:${id}`, async () => {
               try {
-                await runtimeProfileApi.delete(id, version)
+                await profileWrites.track(runtimeProfileApi, runtimeProfileApi.delete(id, version))
                 if (resources.profiles.hasSubscribers()) {
                   resources.profiles.update(current =>
                     current?.filter(profile => profile.id !== id)
