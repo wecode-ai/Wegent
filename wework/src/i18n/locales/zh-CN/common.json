@@ -34,7 +34,7 @@
     "accessChanged": "你已无权管理此机器人账号，请联系所有者或管理员。",
     "transferred": "已将机器人账号 {{name}} 转让给 {{owner}}。",
     "newBot": "创建机器人账号",
-    "signedIn": "当前账号为 {{name}}。切换后，你将以所选账号的身份操作。",
+    "signedIn": "当前账号为 {{name}}。切换后，此窗口的云端操作将使用所选账号。",
     "owned": "我的机器人",
     "maintained": "我维护的机器人"
   },

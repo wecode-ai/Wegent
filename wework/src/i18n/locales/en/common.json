@@ -34,7 +34,7 @@
     "accessChanged": "You can no longer manage this bot. Check with its owner or an administrator.",
     "transferred": "Transferred {{name}} to {{owner}}.",
     "newBot": "Create bot account",
-    "signedIn": "Signed in as {{name}}. After switching, you’ll act as the selected account.",
+    "signedIn": "Signed in as {{name}}. Cloud actions in this window will use the selected account.",
     "owned": "My bot",
     "maintained": "Bot I maintain"
   },
