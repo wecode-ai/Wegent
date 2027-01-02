@@ -341,6 +341,8 @@ ENV DEVICE_SESSION_GATEWAY_PORT=17888
 ENV DEVICE_CODE_SERVER_ENABLED=true
 ENV DEVICE_TERMINAL_ENABLED=true
 
+COPY --chmod=0755 docker/device/wegent-device-upgrade.sh /usr/local/bin/wegent-device-upgrade
+
 RUN cat >/usr/local/bin/wegent-device-entrypoint <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -514,7 +516,11 @@ fi
 _write_probe="$WEGENT_EXECUTOR_HOME/.write-probe.$$"
 printf 'ok' >"$_write_probe"
 rm -f "$_write_probe"
-install -m 0755 /app/executor "$WEGENT_EXECUTOR_HOME/bin/wegent-executor"
+if [ -f "$WEGENT_EXECUTOR_HOME/upgrade/selection" ]; then
+    /usr/local/bin/wegent-device-upgrade --init
+else
+    install -m 0755 /app/executor "$WEGENT_EXECUTOR_HOME/bin/wegent-executor"
+fi
 ln -sfn /opt/wegent/connection-runtime "$WEGENT_EXECUTOR_HOME/bin/connection-runtime"
 ln -sfn /opt/wegent/dws "$WEGENT_EXECUTOR_HOME/bin/dws"
 
@@ -536,7 +542,7 @@ if [ "$DEVICE_CODE_SERVER_ENABLED" = "true" ] && [ "$DEVICE_SESSION_GATEWAY_ENAB
 fi
 
 if [ -n "${WEGENT_AUTH_TOKEN:-}" ]; then
-    "$WEGENT_EXECUTOR_HOME/bin/wegent-executor" >"$DEVICE_LOG_DIR/wegent-executor.log" 2>&1 &
+    /usr/local/bin/wegent-device-upgrade --launch >"$DEVICE_LOG_DIR/wegent-executor.log" 2>&1 &
     pids+=("$!")
 else
     echo "WEGENT_AUTH_TOKEN is not set; skipping wegent-executor startup" >&2

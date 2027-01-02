@@ -10,6 +10,25 @@ GitHub 的 `Wegent Release` 流程构建 amd64 和 arm64 设备镜像，核对�
 
 ## 远程 Docker
 
+### 在现有容器中升级 Executor
+
+在 Linux amd64 或 arm64 设备终端运行 `wegent-device-upgrade --check`，再运行 `wegent-device-upgrade`。脚本会从 GitHub Releases 选择最新的正式 Wegent 平台版本（`vX.Y.Z`），跳过桌面版、草稿和预发布版，校验同一版本、同一架构的整包与 SHA-256。
+
+历史镜像可以在容器内以 `wegent` 用户直接执行以下命令。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/wecode-ai/Wegent/main/docker/device/wegent-device-upgrade.sh -o /tmp/wegent-device-upgrade.sh
+bash /tmp/wegent-device-upgrade.sh
+```
+
+- 首次升级保留原执行文件，在容器可写层安装启动器。确认设备空闲且 Docker 已启用自动重启后，可以确认提示或使用 `--restart-container`。所有容器进程和终端会中断。重启策略未知时选否，待空闲后从宿主机运行 `docker restart <container>`。保留原容器和挂载。
+- 非交互模式默认只暂存，等同 `--no-restart`。已有进程管理器时可用 `--restart` 仅重启 Executor。历史版本不能可靠提供任务状态，激活前请确认任务已经结束。
+- 重新连接后运行 `wegent-device-upgrade --status`，核对运行版本、设备上线和历史会话。试启动前 60 秒内未注册就退出会自动恢复上一版，单纯网络中断不会触发回滚。手动执行 `wegent-device-upgrade --rollback` 可切回上一版 Executor 和运行依赖。
+- 通过 `--version X.Y.Z` 指定正式版本，`--force` 可重装同版本。离线设备可在装有 Bash 和 Node.js 的机器上执行 `WEGENT_DEVICE_ARCH=amd64 bash wegent-device-upgrade.sh --pack /tmp/device-upgrade.run`，按需改为 arm64，将生成的单文件复制到设备中用 Bash 执行。
+- 若删除容器后用旧镜像重建，需要重新安装启动器。新镜像会识别持久卷中的版本选择。以下重建流程用于更新整个设备镜像。
+
+### 更新设备镜像
+
 新设备使用页面生成的命令。升级存量设备时记录旧镜像 digest、原启动参数和两个卷的挂载。等待任务结束后停掉旧容器，使用原设备 ID、凭据、网络和挂载，以候选镜像重建。回滚时用旧 digest 重建。同一数据卷只能有一个写入进程。
 
 旧单卷布局保留挂到 `/home/wegent/.wecode/wegent-executor` 的卷，并给 `/home/wegent/.wegent` 增加持久卷。旧容器在该目录有数据时，停机后复制到新卷，保留相对路径和属主。单独挂载的工作区和 Codex Home 继续用原挂载。启动入口保留原 Codex Home 配置，只刷新 Executor 二进制和 connection runtime 链接。
