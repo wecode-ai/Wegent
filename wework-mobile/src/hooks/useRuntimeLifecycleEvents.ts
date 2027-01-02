@@ -75,7 +75,7 @@ export function useRuntimeLifecycleEvents({
           // Lifecycle receives routing IDs before the visible transcript. Use
           // the same grant and thread before marking idle or draining a queue.
           const target = current && sameRuntimeAddress(current, address) ? current : address
-          const identity = transcriptEventIdentity(event.payload)
+          const identity = transcriptEventIdentity(event)
           const route = transcriptEventRoute(identity, target, readEventScope?.(target))
           if (route !== 'current') {
             if (terminal)

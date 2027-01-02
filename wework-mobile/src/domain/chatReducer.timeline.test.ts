@@ -13,6 +13,66 @@ function stream(state: ReturnType<typeof chatReducer>, event: RuntimeStreamEvent
 }
 
 describe('streaming assistant timeline', () => {
+  it.each(['before', 'during'])('keeps executor timing received %s a history read', when => {
+    const completedAt = Date.parse('2026-09-16T10:00:10Z')
+    const event = {
+      name: 'response.completed',
+      payload: {
+        taskId: 'task',
+        threadId: 'thread',
+        subtaskId: 'turn',
+        data: { itemId: 'answer', value: 'Live', completedAt, durationMs: 7900 },
+      },
+    }
+    const page = (threadId: string, time?: number) =>
+      projectMobileRuntimeTranscript({
+        taskId: 'task',
+        threadId,
+        runtime: 'codex',
+        workspacePath: '/work',
+        messages: [],
+        turns: [
+          {
+            id: 'turn',
+            status: 'completed',
+            completedAt: time,
+            items: [{ id: 'answer', type: 'assistant_text', content: 'History' }],
+          },
+        ],
+      })
+    const read = (thread: string, time?: number) =>
+      hydrateRuntimeTranscript(
+        when === 'before' ? stream([], event) : [],
+        page(thread, time),
+        when === 'during' ? [{ type: 'stream', event }] : [],
+        true
+      ).messages[0]!
+    expect(read('thread')).toMatchObject({ content: 'History', completedAt, durationMs: 7900 })
+    expect(read('thread', completedAt + 1).completedAt).toBe(completedAt + 1)
+    expect(read('other').completedAt).toBeUndefined()
+    if (when === 'during') {
+      const history = chatReducer([], {
+        type: 'replace',
+        messages: Array.from({ length: 512 }, (_, i) => ({
+          id: 'previous-' + i,
+          role: 'assistant',
+          content: 'Previous',
+          status: 'done',
+        })),
+      })
+      const reply = page('thread')
+      const previous = stream(history, {
+        name: event.name,
+        payload: { ...event.payload, data: { itemId: 'answer', value: 'Live' } },
+      })
+      expect(previous[512]?.completedAt).toBeDefined()
+      const refreshed = hydrateRuntimeTranscript(previous, reply, [{ type: 'stream', event }], true)
+      expect(refreshed.messages).toHaveLength(513)
+      expect(refreshed.messages[511]?.completedAt).toBeUndefined()
+      expect(refreshed.messages[512]).toMatchObject({ content: 'History', completedAt })
+    }
+  })
+
   it.each(['before start', 'after start', 'before receipt'])(
     'keeps the live reply when the executor applies guidance to another turn %s',
     async timing => {

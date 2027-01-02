@@ -411,7 +411,7 @@ export function useMobileTranscript(
     (address: RuntimeTaskAddress, action: ChatAction) => {
       const entry = entryFor(address)
       if (action.type === 'stream') {
-        const identity = transcriptEventIdentity(action.event.payload)
+        const identity = transcriptEventIdentity(action.event)
         const route = transcriptEventRoute(identity, address, entry)
         if (route === 'discard') return
         if (

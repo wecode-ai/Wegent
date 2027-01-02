@@ -10,6 +10,7 @@ import { KeyboardAwareLegendList, useKeyboardScrollToEnd } from '@legendapp/list
 import type { LegendListRef } from '@legendapp/list/react-native'
 import * as Clipboard from 'expo-clipboard'
 import {
+  createContext,
   memo,
   useCallback,
   useContext,
@@ -21,6 +22,7 @@ import {
   type RefObject,
 } from 'react'
 import {
+  AppState,
   FlatList,
   type GestureResponderEvent,
   Keyboard,
@@ -40,6 +42,7 @@ import {
 import { hasAppendedUserMessage } from '@/domain/messageListScroll'
 import { attachmentGalleryRow, liveMessages, messageOrder } from '@/domain/transcriptRows'
 import { buildThinkingPreview } from '@/domain/messagePresentation'
+import { isCompletedAssistantReply } from '@/domain/mobileMessageFields'
 import { rootProcessingBlocks } from '@/domain/mobileSubagents'
 import { isAttachmentFallbackMessage } from '@/domain/runtimeUserMessage'
 import { inputOwners, pendingMobileUserInput } from '@/domain/requestUserInput'
@@ -371,7 +374,9 @@ export function MessageList({
   )
   return (
     <RestoredPageContext.Provider value={restoredPages.has(messages)}>
-      <UserMessageLayoutProvider>{list}</UserMessageLayoutProvider>
+      <UserMessageLayoutProvider>
+        <MessageDayProvider>{list}</MessageDayProvider>
+      </UserMessageLayoutProvider>
     </RestoredPageContext.Provider>
   )
 }
@@ -520,6 +525,56 @@ const Message = memo(
         [...previous.pendingInputKeys].every(key => next.pendingInputKeys.has(key))))
 )
 
+const MessageDay = createContext(0)
+
+// One local calendar boundary per list, independent of streaming updates.
+function MessageDayProvider({ children }: { children: ReactElement }) {
+  const [today, setToday] = useState(() => new Date().setHours(0, 0, 0, 0))
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>
+    const refresh = () => {
+      clearTimeout(timer)
+      const now = new Date()
+      setToday(now.setHours(0, 0, 0, 0))
+      timer = setTimeout(refresh, Math.max(1, now.setHours(24, 0, 0, 0) - Date.now()))
+    }
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') refresh()
+    })
+    refresh()
+    return () => {
+      clearTimeout(timer)
+      subscription.remove()
+    }
+  }, [])
+  return <MessageDay.Provider value={today}>{children}</MessageDay.Provider>
+}
+
+const AssistantCompletionTime = memo(function AssistantCompletionTime({ at }: { at: number }) {
+  const today = useContext(MessageDay)
+  const theme = useTheme()
+  const date = new Date(at)
+  if (at <= 0 || !Number.isFinite(date.getTime())) return null
+  const time = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+  const day = date.setHours(0, 0, 0, 0)
+  const prefix =
+    day === today
+      ? ''
+      : day === new Date(today).setHours(-24, 0, 0, 0)
+        ? '昨天 '
+        : `${date.getMonth() + 1}月${date.getDate()}日 `
+  const label = prefix + time
+  return (
+    <Text
+      accessibilityLabel={`完成时间 ${label}`}
+      style={[styles.assistantTime, { color: theme.colors.onSurfaceVariant }]}
+      testID="message-completion-time"
+    >
+      {label}
+    </Text>
+  )
+})
+
 function AssistantCopyAction({
   message,
   onCopied,
@@ -554,6 +609,7 @@ function AssistantCopyAction({
 
   if (!content) return null
 
+  const completedAt = isCompletedAssistantReply(message) ? message.completedAt : undefined
   const copy = () => {
     void Clipboard.setStringAsync(content).then(ok => {
       if (!ok) return
@@ -582,10 +638,11 @@ function AssistantCopyAction({
           name={copied ? 'checkmark' : 'copy-outline'}
           size={17}
         />
-        {copied ? (
-          <Text style={[styles.assistantCopiedLabel, { color: tokens.onlineDot }]}>已复制</Text>
-        ) : null}
       </Pressable>
+      {completedAt !== undefined ? <AssistantCompletionTime at={completedAt} /> : null}
+      {copied ? (
+        <Text style={[styles.assistantCopiedLabel, { color: tokens.onlineDot }]}>已复制</Text>
+      ) : null}
     </View>
   )
 }
@@ -717,6 +774,8 @@ const styles = StyleSheet.create({
   assistant: { width: '100%' },
   assistantActionRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
+    columnGap: 8,
     alignItems: 'center',
     marginTop: 6,
     marginBottom: 2,
@@ -724,12 +783,12 @@ const styles = StyleSheet.create({
   assistantCopyButton: {
     minHeight: 30,
     minWidth: 30,
-    flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    justifyContent: 'center',
     paddingHorizontal: 4,
     borderRadius: 8,
   },
+  assistantTime: { fontSize: 12 },
   assistantCopiedLabel: { fontSize: 12.5, fontWeight: '600' },
   messagePressed: { opacity: 0.82 },
   thinkingIndicator: { marginBottom: 10 },

@@ -41,6 +41,7 @@ import {
   acceptsNativeBlockEvent,
   bindStreamUser,
   reconcileRetryOutput,
+  restoreCompletionTiming,
   nativeSubagentStatus,
   nativeSubagentTarget,
   sameMessageTurn,
@@ -269,10 +270,12 @@ export function hydrateRuntimeTranscript(
   // Local sends can already have receipts before the first successful page.
   // A disjoint initial or recovery page precedes these live rows.
   const settledInputs = options.changedThread ? undefined : options.settledInputs
+  const untimedReplies = buffered.length ? new Map<string, number>() : undefined
   let messages = chatReducer(
     retained,
     {
       type: 'merge-latest',
+      untimedReplies,
       inFlight,
       historyPrefix,
       missingInputs,
@@ -288,12 +291,12 @@ export function hydrateRuntimeTranscript(
     },
     settledInputs
   )
-  const statusByTurn = new Map<string, ChatMessage['status']>()
+  const replyByTurn = new Map<string, ChatMessage>()
   const runningCommands = new Map<string, Set<string>>()
   for (const message of snapshot) {
     const turn = activeTurn(message)
     if (message.role !== 'assistant' || !turn) continue
-    statusByTurn.set(turn, message.status)
+    replyByTurn.set(turn, message)
     for (const block of message.blocks ?? []) {
       if (
         block.type !== 'tool' ||
@@ -329,7 +332,7 @@ export function hydrateRuntimeTranscript(
     }
     const { name, payload } = action.event
     const data = eventResult(payload)
-    const identity = transcriptEventIdentity(payload, data)
+    const identity = transcriptEventIdentity(action.event, data)
     if (!identity || (identity.taskId && identity.taskId !== transcript.taskId)) continue
     const { subtaskId, threadId } = identity
     const opening = matchTurnOpening(action.event, identity, turnClients, options.openingReceipt)
@@ -349,12 +352,25 @@ export function hydrateRuntimeTranscript(
     // first proof of which local prompt opened this turn.
     if (splitOpening && !confirmedClient && subtaskId && subtaskId === first.subtaskId)
       openingClient ??= identity.clientUserMessageId
+    // A settled page owns the reply text, but may omit its executor timing.
+    if (name === 'response.completed' && subtaskId && (!options.changedThread || threadId)) {
+      const reply = replyByTurn.get(subtaskId)
+      const index = reply && untimedReplies?.get(reply.id)
+      if (
+        index !== undefined &&
+        messages[index]?.id === reply?.id &&
+        messages[index]?.subtaskId === subtaskId
+      ) {
+        messages = restoreCompletionTiming(messages, index, data)
+        childrenInFlight.messages = messages
+      }
+    }
     const slot = { action, subtaskId, threadId }
     replay.push(slot)
     if (
       subtaskId &&
       snapshotTurns.has(subtaskId) &&
-      statusByTurn.get(subtaskId) !== 'failed' &&
+      replyByTurn.get(subtaskId)?.status !== 'failed' &&
       (!options.changedThread || threadId) &&
       (name === 'response.block.created' || name === 'response.block.updated')
     )
@@ -364,7 +380,7 @@ export function hydrateRuntimeTranscript(
     if (action.type === 'stream') {
       const { name, payload } = action.event
       const data = eventResult(payload)
-      const turnStatus = subtaskId ? statusByTurn.get(subtaskId) : undefined
+      const turnStatus = subtaskId ? replyByTurn.get(subtaskId)?.status : undefined
       const settled = turnStatus === 'completed' || turnStatus === 'failed'
       if (name === 'response.output_text.discarded') {
         const ids = streamOutputChunk(name, payload)?.discardedItemIds

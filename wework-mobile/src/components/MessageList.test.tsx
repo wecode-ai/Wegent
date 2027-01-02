@@ -54,6 +54,7 @@ vi.mock('react-native-reanimated', () => ({
   },
 }))
 vi.mock('react-native', () => ({
+  AppState: { addEventListener: () => ({ remove: vi.fn() }) },
   PanResponder: { create: (panHandlers: unknown) => ({ panHandlers }) },
   Modal: () => null,
   ActivityIndicator: 'ActivityIndicator',
@@ -192,6 +193,65 @@ describe('conversation waiting, streaming and native list integration (PC contra
   }
 
   const loadMoreBefore = async () => {}
+
+  const completionLabels = () =>
+    renderer!.root
+      .findAllByProps({ testID: 'message-completion-time' })
+      .map(node => node.props.children)
+
+  it('shows executor time beside copy and updates at local midnight', async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers({ now: new Date(2027, 0, 1, 23, 59, 59) })
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    const completedAt = new Date(2027, 0, 1, 9, 5).getTime()
+    const payload = { subtaskId: 'turn', data: { itemId: 'reply', delta: 'Ready' } }
+    const live = chatReducer([], {
+      type: 'stream',
+      event: { name: 'response.output_text.delta', payload },
+    })
+    await render(live)
+    expect(completionLabels()).toEqual([])
+    const done = chatReducer(live, {
+      type: 'stream',
+      event: { name: 'response.completed', payload: { subtaskId: 'turn', data: { completedAt } } },
+    })
+    await render(done)
+    expect(completionLabels()).toEqual(['09:05'])
+    vi.mocked(Clipboard.setStringAsync).mockResolvedValueOnce(true)
+    await act(async () => button('message-assistant-copy-' + done[0]!.id).props.onPress())
+    expect(Clipboard.setStringAsync).toHaveBeenCalledExactlyOnceWith('Ready')
+    expect(completionLabels()).toEqual(['09:05'])
+    const advance = (ms: number) =>
+      act(() => {
+        vi.advanceTimersByTime(ms)
+      })
+    await advance(1000)
+    expect(completionLabels()).toEqual(['昨天 09:05'])
+    await advance(86_400_000)
+    expect(completionLabels()).toEqual(['1月1日 09:05'])
+  })
+
+  it('only dates the final successful assistant reply with a valid history timestamp', async () => {
+    const completedAt = new Date(2020, 7, 10, 14, 32).toISOString()
+    const reply = { role: 'assistant', content: 'Reply', status: 'done', completedAt }
+    const history = chatReducer([], {
+      type: 'replace',
+      messages: [
+        { ...reply, id: 'earlier', runtimeGuidanceSplitBefore: true },
+        { ...reply, id: 'stopped', runtimeStatus: 'cancelled' },
+        { ...reply, id: 'failed', status: 'failed' },
+        { ...reply, id: 'unknown', completedAt: 'invalid' },
+        { ...reply, id: 'missing', completedAt: null },
+        { ...reply, id: 'notice', role: 'system' },
+        { ...reply, id: 'final' },
+      ],
+    })
+    await render(history)
+    expect(completionLabels()).toEqual(['8月10日 14:32'])
+  })
 
   it('offers a correction only for the latest settled guidance, or appends while running', async () => {
     const messages = chatReducer([], {
