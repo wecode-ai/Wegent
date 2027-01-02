@@ -83,9 +83,9 @@ export function createWorkbenchSessionProjects(owner: Owner) {
     }
   }
   function restore() {
-    const state = owner.state.getSnapshot().state
+    const { state, projectRestoreAttempted } = owner.state.getSnapshot()
     if (
-      refs.lastProjectRestoreAttemptedRef.current ||
+      projectRestoreAttempted ||
       !state.runtimeWork ||
       state.runtimeWorkLoad.phase === 'loading' ||
       state.runtimeWorkLoad.phase === 'refreshing'
@@ -98,17 +98,16 @@ export function createWorkbenchSessionProjects(owner: Owner) {
       state.currentRuntimeTask ||
       state.standaloneWorkspacePath
     ) {
-      refs.lastProjectRestoreAttemptedRef.current = true
+      owner.state.finishProjectRestore()
       return
     }
     const last = readLastProjectId(owner.ownershipKey)
-    refs.lastProjectRestoreAttemptedRef.current = true
     const project = findFirstSelectableProject(
       state.projects,
       state.runtimeWork,
       last === undefined ? [findActiveRuntimeProjectId(state.runtimeWork)] : [last]
     )
-    if (project) owner.state.dispatch({ type: 'project_selected', project })
+    owner.state.finishProjectRestore(project)
   }
   function syncRemote() {
     const input = owner.inputs()

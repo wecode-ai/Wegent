@@ -2,6 +2,7 @@ import type { SetStateAction } from 'react'
 import type {
   LocalDeviceApp,
   ProjectExecutionMode,
+  ProjectWithTasks,
   RuntimeContextUsage,
   RuntimeTaskAddress,
   RuntimeTaskSummary,
@@ -50,12 +51,14 @@ export function createWorkbenchSessionState(
   options: WorkbenchSessionStateOptions = {}
 ) {
   let alive = true
+  let standaloneSelected = false
   let lifecycleEnabled = initialLifecycleEnabled
   const initialState = workbenchReducer(initialWorkbenchState, {
     type: 'user_updated',
     user: identity,
   })
   let snapshot = {
+    projectRestoreAttempted: false,
     state: {
       ...initialState,
       standaloneChatKey: options.initialStandaloneChatKey ?? initialState.standaloneChatKey,
@@ -66,6 +69,7 @@ export function createWorkbenchSessionState(
   }
   let renderSnapshot = {
     state: snapshot.state,
+    projectSelectionSettled: false,
     currentContextUsage: undefined as RuntimeContextUsage | undefined,
     projectExecutionMode: snapshot.projectExecutionMode,
     projectWorktreeBranch: snapshot.projectWorktreeBranch,
@@ -73,16 +77,28 @@ export function createWorkbenchSessionState(
   const getRenderSnapshot = () => {
     const { state, contextUsageByRuntimeTask, projectExecutionMode, projectWorktreeBranch } =
       snapshot
+    // A first inventory can arrive before a newer refresh allows project restoration.
+    const projectSelectionSettled =
+      snapshot.projectRestoreAttempted ||
+      standaloneSelected ||
+      state.runtimeWorkLoad.phase === 'error'
     const currentContextUsage = state.currentRuntimeTask
       ? contextUsageByRuntimeTask[runtimeConversationKey(state.currentRuntimeTask)]
       : undefined
     if (
       state !== renderSnapshot.state ||
+      projectSelectionSettled !== renderSnapshot.projectSelectionSettled ||
       currentContextUsage !== renderSnapshot.currentContextUsage ||
       projectExecutionMode !== renderSnapshot.projectExecutionMode ||
       projectWorktreeBranch !== renderSnapshot.projectWorktreeBranch
     ) {
-      renderSnapshot = { state, currentContextUsage, projectExecutionMode, projectWorktreeBranch }
+      renderSnapshot = {
+        state,
+        projectSelectionSettled,
+        currentContextUsage,
+        projectExecutionMode,
+        projectWorktreeBranch,
+      }
     }
     return renderSnapshot
   }
@@ -160,6 +176,7 @@ export function createWorkbenchSessionState(
     }
     if (state.standaloneChatKey !== previous.standaloneChatKey)
       options.onStandaloneChatKeyChange?.(state.standaloneChatKey)
+    if (action.type === 'project_cleared') standaloneSelected = true
     snapshot = { ...snapshot, state }
     if (
       !inventoryOnly &&
@@ -237,7 +254,6 @@ export function createWorkbenchSessionState(
     projectWorkPreferenceMutationQueueRef: { current: Promise.resolve() },
     modelSelectionMutationQueueRef: { current: Promise.resolve() },
     projectActivationSignatureRef: { current: '' },
-    lastProjectRestoreAttemptedRef: { current: false },
     projectSelectionStartedRef: { current: false },
     localAppsInflightRef: { current: null as Promise<LocalDeviceApp[]> | null },
     localAppsLoadGenerationRef: { current: 0 },
@@ -279,6 +295,11 @@ export function createWorkbenchSessionState(
     resources,
     getSnapshot: () => snapshot,
     getRenderSnapshot,
+    finishProjectRestore(project?: ProjectWithTasks | null) {
+      snapshot = { ...snapshot, projectRestoreAttempted: true }
+      if (project) dispatch({ type: 'project_selected', project })
+      else if (!standaloneSelected) publish()
+    },
     getCurrentRuntimeTask: () => snapshot.state.currentRuntimeTask,
     applyRuntimeTaskSnapshot,
     dispatch,

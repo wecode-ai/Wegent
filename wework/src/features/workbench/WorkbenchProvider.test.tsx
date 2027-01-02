@@ -184,7 +184,7 @@ import {
 } from './runtimeTaskLifecycle'
 import { admitSequence, readSequenceAdmission } from './runtimeMessageSequenceAdmission'
 import { createRuntimeUserMessage } from './runtimeUserMessage'
-import { useWorkbench } from './useWorkbench'
+import { useWorkbench, useWorkbenchPaneContext } from './useWorkbench'
 import { useWorkbenchTaskReminders, useWorkbenchSidebarReminders } from './runtimeTaskReminders'
 import { WorkbenchProvider, type WorkbenchServices } from './WorkbenchProvider'
 import type { SendCurrentInputOptions } from './workbenchContextTypes'
@@ -1453,6 +1453,7 @@ function ProjectSendProbe({
   onSubmissionRestored?: () => void
 } = {}) {
   const { workbench, paneSession, currentRuntimeTask } = useWorkbenchProbeSession()
+  const { state: paneState } = useWorkbenchPaneContext()
   const taskLifecycle = useRuntimeTaskLifecycle(currentRuntimeTask)
   const imageAttachment = createImageAttachment()
   const localImageAttachment = createLocalImageAttachment()
@@ -1469,6 +1470,9 @@ function ProjectSendProbe({
         {currentRuntimeTask
           ? `${currentRuntimeTask.deviceId}:${currentRuntimeTask.taskId}`
           : 'none'}
+      </span>
+      <span data-testid="project-selection">
+        {paneState.projectSelectionSettled ? 'settled' : 'pending'}
       </span>
       <span data-testid="background-runtime-task-model">
         {backgroundRuntimeTaskModelSelection.selectedModel?.name ?? 'none'}
@@ -6909,11 +6913,31 @@ describe('WorkbenchProvider runtime tasks', () => {
     act(() => stream.handlers.onRuntimeWorkChanged?.({ taskId: 'runtime-a', deviceId: 'device-1' }))
     expect(listRuntimeWork).toHaveBeenCalledTimes(2)
     expect(screen.getByTestId('current-project-name')).not.toHaveTextContent('Wegent')
+    expect(screen.getByTestId('project-selection')).toHaveTextContent('pending')
     await act(async () => latestWork.resolve(createRuntimeWork()))
     await waitFor(() => expect(listRuntimeWork).toHaveBeenCalledTimes(3))
 
     await waitForProbeText('current-project-name', 'Wegent')
   })
+
+  test.each(['clear project', 'start standalone chat'])(
+    'keeps an explicit standalone selection during inventory loading via %s',
+    async action => {
+      writeLastProjectId(JSON.stringify(['', 1]), 7)
+      const pending = deferred<RuntimeWorkListResponse>()
+      const api = createRuntimeWorkApiMock({ listRuntimeWork: vi.fn(() => pending.promise) })
+      renderWorkbench(<ProjectSendProbe />, runtimeServices(api))
+
+      expect(screen.getByTestId('project-selection')).toHaveTextContent('pending')
+      await userEvent.click(screen.getByText(action))
+      expect(screen.getByTestId('project-selection')).toHaveTextContent('settled')
+
+      await act(async () => pending.resolve(createRuntimeWork()))
+      await waitForProbeText('runtime-project-order', 'Wegent')
+      expect(screen.getByTestId('current-project-name')).toHaveTextContent('none')
+      expect(screen.getByTestId('project-selection')).toHaveTextContent('settled')
+    }
+  )
 
   test('keeps the project chosen in another sidebar while the task tab loads its inventory', async () => {
     const pending = deferred<RuntimeWorkListResponse>()
