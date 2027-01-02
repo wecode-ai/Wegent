@@ -13,7 +13,9 @@ file:/absolute/path/to/ui-extension-demo
 ```
 
 Restart Core DSH after installation. The plugin adds a `DSH Demo` sidebar item,
-surface app, settings page, workspace tab, and global overlay. It also registers
+surface app, settings page, workspace tab, and global overlay. Look for `DSH Demo` among the
+workspace tools on the bottom status bar. Click `DSH 0` on the right to increment
+the counter to `DSH 1`. It also registers
 one command shared by the Composer, workspace toolbar, and `Command+Shift+D`
 (`Ctrl+Shift+D` on Windows/Linux), including context enablement, configuration,
 and persisted state. Disabling or uninstalling the package and restarting

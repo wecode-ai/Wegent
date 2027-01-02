@@ -224,6 +224,7 @@ export default defineConfig({
           __dirname,
           'dsh/transcript-sync/src/portable-history-page.tsx'
         ),
+        'wework-ui-statusbar': path.resolve(__dirname, 'dsh/ui-core-apps/src/statusbar.tsx'),
         'wework-ui-core-apps': path.resolve(__dirname, 'dsh/ui-core-apps/src/app-surface.tsx'),
         'wework-ui-home-developer': path.resolve(__dirname, 'dsh/ui-home-developer/src/home.tsx'),
         'wework-ui-home-focus': path.resolve(__dirname, 'dsh/ui-home-focus/src/home.tsx'),

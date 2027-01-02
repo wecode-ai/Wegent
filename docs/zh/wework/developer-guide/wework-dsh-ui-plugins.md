@@ -57,9 +57,13 @@ Core DSH 中仍有效的现有默认模型应在目录同步后保留；只有�
 | `wework.settings.page`                    | 设置导航与设置内容           | `id`、`path`、`label`、`category` | 设置上下文与 `onBack`         |
 | `wework.workspace.tab`                    | 顶部可关闭工作区 Tab         | `id`、`label`                     | `visible`、`tab`              |
 | `wework.workspace.sidebar.tab`            | 右侧工作区面板 Tab 类型      | `id`、`label`                     | `visible`、`scope`、`tab`     |
+| `wework.statusbar.tools` | 当前工作区的底栏工具 | `id` | `entryId` |
+| `wework.statusbar.item` | 窗口级底栏入口 | `id` | `entryId` |
 | `wework.shell.before`                     | 工作台根节点之前             | `id`                              | 空对象                        |
 | `wework.shell.after`                      | 工作台根节点之后             | `id`                              | 空对象                        |
 | `wework.shell.overlay`                    | 全局浮层，容器不接收指针事件 | `id`                              | 空对象                        |
+
+桌面底栏先显示当前工作区的工具，再显示跨工作区保留的窗口入口。两组各自按 `order` 升序排列，默认值为 100。需要保留交互状态的窗口控件可以注册到 `wework.statusbar.item`。例如设置 `order: 45`，可将控件放在通知和命令按钮之间。只需点击图标执行命令时，使用 `statusbar.actions`。
 
 `wework.app` 的 `mode` 可以是：
 

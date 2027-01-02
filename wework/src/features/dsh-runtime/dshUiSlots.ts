@@ -18,6 +18,8 @@ export const WEWORK_DSH_SLOTS = {
   shellAfter: 'wework.shell.after',
   shellBefore: 'wework.shell.before',
   shellOverlay: 'wework.shell.overlay',
+  statusBarItem: 'wework.statusbar.item',
+  statusBarTools: 'wework.statusbar.tools',
   taskStatus: 'wework.task.status',
   workspaceMenuSection: 'wework.workspace.menu.section',
   workspaceBottomPanelTab: 'wework.workspace.bottom-panel.tab',

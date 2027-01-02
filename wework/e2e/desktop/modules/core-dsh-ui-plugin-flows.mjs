@@ -153,6 +153,8 @@ const DEMO_PLUGIN = {
     'wework.settings.page': ['dsh-extension-demo.settings'],
     'wework.workspace.tab': ['dsh-extension-demo.workspace'],
     'wework.workspace.sidebar.tab': ['dsh-extension-demo.inspector'],
+    'wework.statusbar.tools': ['dsh-extension-demo.tool'],
+    'wework.statusbar.item': ['dsh-extension-demo.status'],
     'wework.shell.before': ['dsh-extension-demo.before'],
     'wework.shell.after': ['dsh-extension-demo.after'],
     'wework.shell.overlay': ['dsh-extension-demo.overlay'],
@@ -733,12 +735,24 @@ async function createDelayedTelemetrySinkPlugin(resultDir) {
   return pluginRoot
 }
 
+const demoStatusTool = '[data-testid="dsh-extension-demo-tool"]'
+const demoStatusItem = '[data-testid="dsh-extension-demo-status"]'
+const statusBar = '[data-testid="workbench-status-bar"]'
+
 async function assertDemoPluginVisible(control) {
   await waitForSlotState(control, slots =>
     Object.entries(DEMO_PLUGIN.contributions).every(([slot, ids]) =>
       ids.every(id => slots[slot]?.includes(id))
     )
   )
+  await control.command('waitFor', `[data-testid="workbench-status-tools"] ${demoStatusTool}`, {
+    visible: true,
+    timeoutMs: 5000,
+  })
+  const item = `${statusBar} ${demoStatusItem}`
+  await control.command('clickWhenEnabled', item, { timeoutMs: 3000 })
+  await control.command('waitFor', item, { text: 'DSH 1', timeoutMs: 3000 })
+  assert.equal(Number(await control.command('getElementCount', demoStatusItem)), 1)
   await control.command('waitFor', '[data-testid="dsh-extension-demo-overlay"]')
   assert.equal(
     Number(
@@ -779,7 +793,13 @@ async function assertDemoPluginAbsent(control) {
       ids.every(id => !slots[slot]?.includes(id))
     )
   )
+  await control.command('waitFor', `${statusBar} [data-testid="wework-notifications-button"]`, {
+    visible: true,
+    timeoutMs: 5000,
+  })
   for (const selector of [
+    demoStatusTool,
+    demoStatusItem,
     '[data-testid="dsh-extension-demo-navigation"]',
     '[data-testid="dsh-extension-demo-overlay"]',
     '[data-testid="dsh-extension-demo-route"]',

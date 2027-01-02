@@ -80,9 +80,23 @@ test('all Wework UI packages are standard DSH client plugins', async () => {
 
 test('core apps are contributed through wework.app', async () => {
   const { injections, registrations } = await registrationsOf('ui-core-apps')
-  assert.deepEqual(injections, ['wework.app'])
+  assert.deepEqual(injections, ['wework.app', 'wework.statusbar.tools', 'wework.statusbar.item'])
+  const status = registrations.filter(entry => entry.options.name.startsWith('wework.statusbar.'))
   assert.deepEqual(
-    registrations.map(entry => entry.options.id),
+    status.map(({ options, descriptor }) => [options.name, options.id, descriptor.order]),
+    [
+      ['wework.statusbar.tools', 'core.account', 10],
+      ['wework.statusbar.item', 'core.connection', 10],
+      ['wework.statusbar.item', 'core.quota', 20],
+      ['wework.statusbar.item', 'core.away', 30],
+      ['wework.statusbar.item', 'core.notifications', 40],
+      ['wework.statusbar.item', 'core.actions', 50],
+    ]
+  )
+  assert.deepEqual(
+    registrations
+      .filter(entry => entry.options.name === 'wework.app')
+      .map(entry => entry.options.id),
     ['wework', 'todo', 'wegent']
   )
   assert.equal(registrations[0].descriptor.module, 'plugins/wework-ui-core-apps.js')

@@ -67,9 +67,13 @@ resident model directory and keeps the Wework surface stable.
 | `wework.settings.page`                    | Settings navigation and content          | `id`, `path`, `label`, `category` | Settings context, `onBack`                   |
 | `wework.workspace.tab`                    | Closable top workspace tab               | `id`, `label`                     | `visible`, `tab`                             |
 | `wework.workspace.sidebar.tab`            | Right workspace-panel tab type           | `id`, `label`                     | `visible`, `scope`, `tab`                    |
+| `wework.statusbar.tools` | Active workspace status bar tools | `id` | `entryId` |
+| `wework.statusbar.item` | Window status bar items | `id` | `entryId` |
 | `wework.shell.before`                     | Before the workbench root                | `id`                              | Empty object                                 |
 | `wework.shell.after`                      | After the workbench root                 | `id`                              | Empty object                                 |
 | `wework.shell.overlay`                    | Global pointer-transparent overlay layer | `id`                              | Empty object                                 |
+
+The desktop status bar shows active workspace tools first, followed by window items. Each group sorts by ascending `order`, which defaults to 100. Register a control in `wework.statusbar.item` to keep its state across workspace switches. For example, `order: 45` places a control between notifications and command buttons. Use `statusbar.actions` for a simple command icon.
 
 `wework.app` supports three modes:
 

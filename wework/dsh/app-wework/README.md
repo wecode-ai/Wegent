@@ -21,6 +21,7 @@
 - `wework.route`
 - `wework.sidebar.navigation`
 - `wework.settings.page`
+- `wework.statusbar.item` / `wework.statusbar.tools` — 窗口级底栏入口和当前工作区工具，分别按 `order` 升序排列。
 - `wework.shell.before` / `wework.shell.after` / `wework.shell.overlay`
 - `wework.workspace.tab`
 - `wework.workspace.sidebar.tab`

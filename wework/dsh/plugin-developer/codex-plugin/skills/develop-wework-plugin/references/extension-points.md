@@ -292,6 +292,21 @@ operations instead of arbitrary command execution.
 | `wework.shell.after`   | Mounts UI immediately after the main Wework shell.  | `id`; optionally `order`.               | Host shell context.                                                            |
 | `wework.shell.overlay` | Mounts an overlay above the Wework shell.           | `id`; optionally `order`.               | Host shell context. Keep overlays non-blocking unless interaction is required. |
 
+## Desktop status bar
+
+Use `statusbar.actions` for an icon that runs a command. For custom controls,
+register a list entry with a unique `id` and optional numeric `order` in one of
+the two root slots. Each component receives `entryId`. Both lists sort by
+ascending order, defaulting to 100.
+
+- `wework.statusbar.tools` appears first. The active workspace supplies its
+  contents even when the sidebar is closed. Keep workspace-specific state here.
+- `wework.statusbar.item` follows the tools. Window controls remain mounted
+  across workspace changes. Built-in orders are 10 for connection, 20 for
+  quota, 30 for away mode, 40 for notifications and 50 for command actions.
+
+See the clickable status control in `assets/ui-extension-demo/client.js`.
+
 ## Browser module boundary
 
 An inline component is created in the Core DSH client module and registered

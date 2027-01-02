@@ -41,12 +41,30 @@ window.__ModuleLoader__.load({
         hidden: true,
       },
     ]
+    const statusBarModule = 'plugins/wework-ui-statusbar.js'
+    const items = ['connection', 'quota', 'away', 'notifications', 'actions']
     return {
       inject: ['slots', 'wework'],
       apply(ctx) {
         ctx.slots.inject('wework.app', function* () {
           for (const app of apps) {
             yield ctx.wework.contributions.register(ctx, 'wework.app', app)
+          }
+        })
+        ctx.slots.inject('wework.statusbar.tools', () =>
+          ctx.wework.contributions.register(ctx, 'wework.statusbar.tools', {
+            id: 'core.account',
+            module: statusBarModule,
+            order: 10,
+          })
+        )
+        ctx.slots.inject('wework.statusbar.item', function* () {
+          for (const [index, name] of items.entries()) {
+            yield ctx.wework.contributions.register(ctx, 'wework.statusbar.item', {
+              id: 'core.' + name,
+              module: statusBarModule,
+              order: (index + 1) * 10,
+            })
           }
         })
       },

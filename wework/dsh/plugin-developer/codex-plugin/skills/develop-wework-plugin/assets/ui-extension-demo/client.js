@@ -241,6 +241,23 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function DemoStatusBarTool() {
+      return createElement('span', { 'data-testid': 'dsh-extension-demo-tool' }, 'DSH Demo')
+    }
+
+    function DemoStatusBarItem() {
+      const [count, setCount] = React.useState(0)
+      return createElement(
+        'button',
+        {
+          type: 'button',
+          'data-testid': 'dsh-extension-demo-status',
+          onClick: () => setCount(value => value + 1),
+        },
+        `DSH ${count}`
+      )
+    }
+
     function DemoShellBefore() {
       return createElement('span', {
         'data-testid': 'dsh-extension-demo-shell-before',
@@ -513,6 +530,16 @@ window.__ModuleLoader__.load({
           order: 90,
         },
         component: DemoWorkspaceSidebar,
+      },
+      {
+        slot: 'wework.statusbar.tools',
+        descriptor: { id: 'dsh-extension-demo.tool' },
+        component: DemoStatusBarTool,
+      },
+      {
+        slot: 'wework.statusbar.item',
+        descriptor: { id: 'dsh-extension-demo.status', order: 45 },
+        component: DemoStatusBarItem,
       },
       {
         slot: 'wework.shell.before',

@@ -51,6 +51,8 @@ The catalog covers all public host slots:
 - Composer: `wework.composer.action` and `wework.composer.prediction`.
 - Home and context: `wework.home`, `wework.task.status`,
   `wework.conversation.summary`, and `wework.board.card.status`.
+- Status bar entries use `wework.statusbar.item` for the window and
+  `wework.statusbar.tools` for the active workspace.
 - Shell: `wework.shell.before`, `wework.shell.after`, and
   `wework.shell.overlay`.
 

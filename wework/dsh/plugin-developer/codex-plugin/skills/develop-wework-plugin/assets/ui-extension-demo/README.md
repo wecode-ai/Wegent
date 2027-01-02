@@ -13,6 +13,7 @@ file:/absolute/path/to/ui-extension-demo
 
 安装完成后重启 Core DSH。左侧会出现 `DSH Demo`，应用切换器、设置页、Composer、
 工作区工具栏、底部面板、新建工作区 Tab 菜单和全局 overlay 也会出现对应示例。
+底部状态栏的工作区工具区会显示 `DSH Demo`。点击状态栏右侧的 `DSH 0`，计数会变为 `DSH 1`。
 示例还注册了一个可从 Composer、工作区工具栏以及 `Command+Shift+D`
 （Windows/Linux 为 `Ctrl+Shift+D`）触发的统一命令，并演示上下文条件、配置和
 持久化状态。
