@@ -340,7 +340,7 @@ messages appear in the conversation and reconcile by ID when Codex applies them.
 Persistent turns hide the queue and interrupt menu. Ordinary turns keep the user's send preferences.
 
 To check the request, look for `reasoning_effort` set to `persistent` in
-`x-codex-turn-metadata`. Codex 0.177.3 sets fixed reasoning effort to `disabled`
+`x-codex-turn-metadata`. Codex sets fixed reasoning effort to `disabled`
 and takes the task deadline from the model catalog. When switching in the same
 thread, the latest `configuration_update` takes precedence over the top-level
 `reasoning.effort`. The executor only passes the selected effort to Codex.

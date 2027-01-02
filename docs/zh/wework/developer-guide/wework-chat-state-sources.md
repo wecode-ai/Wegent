@@ -279,7 +279,7 @@ Goal 的原生续跑可能超过本地请求的生命周期，即使请求控制
 按消息 ID 确认。持续轮次隐藏排队和打断菜单。普通轮次沿用用户的发送偏好。
 
 排查请求时，查看 `x-codex-turn-metadata` 中的 `reasoning_effort`。持续模式下
-它应为 `persistent`。Codex 0.177.3 会把固定推理强度设为 `disabled`，并按模型目录
+它应为 `persistent`。Codex 会把固定推理强度设为 `disabled`，并按模型目录
 提供任务时限。同一线程切换时，最新的 `configuration_update` 优先于请求顶层的
 `reasoning.effort`。执行器只向 Codex 传递所选档位。
 
