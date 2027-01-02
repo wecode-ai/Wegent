@@ -496,11 +496,9 @@ impl ShellRuntimeEventSink {
         {
             let _lifecycle = self.handler.stand_in_lifecycle_gate.lock().unwrap();
             let mut active = self.handler.active_local_executions.lock().unwrap();
-            let Some(execution) = active.get_mut(&self.local_task_id).filter(|control| {
+            let execution = active.get_mut(&self.local_task_id).filter(|control| {
                 control.execution_id == self.execution_id && !control.stop_requested
-            }) else {
-                return None;
-            };
+            })?;
             if self.transcript.lock().unwrap().closed {
                 return None;
             }
