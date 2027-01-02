@@ -24,6 +24,8 @@ import {
   SettingsRow,
 } from '@/components/settings/settings-ui'
 
+type CreateState = { status: 'closed' | 'saving' | 'saved' } | { status: 'editing'; error?: string }
+
 interface RuntimeSettingsPageProps {
   runtimeProfileApi?: Pick<
     NonNullable<WorkbenchServices['runtimeProfileApi']>,
@@ -105,7 +107,9 @@ function RuntimeSettingsContent(
   const { runtimeProfileApi } = props
   const { t } = useTranslation('common')
   const [resources] = useState(() => createRuntimeSettingsResources(props))
-  const [creating, setCreating] = useState(false)
+  const [createState, setCreateState] = useState<CreateState>({ status: 'closed' })
+  const saving = createState.status === 'saving'
+  const creating = createState.status === 'editing' || saving
   const snapshot = useSyncExternalStore(
     resources.profiles.subscribe,
     resources.profiles.getSnapshot
@@ -125,11 +129,9 @@ function RuntimeSettingsContent(
   const profiles = snapshot.data ?? []
   const { projects = [], projectDefaults = {} } = projectSnapshot.data ?? {}
   const devices = deviceSnapshot.data ?? []
-  const models = modelSnapshot.data ?? []
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const pending = useRef(false)
-  const [actionError, setError] = useState<string | null>(null)
-  const error = actionError
+  const [error, setError] = useState<string | null>(null)
   const [name, setName] = useState('')
   const [deviceDraft, setDeviceId] = useState<string | null>(null)
   const deviceId = deviceDraft ?? devices[0]?.device_id ?? ''
@@ -138,12 +140,18 @@ function RuntimeSettingsContent(
   const perform = async (key: string, action: () => Promise<unknown>) => {
     if (pending.current) return
     pending.current = true
+    setCreateState({ status: key === 'create' ? 'saving' : 'closed' })
     setBusyKey(key)
     setError(null)
     try {
       await action()
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      const message = cause instanceof Error ? cause.message : String(cause)
+      if (key === 'create') {
+        setCreateState({ status: 'editing', error: message })
+      } else {
+        setError(message)
+      }
     } finally {
       pending.current = false
       setBusyKey(null)
@@ -156,22 +164,34 @@ function RuntimeSettingsContent(
       ? 'cloud'
       : 'local'
   const modelOptions = useMemo(
-    () => models.filter(candidate => environment === 'local' || candidate.type !== 'runtime'),
-    [models, environment]
+    () =>
+      (modelSnapshot.data ?? []).filter(
+        candidate => environment === 'local' || candidate.type !== 'runtime'
+      ),
+    [modelSnapshot.data, environment]
   )
   const model = modelDraft ?? modelOptions[0]?.name ?? ''
+  const selectedModel = useMemo(
+    () => modelOptions.find(item => item.name === model),
+    [modelOptions, model]
+  )
+  const canSave =
+    busyKey === null && Boolean(name.trim() && selectedDevice?.device_id && selectedModel?.name)
   const profileOptions = profiles.map(profile => ({ value: profile.id, label: profile.name }))
 
   const openCreate = () => {
-    setError(null)
     setName('')
     setDeviceId(null)
     setModel(null)
-    setCreating(true)
+    setCreateState({ status: 'editing' })
+  }
+
+  const cancelCreate = () => {
+    setCreateState({ status: 'closed' })
   }
 
   const create = async () => {
-    if (!name.trim() || !deviceId) return
+    if (!canSave) return
     await perform('create', async () => {
       await runtimeProfileApi.create({
         name: name.trim(),
@@ -180,7 +200,7 @@ function RuntimeSettingsContent(
         model,
       })
       if (!resources.profiles.hasSubscribers()) return
-      setCreating(false)
+      setCreateState({ status: 'saved' })
       await Promise.all([resources.profiles.reload(), resources.projects.reload()])
     })
   }
@@ -230,6 +250,11 @@ function RuntimeSettingsContent(
         }
       />
 
+      {createState.status === 'saved' && (
+        <p role="status" className="mb-3 text-sm text-text-secondary">
+          {t('workbench.runtime_profile_saved')}
+        </p>
+      )}
       {error && !creating ? <p className="mb-3 text-xs text-destructive">{error}</p> : null}
       {!creating && failures}
       <SettingsGroup>
@@ -325,18 +350,21 @@ function RuntimeSettingsContent(
       {creating ? (
         <CloudTodoModal
           title={t('workbench.runtime_profile_create')}
-          onClose={() => {
-            if (!busyKey) setCreating(false)
-          }}
+          pending={saving}
+          onClose={cancelCreate}
         >
           <div className="space-y-4" data-testid="runtime-profile-create-dialog">
-            <p className="rounded-lg bg-warning/10 px-3 py-2 text-xs text-warning wework:bg-amber-500/10 wework:text-amber-700">
-              {t('workbench.runtime_profile_stay_on_page')}
+            <p role="status" className="text-sm text-text-secondary">
+              {saving
+                ? t('workbench.runtime_profile_saving')
+                : t('workbench.runtime_profile_create_hint')}
             </p>
             <Field>
               <FieldLabel>{t('workbench.runtime_profile_name')}</FieldLabel>
               <ControlInput
                 data-testid="runtime-profile-name"
+                required
+                disabled={saving}
                 value={name}
                 onChange={event => setName(event.target.value)}
                 className="w-full"
@@ -350,6 +378,7 @@ function RuntimeSettingsContent(
               error={deviceSnapshot.error ? String(deviceSnapshot.error) : undefined}
               value={deviceId}
               onChange={setDeviceId}
+              disabled={saving}
               options={devices.map(device => ({
                 value: device.device_id,
                 label: `${
@@ -362,9 +391,9 @@ function RuntimeSettingsContent(
               <ModelSelector
                 buttonTestId="runtime-profile-model"
                 buttonAriaLabel={t('workbench.task_activity_execution_model')}
-                disabled={false}
+                disabled={saving}
                 models={modelOptions}
-                selectedModel={modelOptions.find(item => item.name === model) ?? null}
+                selectedModel={selectedModel ?? null}
                 selectedModelOptions={{}}
                 field={{
                   value: model,
@@ -376,14 +405,19 @@ function RuntimeSettingsContent(
               {!modelSnapshot.settled && <span role="status">{t('common.loading')}</span>}
               {modelSnapshot.error ? <span role="alert">{String(modelSnapshot.error)}</span> : null}
             </Field>
-            {error ? <p className="text-xs text-destructive">{error}</p> : null}
+            {createState.status === 'editing' && createState.error !== undefined && (
+              <p role="alert" className="text-sm text-destructive">
+                {t('workbench.runtime_profile_save_failed', { error: createState.error })}
+              </p>
+            )}
             {failures}
             <div className="flex justify-end gap-2">
               <ControlButton
                 variant="unstyled"
                 type="button"
-                disabled={busyKey !== null}
-                onClick={() => setCreating(false)}
+                data-testid="runtime-profile-cancel"
+                disabled={saving}
+                onClick={cancelCreate}
                 className="h-8 rounded-lg px-3 text-xs text-text-secondary hover:bg-muted disabled:opacity-50"
               >
                 {t('common.cancel')}
@@ -393,13 +427,11 @@ function RuntimeSettingsContent(
                 size="sm"
                 type="button"
                 data-testid="runtime-profile-save"
-                disabled={busyKey !== null || !name.trim() || !deviceId || !model}
+                disabled={!canSave}
                 onClick={() => void create()}
               >
-                {busyKey === 'create' ? (
-                  <LoaderCircle className="h-3.5 w-3.5 animate-spin" />
-                ) : null}
-                {t('common.save')}
+                {saving ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : null}
+                {saving ? t('workbench.saving') : t('common.save')}
               </ControlButton>
             </div>
           </div>
