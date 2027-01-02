@@ -232,11 +232,29 @@ describe('reading during streaming', () => {
     expect(viewport.scrollTop).toBe(reading)
   })
 
-  it('follows the first manual send accepted after its reply starts streaming', () => {
+  it.each([0, 32, 2048])('follows a late send receipt without scanning %i older prompts', size => {
     const { viewport, render, scrollUp } = setupReader()
+    const turnsBeforeSend = Array.from({ length: size }, (_, i): RuntimeConversationTurn => {
+      const id = String(i)
+      const message = { ...prompt, id }
+      return { id, status: 'done', items: [{ type: 'user_message', id, message }] }
+    })
     const item = { type: 'user_message' as const, id: opening.id, message: opening }
-    const initial: RuntimeConversationTurn[] = [{ id: 'live', status: 'done', items: [item] }]
-    render(projectRuntimeConversationTurns(initial))
+    turnsBeforeSend.push({ id: 'live', status: 'done', items: [item] })
+    const initial = hydrateRuntimeConversationTurns([], turnsBeforeSend, [])
+    const history = projectRuntimeConversationTurns(initial)
+    render(history)
+    let reads = 0
+    // Count row accesses even when a membership check never reads a message field.
+    for (let i = 1; i < size - 1; i++) {
+      const row = history[i]
+      Object.defineProperty(history, i, {
+        get() {
+          reads++
+          return row
+        },
+      })
+    }
     const bottom = viewport.scrollTop
     const reading = scrollUp()
     const started = reduceRuntimeConversationTurns(initial, {
@@ -253,14 +271,16 @@ describe('reading during streaming', () => {
     expect(streaming.at(-1)?.content).toBe('First words')
     render(streaming)
     expect(viewport.scrollTop).toBe(reading)
+    expect(reads).toBe(0)
     const accepted = appendAcceptedRuntimeConversationUser(
       turns,
       { ...prompt, id: 'manual' },
       'reply',
-      new Set(['live'])
+      new Set(turnsBeforeSend.flatMap(turn => turn.id ?? []))
     )
     render(projectRuntimeConversationTurns(accepted))
     expect(viewport.scrollTop).toBe(bottom)
+    expect(reads).toBe(0)
   })
 
   it.each([

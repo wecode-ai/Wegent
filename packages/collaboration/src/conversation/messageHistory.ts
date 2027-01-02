@@ -66,12 +66,6 @@ function retainedScrollBoundary(
   return position < 0 && predecessor ? findMessageIndex(messages, predecessor.id) : position
 }
 
-// A pending send can hide the last accepted prompt. Its position may change
-// when history loads in the same commit as the pending send's rollback.
-const lastAcceptedPromptIndex = createLastHistoryIndex<WorkbenchMessage>(
-  message => isAcceptedPrompt(message) && !isAutomatedRuntimeUserMessage(message)
-)
-
 export function hasNewScrollPrompt(
   previous: { messages: WorkbenchMessage[]; user: string | null; guidance: string | null },
   messages: WorkbenchMessage[],
@@ -96,7 +90,7 @@ export function hasNewScrollPrompt(
   let newUser = userChanged && (previous.user === null || !retained(userIndex, user.id))
   if (newUser && isAcceptedPrompt(user)) {
     if (previous.user === null) return true
-    const accepted = lastAcceptedPromptIndex(previous.messages)
+    const accepted = messageScrollState(previous.messages).lastAcceptedPromptIndex
     if (previous.messages[accepted]?.id !== user.id) return true
     newUser = false
   }
@@ -119,9 +113,12 @@ export function hasNewScrollPrompt(
 
 // A streaming item can be anywhere in the transcript, including before a later prompt.
 const visitScrollUpdates = createHistorySelection<WorkbenchMessage>(
-  message => message.status === 'streaming'
+  message => message.status === 'streaming',
+  // A pending send can hide an earlier receipt until a paged rollback.
+  message => isAcceptedPrompt(message) && !isAutomatedRuntimeUserMessage(message)
 )
 interface MessageScrollState {
+  lastAcceptedPromptIndex: number
   lastStreamingIndex: number
   streaming: WorkbenchMessage[]
 }
@@ -131,10 +128,11 @@ export function messageScrollState(messages: WorkbenchMessage[]): MessageScrollS
   const cached = scrollStates.get(messages)
   if (cached) return cached
   const state: MessageScrollState = {
+    lastAcceptedPromptIndex: -1,
     lastStreamingIndex: -1,
     streaming: [],
   }
-  visitScrollUpdates(messages, (message, index) => {
+  state.lastAcceptedPromptIndex = visitScrollUpdates(messages, (message, index) => {
     state.lastStreamingIndex = index
     state.streaming.push(message)
   })

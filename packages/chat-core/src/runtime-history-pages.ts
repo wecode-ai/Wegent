@@ -251,8 +251,13 @@ export function historyParts<T>(rows: T[]): { history: T[]; tail: T[] } {
 
 /** Keep both hits and misses for an immutable prefix, including assistant-only pages. */
 export function createLastHistoryIndex<T>(matches: (row: T) => boolean) {
-  // Multiple subscribers can inspect the same batch before it becomes history.
-  const batches = new WeakMap<T[] | Chunk<T>, number>()
+  return lastHistoryLookup(matches, new WeakMap())
+}
+
+function lastHistoryLookup<T>(
+  matches: (row: T) => boolean,
+  batches: WeakMap<T[] | Chunk<T>, number>
+) {
   // Prepending replaces the front page but retains the suffix. Cache positions
   // relative to each immutable chunk so offsets can change between pages.
   function latestInChunk(chunk: Chunk<T>): number {
@@ -521,7 +526,14 @@ function historyView<T>(pages: Pages<T>, length: number): T[] {
 }
 
 /** Reuse immutable page selections when a streaming update replaces only the live tail. */
-export function createHistorySelection<T>(matches: (row: T) => boolean) {
+export function createHistorySelection<T>(
+  matches: (row: T) => boolean,
+  trackLast?: (row: T) => boolean
+) {
+  // Seed hits and misses while visiting each immutable batch. The last-match
+  // lookup can then reuse the same chunk offsets without another row scan.
+  const batches = trackLast && new WeakMap<T[] | Chunk<T>, number>()
+  const lastIndex = trackLast && batches && lastHistoryLookup(trackLast, batches)
   const selected = new WeakMap<T[], number[]>()
   const empty = new WeakSet<Chunk<T>>()
 
@@ -529,9 +541,12 @@ export function createHistorySelection<T>(matches: (row: T) => boolean) {
     const cached = selected.get(rows)
     if (cached) return cached
     const result: number[] = []
+    let last = -1
     rows.forEach((row, index) => {
       if (matches(row)) result.push(index)
+      if (trackLast?.(row)) last = index
     })
+    batches?.set(rows, last)
     selected.set(rows, result)
     return result
   }
@@ -574,6 +589,7 @@ export function createHistorySelection<T>(matches: (row: T) => boolean) {
     }
 
     visitRows(rows, 0)
+    return lastIndex?.(rows) ?? -1
   }
 }
 
