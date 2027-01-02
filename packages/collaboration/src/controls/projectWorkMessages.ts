@@ -2,6 +2,10 @@ export const projectWorkMessages: Record<'zh-CN' | 'en', Record<string, string>>
   'zh-CN': {
     'workbench.enter_project_work': '进入项目工作',
     'workbench.project_select_placeholder': '请选择项目',
+    'workbench.standalone_task': '独立任务',
+    'workbench.standalone_task_option': '独立任务（不使用项目）',
+    'workbench.choose_task_scope': '选择项目或独立任务',
+    'workbench.standalone_task_hint': '无需添加项目即可开始独立任务。',
     'workbench.close_menu': '关闭菜单',
     'workbench.project_device_upgrade_required_short': '需升级',
     'workbench.project_device_status_online': '在线',
@@ -31,6 +35,10 @@ export const projectWorkMessages: Record<'zh-CN' | 'en', Record<string, string>>
   en: {
     'workbench.enter_project_work': 'Enter project work',
     'workbench.project_select_placeholder': 'Choose a project',
+    'workbench.standalone_task': 'Standalone task',
+    'workbench.standalone_task_option': 'Standalone task (no project)',
+    'workbench.choose_task_scope': 'Choose a project or standalone task',
+    'workbench.standalone_task_hint': 'You can start a standalone task without adding a project.',
     'workbench.close_menu': 'Close menu',
     'workbench.project_device_upgrade_required_short': 'Needs upgrade',
     'workbench.project_device_status_online': 'Online',

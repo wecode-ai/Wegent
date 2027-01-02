@@ -376,6 +376,7 @@ export const ProjectChatComposer = forwardRef<ComposerTextareaHandle, ProjectCha
             projectWorkBar ??
             (showProjectWorkBar && projectWork && (
               <ProjectWorkBar
+                standaloneTaskScope={projectWork.standaloneTaskScope}
                 selectorLabel={projectWork.projectSelectorLabel}
                 menuLabels={projectWork.projectMenuLabels}
                 projects={projectWork.projects}

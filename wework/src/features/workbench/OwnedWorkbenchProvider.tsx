@@ -304,12 +304,17 @@ export function OwnedWorkbenchProvider({
   })
   // Child leases follow the session. The provider subscription commits each new observation.
   const retainOwner = useStableEvent(observation.retain, session)
-  const { state, currentContextUsage, projectExecutionMode, projectWorktreeBranch } =
-    useSyncExternalStore(
-      observation.subscribe,
-      stateSource.getRenderSnapshot,
-      stateSource.getRenderSnapshot
-    )
+  const {
+    state,
+    currentContextUsage,
+    projectExecutionMode,
+    projectWorktreeBranch,
+    projectSelectionSettled,
+  } = useSyncExternalStore(
+    observation.subscribe,
+    stateSource.getRenderSnapshot,
+    stateSource.getRenderSnapshot
+  )
   const dispatch = stateSource.dispatch
   useDOMEvent('window', PLUGIN_TRIAL_QUEUED_EVENT, session.consumeQueuedPluginTrial, {
     enabled: consumePluginTrials,
@@ -923,7 +928,7 @@ export function OwnedWorkbenchProvider({
   // Project scope is a view projection and never mutates that shared snapshot.
 
   const workspaceFileApi = executorClient.files
-  const paneState = useWorkbenchPaneState(state)
+  const paneState = useWorkbenchPaneState(state, projectSelectionSettled)
   const supportsModelProviderSwitch = Boolean(
     state.currentRuntimeTask &&
     resolveRuntimeTaskModelSelection(state.currentRuntimeTask).supportsModelProviderSwitch

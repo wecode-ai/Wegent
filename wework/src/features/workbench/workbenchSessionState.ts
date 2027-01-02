@@ -2,6 +2,7 @@ import type { SetStateAction } from 'react'
 import type {
   LocalDeviceApp,
   ProjectExecutionMode,
+  ProjectWithTasks,
   RuntimeContextUsage,
   RuntimeTaskAddress,
   RuntimeTaskSummary,
@@ -56,6 +57,7 @@ export function createWorkbenchSessionState(
     user: identity,
   })
   let snapshot = {
+    projectSelectionSettled: false,
     state: {
       ...initialState,
       standaloneChatKey: options.initialStandaloneChatKey ?? initialState.standaloneChatKey,
@@ -66,6 +68,7 @@ export function createWorkbenchSessionState(
   }
   let renderSnapshot = {
     state: snapshot.state,
+    projectSelectionSettled: false,
     currentContextUsage: undefined as RuntimeContextUsage | undefined,
     projectExecutionMode: snapshot.projectExecutionMode,
     projectWorktreeBranch: snapshot.projectWorktreeBranch,
@@ -73,16 +76,26 @@ export function createWorkbenchSessionState(
   const getRenderSnapshot = () => {
     const { state, contextUsageByRuntimeTask, projectExecutionMode, projectWorktreeBranch } =
       snapshot
+    // A first inventory can arrive before a newer refresh allows project restoration.
+    const projectSelectionSettled =
+      snapshot.projectSelectionSettled || state.runtimeWorkLoad.phase === 'error'
     const currentContextUsage = state.currentRuntimeTask
       ? contextUsageByRuntimeTask[runtimeConversationKey(state.currentRuntimeTask)]
       : undefined
     if (
       state !== renderSnapshot.state ||
+      projectSelectionSettled !== renderSnapshot.projectSelectionSettled ||
       currentContextUsage !== renderSnapshot.currentContextUsage ||
       projectExecutionMode !== renderSnapshot.projectExecutionMode ||
       projectWorktreeBranch !== renderSnapshot.projectWorktreeBranch
     ) {
-      renderSnapshot = { state, currentContextUsage, projectExecutionMode, projectWorktreeBranch }
+      renderSnapshot = {
+        state,
+        projectSelectionSettled,
+        currentContextUsage,
+        projectExecutionMode,
+        projectWorktreeBranch,
+      }
     }
     return renderSnapshot
   }
@@ -160,7 +173,13 @@ export function createWorkbenchSessionState(
     }
     if (state.standaloneChatKey !== previous.standaloneChatKey)
       options.onStandaloneChatKeyChange?.(state.standaloneChatKey)
-    snapshot = { ...snapshot, state }
+    // A committed clear wins over a stale saved project even if storage rejected the write.
+    snapshot = {
+      ...snapshot,
+      state,
+      projectSelectionSettled:
+        snapshot.projectSelectionSettled || action.type === 'project_cleared',
+    }
     if (
       !inventoryOnly &&
       (previous.user?.preferences !== state.user?.preferences ||
@@ -237,7 +256,6 @@ export function createWorkbenchSessionState(
     projectWorkPreferenceMutationQueueRef: { current: Promise.resolve() },
     modelSelectionMutationQueueRef: { current: Promise.resolve() },
     projectActivationSignatureRef: { current: '' },
-    lastProjectRestoreAttemptedRef: { current: false },
     projectSelectionStartedRef: { current: false },
     localAppsInflightRef: { current: null as Promise<LocalDeviceApp[]> | null },
     localAppsLoadGenerationRef: { current: 0 },
@@ -279,6 +297,11 @@ export function createWorkbenchSessionState(
     resources,
     getSnapshot: () => snapshot,
     getRenderSnapshot,
+    finishProjectRestore(project?: ProjectWithTasks | null) {
+      snapshot = { ...snapshot, projectSelectionSettled: true }
+      if (project) dispatch({ type: 'project_selected', project })
+      else publish()
+    },
     getCurrentRuntimeTask: () => snapshot.state.currentRuntimeTask,
     applyRuntimeTaskSnapshot,
     dispatch,

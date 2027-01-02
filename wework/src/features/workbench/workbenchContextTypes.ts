@@ -613,7 +613,7 @@ export type WorkbenchPaneState = Pick<
   | 'pendingProjectWorkspaceProjectId'
   | 'user'
   | 'error'
-> & { initialWorkLoadSettled: boolean }
+> & { initialWorkLoadSettled: boolean; projectSelectionSettled: boolean }
 
 export type WorkbenchPaneContextValue = Omit<
   WorkbenchContextValue,

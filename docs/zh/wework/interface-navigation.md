@@ -65,6 +65,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 试用或重看入门引导 | 左侧栏 → 任务 → 新建任务 → 输入框上方的快速入门 | [试用第一个任务](./getting-started.md#task-quick-start) |
 | 查看使用技巧 | 左侧栏 → 任务 → 新建任务 → 下一条技巧（窄栏中为向右箭头） | [首页使用技巧](./getting-started.md#home-tips) |
 | 新建任务 / 新对话               | 左侧栏 → 任务 → 新建任务                                                                          | [快速开始](./getting-started.md)                                                                                                                                                                                                                                |
+| 新建独立任务 | 任务 → 新建任务 → 输入框上方的项目选择器 → 独立任务（不使用项目） | [试用第一个任务](./getting-started.md#task-quick-start) |
 | 收起侧栏后搜索或新建任务 | 主窗口左上角 → 工作台右侧的搜索对话或新建任务 | 打开多个标签页、没有待办且不在待办视图时可用。见[工作区标签页](./workbench.md#workspace-top-tabs)。 |
 | 搜索历史任务和会话 | 任务、助理或待办 → 左侧栏 WeWork 标题右侧的放大镜 | 见[搜索会话](./workbench.md#conversation-search) |
 | 打开更多工具 | 左侧栏 → WeWork 标题行 → 放大镜右侧的 … | 四个视图入口相同，菜单选项随视图切换。见[切换视图与打开工具](./workbench.md#workspace-top-tabs) |

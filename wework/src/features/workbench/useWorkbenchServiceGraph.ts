@@ -114,7 +114,7 @@ export function useWorkbenchPluginApis(
   }, [cloudConnection.apiBaseUrl, cloudConnection.token])
   return { localPluginApi, cloudPluginApi }
 }
-export function useWorkbenchPaneState(state: WorkbenchState) {
+export function useWorkbenchPaneState(state: WorkbenchState, projectSelectionSettled: boolean) {
   // Preserve the pane snapshot across refreshes once startup has a result.
   const initialWorkLoadSettled =
     state.runtimeWork !== null || state.runtimeWorkLoad.phase === 'error'
@@ -125,6 +125,7 @@ export function useWorkbenchPaneState(state: WorkbenchState) {
       devices: state.devices,
       runtimeWork: state.runtimeWork,
       initialWorkLoadSettled,
+      projectSelectionSettled,
       standaloneDeviceId: state.standaloneDeviceId,
       standaloneWorkspacePath: state.standaloneWorkspacePath,
       selectedDeviceWorkspaceId: state.selectedDeviceWorkspaceId,
@@ -140,6 +141,7 @@ export function useWorkbenchPaneState(state: WorkbenchState) {
       state.projects,
       state.runtimeWork,
       initialWorkLoadSettled,
+      projectSelectionSettled,
       state.selectedDeviceWorkspaceId,
       state.standaloneDeviceId,
       state.standaloneWorkspacePath,

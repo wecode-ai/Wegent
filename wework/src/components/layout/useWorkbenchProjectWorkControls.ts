@@ -8,9 +8,11 @@ import { requestProjectCreateMode, requestProjectWorkspaceBinding } from './work
 export function useWorkbenchProjectWorkControls({
   pane,
   enableShellProjectActions = false,
+  standaloneTaskScope,
 }: {
   pane: WorkbenchPaneIdentity
   enableShellProjectActions?: boolean
+  standaloneTaskScope?: ProjectWorkControls['standaloneTaskScope']
 }): ProjectWorkControls {
   const {
     state,
@@ -26,6 +28,7 @@ export function useWorkbenchProjectWorkControls({
 
   return useMemo(
     () => ({
+      standaloneTaskScope,
       projects: state.projects,
       devices: state.devices,
       runtimeWork: state.runtimeWork,
@@ -59,6 +62,7 @@ export function useWorkbenchProjectWorkControls({
     [
       currentProject,
       enableShellProjectActions,
+      standaloneTaskScope,
       pane.currentRuntimeTask,
       projectExecutionMode,
       projectWorktreeBranch,
