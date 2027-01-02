@@ -282,8 +282,9 @@ describe('task notifications through live runtime events', () => {
     'rechecks the current question during a preference read (%s)',
     async (action, expected, exit = waitingForInput) => {
       const running = action.startsWith('running')
-      const { emit, ask, update, pendingSignals, readList, holdPreference, hasQueued } =
+      const { emit, ask, update, pendingSignals, readList, holdPreference, hasQueued, get } =
         await mountNotifications()
+      if (action.includes('failed')) get.mockRejectedValueOnce(new Error('read failed'))
       const allow = holdPreference()
       await act(async () => {
         emit(remote, 'response.created')
@@ -296,7 +297,7 @@ describe('task notifications through live runtime events', () => {
         if (running) {
           ask(1)
           update(1, 'answered')
-          readList(action === 'running')(true, task)
+          readList(!action.endsWith('visible'))(true, task)
           ask(0)
           ask(1)
         } else emit(remote, 'response.completed', exit)

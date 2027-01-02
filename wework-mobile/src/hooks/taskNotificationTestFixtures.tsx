@@ -99,6 +99,8 @@ export const questionCases: [string, string[], Record<string, unknown>?][] = [
   ['idle', []],
   ['running', []],
   ['running-visible', []],
+  ['running-failed', []],
+  ['running-failed-visible', []],
 ]
 export const question = {
   block: {

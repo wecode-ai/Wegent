@@ -284,13 +284,14 @@ function updateResult(pending: DeferredResult, event: RuntimeStreamEvent) {
   return pending.goal || pending.supervisor ? 'waiting' : pending.kind
 }
 
+type QuestionReceipt = { answered: boolean; retryVersion?: number }
 type QuestionTurn = {
   version: number
   clearedThrough?: number
   subtaskId?: string
   idle: boolean
   inFlight: number
-  entries: Map<string, { answered: boolean }>
+  entries: Map<string, QuestionReceipt>
 }
 type PendingResult = { version: number; subtaskId?: string; deferred?: DeferredResult }
 type Delivery = {
@@ -452,10 +453,18 @@ export class TaskReminderReceipts {
     }
     if (reminder.kind === 'question') {
       const turn = this.turn(key, reminder.subtaskId)
-      if (turn.entries.has(reminder.id)) return
+      // A list can clear the question after a failed attempt but before its replay.
+      const previous = turn.entries.get(reminder.id)
+      if (
+        previous &&
+        (previous.answered ||
+          previous.retryVersion === undefined ||
+          previous.retryVersion <= (turn.clearedThrough ?? 0))
+      )
+        return
       const version = this.advance(key)
       turn.version = version
-      const receipt = { answered: false }
+      const receipt: QuestionReceipt = { answered: false }
       const pending = () => !receipt.answered && version > (turn.clearedThrough ?? 0)
       turn.entries.set(reminder.id, receipt)
       turn.inFlight++
@@ -471,7 +480,7 @@ export class TaskReminderReceipts {
             this.questions.delete(key)
         },
         failed: () => {
-          if (pending()) turn.entries.delete(reminder.id)
+          if (pending()) receipt.retryVersion = version
         },
       }
     }
