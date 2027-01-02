@@ -1,5 +1,5 @@
 use super::{current_time_ms, RuntimeTaskLink, RuntimeWorkStore};
-use crate::runtime_work::{conversation_sessions, runtime_handle_messages as history};
+use crate::runtime_work::{conversation_sessions, handler, runtime_handle_messages as history};
 
 impl RuntimeWorkStore {
     /// Only consult the already-loaded, visible task behind a returned catalog hit.
@@ -27,13 +27,22 @@ impl RuntimeWorkStore {
 
 fn recent_preview(task: &RuntimeTaskLink) -> Option<String> {
     let handle = &task.runtime_handle;
+    // Replacement metadata can grow independently of the bounded message window.
+    // Omit optional context if checking visibility would require a history-sized read.
+    if handle["supersededTranscriptTurnIds"]
+        .as_array()
+        .is_some_and(|ids| ids.len() > 64)
+    {
+        return None;
+    }
+    let superseded = handler::superseded_transcript_turn_ids(handle);
     let same_thread = |key: &str| {
         task.thread_id
             .as_deref()
             .is_some_and(|id| handle[key] == id)
     };
     let distinct = |text: &str| {
-        let preview = crate::runtime_work::handler::truncate_navigation_preview(text);
+        let preview = handler::truncate_navigation_preview(text);
         (!preview.is_empty() && preview != task.title.trim()).then_some(preview)
     };
     let recent = |key: &str| {
@@ -43,7 +52,11 @@ fn recent_preview(task: &RuntimeTaskLink) -> Option<String> {
             .rev()
             .take(8)
             .find_map(|message| {
-                if message["suppressedUserMessage"] == true {
+                if message["suppressedUserMessage"] == true
+                    || (!superseded.is_empty()
+                        && handler::transcript_message_turn_id(message)
+                            .is_none_or(|id| superseded.contains(&id)))
+                {
                     return None;
                 }
                 let content = message["content"]
@@ -61,7 +74,8 @@ fn recent_preview(task: &RuntimeTaskLink) -> Option<String> {
             })
     };
     let tail = || {
-        if !same_thread(history::PROVIDER_HISTORY_THREAD_ID) {
+        // Compacted tails carry no verifiable turn ID.
+        if !superseded.is_empty() || !same_thread(history::PROVIDER_HISTORY_THREAD_ID) {
             return None;
         }
         distinct(handle[history::COMPLETED_TRANSCRIPT_ASSISTANT_TAIL].as_str()?)
@@ -89,6 +103,26 @@ fn recent_preview(task: &RuntimeTaskLink) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn replacement_hides_retired_messages_and_unattributed_tails() {
+        let mut task = RuntimeTaskLink::new_pending("one".into(), "/repo".into(), "Report".into());
+        task.thread_id = Some("thread".into());
+        task.runtime_handle = json!({
+            "providerHistoryThreadId": "thread",
+            "completedTranscriptAssistantTailIsLatest": true,
+            "completedTranscriptAssistantTail": "discarded",
+            "supersededTranscriptTurnIds": ["old"],
+            "messages": [
+                {"role":"user","turnId":"live","content":"visible"},
+                {"role":"user","turn_id":"old","content":"discarded"},
+                {"role":"assistant","subtaskId":"old","content":"discarded"}
+            ]
+        });
+        assert_eq!(recent_preview(&task).as_deref(), Some("visible"));
+        task.runtime_handle["supersededTranscriptTurnIds"] = json!(["old", "live"]);
+        assert_eq!(recent_preview(&task), None);
+    }
 
     #[test]
     fn preview_is_bounded_and_scoped_to_the_visible_thread() {

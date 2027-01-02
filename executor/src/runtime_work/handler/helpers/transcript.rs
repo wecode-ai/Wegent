@@ -167,7 +167,7 @@ fn retain_visible_transcript_turns(messages: &mut Vec<Value>, superseded: &HashS
     }
 }
 
-fn superseded_transcript_turn_ids(runtime_handle: &Value) -> HashSet<String> {
+pub(super) fn superseded_transcript_turn_ids(runtime_handle: &Value) -> HashSet<String> {
     runtime_handle.get_array("supersededTranscriptTurnIds")
         .into_iter()
         .flatten()
@@ -368,7 +368,7 @@ fn transcript_response(input: TranscriptResponseInput) -> Value {
     response
 }
 
-fn transcript_message_turn_id(message: &Value) -> Option<String> {
+pub(super) fn transcript_message_turn_id(message: &Value) -> Option<String> {
     string_field(message, "turnId")
         .or_else(|| string_field(message, "turn_id"))
         .or_else(|| string_field(message, "subtaskId"))
