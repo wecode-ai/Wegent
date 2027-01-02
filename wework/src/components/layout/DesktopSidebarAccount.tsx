@@ -219,7 +219,7 @@ const AccountMenu = memo(function AccountMenu({
       {statusLogin ? (
         <>
           <span className="hidden md:inline">{account.label}</span>
-          <span className="md:hidden">{t('workbench.login_action')}</span>
+          <span className="hidden min-[420px]:inline md:hidden">{t('workbench.login_action')}</span>
         </>
       ) : (
         <span className="min-w-0 flex-1">
@@ -282,7 +282,7 @@ const AccountMenu = memo(function AccountMenu({
             {showSignedInAccount && (
               <span
                 data-testid="workbench-account-button"
-                className="relative -top-px max-w-16 truncate md:max-w-28 lg:max-w-36"
+                className="relative -top-px max-w-16 truncate max-[480px]:sr-only md:max-w-28 lg:max-w-36"
               >
                 {account.label}
               </span>

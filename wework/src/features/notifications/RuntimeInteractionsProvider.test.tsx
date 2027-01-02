@@ -662,6 +662,7 @@ describe('unified human response', () => {
     )
     view(undefined, undefined, true, undefined, false)
     fireEvent.click(screen.getByTestId('interactions-history'))
+    expect(screen.getByTestId('interactions-history-count')).toHaveTextContent('102')
     expect(screen.getAllByTestId('interaction-list-item')).toHaveLength(100)
     expect(screen.queryByTestId('interaction-unsent-text')).toBeNull()
     fireEvent.click(screen.getByTestId('interaction-history-pages-next'))

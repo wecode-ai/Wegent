@@ -122,7 +122,7 @@ const SubagentSummary = memo(function SubagentSummary({
                 <span className="subagent-progress-prefix">
                   {t('subagent.progress', { count: working })} ·{' '}
                 </span>
-                {total - working}/{total}
+                {done}/{total}
               </>
             ) : (
               status

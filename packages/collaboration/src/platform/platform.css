@@ -3579,8 +3579,8 @@ button.collaboration-sidebar-action:hover,
 }
 
 .collaboration-issue-table:has(thead) {
-  /* Keep at least 140px for the flexible title when both optional columns are shown. */
-  --issue-table-base-width: 60rem;
+  /* Leave 240px for the title even with all optional columns and three filters. */
+  --issue-table-base-width: calc(892px + 3 * var(--issue-table-filter-size));
   min-width: calc(
     var(--issue-table-base-width) + var(--issue-table-priority-width, 0px) +
       var(--issue-table-execution-extra, 0px)
@@ -3588,7 +3588,7 @@ button.collaboration-sidebar-action:hover,
 }
 
 .collaboration-issue-table:has(.collaboration-issue-table-col-priority) {
-  --issue-table-priority-width: 88px;
+  --issue-table-priority-width: 68px;
 }
 
 .collaboration-issue-table:has(.collaboration-issue-table-col-execution) {
@@ -3638,28 +3638,25 @@ button.collaboration-sidebar-action:hover,
 }
 
 .collaboration-issue-table:has(thead) .collaboration-issue-table-col-status {
-  width: calc(84px + var(--issue-table-filter-size));
+  width: calc(72px + var(--issue-table-filter-size));
 }
 
 .collaboration-issue-table:has(thead) .collaboration-issue-table-col-assignee {
-  width: calc(116px + var(--issue-table-filter-size));
+  width: calc(108px + var(--issue-table-filter-size));
 }
 
 .collaboration-issue-table:has(thead) .collaboration-issue-table-col-tags {
-  width: calc(76px + var(--issue-table-filter-size));
+  width: calc(60px + var(--issue-table-filter-size));
 }
 
 .collaboration-issue-table-col-start,
-.collaboration-issue-table-col-due {
-  width: 104px;
-}
-
+.collaboration-issue-table-col-due,
 .collaboration-issue-table-col-execution {
-  width: 108px;
+  width: 92px;
 }
 
 .collaboration-issue-table-col-updated {
-  width: 104px;
+  width: 96px;
 }
 
 .collaboration-issue-table-col-actions {
@@ -3674,9 +3671,18 @@ button.collaboration-sidebar-action:hover,
   font-size: 13px;
 }
 
+.collaboration-issue-table:has(thead) td {
+  padding-inline: 8px;
+  overflow-wrap: anywhere;
+}
+
+.collaboration-issue-table:has(thead) .collaboration-issue-table-select {
+  padding-inline: 2px;
+}
+
 .collaboration-issue-table th {
   height: 48px;
-  padding-inline: 10px;
+  padding-inline: 6px;
   vertical-align: middle;
   color: rgb(var(--color-text-muted));
   font-size: 11px;
@@ -3694,6 +3700,7 @@ button.collaboration-sidebar-action:hover,
 
 .collaboration-issue-table-sort {
   position: relative;
+  min-height: var(--issue-table-filter-size);
   display: inline-flex;
   min-width: 0;
   align-items: center;
@@ -3783,7 +3790,6 @@ button.collaboration-sidebar-action:hover,
 @media (max-width: 767px) {
   .collaboration-issue-table:has(thead) {
     --issue-table-filter-size: 44px;
-    --issue-table-base-width: 63rem;
   }
 }
 
@@ -3880,6 +3886,10 @@ button.collaboration-sidebar-action:hover,
   width: 16px;
   height: 16px;
   accent-color: rgb(var(--color-primary));
+}
+
+.collaboration-issue-table:has(thead) .collaboration-issue-table-date {
+  padding-inline: 6px;
 }
 
 .collaboration-issue-table-date,

@@ -129,7 +129,11 @@ function SidebarTool({
         onPointerEnter={prefetch}
       >
         {icon}
-        {labeled && <span>{title}</span>}
+        {labeled && (
+          <span className={placement === 'account' ? 'max-[480px]:sr-only' : undefined}>
+            {title}
+          </span>
+        )}
       </Button>
     )
   }

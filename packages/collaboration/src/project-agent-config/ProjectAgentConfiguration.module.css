@@ -87,16 +87,6 @@
   color: rgb(var(--color-text-secondary));
 }
 
-.header .createAgent {
-  background: rgb(var(--color-primary));
-  color: rgb(var(--color-primary-contrast));
-  gap: 4px;
-}
-
-.header .createAgent:hover {
-  background: rgb(var(--color-primary) / 90%);
-}
-
 .settingsLine .adjust {
   padding-inline: 4px;
   color: rgb(var(--color-primary));
@@ -149,11 +139,7 @@
   color: rgb(var(--color-text-muted));
 }
 .agent:nth-of-type(3n) .agentIcon {
-  color: color-mix(
-    in srgb,
-    rgb(var(--color-success)) 65%,
-    rgb(var(--color-link))
-  );
+  color: color-mix(in srgb, rgb(var(--color-success)) 65%, rgb(var(--color-link)));
 }
 .agent:nth-of-type(3n + 1) .agentIcon {
   color: rgb(var(--color-reasoning-ultra-text));

@@ -23,7 +23,10 @@ export function IssueHomeModeTabs({
       }}
       render={<div className="contents" />}
     >
-      <TabsList aria-label={t('issue_creation.entry_mode')} className="flex items-center gap-5">
+      <TabsList
+        aria-label={t('issue_creation.entry_mode')}
+        className="max-w-full items-center gap-5 overflow-x-auto"
+      >
         {[false, ...(taskAvailable ? [true] : [])].map(mode => (
           <TabsTab
             value={String(mode)}

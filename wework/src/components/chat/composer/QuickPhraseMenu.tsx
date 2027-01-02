@@ -15,7 +15,7 @@ export const QuickPhraseMenu = memo(function QuickPhraseMenu({
   ...props
 }: Pick<
   QuickPhraseMenuProps,
-  'disabled' | 'compact' | 'projectPhrases' | 'onSelect' | 'testId' | 'messageSequence'
+  'disabled' | 'projectPhrases' | 'onSelect' | 'testId' | 'messageSequence'
 >) {
   const { t } = useTranslation('common')
   const globalPhrases = useQuickPhrases()

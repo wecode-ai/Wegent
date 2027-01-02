@@ -10,7 +10,7 @@ import type {
 } from '@/api/notifications'
 import { createNotificationsApi } from '@/api/notifications'
 import { createRuntimeWorkApi } from '@/api/runtimeWork'
-import { RefreshButton } from '@/components/common/RefreshButton'
+import { NotificationActions } from './NotificationActions'
 import { STATUS_BAR_BUTTON_CLASS } from '@/components/layout/paneHeaderStyles'
 import { SettingsSwitch } from '@/components/settings/settings-ui'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -27,6 +27,7 @@ import {
   Bell,
   Bot,
   CheckCircle2,
+  MailOpen,
   ChevronRight,
   Settings2,
   UsersRound,
@@ -220,7 +221,7 @@ function markInboxRead(inbox: WeworkInbox | null): WeworkInbox | null {
 }
 
 const notificationHeaderAction =
-  'flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-text-secondary hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus disabled:opacity-50 md:h-7 md:w-7'
+  'flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-text-secondary hover:bg-muted hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus disabled:opacity-50 md:h-8 md:w-8'
 const notificationCategoryAction =
   'flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-inset keyboard:focus-visible:ring-focus'
 
@@ -641,7 +642,7 @@ function ConnectedNotificationCenter({
           onClose={close}
           wide
           header={
-            <div className="flex h-12 items-center gap-1 border-b border-border/60 px-2 md:pl-4">
+            <div className="flex h-12 items-center gap-1 border-b border-border/60 px-2 md:pl-4 [container-type:inline-size]">
               {(category || settingsOpen) && (
                 <ControlButton
                   variant="unstyled"
@@ -672,22 +673,15 @@ function ConnectedNotificationCenter({
                 </span>
               </span>
               {!settingsOpen && (
-                <ControlButton
-                  variant="unstyled"
-                  type="button"
-                  data-testid="wework-notifications-read-all"
-                  className="min-h-11 shrink-0 rounded-lg px-2 text-xs text-text-secondary enabled:hover:bg-muted enabled:hover:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus disabled:opacity-50 md:min-h-7"
-                  disabled={busy || unreadCount === 0}
-                  onClick={readAll}
-                >
-                  <span className="text-xs">{t('notifications.read_all')}</span>
-                </ControlButton>
-              )}
-              {!settingsOpen && (
-                <RefreshButton
+                <NotificationActions
+                  bulk={{
+                    testId: 'wework-notifications-read-all',
+                    icon: MailOpen,
+                    label: t('notifications.read_all'),
+                    disabled: busy || unreadCount === 0,
+                    onClick: readAll,
+                  }}
                   testId="wework-notifications-refresh"
-                  label={t('notifications.refresh')}
-                  className={notificationHeaderAction}
                   disabled={busy || !api}
                   onRefresh={reload}
                 />

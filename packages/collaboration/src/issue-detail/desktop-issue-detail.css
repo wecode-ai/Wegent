@@ -474,8 +474,8 @@
 
 .desktop-issue-section-heading button {
   display: inline-flex;
-  min-width: 26px;
-  min-height: 26px;
+  min-width: var(--issue-control-height);
+  min-height: var(--issue-control-height);
   align-items: center;
   justify-content: center;
   border-radius: 7px;
@@ -484,7 +484,6 @@
 
 .desktop-issue-section-heading button.desktop-issue-section-labeled-action {
   gap: 3px;
-  min-height: 24px;
   margin-inline-start: 4px;
   padding-inline: 8px;
   border: 0;
@@ -654,11 +653,6 @@
 }
 
 @media (max-width: 767px) {
-  .desktop-issue-detail .desktop-issue-section-heading button {
-    min-width: var(--issue-control-height);
-    min-height: var(--issue-control-height);
-  }
-
   .desktop-issue-detail .task-detail-workspace-properties-grid .task-detail-rail-prop,
   .desktop-issue-detail .task-detail-workspace-properties-grid .task-detail-rail-value,
   .desktop-issue-detail .task-detail-workspace-properties-grid .task-detail-rail-value-content,

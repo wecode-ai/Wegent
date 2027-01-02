@@ -9,6 +9,7 @@ import { ArrowDown, ArrowUp, GripVertical, Pencil, Plus, Trash2 } from 'lucide-r
 import { type ReactNode, useRef, useState } from 'react'
 import { Tooltip } from '../controls/Tooltip'
 import { useFocusRequest } from '../dom-events'
+import { localizeQuickPhrase } from './quickPhraseMessages'
 import styles from './QuickPhrasesEditor.module.css'
 import { Radio, RadioGroup } from '../controls/RadioGroup'
 import { TextField as ControlInput } from '../controls/TextField'
@@ -23,6 +24,7 @@ export interface QuickPhrasesEditorProps {
   phrases: QuickPhraseEntry[]
   onChange: (phrases: QuickPhraseEntry[], action: QuickPhraseChangeAction) => void | Promise<void>
   disabled?: boolean
+  scope?: 'global' | 'project'
   testIdPrefix?: string
   renderHeader?: (addButton: ReactNode) => ReactNode
 }
@@ -39,6 +41,7 @@ export function QuickPhrasesEditor({
   phrases,
   onChange,
   disabled: externallyDisabled = false,
+  scope = 'global',
   testIdPrefix = '',
   renderHeader,
 }: QuickPhrasesEditorProps) {
@@ -67,6 +70,8 @@ export function QuickPhrasesEditor({
       setSaving(false)
     }
   }
+  const displayPhrase = (entry: QuickPhraseEntry) =>
+    scope === 'global' ? localizeQuickPhrase(entry, t) : entry
   const testId = (value: string) => `${testIdPrefix}${value}`
 
   const move = async (index: number, target: number, button?: HTMLButtonElement) => {
@@ -91,7 +96,7 @@ export function QuickPhrasesEditor({
         'workbench.quick_phrase_moved',
         '已将「{{title}}」移至第 {{position}} 位，共 {{total}} 条',
         {
-          title: item.title,
+          title: displayPhrase(item).title,
           position: target + 1,
           total: next.length,
         }
@@ -99,19 +104,31 @@ export function QuickPhrasesEditor({
     )
   }
 
-  const commitEditing = async (editing: QuickPhraseEntry) => {
-    if (!editing.title.trim() || (!editing.steps && !editing.content.trim())) {
+  const commitEditing = async (draft: QuickPhraseEntry) => {
+    if (!draft.title.trim() || (!draft.steps && !draft.content.trim())) {
       setValidationError(t('workbench.quick_phrase_required', '标题和内容不能为空'))
       return
     }
-    const title = editing.title.trim()
-    const normalized = editing.steps
-      ? { ...editing, title }
-      : { ...editing, title, content: editing.content.trim() }
-    const exists = phrases.some(item => item.id === editing.id)
+    const title = draft.title.trim()
+    const normalized = draft.steps
+      ? { ...draft, title }
+      : { ...draft, title, content: draft.content.trim() }
+    // Saving an unchanged translation must not turn a preset into a custom phrase.
+    if (
+      editing &&
+      !editing.isNew &&
+      title === editing.phrase.title &&
+      normalized.content === editing.phrase.content &&
+      normalized.mode === editing.phrase.mode
+    ) {
+      setValidationError('')
+      setEditing(null)
+      return
+    }
+    const exists = phrases.some(item => item.id === draft.id)
     const saved = await change(
       exists
-        ? phrases.map(item => (item.id === editing.id ? normalized : item))
+        ? phrases.map(item => (item.id === draft.id ? normalized : item))
         : [...phrases, normalized],
       exists ? 'update' : 'create'
     )
@@ -163,7 +180,8 @@ export function QuickPhrasesEditor({
             )}
           </p>
         )}
-        {phrases.map((phrase, index) => {
+        {phrases.map((entry, index) => {
+          const phrase = displayPhrase(entry)
           const badge = phrase.steps
             ? t('workbench.quick_phrase_message_count', '{{count}} 条消息', {
                 count: phrase.steps.length,

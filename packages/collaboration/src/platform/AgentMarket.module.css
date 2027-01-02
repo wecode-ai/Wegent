@@ -95,6 +95,12 @@
   border-radius: 7px;
 }
 
+@media (max-width: 767px) {
+  .toolbar .tabs button {
+    min-height: 44px;
+  }
+}
+
 .toolbar .tabs button[aria-selected='true'] {
   color: rgb(var(--color-text-primary));
   background: rgb(var(--color-muted));

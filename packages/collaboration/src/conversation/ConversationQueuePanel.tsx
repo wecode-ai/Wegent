@@ -113,7 +113,7 @@ export function ConversationQueuePanel({
   return (
     <div
       data-testid="conversation-queue-panel"
-      className="mb-1 rounded-[18px] border border-border bg-base px-2 py-1 shadow-[0_8px_24px_rgba(15,23,42,0.05)]"
+      className="[container-type:inline-size] mb-1 rounded-[18px] border border-border bg-base px-2 py-1 shadow-[0_8px_24px_rgba(15,23,42,0.05)]"
     >
       <SortableRoot
         value={queuedMessageIds}
@@ -303,9 +303,7 @@ function QueueRow({
       label={summary}
       disabled={!canReorder}
       data-testid={`conversation-queue-row-${id}`}
-      className={[
-        'flex min-h-8 items-center gap-2 rounded-xl px-2 text-sm text-text-secondary hover:bg-surface',
-      ].join(' ')}
+      className="flex min-h-8 flex-wrap items-center gap-x-2 rounded-xl px-2 text-sm text-text-secondary hover:bg-surface"
     >
       {canReorder && (
         <SortableHandle
@@ -318,13 +316,13 @@ function QueueRow({
           <GripVertical className="h-4 w-4" aria-hidden="true" />
         </SortableHandle>
       )}
-      <span className="flex min-w-0 flex-1 items-center gap-2">
+      <span className="grid min-w-0 flex-[1_1_10rem] grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 [@container(min-width:28rem)]:flex">
         <CornerDownRight className="h-3.5 w-3.5 shrink-0 text-text-muted" />
         <span className="truncate text-text-secondary">{summary}</span>
         {statusText && (
           <span
             className={[
-              'max-w-[14rem] shrink-0 truncate text-xs',
+              'col-start-2 min-w-0 shrink-0 truncate text-xs [@container(min-width:28rem)]:max-w-[14rem]',
               status === 'failed' ? 'text-red-500' : 'text-text-muted',
             ].join(' ')}
           >
@@ -332,7 +330,7 @@ function QueueRow({
           </span>
         )}
       </span>
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
         {onRetry && (
           <ControlButton
             variant="unstyled"

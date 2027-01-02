@@ -93,17 +93,17 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
 - Keep each open side panel aligned with its header through resizes. The sidebar list extends to the status bar. On the left, show Sign in to Wegent, Plugins, the device count and the settings gear. After sign-in, replace the sign-in action with the current account name. The gear opens Settings directly. Open the account menu from the username, the arrow beside Sign in or the local user icon. Keep My devices in that menu when only this computer is registered. Otherwise the cloud icon opens the list. The icon and the My devices heading show the same online total, including busy devices and this computer when online. Show zero when all devices are offline. Pinned tools stay available in More tools.
 - 四个视图共用窗口栏下方的标题行。左侧依次显示 WeWork 和「工作台」，右侧依次是放大镜和「…」（更多工具）。任务、助理和待办视图搜索会话，协作视图查找事项。菜单内容随视图切换。
 - 主窗口的「工作台」在窄侧栏保留文字。收起或隐藏侧栏时，入口移至左上角侧栏开关旁。菜单只列本机已添加的自定义工作台。空列表显示提示。长列表单独滚动，分隔线下方固定显示「管理工作台」，点击进入「应用 → 智能工作台 → 市场」。
-- 标题下方依次为任务、助理、协作、待办四个标签。底线贯穿整栏。选中标签的下划线与可见文字左右对齐，计数徽标和红点不计入宽度。常规窗口中，标签栏下方留 8px，主操作行高 32px，与列表首行的中心相距 32px。「新建任务」右侧的任务视图分体按钮沿用侧栏样式，三条横线表示优先级筛选。左侧图标执行当前操作，右侧箭头打开菜单。协作主操作行显示「新建事项」。助理视图的「交办工作」在标题行的「更多工具」中。新建或交办时在右侧填写。从其他标签进入待办时，左上角的 WeWork 标题换成「返回」。待处理跨来源排序，紧急、高优先级事项在前，其次是审批和阻塞进度的请求，再是待回复或待确认的事项，最后是其他进展。同级按时间从新到旧。有独立的运行时提问时，提问替代事项行，按请求类型排序。仅有协作讨论待回复时保留一条事项，紧急和高优先级保持原排序，其余提升至待回复级别。顶导提醒和每次进入待办默认选中列表首条，再按列表从上到下处理。顶导和列表共用小卡片，可在卡片内回答问题、回复讨论、发表评论或确认完成。「下一条」保留当前待办，「移至已处理」仅在本机收起提醒。点击待办条目显示浮层，点击「查看完整上下文」打开临时标签，详情铺满右侧，返回时关闭该标签。处理完最后一项后自动返回上个标签。进入时列表已空或正在查看已处理记录时保留当前页。
+- 标题下方依次为任务、助理、协作、待办四个等宽标签。底线贯穿整栏，选中列下方居中显示 32×2px 下划线，计数徽标反色。空间不足时用图标代替文字，保留计数与可访问名称。常规窗口中，标签栏下方留 8px，主操作行高 32px，与列表首行的中心相距 32px。「新建任务」右侧的任务视图分体按钮沿用侧栏样式，三条横线表示优先级筛选。左侧图标执行当前操作，右侧箭头打开菜单。协作主操作行显示「新建事项」。助理视图的「交办工作」在标题行的「更多工具」中。新建或交办时在右侧填写。从其他标签进入待办时，左上角的 WeWork 标题换成「返回」。待处理跨来源排序，紧急、高优先级事项在前，其次是审批和阻塞进度的请求，再是待回复或待确认的事项，最后是其他进展。同级按时间从新到旧。有独立的运行时提问时，提问替代事项行，按请求类型排序。仅有协作讨论待回复时保留一条事项，紧急和高优先级保持原排序，其余提升至待回复级别。顶导提醒和每次进入待办默认选中列表首条，再按列表从上到下处理。顶导和列表共用小卡片，可在卡片内回答问题、回复讨论、发表评论或确认完成。「下一条」保留当前待办，「移至已处理」仅在本机收起提醒。点击待办条目显示浮层，点击「查看完整上下文」打开临时标签，详情铺满右侧，返回时关闭该标签。处理完最后一项后自动返回上个标签。进入时列表已空或正在查看已处理记录时保留当前页。
 - 左侧四个主视图各自恢复上次选中的页面，切换时不增加顶栏标签。按住 ⌘（Windows、Linux 用 Ctrl）点击侧栏标签可在新标签页中打开该视图。
 - 侧栏标签和助理列表共用灰色数字角标，仅在数量大于 0 时显示。协作仅有部分数据且已知数量大于 0 时显示 `n+`。任务和助理未读数超过 99 时显示 `99+`，读屏保留完整未读数。
 - 「任务」和折叠项目按设备和任务 ID 统计侧栏未读任务，遵循项目及离线设备的显示设置。折叠和「显示更多」不影响计数。「按优先级筛选」可查看全部未读任务。
 - 四个侧栏标签的右键菜单只显示「全部已读」，没有未读时禁用。只清除该标签统计的未读，保持当前页面和其他标签的计数。「协作」和「待办」在本机按账号分别记录已读状态，清零后只统计新增指派或新增待办。事项分配、待处理列表及其总数、审批状态均保持不变。
-- 切换视图时下划线移到新标签，原页面在 150ms 内淡出。启用减少动态效果时直接切换。
+- 下划线用 300ms 移到新标签，目标视图在 150ms 内淡入。启用减少动态效果时直接切换。
 - 在「个人助理」标题行右侧、「+」前放小号文字按钮「已安排」。点击后在同一列表管理独立安排和可见的个人助理日程，不新增侧栏行或第二排标签。切回对话后保留草稿。
 - 助理更换设备后，已安排列表仍显示当前账号可访问、来源可核实的原设备日程，并在助理名旁标明设备。查看历史、暂停、修改和删除都使用日程所在设备。新建日程仍使用助理当前绑定的设备。
 - 当前个人助理已连接时，从「已安排」新建或选用模板默认由该助理执行。「执行人」列表末尾的「自定义任务」保留新建或续接任务、目标、项目、设备和模型设置。已有安排保留原有绑定和启停状态，不自动迁移。
 - 个人助理对话右侧标题栏的「日程」打开该助理的列表，输入框旁的「设日程」打开新建表单。只带入草稿文字，附件留在原对话。确认前不保存或执行。团队对话不显示这两个入口。「运行记录」中的「进入工作处理」打开原任务。
-- 主窗口的待处理列表有条目时，「更多工具」显示「全部忽略」。其他窗口保留列表顶部的按钮。窄窗口中，展开「协作导航」或从待办详情点「返回列表」，即可看到对应视图的菜单。
+- 所有窗口的待办筛选栏左侧为随内容定宽的「待处理 / 已处理」，总数显示为普通数字。右侧仅在「待处理」有条目时显示「全部忽略」，不放入「更多工具」。与通知中心的「全部已读」统一使用描边按钮，并用竖线与刷新分隔。空间不足时按钮收为带提示的图标。切到「已处理」时移除按钮和竖线，筛选和刷新位置不变。窄窗口中，从待办详情点「返回列表」即可看到筛选栏。
 - All four views share one row below the window bar. Place Workbenches beside
   WeWork on the left and the magnifying glass followed by More tools (…) on the
   right. Search conversations in Task, Assistants and Pending. Search issues in
@@ -113,9 +113,9 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
   at the upper left. List only custom workbenches added on this computer.
   Show a hint when empty. Scroll only the list. Keep Manage workbenches below
   a divider at the bottom. It opens Applications → Smart apps → Marketplace.
-- Below the title, place Task, Assistants, Collaboration and Pending in a single
-  32px tab strip. Use a full-width bottom border. Align the selection underline
-  with both edges of the visible label text, excluding count badges and dots.
+- Give Task, Assistants, Collaboration and Pending equal columns above a full-width divider.
+  Center a 32×2px underline below the selected column and invert its badge.
+  Replace labels with icons in tight spaces, keeping counts and accessible names.
   In wider windows, leave 8px between the tabs and the 32px action row.
   Keep the first two row centers 32px apart. Place Task views to the right
   of New task. Show New issue in Collaboration.
@@ -136,7 +136,7 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
   `99+` above 99 and keep the full count accessible to screen readers.
 - Count unread sidebar tasks once per device and task ID in Task and on collapsed projects. Apply project and offline device visibility settings before counting. Folding and Show more leave counts unchanged. Filter by priority exposes every counted task.
 - Each of the four sidebar tab context menus offers only Mark all read. Disable it at zero. Acknowledge only items counted by that tab and preserve the current page and other tab counts. Store read state for Collaboration and Pending separately per account on this device. After clearing, count only new assignments or new pending items. Preserve assignments, the pending list and its total, and approval status.
-- Move the underline to the selected tab and fade out the previous view over
+- Slide the underline over 300ms and fade in the destination over
   150ms. Switch immediately when reduced motion is enabled.
 - Place Scheduled as a small text button just before + in the Personal
   assistants heading. Use one page for independent tasks and events from
@@ -147,10 +147,11 @@ Both panes start at the top edge of the main window. Preserve the reader’s pos
   with the draft text. Leave attachments in the chat. Wait for confirmation
   before saving or running. Hide both actions in team chats. Select Open
   work in Run history to return to the original task.
-- In the main window, show Dismiss all
-  in More tools only when the Pending list has entries. Other windows retain
-  the button above the list. In narrow windows, open Collaboration navigation
-  or choose Back to list in pending item details to reach the menu.
+- Fit the Pending and Handled segments to their contents on the left. Show list totals as plain digits.
+  Show Dismiss all on the right only for a nonempty Pending list. Keep it out of More tools.
+  Give it and Mark all read in the notification center an outline and a divider before Refresh.
+  In tight spaces use an icon button with a tooltip. Remove the button and divider in Handled
+  without shifting the filter or Refresh. In narrow windows, choose Back to list from the item details to reach the filter row.
 - 协作视图中的我的工作、项目、智能体和各分组共用一个滚动区。顶部导航、操作和底部账户固定。窄窗口手动展开任务侧栏时使用浮层。
 - Scroll My work, Projects, Agents and all collaboration groups together.
   Keep navigation, actions and the account fixed. In narrow windows, manually

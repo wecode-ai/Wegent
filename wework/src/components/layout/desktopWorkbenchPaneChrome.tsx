@@ -354,7 +354,12 @@ export function createDesktopWorkbenchPaneChrome(
   const toggleCount = rightPanelVisible ? 3 : 2
   const rightTitlebarActionsWidth = `calc(${toggleCount} * var(--panel-button-size) + ${toggleCount + 1} * var(--panel-button-gap))`
   const desktopMainHeaderContent = isDesktop ? (
-    <div className="relative flex h-full min-w-0 flex-1 items-center overflow-hidden [--panel-button-size:theme(spacing.11)] [--panel-button-gap:0px] md:[--panel-button-size:theme(spacing.7)] md:[--panel-button-gap:theme(spacing.1)]">
+    <div
+      className={cn(
+        'relative flex h-full min-w-0 flex-1 items-center overflow-hidden [--panel-button-size:theme(spacing.11)] [--panel-button-gap:0px] md:[--panel-button-size:theme(spacing.7)] md:[--panel-button-gap:theme(spacing.1)]',
+        !workbenchTitle && !rightPanelPresent && 'workspace-home-header'
+      )}
+    >
       <MacOSTitleBarDragRegion className="absolute inset-0 z-0 h-full w-full" />
       {sidebarCollapsed && (
         // The 36px control strip and 8px title inset place the first two icons on a 32px pitch.
@@ -386,7 +391,7 @@ export function createDesktopWorkbenchPaneChrome(
       <div
         data-testid="titlebar-main-actions"
         className={cn(
-          'electron-titlebar-interactive-region relative z-0 flex h-full min-w-0 items-center overflow-x-auto scrollbar-none md:gap-1 md:pr-1.5',
+          'electron-titlebar-interactive-region relative z-0 flex h-full min-w-0 items-center overflow-x-auto scrollbar-none md:gap-1 md:pr-0.5',
           rightPanelExpanded && 'invisible'
         )}
       >

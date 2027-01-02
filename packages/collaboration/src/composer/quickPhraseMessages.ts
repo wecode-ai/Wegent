@@ -1,6 +1,41 @@
-import type { CollaborationLocale } from '../i18n'
+import {
+  defaultQuickPhrases,
+  type QuickPhraseEntry,
+} from '@wegent/chat-core/composer-quick-phrases'
+import type { CollaborationLocale, CollaborationTranslate } from '../i18n'
+
+const defaults = new Map(defaultQuickPhrases.map(phrase => [phrase.id, phrase]))
+
+// Localize untouched presets for display and insertion only. Reordering keeps the stored entries.
+export function localizeQuickPhrase(
+  phrase: QuickPhraseEntry,
+  t: CollaborationTranslate
+): QuickPhraseEntry {
+  const preset = defaults.get(phrase.id)
+  if (
+    !preset ||
+    phrase.title !== preset.title ||
+    phrase.content !== preset.content ||
+    phrase.mode !== preset.mode ||
+    phrase.attachmentPaths?.length ||
+    phrase.createdAt !== undefined
+  )
+    return phrase
+  return {
+    ...phrase,
+    title: t(`workbench.${preset.id}-title`, preset.title),
+    content: t(`workbench.${preset.id}-content`, preset.content),
+  }
+}
+
 export const quickPhraseMessages: Record<CollaborationLocale, Readonly<Record<string, string>>> = {
   'zh-CN': {
+    'workbench.default-summary-progress-title': '总结当前进展',
+    'workbench.default-summary-progress-content': '总结目前完成的工作和下一步建议',
+    'workbench.default-create-plan-title': '制定实施计划',
+    'workbench.default-create-plan-content': '分析需求并制定详细的实施计划',
+    'workbench.default-pursue-goal-title': '持续完成这个目标',
+    'workbench.default-pursue-goal-content': '持续推进这个目标，直到真正完成',
     'workbench.quick_phrases': '快捷短语',
     'workbench.quick_phrases_search': '搜索快捷短语…',
     'workbench.quick_phrases_stash': '暂存区',
@@ -33,6 +68,14 @@ export const quickPhraseMessages: Record<CollaborationLocale, Readonly<Record<st
     'common.save': '保存',
   },
   en: {
+    'workbench.default-summary-progress-title': 'Summarize progress',
+    'workbench.default-summary-progress-content':
+      'Summarize the work so far and suggest next steps.',
+    'workbench.default-create-plan-title': 'Create a plan',
+    'workbench.default-create-plan-content':
+      'Analyze the requirements and create a detailed implementation plan.',
+    'workbench.default-pursue-goal-title': 'Pursue this goal',
+    'workbench.default-pursue-goal-content': 'Keep working toward this goal until it is complete.',
     'workbench.quick_phrases': 'Quick phrases',
     'workbench.quick_phrases_search': 'Search quick phrases…',
     'workbench.quick_phrases_stash': 'Stash',

@@ -36,6 +36,18 @@
   }
 }
 
+@container project-board-toolbar (max-width: 760px) {
+  .project-board-toolbar-track,
+  .project-board-view-actions {
+    gap: 4px;
+  }
+
+  .project-board-view-picker {
+    gap: 4px;
+    padding-inline: 8px;
+  }
+}
+
 @media (max-width: 767px) {
   .project-board-compact-action {
     min-width: 44px;

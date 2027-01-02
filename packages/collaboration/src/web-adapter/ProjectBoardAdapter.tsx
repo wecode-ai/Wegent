@@ -1,4 +1,4 @@
-import { Plus } from 'lucide-react'
+import { Archive, Plus, UserRoundCheck } from 'lucide-react'
 import { runnerEnvironmentError } from '../execution-environment/runnerEnvironmentError'
 import type { CollaborationTranslate } from '../i18n'
 import { BrowserIssueBoardCard } from '../issue-card/BrowserIssueBoardCard'
@@ -460,7 +460,9 @@ export function ProjectBoardAdapter({
                 type="button"
                 data-testid="project-needs-my-input-filter"
                 aria-pressed={needsMyInput}
-                className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs outline-none focus-visible:ring-2 focus-visible:ring-focus max-md:h-11 ${needsMyInput ? 'border-text-primary bg-text-primary text-background hover:bg-text-primary/80' : 'border-border bg-background text-text-secondary hover:bg-muted'}`}
+                aria-label={`${translate('todo.home_my_todos')} ${myIssues.length}`}
+                tooltip={translate('todo.home_my_todos')}
+                className={`project-board-compact-action inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs outline-none focus-visible:ring-2 focus-visible:ring-focus max-md:h-11 ${needsMyInput ? 'border-text-primary bg-text-primary text-background hover:bg-text-primary/80' : 'border-border bg-background text-text-secondary hover:bg-muted'}`}
                 onClick={() =>
                   setPersonalFilter({
                     scope: filterScope,
@@ -468,7 +470,8 @@ export function ProjectBoardAdapter({
                   })
                 }
               >
-                {translate('todo.home_my_todos')}
+                <UserRoundCheck aria-hidden="true" className="project-board-action-icon size-4" />
+                <b className="project-board-action-label font-medium">{translate('todo.home_my_todos')}</b>
                 <span
                   className={`min-w-5 rounded-full px-1.5 text-center ${needsMyInput ? 'bg-background/20 text-background' : 'bg-muted text-text-primary'}`}
                 >
@@ -628,11 +631,14 @@ export function ProjectBoardAdapter({
                   variant="outline"
                   size="sm"
                   type="button"
-                  className="h-8 shrink-0 rounded-lg border border-border bg-background px-3 text-xs font-medium text-text-secondary hover:bg-muted hover:text-text-primary"
+                  className="project-board-compact-action h-8 shrink-0 rounded-lg border border-border bg-background px-3 text-xs font-medium text-text-secondary hover:bg-muted hover:text-text-primary"
                   data-testid={collaborationTestIds.issueArchiveOpen}
+                  aria-label={translate('todo.archive_box', '已归档')}
+                  showTooltip
                   onClick={onOpenArchive}
                 >
-                  {translate('todo.archive_box', '已归档')}
+                  <Archive aria-hidden="true" className="project-board-action-icon size-4" />
+                  <span className="project-board-action-label">{translate('todo.archive_box', '已归档')}</span>
                 </ControlButton>
               )
             : undefined

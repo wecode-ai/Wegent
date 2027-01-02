@@ -8,6 +8,7 @@ import { useState } from 'react'
 import { composerIconActionDensity } from '../controls/recipes'
 import { SearchableSelect, type SearchableSelectAction } from '../controls/SearchableSelect'
 import type { CollaborationTranslate } from '../i18n'
+import { localizeQuickPhrase } from './quickPhraseMessages'
 import { Button as ControlButton } from '../markdown/Button'
 
 export interface MessageSequenceMenu {
@@ -24,7 +25,6 @@ export interface QuickPhraseMenuProps {
   onClearStash?: () => Promise<void>
   onManage?: () => void
   disabled?: boolean
-  compact?: boolean
   testId?: string
   projectPhrases?: QuickPhrase[]
   onSelect: (phrase: QuickPhrase) => void
@@ -113,7 +113,6 @@ export function QuickPhraseMenu({
   onClearStash,
   onManage,
   disabled,
-  compact,
   testId = 'quick-phrase-button',
   projectPhrases = [],
   onSelect,
@@ -146,7 +145,7 @@ export function QuickPhraseMenu({
     ...visibleGlobalPhrases
       .filter(phrase => !phrase.id.startsWith('stash-'))
       .map(phrase => ({
-        phrase,
+        phrase: localizeQuickPhrase(phrase, t),
         value: `global:${phrase.id}`,
         group: t('workbench.global_quick_phrases_title', '全局快捷短语'),
       })),
@@ -202,11 +201,7 @@ export function QuickPhraseMenu({
       accessibleLabel={t('workbench.quick_phrases', '快捷短语')}
       searchPlaceholder={t('workbench.quick_phrases_search', '搜索快捷短语…')}
       emptyLabel={t('workbench.quick_phrases_empty', '没有匹配的快捷短语')}
-      className={
-        compact
-          ? composerIconActionDensity + ' justify-center rounded-full'
-          : composerIconActionDensity + ' justify-center'
-      }
+      className={composerIconActionDensity + ' justify-center rounded-full'}
       triggerContent={<MessageSquareText className="h-4 w-4" aria-hidden="true" />}
       options={entries.map(({ phrase, value, group }) => ({
         value,
