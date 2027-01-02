@@ -533,11 +533,6 @@
       "text": "To copy a whole text file, open it, right-click the path above the preview and choose Copy file contents."
     },
     {
-      "id": "projectLocationBack",
-      "module": "sidebar",
-      "text": "In Create project, choose Back to location to switch from Cloud project to Local project. If you choose Cloud project again, your draft is still there."
-    },
-    {
       "id": "rename",
       "module": "sidebar",
       "text": "To shorten a code project’s name, right-click it and choose Edit project or Rename project. The folder stays in place."
@@ -1471,6 +1466,11 @@
       "id": "resumeIssueGroup",
       "module": "collab",
       "text": "If an issue shows Resume collaboration after a group stops, review the previous round. Once external operations have stopped, choose Confirm and resume to hand work back to the lead."
+    },
+    {
+      "id": "projectLocationBack",
+      "module": "sidebar",
+      "text": "In Cloud project, choose Back to location to switch to a local project. To continue your draft, choose Cloud project again on that screen."
     }
   ]
 }

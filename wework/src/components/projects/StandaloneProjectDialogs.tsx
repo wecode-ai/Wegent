@@ -369,7 +369,8 @@ function StandaloneFolderProjectDialogContent({
         if (!projectSubmitting && event.target === event.currentTarget) closeDialog()
       }}
       className={cn(
-        'fixed inset-0 flex items-center justify-center bg-black/35 px-4',
+        'fixed inset-0 items-center justify-center bg-black/35 px-4',
+        suspended ? 'hidden' : 'flex',
         layer === 'system-popover' ? 'z-system-popover' : 'z-modal'
       )}
     >
