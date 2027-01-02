@@ -1035,7 +1035,7 @@
     {
       "id": "online",
       "module": "cloud",
-      "text": "Click the cloud beside Plugins on the left of the status bar to check other online devices, including busy ones. If this computer is your only device, choose Account and settings → My devices → Add device."
+      "text": "Click the cloud beside Plugins on the left of the status bar to see the online total, including busy devices and this computer when online. If this computer is your only device, choose Account and settings → My devices → Add device."
     },
     {
       "id": "delegate",
