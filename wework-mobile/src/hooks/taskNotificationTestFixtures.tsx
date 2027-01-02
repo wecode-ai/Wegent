@@ -127,7 +127,7 @@ export function pendingReview() {
   const task = {
     taskId,
     threadId: 'thread',
-    executionState: { phase: 'idle', latestTurnId: 'native' },
+    executionState: { phase: 'idle', latestTurnId: 'turn', outcome: 'succeeded' },
     snapshotRevision: '11',
     goalStatus: 'active',
     supervisorCompletionPending: true,

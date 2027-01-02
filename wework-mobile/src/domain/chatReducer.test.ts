@@ -902,15 +902,39 @@ describe('chatReducer', () => {
       block: { id: 'command', type: 'tool', tool_name: 'bash', status: 'done' },
     })
     const completion = { itemId: null, value: 'Final answer.' }
-    const completed = send(command, 'response.completed', completion)
+    const completedAt = Date.parse('2026-09-16T10:00:10Z')
+    const completed = send(command, 'response.completed', {
+      ...completion,
+      completedAt,
+      durationMs: 7900,
+    })
     const [message] = send(completed, 'response.completed', completion)
 
+    expect(message).toMatchObject({ completedAt, durationMs: 7900 })
     expect(message).toMatchObject({ status: 'completed', content: 'Checking.\n\nFinal answer.' })
     expect(projectAssistantTimeline(message).segments).toMatchObject([
       { kind: 'content', content: 'Checking.' },
       { kind: 'processing', blocks: [{ id: 'command', status: 'done' }] },
       { kind: 'content', content: 'Final answer.' },
     ])
+  })
+
+  it('only uses the successful native execution time for the same turn', () => {
+    const completedAt = Date.parse('2026-09-16T10:00:10Z')
+    const live = stream([], { name: 'response.created', payload: { subtaskId: 'turn' } })
+    const finish = (latestTurnId: string, outcome: string, time?: number) => {
+      const task = { executionState: { latestTurnId, outcome, completedAt } }
+      return stream(live, {
+        name: 'response.completed',
+        payload: { subtaskId: 'turn', data: { task, value: 'Ready', completedAt: time } },
+      })
+    }
+    expect(finish('turn', 'succeeded')[0]?.completedAt).toBe(completedAt)
+    expect(finish('turn', 'succeeded', completedAt + 1)[0]?.completedAt).toBe(completedAt + 1)
+    for (const time of [undefined, completedAt]) {
+      expect(finish('other', 'succeeded', time)).toBe(live)
+      expect(finish('turn', 'failed', time)).toBe(live)
+    }
   })
 
   it('surfaces terminal stream failures only when Wework subtask identity exists', () => {

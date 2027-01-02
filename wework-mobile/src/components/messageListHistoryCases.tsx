@@ -8,7 +8,7 @@ import { hydrateRuntimeTranscript } from '@/domain/runtimeTranscriptHydration'
 import { createPreviewOverlay } from '@/domain/transcriptRows'
 import type { LegendListRef } from '@legendapp/list/react-native'
 import React, { type ComponentProps, type RefObject } from 'react'
-import { Keyboard, View } from 'react-native'
+import { AppState, Keyboard, View } from 'react-native'
 import { act, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer'
 import { expect, it, vi, type Mock } from 'vitest'
 import type { ChatMessage } from '@/types/runtime'
@@ -33,6 +33,22 @@ export function messageListHistoryCases(fixture: HistoryFixture) {
   const { user, assistant, preview, boundary, button, render } = fixture
   const list = () => boundary.list.mock.lastCall![0]
   messageImageStackCases(fixture)
+
+  it('refreshes historical dates on resume across zones with the same winter offset', async () => {
+    vi.useFakeTimers({ now: Date.parse('2027-01-02T09:00:00Z') })
+    vi.stubEnv('TZ', 'UTC')
+    const completedAt = Date.parse('2026-07-01T23:30:00Z')
+    await render([{ ...assistant, content: 'Reply', status: 'completed', completedAt }])
+    const time = () => fixture.renderer.root.findByProps({ testID: 'message-completion-time' })
+    expect(time().props.children).toBe('7月1日 23:30')
+    const change = vi.mocked(AppState.addEventListener).mock.lastCall![1]
+    for (const zone of ['Europe/London', 'UTC', 'Europe/London', 'UTC']) {
+      await act(() => change('background'))
+      vi.stubEnv('TZ', zone)
+      await act(() => change('active'))
+      expect(time().props.children).toBe(zone === 'UTC' ? '7月1日 23:30' : '7月2日 00:30')
+    }
+  })
 
   it('keeps unchanged historical messages out of streaming rerenders', async () => {
     const history: ChatMessage = {

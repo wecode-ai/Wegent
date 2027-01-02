@@ -1,7 +1,10 @@
 import { EmptyBTree, type default as BTree } from 'sorted-btree'
 import { eventBase, eventResult } from '../../../packages/chat-core/src/response-api-decoder'
-import type { RuntimeTaskAddress } from '@/types/runtime'
+import { isCancelledAssistantMessage } from '../../../packages/chat-core/src/runtime-turn-projection'
+import type { ChatMessage, RuntimeTaskAddress } from '@/types/runtime'
+import type { RuntimeStreamEvent } from './chatReducer'
 import { runtimeAddressThreadId } from './conversationActions'
+import { activeMessage } from './messageActivity'
 
 export function parseRecord(value: unknown): Record<string, unknown> | undefined {
   if (value && typeof value === 'object' && !Array.isArray(value))
@@ -43,7 +46,7 @@ function eventThread(source: Record<string, unknown>) {
 // Codex sends the admitted task on start and settlement. A colliding turn
 // ID is not proof that a receipt belongs to the conversation being read.
 export function transcriptEventIdentity(
-  payload: Record<string, unknown>,
+  { name, payload }: RuntimeStreamEvent,
   data = eventResult(payload)
 ) {
   const base = eventBase(payload, data)
@@ -55,6 +58,15 @@ export function transcriptEventIdentity(
   let previousThreadId: string | undefined
   if (data.task != null) {
     const task = record(data.task)
+    if (name === 'response.completed' && task.executionState != null) {
+      const native = record(task.executionState)
+      if (
+        !base.subtaskId ||
+        native.latestTurnId !== base.subtaskId ||
+        native.outcome !== 'succeeded'
+      )
+        return
+    }
     const owner = idValue(task.taskId) ?? idValue(task.task_id)
     const nested = eventThread(task)
     if (nested === null || (owner && owner !== base.taskId)) return
@@ -296,12 +308,40 @@ export function appendTextDelta<T extends TextSnapshot>(
   return next
 }
 
-export function timestamp(
-  value: string | number | null | undefined,
-  fallback = Date.now()
-): number {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : fallback
-  if (!value) return fallback
-  const parsed = Date.parse(value)
-  return Number.isNaN(parsed) ? fallback : parsed
+export function optionalTimestamp(value: string | number | null | undefined) {
+  return finiteNumber(typeof value === 'string' ? Date.parse(value) : value)
+}
+
+export function timestamp(value: string | number | null | undefined, fallback = Date.now()) {
+  return optionalTimestamp(value) ?? fallback
+}
+
+export function isCompletedAssistantReply(message: ChatMessage) {
+  return (
+    message.role === 'assistant' &&
+    message.status === 'completed' &&
+    !message.runtimeGuidanceSplitBefore &&
+    !message.stoppedNotice &&
+    !isCancelledAssistantMessage(message) &&
+    message.runtimeStatus !== 'failed'
+  )
+}
+
+export type CompletionTiming = Pick<ChatMessage, 'completedAt' | 'durationMs'>
+
+// Only read native timing after transcriptEventIdentity admits the completion.
+export function streamCompletionTiming(
+  data: Record<string, unknown>,
+  message?: ChatMessage
+): CompletionTiming {
+  const previous = message && isCompletedAssistantReply(message) ? message.completedAt : undefined
+  const completedAt =
+    finiteNumber(data.completedAt) ??
+    finiteNumber(record(record(data.task).executionState).completedAt)
+  const durationMs = finiteNumber(data.durationMs) ?? finiteNumber(data.duration_ms)
+  return {
+    // Only a live transition can use receipt time. A replay cannot date an untimed reply.
+    completedAt: completedAt ?? previous ?? (activeMessage(message) ? Date.now() : undefined),
+    ...(durationMs !== undefined && { durationMs }),
+  }
 }

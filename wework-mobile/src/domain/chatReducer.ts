@@ -33,6 +33,8 @@ import {
   stringValue,
   idValue,
   finiteNumber,
+  optionalTimestamp,
+  streamCompletionTiming,
   timestamp,
 } from './mobileMessageFields'
 import { fileChangesFromBlocks } from './mobileFileChanges'
@@ -106,6 +108,7 @@ export type ChatAction =
     }
   | {
       type: 'merge-latest'
+      untimedReplies?: Map<string, number>
       inFlight?: InFlightRows
       historyPrefix?: number
       missingInputs?: ReadonlyMap<string, string>
@@ -319,9 +322,7 @@ function toChatMessage(message: RuntimeTranscriptMessage, index: number): ChatMe
     ...(fileChanges && { fileChanges }),
     status: terminalStatus(message.status),
     createdAt,
-    ...((message.completedAt ?? message.completed_at) != null && {
-      completedAt: timestamp(message.completedAt ?? message.completed_at),
-    }),
+    completedAt: optionalTimestamp(message.completedAt ?? message.completed_at),
     ...(message.error && { error: message.error }),
     ...(errorType && { errorType }),
   }
@@ -442,7 +443,7 @@ function applyRuntimeEvent(
       ...(fileChanges && { fileChanges }),
       status: 'completed',
       streamingThinkingContent: undefined,
-      completedAt: Date.now(),
+      ...streamCompletionTiming(data, message),
     }))
   }
 
@@ -885,9 +886,10 @@ function updateAssistantById(
   return state.map((message, messageIndex) => (messageIndex === index ? update(message) : message))
 }
 
-function streamIdentity(state: ChatMessage[], { payload, name }: RuntimeStreamEvent) {
-  const data = eventData(payload)
-  const base = transcriptEventIdentity(payload, data)
+function streamIdentity(state: ChatMessage[], event: RuntimeStreamEvent) {
+  const { name } = event
+  const data = eventData(event.payload)
+  const base = transcriptEventIdentity(event, data)
   if (!base?.subtaskId) return null
   if (
     (name === 'response.block.created' || name === 'response.block.updated') &&
