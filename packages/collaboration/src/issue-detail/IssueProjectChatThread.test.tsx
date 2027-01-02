@@ -1009,11 +1009,30 @@ describe("shared Issue threads", () => {
     ).toEqual({ taskId: "7", executionUrl: "https://example.com/task/7" });
   });
 
-  it("opens the web task without a desktop conversation link", () => {
+  it('preserves external progress but restricts cancellation to the invoking user on linked runs', async () => {
+    const cancel = vi.fn().mockResolvedValue(undefined)
+    const run: ProjectChatMessage = {
+      ...message, content: '', status: 'streaming',
+      metadata: { externalInvocation: true, externalProgress: 'Checking', a2a: { actorId: '7' } },
+    }
+    const show = (viewerUserId: number) => view.renderSync(
+      <IssueChatMessage message={run} mine={false} compact plain inlineExecution
+        viewerUserId={viewerUserId} cancelExternalTask={cancel} translate={translate} onOpenUrl={vi.fn()} />
+    )
+    show(8)
+    expect(view.queryByTestId('external-agent-progress-root')?.textContent).toBe('Checking')
+    expect(view.queryByTestId('external-agent-cancel-root')).toBeNull()
+    show(7)
+    await act(async () => view.queryByTestId<HTMLButtonElement>('external-agent-cancel-root')!.click())
+    expect(cancel).toHaveBeenCalledWith(run)
+  })
+
+  it.each([false, true])("opens the web task without a desktop conversation link (inline %s)", inlineExecution => {
     const open = vi.fn();
     const url = "https://web.example/chat?taskId=7";
     view.renderSync(
       <IssueChatMessage
+        inlineExecution={inlineExecution}
         message={{
           ...message,
           metadata: { backend_task_id: 7, execution_url: url },

@@ -1,11 +1,10 @@
-import { IssueTaskLink } from './IssueTaskLink'
+import { IssueBackendTaskLink, IssueTaskLink } from './IssueTaskLink'
 import {
   IssueDiscussionActions,
   IssueDiscussionQuote,
   IssueDiscussionRowContext,
 } from './IssueDiscussionRow'
 import { ExternalTaskActions } from './ExternalTaskActions'
-import { CopyWebLink } from '../WebLinkActions'
 import { CollapsibleRoot, CollapsibleTrigger, CollapsiblePanel } from '../controls/Collapsible'
 import { Popover, PopoverContent, PopoverTrigger } from '../controls/Popover'
 import { controlPopup } from '../controls/recipes'
@@ -21,7 +20,6 @@ import {
   Clock3,
   Copy,
   ExternalLink,
-  Hash,
   LoaderCircle,
   Square,
 } from 'lucide-react'
@@ -404,6 +402,39 @@ export function IssueChatMessage({
     : undefined
   const openExecution =
     onOpenExecution ?? (allowBackendExecutionFallback ? openBackendExecution : undefined)
+  const externalDetails = message.metadata.externalInvocation || externalProgress ? (
+    <>
+      {isAgent &&
+      !eventOnly &&
+      message.metadata.externalInvocation === true &&
+      message.metadata.a2a != null ? (
+        <ExternalTaskActions
+          key={message.messageId}
+          message={message}
+          actorId={viewerUserId}
+          cancel={cancelExternalTask}
+          translate={t}
+        />
+      ) : null}
+      {externalProgress && !isSucceeded ? (
+        <p
+          className="mb-2 break-words text-sm text-text-secondary"
+          role="status"
+          data-testid={`external-agent-progress-${message.messageId}`}
+        >
+          {externalProgress}
+        </p>
+      ) : null}
+    </>
+  ) : null
+  const backendDetails = backendExecution && openBackendExecution ? (
+    <IssueBackendTaskLink
+      messageId={message.messageId}
+      backendExecution={backendExecution}
+      onOpen={openBackendExecution}
+      translate={t}
+    />
+  ) : null
   if (inlineExecution) {
     const at = issueActivityTimestamp(message)
     return (
@@ -429,6 +460,8 @@ export function IssueChatMessage({
           <span>{activityAuthor}</span>
         )}
         <time dateTime={at}>{formatIssueTimestamp(at)}</time>
+        {externalDetails}
+        {backendDetails}
       </div>
     )
   }
@@ -586,27 +619,7 @@ export function IssueChatMessage({
     )
   const body = (
     <>
-      {isAgent &&
-      !eventOnly &&
-      message.metadata.externalInvocation === true &&
-      message.metadata.a2a != null ? (
-        <ExternalTaskActions
-          key={message.messageId}
-          message={message}
-          actorId={viewerUserId}
-          cancel={cancelExternalTask}
-          translate={t}
-        />
-      ) : null}
-      {externalProgress && !isSucceeded ? (
-        <p
-          className="mb-2 break-words text-sm text-text-secondary"
-          role="status"
-          data-testid={`external-agent-progress-${message.messageId}`}
-        >
-          {externalProgress}
-        </p>
-      ) : null}
+      {externalDetails}
       {text ? (
         <div
           className={cn('min-w-0 text-text-primary', compact ? 'text-sm leading-6' : 'text-chat')}
@@ -654,36 +667,7 @@ export function IssueChatMessage({
           {t('activity.project_chat_processing')}
         </span>
       ) : null}
-      {backendExecution ? (
-        <div
-          data-testid={`cloud-task-activity-backend-task-${message.messageId}`}
-          className="mt-2 flex min-w-0 items-center justify-between gap-3 rounded-lg bg-muted px-2.5 py-2 text-xs"
-        >
-          <span className="inline-flex min-w-0 items-center gap-1.5 text-text-secondary">
-            <Hash className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">
-              {t('activity.task_activity_backend_task', undefined, {
-                id: backendExecution.taskId,
-              })}
-            </span>
-          </span>
-          <CopyWebLink
-            url={backendExecution.executionUrl}
-            testId={`task-copy-web-link-${message.messageId}`}
-            translate={t}
-          />
-          <ControlButton
-            variant="unstyled"
-            type="button"
-            data-testid={`cloud-task-activity-open-backend-task-${message.messageId}`}
-            onClick={openBackendExecution}
-            className="inline-flex shrink-0 items-center gap-1 text-blue-600 hover:underline"
-          >
-            <ExternalLink className="h-3.5 w-3.5" />
-            {t('activity.task_activity_open_in_task_page')}
-          </ControlButton>
-        </div>
-      ) : null}
+      {backendDetails}
       {isAgent && !compact && openExecution && !backendExecution ? (
         <ControlButton
           variant="unstyled"
