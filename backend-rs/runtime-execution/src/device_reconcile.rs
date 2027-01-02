@@ -710,6 +710,7 @@ async fn observe_running<T: MysqlTransaction>(
             ),
         )
         .await?;
+    crate::execution_aggregate::record_profile_start(transaction, row, started_at, None).await?;
     set_automation_run_status(
         transaction,
         row.automation_run_id.as_deref(),

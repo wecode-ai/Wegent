@@ -249,6 +249,7 @@ pub async fn accept_observation<T: MysqlTransaction>(
     seq: i64,
     now: NaiveDateTime,
     first_output: Option<&str>,
+    intent: &serde_json::Value,
 ) -> MysqlResult<u64> {
     let next_status = if row.status_or_empty() == "cancel_requested" {
         "cancel_requested"
@@ -280,7 +281,56 @@ pub async fn accept_observation<T: MysqlTransaction>(
             ),
         )
         .await?;
+    if execution.rows_affected > 0 {
+        record_profile_start(transaction, row, started_at, Some(intent)).await?;
+    }
     Ok(execution.rows_affected)
+}
+
+// Only the transition out of the unset sentinel is a use. The execution
+// history stores selection in unindexed TEXT, so keep the latest confirmed
+// start on the owned profile without touching its configuration version.
+pub(crate) async fn record_profile_start<T: MysqlTransaction>(
+    transaction: &mut T,
+    row: &ExecutionRow,
+    started_at: NaiveDateTime,
+    decoded: Option<&serde_json::Value>,
+) -> MysqlResult<()> {
+    if row
+        .started_at
+        .is_some_and(|value| value.and_utc().timestamp() > 1)
+    {
+        return Ok(());
+    }
+    let Some(owner) = row.executor_owner_user_id.filter(|id| *id > 0) else {
+        return Ok(());
+    };
+    let parsed;
+    let intent = if let Some(value) = decoded {
+        value
+    } else {
+        parsed = crate::execution_intent::execution_intent(row.execution_payload.as_deref());
+        &parsed
+    };
+    let selection = intent
+        .get("runtime_selection")
+        .filter(|v| v.is_object())
+        .unwrap_or(intent);
+    let Some(id) = selection["runtime_profile_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+    else {
+        return Ok(());
+    };
+    let at = started_at.format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string();
+    transaction.execute(
+        "UPDATE loop_items SET metadata=JSON_SET(COALESCE(metadata,JSON_OBJECT()),'$.last_used_at',?)
+         WHERE id=? AND user_id=? AND resource_type='runtime_profile' AND status='active'
+         AND (deleted_at IS NULL OR deleted_at <= '1970-01-01 00:00:01')
+         AND COALESCE(metadata->>'$.last_used_at','') < ?",
+        (at.as_str(),id,owner,at.as_str())
+    ).await?;
+    Ok(())
 }
 
 fn automation_update(extra: &str) -> String {

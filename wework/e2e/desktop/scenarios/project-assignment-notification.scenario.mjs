@@ -1041,6 +1041,7 @@ export function createDesktopScenario(options) {
       )
       await verifyIssuePersonalTaskPrivacy({
         control,
+        executionTargetId: currentApp.execution_target_id,
         request: ownerRequest,
         requestJson: (token, path, options) => requestJson(backendUrl, token, path, options),
         backendUrl,

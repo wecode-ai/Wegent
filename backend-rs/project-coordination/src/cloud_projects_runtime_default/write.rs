@@ -44,6 +44,7 @@ async fn runnable(
     .await
     .map_err(internal_error)?
     .map_err(invalid)
+    .map(|_| ())
 }
 
 #[brz_http_server::put("/api/v1/cloud-projects/:project_id/runtime-default",group=project_coordination)]
@@ -97,6 +98,7 @@ fn project_runtime_and_collaboration_routes() {
     let post = 1 << 5;
     let put = 1 << 6;
     for (path, expected) in [
+        ("/api/v1/runtime-profile-projects", get),
         (
             "/api/v1/cloud-projects/:project_id/runtime-default",
             get | put,

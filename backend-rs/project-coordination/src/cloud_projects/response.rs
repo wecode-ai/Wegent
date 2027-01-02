@@ -352,7 +352,7 @@ fn execution_environment_value(config: Option<&OpaqueJson>) -> ExecutionEnvironm
 }
 
 /// `CloudProject.task_provider`: known providers only, else `local`.
-fn task_provider(metadata: Option<&CloudMetadataInput>) -> String {
+pub(crate) fn task_provider(metadata: Option<&CloudMetadataInput>) -> String {
     let known = ["local", "github", "gitlab", "dingtalk_aitable"];
     metadata
         .and_then(|metadata| metadata.task_provider.as_deref())

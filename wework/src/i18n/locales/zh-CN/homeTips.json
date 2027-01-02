@@ -1448,6 +1448,11 @@
       "text": "在本机任务的模型选择器中点「添加执行器」，列表为空时点「添加第一个执行器」。连接已安装的 Kimi Code 等工具后即可选择模型，草稿会保留。"
     },
     {
+      "id": "runtimeIdentity",
+      "module": "workbench",
+      "text": "在「设置 → Runtime」中，删除同名配置前可以核对编号、设备和默认使用它的项目。"
+    },
+    {
       "id": "workspaceCodingChat",
       "module": "workbench",
       "text": "在本机工作区的底部面板或右侧工作区点「+ → 新建编码会话」，就能在当前工作目录开始新对话。"

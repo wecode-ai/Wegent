@@ -278,9 +278,15 @@ pub(super) async fn accept_runtime_event<T: MysqlTransaction>(
             };
             // Same guarded update as the event sequence. No public message,
             // extra transaction, or copy of the tool arguments is required.
-            let updated =
-                accept_observation(transaction, row, sequence, now, first_output.as_deref())
-                    .await?;
+            let updated = accept_observation(
+                transaction,
+                row,
+                sequence,
+                now,
+                first_output.as_deref(),
+                &intent,
+            )
+            .await?;
             if updated != 1 {
                 return Ok(None);
             }

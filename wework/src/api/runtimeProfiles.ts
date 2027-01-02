@@ -13,6 +13,10 @@ export interface RuntimeProfile {
   workspacePolicy: RuntimeWorkspacePolicy
   status: 'active' | 'archived'
   version: number
+  deviceAmbiguous?: boolean
+  deviceName?: string | null
+  deviceStatus?: string | null
+  lastUsedAt?: string | null
   createdAt: string
   updatedAt: string
 }
@@ -37,8 +41,8 @@ export function runtimeProfileIsRunnable(profile: RuntimeProfile): boolean {
 
 export function createRuntimeProfileApi(client: HttpClient) {
   return {
-    list() {
-      return client.get<RuntimeProfile[]>('/v1/runtime-profiles')
+    list(signal?: AbortSignal) {
+      return client.get<RuntimeProfile[]>('/v1/runtime-profiles', { cache: 'no-store', signal })
     },
     create(input: RuntimeProfileInput) {
       return client.post<RuntimeProfile>('/v1/runtime-profiles', input)
@@ -46,8 +50,16 @@ export function createRuntimeProfileApi(client: HttpClient) {
     update(profileId: string, input: Partial<RuntimeProfileInput> & { version: number }) {
       return client.patch<RuntimeProfile>(`/v1/runtime-profiles/${profileId}`, input)
     },
-    delete(profileId: string) {
-      return client.delete<void>(`/v1/runtime-profiles/${profileId}`)
+    delete(profileId: string, version?: number) {
+      return client.delete<void>(
+        `/v1/runtime-profiles/${encodeURIComponent(profileId)}${version === undefined ? '' : '?version=' + version}`
+      )
+    },
+    listProjectDefaults(signal?: AbortSignal) {
+      return client.get<{ id: string; name: string; runtimeProfileId: string | null }[]>(
+        '/v1/runtime-profile-projects',
+        { cache: 'no-store', signal }
+      )
     },
     getProjectDefault(projectId: string | number) {
       return client.get<{

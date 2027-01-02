@@ -284,25 +284,40 @@ enum DeviceAliasMode {
     PluginRoute,
 }
 
-#[derive(Default)]
-struct DeviceCandidates<'a> {
+/// Candidate selection shared by point lookups and owner-scoped list indexes.
+pub struct DeviceCandidates<'a, T> {
     total: usize,
-    any: Option<&'a DeviceKindRow>,
+    any: Option<&'a T>,
     apps: usize,
-    app: Option<&'a DeviceKindRow>,
+    app: Option<&'a T>,
 }
 
-impl<'a> DeviceCandidates<'a> {
-    fn add(&mut self, device: &'a DeviceKindRow, device_type: DeviceType) {
+impl<T> Default for DeviceCandidates<'_, T> {
+    fn default() -> Self {
+        Self {
+            total: 0,
+            any: None,
+            apps: 0,
+            app: None,
+        }
+    }
+}
+
+impl<'a, T> DeviceCandidates<'a, T> {
+    /// Add a device once per alias. A device can report the same ID in several fields.
+    pub fn add(&mut self, device: &'a T, is_app: bool) {
+        if self.any.is_some_and(|last| std::ptr::eq(last, device)) {
+            return;
+        }
         self.total += 1;
         self.any = Some(device);
-        if device_type == DeviceType::App {
+        if is_app {
             self.apps += 1;
             self.app = Some(device);
         }
     }
 
-    fn preferred(&self) -> Option<&'a DeviceKindRow> {
+    pub fn preferred(&self) -> Option<&'a T> {
         match (self.total, self.apps) {
             (1, _) => self.any,
             (_, 1) => self.app,
@@ -334,13 +349,13 @@ fn resolve_device_target<'a>(
             .iter()
             .any(|id| id == submitted)
         {
-            logical.add(device, device_type);
+            logical.add(device, device_type == DeviceType::App);
         }
         if matches!(mode, DeviceAliasMode::PluginRoute)
             && device_type == DeviceType::Cloud
             && runtime_device_id_with_spec(device, &spec, device_type) == submitted
         {
-            connections.add(device, device_type);
+            connections.add(device, device_type == DeviceType::App);
         }
     }
     if logical.total > 0 {

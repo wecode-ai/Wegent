@@ -64,7 +64,6 @@ export default function CoreSettingsPage({
       return (
         <RuntimeSettingsPage
           runtimeProfileApi={services?.runtimeProfileApi}
-          deliveryApi={services?.deliveryApi}
           deviceApi={services?.deviceApi}
           modelApi={services?.modelApi}
         />

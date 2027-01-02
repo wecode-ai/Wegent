@@ -5,35 +5,22 @@
 //! `GET /api/v1/runtime-profiles` — the current user's Wework Runtime
 //! profiles.
 //!
-//! Mirrors `app.api.endpoints.runtime_profiles.list_runtime_profiles`:
-//! 1. `device_service.get_all_devices` — the shared provider listing
-//!    (every provider runs its own `kinds` query plus its Redis reads), reused
-//!    verbatim from [`crate::devices::list_all_devices`];
-//! 2. `runtime_profile_service.ensure_device_defaults` — for every device
-//!    without a visible active profile, one `runtime_profile` row is inserted;
-//!    the source flushes that write through SQLAlchemy's `before_insert`
-//!    adapter, which reflects the table once (`SHOW CREATE TABLE`) to learn the
-//!    NOT NULL sentinel columns, then commits;
-//! 3. `runtime_profile_service.list` — the user's visible active profiles,
-//!    newest `updated_at` first.
-//!
-//! The endpoint reads `current_user.id` after the default-insert commit, which
-//! expires the ORM user and reloads it by primary key (`SELECT users ... WHERE
-//! users.id = ?`) before the profile listing. Only a case that inserted a
-//! default pays that reload, exactly like the source's `expire_on_commit`.
+//! Reuse the caller's device inventory for display and materialize missing
+//! defaults in one transaction before listing profiles.
 mod writes;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use brz_mysql::{FromMysqlRow, Json, MysqlRow, MysqlTransaction};
+use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
 use chrono::NaiveDateTime;
 use wegent_backend_persistence::sql_support::quote_sql_literal;
 
 use crate::DevicesState;
 use crate::auth::SessionUser;
-use crate::devices::{DeviceType, list_all_devices};
+use crate::devices::{DeviceItem, DeviceType, list_all_devices};
 use crate::http_compat::FastApiError;
 use brz_json::OpaqueJson;
 use wegent_backend_persistence::project_projection::LOOP_ITEMS_COLUMNS;
+use wegent_device_identity::{DeviceCandidates, record_id_from_route};
 
 /// Source `_numeric_id` (`app/models/delivery.py`): the `LoopNode.id` default
 /// `str(secrets.randbelow(9_000_000_000_000_000_000) + 1)` — a fresh
@@ -99,6 +86,8 @@ struct ExistingDefaultRow {
 struct RuntimeMetadata {
     #[serde(rename = "catalog_visibility")]
     catalog_visibility: Option<String>,
+    device_name: Option<String>,
+    last_used_at: Option<String>,
     #[serde(rename = "execution_environment")]
     execution_environment: Option<String>,
     model: Option<String>,
@@ -150,6 +139,10 @@ fn to_view(row: &RuntimeProfileRow) -> RuntimeProfileView {
         execution_environment: non_empty(metadata.execution_environment)
             .unwrap_or_else(|| "local".to_string()),
         execution_device_id: row.device_id.clone().unwrap_or_default(),
+        device_name: metadata.device_name,
+        device_status: None,
+        device_ambiguous: false,
+        last_used_at: metadata.last_used_at,
         model: metadata.model.unwrap_or_default(),
         model_type: metadata.model_type,
         model_options: metadata.model_options.unwrap_or_default(),
@@ -175,6 +168,10 @@ struct RuntimeProfileView {
     name: String,
     execution_environment: String,
     execution_device_id: String,
+    device_name: Option<String>,
+    device_status: Option<String>,
+    device_ambiguous: bool,
+    last_used_at: Option<String>,
     model: String,
     model_type: Option<String>,
     model_options: serde_json::Map<String, serde_json::Value>,
@@ -216,52 +213,19 @@ fn list_sql() -> String {
     )
 }
 
-/// The source's single-row `INSERT` for a `RuntimeProfile`. Only the generated
-/// id, name/title, the owning user, the device id, and the metadata differ
-/// between rows; every other value is the model default or the MySQL NOT NULL
-/// sentinel (`1970-01-01 00:00:01`) the source's `before_insert` adapter writes.
-fn insert_profile_sql(profile: &NewProfile<'_>, id: &str, user_id: i32) -> String {
+// Match explicit profile creation. In particular, leave unrelated nullable
+// unique keys (public_id, project_key and storage_prefix) unset.
+const INSERT_PROFILE: &str = "INSERT INTO loop_items (id, resource_type, name, title, description, user_id, created_by_user_id, updated_by_user_id, device_id, metadata, status, version, created_at, updated_at) VALUES ";
+
+fn profile_values(profile: &NewProfile<'_>, id: &str, user_id: i32) -> String {
     let id = quote_sql_literal(id);
     let name = quote_sql_literal(profile.name);
     let device_id = quote_sql_literal(profile.device_id);
     let metadata = quote_sql_literal(profile.metadata);
     format!(
-        "INSERT INTO loop_items (id, resource_type, \
-     project_space, cloud_project_id, parent_id, loop_item_id, delivery_id, \
-     public_id, project_key, name, title, description, storage_prefix, \
-     sequence_number, next_item_number, created_by_user_id, updated_by_user_id, \
-     assignee_user_id, user_id, added_by_user_id, source, status, priority, \
-     start_at, due_at, sort_order, current_delivery_id, local_project_id, device_id, \
-     is_default, task_user_id, assignee_agent_id, assignee_team_id, task_id, \
-     task_title, backend_task_id, linked_by_user_id, linked_at, unlinked_at, \
-     path, kind, display_name, relative_path, object_key, content_type, \
-     size_bytes, sha256, source_task_binding_id, source_task_snapshot, \
-     markdown_object_key, chat_object_key, manifest_object_key, metadata, \
-     version, created_at, updated_at, completed_at, delivered_at, deleted_at) \
-     VALUES ({id}, 'runtime_profile', 'default', '', '', '', '', '', '', {name}, {name}, '', \
-     '', 0, 1, {user_id}, {user_id}, 0, {user_id}, 0, '', 'active', '', '1970-01-01 00:00:01', '1970-01-01 00:00:01', 0, '', \
-     0, {device_id}, 0, 0, '', 0, '', '', 0, 0, '1970-01-01 00:00:01', \
-     '1970-01-01 00:00:01', '', '', '', '', '', '', 0, '', '', '{{}}', '', '', \
-     '', {metadata}, 1, now(), now(), '1970-01-01 00:00:01', '1970-01-01 00:00:01', \
-     '1970-01-01 00:00:01')"
+        "({id}, 'runtime_profile', {name}, {name}, '', {user_id}, {user_id}, {user_id}, {device_id}, JSON_SET({metadata}, '$.device_name', {name}), 'active', 1, now(), now())"
     )
 }
-
-/// The source `before_insert` adapter's one-shot table reflection
-/// (`loop_node_non_nullable_attributes` -> `inspect(connection).get_columns`),
-/// which MySQL serves as `SHOW CREATE TABLE`.
-const SHOW_CREATE_TABLE_SQL: &str = "SHOW CREATE TABLE `loop_items`";
-
-/// The ORM reload of the committed `current_user` by primary key, rendered like
-/// `db.query(User).filter(User.id == user_id)` (full labeled `users_<column>`
-/// projection, no `LIMIT`).
-const USER_BY_ID_SQL: &str = "SELECT users.id AS users_id, users.user_name AS users_user_name, \
-     users.password_hash AS users_password_hash, users.email AS users_email, \
-     users.git_info AS users_git_info, users.is_active AS users_is_active, \
-     users.`role` AS users_role, users.auth_source AS users_auth_source, \
-     users.preferences AS users_preferences, users.created_at AS users_created_at, \
-     users.updated_at AS users_updated_at \
-     FROM users \nWHERE users.id = ?";
 
 /// GET /api/v1/runtime-profiles: the free function, injecting the
 /// process-lifetime application state.
@@ -274,6 +238,43 @@ async fn list_runtime_profiles(
     runtime_profiles(state, user.0.id, request_id.as_deref()).await
 }
 
+type RuntimeTargets<'a> = HashMap<&'a str, DeviceCandidates<'a, DeviceItem>>;
+
+pub(crate) fn runtime_targets(devices: &[DeviceItem]) -> RuntimeTargets<'_> {
+    let mut aliases: HashMap<&str, DeviceCandidates<'_, DeviceItem>> = HashMap::new();
+    for device in devices {
+        let is_app = device.device_type() == DeviceType::App;
+        let route = device.execution_target_id();
+        let reported = device.reported_ids.iter().flatten().map(String::as_str);
+        for id in [device.device_id(), route]
+            .into_iter()
+            .chain(reported)
+            .map(str::trim)
+        {
+            if id.is_empty() || (record_id_from_route(id).is_some() && !(is_app && id == route)) {
+                continue;
+            }
+            aliases.entry(id).or_default().add(device, is_app);
+        }
+    }
+    aliases
+}
+
+/// Never materialize a default whose key resolves to a different installation.
+pub(crate) fn default_target<'a>(
+    device: &'a DeviceItem,
+    targets: &RuntimeTargets<'_>,
+) -> Option<&'a str> {
+    [device.device_id().trim(), device.execution_target_id()]
+        .into_iter()
+        .find(|id| {
+            targets
+                .get(id)
+                .and_then(DeviceCandidates::preferred)
+                .is_some_and(|target| std::ptr::eq(target, device))
+        })
+}
+
 /// Handler body for `GET /api/v1/runtime-profiles`.
 async fn runtime_profiles(
     state: &DevicesState,
@@ -282,12 +283,11 @@ async fn runtime_profiles(
 ) -> Result<Vec<RuntimeProfileView>, FastApiError> {
     // `device_service.get_all_devices`: every provider lists its devices.
     let devices = list_all_devices(state, user_id, request_id).await?;
-    let committed = ensure_device_defaults(state, &devices, user_id).await?;
-    if committed {
-        // The endpoint evaluates `current_user.id` for `list` after the insert
-        // commit, which reloads the expired ORM user by primary key.
-        reload_user(state, user_id).await?;
-    }
+    // The settings device picker can omit offline registrations and replace
+    // an App's persisted name with its record route. Resolve both from the
+    // owner's unfiltered inventory. A shared alias cannot identify a device.
+    let targets = runtime_targets(&devices);
+    ensure_device_defaults(state, &devices, &targets, user_id).await?;
 
     // `runtime_profile_service.list`: visible active profiles, newest first.
     let rows: Vec<RuntimeProfileRow> = state
@@ -298,7 +298,20 @@ async fn runtime_profiles(
     Ok(rows
         .iter()
         .filter(|row| catalog_visible(row.metadata.as_ref()))
-        .map(to_view)
+        .map(|row| {
+            let mut view = to_view(row);
+            let target = targets
+                .get(view.execution_device_id.trim())
+                .map(DeviceCandidates::preferred);
+            view.device_ambiguous = matches!(target, Some(None));
+            if let Some(Some(device)) = target {
+                if !device.name().trim().is_empty() {
+                    view.device_name = Some(device.name().to_owned());
+                }
+                view.device_status = Some(device.status().to_owned());
+            }
+            view
+        })
         .collect())
 }
 
@@ -308,8 +321,9 @@ async fn runtime_profiles(
 async fn ensure_device_defaults(
     state: &DevicesState,
     devices: &[crate::devices::DeviceItem],
+    targets: &RuntimeTargets<'_>,
     user_id: i32,
-) -> Result<bool, FastApiError> {
+) -> Result<(), FastApiError> {
     let existing: Vec<ExistingDefaultRow> = state
         .mysql
         .fetch_all(existing_defaults_sql(), (user_id,))
@@ -324,7 +338,12 @@ async fn ensure_device_defaults(
             continue;
         }
         if catalog_visible(row.metadata.as_ref()) {
-            existing_device_ids.insert(device_id.to_string());
+            let canonical = targets
+                .get(device_id.trim())
+                .and_then(DeviceCandidates::preferred)
+                .map(|device| device.device_id().trim())
+                .unwrap_or(device_id);
+            existing_device_ids.insert(canonical.to_string());
         }
     }
 
@@ -334,11 +353,14 @@ async fn ensure_device_defaults(
         if device_id.is_empty() || existing_device_ids.contains(device_id) {
             continue;
         }
+        let Some(target_id) = default_target(device, targets) else {
+            continue;
+        };
         let name = match device.name().trim() {
             "" => device_id,
             reported => reported,
         };
-        let environment = if matches!(device.device_type(), DeviceType::Local) {
+        let environment = if matches!(device.device_type(), DeviceType::Local | DeviceType::App) {
             "local"
         } else {
             "cloud"
@@ -351,45 +373,32 @@ async fn ensure_device_defaults(
         existing_device_ids.insert(device_id.to_string());
         pending.push(NewProfile {
             name,
-            device_id,
+            device_id: target_id,
             metadata,
         });
     }
 
     if pending.is_empty() {
-        return Ok(false);
+        return Ok(());
     }
 
-    // SQLAlchemy flushes the pending inserts: the `before_insert` adapter
-    // reflects the table once, then each row is written, then the commit.
-    state
-        .mysql
-        .fetch_one::<_, _, brz_mysql::MysqlRow>(SHOW_CREATE_TABLE_SQL, ())
-        .await
-        .map_err(|error| listing_error("runtime-profiles reflection", error))?;
     state
         .mysql
         .with_transaction(async |tx| {
-            for profile in &pending {
-                let id = numeric_id();
-                let sql = insert_profile_sql(profile, &id, user_id);
+            for batch in pending.chunks(128) {
+                let mut sql = String::from(INSERT_PROFILE);
+                for (index, profile) in batch.iter().enumerate() {
+                    if index != 0 {
+                        sql.push(',');
+                    }
+                    sql.push_str(&profile_values(profile, &numeric_id(), user_id));
+                }
                 tx.execute(sql.as_str(), ()).await?;
             }
             Ok(())
         })
         .await
         .map_err(|error| listing_error("runtime-profiles default insert", error))?;
-    Ok(true)
-}
-
-/// The ORM reload of the committed user row. The result feeds no business
-/// field; only its dependency call is observable.
-async fn reload_user(state: &DevicesState, user_id: i32) -> Result<(), FastApiError> {
-    let _row: Option<MysqlRow> = state
-        .mysql
-        .fetch_optional(USER_BY_ID_SQL, (user_id,))
-        .await
-        .map_err(|error| listing_error("runtime-profiles user reload", error))?;
     Ok(())
 }
 
@@ -481,14 +490,15 @@ mod tests {
     }
 
     #[test]
-    fn insert_sql_matches_recorded_template() {
+    fn default_profile_preserves_device_snapshot_and_escapes_names() {
         let profile = NewProfile {
             name: "user's ?",
             device_id: "dev",
             metadata: LOCAL_METADATA_JSON,
         };
-        let sql = insert_profile_sql(&profile, "100", 42);
-        assert!(sql.contains("priority, start_at, due_at"));
+        let sql = format!("{INSERT_PROFILE}{}", profile_values(&profile, "100", 42));
+        assert!(sql.contains("JSON_SET("));
+        assert!(sql.contains("'$.device_name'"));
         assert!(sql.contains(r"'user\'s ?', 'user\'s ?'"));
         assert!(sql.starts_with("INSERT INTO loop_items (id, "));
         assert!(sql.contains("'runtime_profile'"));
