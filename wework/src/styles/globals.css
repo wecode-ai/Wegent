@@ -183,6 +183,16 @@ body[data-collaboration-modal-open] {
   @apply px-1.5;
 }
 
+/* Keep the interactive tab strip above the dialog, including when the titlebar wraps. */
+.workspace-split-header {
+  anchor-name: --workspace-titlebar;
+}
+
+.workspace-split-header ~ .workspace-route-host .issue-create-overlay {
+  top: anchor(--workspace-titlebar bottom);
+  padding-top: var(--space-md);
+}
+
 /* Chromium can omit promoted sidebar overlays from the active dialog's backdrop filter. */
 [data-workspace-tab-content]:not([inert])
   [data-collaboration-workbench][data-collaboration-issue-create-open]:not([aria-hidden='true'])

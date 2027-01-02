@@ -525,6 +525,10 @@ Open **Settings → Personal → Context**:
 
 ## Quick phrases, Runtime and Hooks
 
+<a id="quick-phrase-actions"></a>
+
+In **Settings → Personal → Quick phrases**, choose **Add quick phrase** beside the heading. Enter a title and content, then select **Save**. Drag the handle to reorder phrases or press Tab to reach a move button and Enter to move the phrase. After saving, focus follows the button and screen readers can announce the new position. Hover over a row or focus a button in it to reveal Edit and Delete. Both stay visible on touchscreens. Deletion requires confirmation with **Cancel** focused by default.
+
 <!-- ui-source: dsh/ui-core-settings/src/QuickPhrasesSettingsPage.tsx -->
 <!-- ui-source: dsh/ui-core-settings/src/RuntimeSettingsPage.tsx -->
 <!-- ui-source: dsh/ui-core-settings/src/HooksSettingsPage.tsx -->

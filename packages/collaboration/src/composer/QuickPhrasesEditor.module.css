@@ -1,0 +1,64 @@
+.list {
+  container-type: inline-size;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 1rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  padding: 0.5rem;
+}
+
+.actions {
+  display: grid;
+  grid-template-columns: repeat(4, auto);
+  gap: 0.5rem;
+}
+
+.actions button {
+  color: rgb(var(--color-text-secondary));
+}
+
+.actions button[aria-disabled='true'] {
+  color: rgb(var(--color-text-muted));
+  cursor: default;
+}
+
+.actions button:not([aria-disabled='true']):is(:hover, :focus-visible) {
+  color: rgb(var(--color-text-primary));
+  background: rgb(var(--color-bg-base));
+}
+
+.actions button[data-delete]:is(:hover, :focus-visible) {
+  color: rgb(var(--color-destructive));
+}
+
+/* Keep the slots and tab order intact even when the pointer leaves the row. */
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  .row:not(:hover, :focus-within) [data-reveal] {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+@media (hover: none), (pointer: coarse), (any-pointer: coarse) {
+  .actions button,
+  .add {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@container (max-width: 26rem) {
+  .row {
+    grid-template-columns: 1rem minmax(0, 1fr);
+    padding-block: 0.25rem;
+  }
+
+  .actions {
+    grid-column: 2;
+    justify-self: start;
+    gap: 0.25rem;
+  }
+}

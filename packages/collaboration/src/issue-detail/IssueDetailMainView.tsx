@@ -62,7 +62,7 @@ function IssueCopyIdButton({ id, t }: { id: string; t: IssueDetailModel['t'] }) 
       data-testid="issue-copy-id"
       aria-label={label}
       onClick={() => void copy()}
-      className="flex h-6 w-6 items-center justify-center rounded-md text-text-secondary transition hover:bg-muted hover:text-text-primary"
+      className="flex h-7 w-7 items-center justify-center rounded-lg text-text-secondary transition hover:bg-muted hover:text-text-primary"
     >
       {status === 'copied' ? (
         <Check className="h-3.5 w-3.5" aria-hidden="true" />
@@ -171,6 +171,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
           }
           className={cn(
             'flex items-start justify-center',
+            createModal && 'issue-create-overlay',
             workspacePanel
               ? cn(
                   'task-detail-workspace-panel-shell relative z-10 h-full min-h-0 shrink-0',
@@ -211,7 +212,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
                     'max-w-[calc(100vw-48px)]',
                     twoColumn
                       ? 'h-full w-full max-w-none rounded-none border-l border-border shadow-xl'
-                      : cn('max-h-[88vh]', isAITableEdit ? 'w-[1080px]' : 'w-[760px]')
+                      : cn('max-h-[min(88vh,100%)]', isAITableEdit ? 'w-[1080px]' : 'w-[760px]')
                   )
         )}
         onKeyDown={handleKeyDown}
@@ -473,7 +474,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
                 data-testid={isCreate ? 'cloud-todo-create-footer' : 'cloud-todo-detail-footer'}
                 className={cn('flex items-center gap-2', fullScreenReadingColumn)}
               >
-                <span className="text-xs text-text-secondary">
+                <span className="min-w-0 text-xs text-text-secondary">
                   {isCreate && !draftForm
                     ? t('todo.create_shortcut_hint', 'ESC 关闭 · {{shortcut}} 创建{{draft}}', {
                         shortcut: formatShortcut('mod+Enter'),
@@ -507,7 +508,7 @@ export function IssueDetailMainView({ model }: { model: IssueDetailModel }) {
                       notificationAvailable={!draftForm && notificationAvailable}
                       labels={notificationSaveLabels}
                       onSave={submitCreate}
-                      className="h-8 rounded-lg bg-text-primary px-3.5 text-sm font-medium text-background transition hover:opacity-90 disabled:opacity-50"
+                      className="h-8 shrink-0 whitespace-nowrap rounded-lg bg-text-primary px-3.5 text-sm font-medium text-background transition hover:opacity-90 disabled:opacity-50"
                     >
                       {saving
                         ? t('todo.creating_issue', '正在创建…')
