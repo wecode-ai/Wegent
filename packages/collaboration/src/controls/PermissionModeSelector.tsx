@@ -113,7 +113,7 @@ export function PermissionModeSelector({
   const ariaLabel = `${t('workbench.permission_mode', '权限模式')}: ${label}`
   const ModeIcon = value === 'read-only' ? Eye : value === 'full-access' ? ShieldAlert : FolderPen
   const autoRun = showCommandApproval && commandApproval === 'automatic'
-  const SummaryIcon = autoRun ? TriangleAlert : ModeIcon
+  const TriggerIcon = autoRun ? TriangleAlert : ModeIcon
   const summary =
     showCommandApproval && showChevron
       ? `${labels[value]} · ${t(`workbench.command_approval_${commandApproval}_short`)}`
@@ -149,12 +149,12 @@ export function PermissionModeSelector({
           density={density}
           ariaLabel={ariaLabel}
           testId="permission-mode-menu-button"
-          icon={ModeIcon}
+          icon={TriggerIcon}
           showTriggerTooltip={showSummary || iconOnly}
           triggerLabel={
             showSummary ? (
               <>
-                <SummaryIcon
+                <TriggerIcon
                   className={`h-4 w-4 shrink-0${autoRun ? ' text-warning' : ''}`}
                   aria-hidden="true"
                 />
