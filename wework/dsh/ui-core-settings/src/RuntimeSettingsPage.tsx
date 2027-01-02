@@ -183,7 +183,6 @@ function RuntimeSettingsContent(
   const error = actionError
   const [name, setName] = useState('')
   const [deviceDraft, setDeviceId] = useState<string | null>(null)
-  const deviceId = deviceDraft ?? devices[0]?.device_id ?? ''
   const [modelDraft, setModel] = useState<string | null>(null)
 
   const perform = useCallback(async (key: string, action: () => Promise<unknown>) => {
@@ -201,7 +200,16 @@ function RuntimeSettingsContent(
     }
   }, [])
 
-  const selectedDevice = devices.find(device => device.device_id === deviceId)
+  // Only an exact device ID can restore a retained selection. Aliases may overlap.
+  const devicesById = useMemo(() => {
+    const index = new Map<string, DeviceInfo | null>()
+    for (const device of devices) {
+      index.set(device.device_id, index.has(device.device_id) ? null : device)
+    }
+    return index
+  }, [devices])
+  const selectedDevice = devicesById.get(deviceDraft ?? devices[0]?.device_id ?? '')
+  const deviceId = selectedDevice?.device_id ?? ''
   const environment =
     selectedDevice?.device_type === 'cloud' || selectedDevice?.device_type === 'remote'
       ? 'cloud'
