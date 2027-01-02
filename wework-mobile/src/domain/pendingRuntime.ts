@@ -30,6 +30,10 @@ const issueOrigins = new Set([
   'project_automation',
 ])
 
+export function isIssueTaskOrigin(type: unknown) {
+  return typeof type === 'string' && issueOrigins.has(type)
+}
+
 export function isBusinessQuestion(payload: RequestUserInputPayload) {
   return Boolean(
     !payload.approvalKind &&
@@ -120,7 +124,7 @@ function requestContext(
   const { address } = conversation
   const origin = (transcriptOrigin ?? address.runtimeHandle?.origin) as
     Record<string, unknown> | undefined
-  const project = issueOrigins.has(String(origin?.type))
+  const project = isIssueTaskOrigin(origin?.type)
   const issue: PendingEntry['issue'] =
     project && typeof origin?.cloudProjectId === 'string' && typeof origin.loopItemId === 'string'
       ? {

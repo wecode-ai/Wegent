@@ -1073,12 +1073,14 @@ async function measureConcurrentTasks({
   // Trace setup cannot consume any of the concurrent model requests' time budget.
   await concurrentTrace?.start()
   const taskIds = []
+  let foregroundPrompt
   let deviceId
   for (let i = 1; i <= concurrentTaskCount; i++) {
     const index = String(i).padStart(2, '0')
     const prompt = concurrentPrompt + index
     const taskId = 'renderer-profile-' + index
     taskIds.push(taskId)
+    foregroundPrompt ??= prompt
     finishConcurrent.set(index, Promise.withResolvers())
     const result = await rpc('runtime.tasks.create', {
       taskId,
@@ -1144,6 +1146,12 @@ async function measureConcurrentTasks({
     uiTimeoutMs,
     'pane-activity'
   )
+  // The task can report busy before navigation has loaded its transcript.
+  // Keep every stream paused until the foreground turn is mounted.
+  await control.command('waitFor', pane + ' [data-testid="message-user"]', {
+    text: foregroundPrompt,
+    timeoutMs: uiTimeoutMs,
+  })
   assert.ok([...concurrentResponses.values()].every(response => !response.destroyed))
   const foregroundBefore = await windowState()
   const foregroundStartMetrics = await readRendererMetrics?.()

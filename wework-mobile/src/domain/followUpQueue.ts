@@ -47,33 +47,57 @@ function deliveryError(mode: Mode, reason: string, code?: string | null) {
   return new Error(`${reason}\n${operation} · ${code}`)
 }
 
+interface ExecutionQueues {
+  grants: Map<string, FollowUpQueue>
+  queued: Set<string>
+}
+
 export class FollowUpRegistry {
   active = true
   backendIdentity: string | null = null
   // Terminal events carry only the execution ID. Keep each grant's queue private.
-  private readonly devices = new Map<string, Map<string, Map<string, FollowUpQueue>>>()
+  private readonly devices = new Map<string, Map<string, ExecutionQueues>>()
 
   get(address: RuntimeTaskAddress) {
     return this.devices
       .get(address.deviceId)
       ?.get(address.taskId)
-      ?.get(runtimeTranscriptKey(address))
+      ?.grants.get(runtimeTranscriptKey(address))
+  }
+
+  hasQueued({ deviceId, taskId }: RuntimeTaskAddress) {
+    return Boolean(this.devices.get(deviceId)?.get(taskId)?.queued.size)
   }
 
   update(address: RuntimeTaskAddress, queue: FollowUpQueue, pending: boolean) {
     const { deviceId, taskId } = address
-    const key = runtimeTranscriptKey(address)
-    const tasks = this.devices.get(deviceId)
-    const queues = tasks?.get(taskId)
+    const key = queue.grantKey
+    let tasks = this.devices.get(deviceId)
+    let queues = tasks?.get(taskId)
     if (pending) {
-      if (queues) queues.set(key, queue)
-      else if (tasks) tasks.set(taskId, new Map([[key, queue]]))
-      else this.devices.set(deviceId, new Map([[taskId, new Map([[key, queue]])]]))
-    } else if (tasks && queues?.get(key) === queue) {
-      queues.delete(key)
-      if (!queues.size) tasks.delete(taskId)
+      if (!tasks) {
+        tasks = new Map()
+        this.devices.set(deviceId, tasks)
+      }
+      if (!queues) {
+        queues = { grants: new Map(), queued: new Set() }
+        tasks.set(taskId, queues)
+      }
+      queues.grants.set(key, queue)
+      this.refreshQueued(address, queue)
+    } else if (tasks && queues?.grants.get(key) === queue) {
+      queues.grants.delete(key)
+      queues.queued.delete(key)
+      if (!queues.grants.size) tasks.delete(taskId)
       if (!tasks.size) this.devices.delete(deviceId)
     }
+  }
+
+  refreshQueued({ deviceId, taskId }: RuntimeTaskAddress, queue: FollowUpQueue) {
+    const queues = this.devices.get(deviceId)?.get(taskId)
+    if (!queues || queues.grants.get(queue.grantKey) !== queue) return
+    if (queue.hasQueuedMessage) queues.queued.add(queue.grantKey)
+    else queues.queued.delete(queue.grantKey)
   }
 
   revoke(target: RuntimeTaskAddress | ReadonlySet<string>) {
@@ -84,7 +108,8 @@ export class FollowUpRegistry {
     for (const device of target) {
       const tasks = this.devices.get(device)
       if (!tasks) continue
-      for (const queues of tasks.values()) for (const queue of queues.values()) queue.suspend()
+      for (const queues of tasks.values())
+        for (const queue of queues.grants.values()) queue.suspend()
     }
   }
 
@@ -93,7 +118,7 @@ export class FollowUpRegistry {
     if (!queues) return
     const key = runtimeTaskKey(address)
     // The first ready queue starts the next turn synchronously.
-    for (const queue of queues.values()) queue.observe(lifecycle.isRunning(key))
+    for (const queue of queues.grants.values()) queue.observe(lifecycle.isRunning(key))
   }
 }
 
@@ -158,32 +183,47 @@ export class FollowUpQueue {
     }
   }
   readonly getSnapshot = this.pending.getSnapshot
+  get hasQueuedMessage() {
+    return !this.suspended && this.pending.hasQueuedMessage
+  }
   private revision = 0
   private editing?: string
   private busy = true
   private task?: RuntimeTaskSummary
   private inFlight = false
   private suspended = false
-  private readonly key: string
+  private grant?: string
+  get grantKey() {
+    return (this.grant ??= runtimeTranscriptKey(this.address))
+  }
   constructor(
     private readonly host: FollowUpHost,
     private readonly registry: FollowUpRegistry,
     private readonly address: RuntimeTaskAddress
   ) {
-    this.key = runtimeTaskKey(address)
     this.pending.subscribe(() => {
       if (this.batching) return
-      this.registry.update(this.address, this, this.pending.size > 0)
-      this.listeners.forEach(listener => listener())
+      this.publish()
     })
   }
 
+  private publish() {
+    this.registry.update(this.address, this, this.pending.size > 0)
+    this.listeners.forEach(listener => listener())
+  }
+
+  private setSuspended(suspended: boolean) {
+    if (this.suspended === suspended) return
+    this.suspended = suspended
+    this.registry.refreshQueued(this.address, this)
+  }
+
   suspend() {
-    this.suspended = true
+    this.setSuspended(true)
   }
 
   observe(running: boolean, task?: RuntimeTaskSummary, historyLoaded = false) {
-    if (historyLoaded) this.suspended = false
+    if (historyLoaded) this.setSuspended(false)
     this.task = task
     if (this.busy !== running) this.revision++
     this.busy = running
@@ -217,7 +257,7 @@ export class FollowUpQueue {
     } finally {
       this.batching = false
     }
-    this.listeners.forEach(listener => listener())
+    this.publish()
   }
 
   private pump() {
@@ -340,7 +380,7 @@ export class FollowUpQueue {
     if (this.suspended) throw new Error('请先重新加载会话')
     if (this.inFlight) throw new Error('正在发送，请稍后重试')
     const delivery =
-      mode === 'guide' && !this.host.lifecycle.canGuideTurn(this.key, this.busy, this.task)
+      mode === 'guide' && !this.host.lifecycle.canGuideTurn(this.address, this.busy, this.task)
         ? 'queue'
         : mode
     this.inFlight = true

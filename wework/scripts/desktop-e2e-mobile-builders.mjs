@@ -25,7 +25,23 @@ export { getProjectWorkPreferenceKey } from '../../packages/chat-core/src/projec
 export { ProjectWorkPreferences } from '../../wework-mobile/src/services/projectWorkPreferences.ts'
 export { createDevicePinSessions } from '../../wework-mobile/src/services/devicePinSession.ts'
 export { RuntimeSessionCache } from '../../wework-mobile/src/services/runtimeSessionCache.ts'
-export { selectedOnlineDeviceId } from '../../wework-mobile/src/domain/deviceOrdering.ts'
+export {
+  mobileCreatableDevices,
+  runtimeDeviceIndex,
+  selectedOnlineDeviceId,
+} from '../../wework-mobile/src/domain/deviceOrdering.ts'
+export {
+  backendAccountScope,
+  normalizeBackendUrl,
+} from '../../wework-mobile/src/services/backendConfig.ts'
+export {
+  notificationScope,
+  openTaskNotification,
+  taskNotificationContent,
+  taskNotificationTarget,
+} from '../../wework-mobile/src/domain/taskNotification.ts'
+export { liveTaskReminder } from '../../wework-mobile/src/domain/taskReminder.ts'
+export { notificationTask } from '../../wework-mobile/src/services/taskNotificationLookup.ts'
 export {
   FollowUpQueue,
   FollowUpRegistry,

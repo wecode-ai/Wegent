@@ -88,7 +88,9 @@ export interface RuntimeTaskArchiveResponse {
 export interface RuntimeTaskSummary extends Pick<
   import('../../../packages/chat-core/src/runtime-task-api-types').RuntimeTaskSummary,
   | 'executionState'
+  | 'snapshotRevision'
   | 'interactionStatus'
+  | 'supervisorCompletionPending'
   | 'goalStatus'
   | 'completedAt'
   | 'goalExecutionStatus'
@@ -353,8 +355,8 @@ export interface ConversationItem {
   address: RuntimeTaskAddress
   /** Rows observed together can share a later device read without retaining the list. */
   inventorySnapshot?: number
-  /** A live task lookup confirmed the execution path but supplied no project metadata. */
-  workspaceFromTask?: true
+  /** Live task identity supplies the path. Notifications use the next regular list for project metadata. */
+  workspaceFromTask?: 'lookup' | 'notification'
   /** The inbox supplied a task address without a matching workspace list entry. */
   unlistedInboxTask?: { ownerId: number; roleId: string }
   sourceWorkspacePath: string

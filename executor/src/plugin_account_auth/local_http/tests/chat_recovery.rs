@@ -98,11 +98,16 @@ async fn native_refusal_routes_only_the_server_marker_to_the_executing_turn() {
     assert!(cold[key] == codex_shell("first", false)[key]);
     drop(empty);
 
+    // Runtime preparation reads the installed package before exchanging credentials.
+    let store = "store/plugins/gitlab-intra";
+    let package = path.parent().unwrap().join(store).join(".codex-plugin");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(package.join("plugin.json"), r#"{"connectors":[]}"#).unwrap();
     std::fs::write(
         path,
         json!({"plugins":{"gitlab-intra@wegent":{
             "name":"gitlab-intra","marketplace":"wegent","installed_plugin_id":42,
-            "managed":true,"enabled":true
+            "managed":true,"enabled":true,"store_path":store
         }}})
         .to_string(),
     )

@@ -11,22 +11,38 @@ const runningIndexes = new WeakMap<
   RuntimeWorkListResponse,
   ReadonlyMap<string, RuntimeTaskSummary>
 >()
+const completeInventories = new WeakSet<RuntimeWorkListResponse>()
+
+export function hasCompleteInventory(work: RuntimeWorkListResponse) {
+  return completeInventories.has(work)
+}
 
 export function listedTaskStatuses(work: RuntimeWorkListResponse) {
   return runningIndexes.get(work)
 }
 
+export type ListedTaskVisitor = ((taskId: string) => void) & { complete?: () => void }
+
 export function adaptRuntimeWorkListResponse(
   response: unknown,
   deviceId: string,
   deviceName = 'Cloud Executor',
-  onListed?: (taskId: string) => void
+  onListed?: ListedTaskVisitor
 ): RuntimeWorkListResponse {
   const running = new Map<string, RuntimeTaskSummary>()
   const work = normalizeWork(response, deviceId, deviceName, (id, task) => {
-    running.set(id, task)
+    if (typeof task.running === 'boolean') running.set(id, task)
     onListed?.(id)
   })
+  // The executor can successfully return a partial catalog, even an empty one.
+  const raw = recordValue(response)
+  if (
+    Array.isArray(raw.workspaces) &&
+    recordValue(raw.coverage).authorized_index_complete === true
+  ) {
+    onListed?.complete?.()
+    completeInventories.add(work)
+  }
   runningIndexes.set(work, running)
   return work
 }
@@ -215,7 +231,7 @@ function normalizeTasks(
       updatedAt: timestampValue(task.updatedAt ?? task.updated_at),
       createdAt: timestampValue(task.createdAt ?? task.created_at),
     } as RuntimeTaskSummary
-    if (typeof summary.running === 'boolean') running?.(taskId, summary)
+    running?.(taskId, summary)
     return [summary]
   })
 }

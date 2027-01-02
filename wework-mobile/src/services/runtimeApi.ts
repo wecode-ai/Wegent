@@ -1,10 +1,12 @@
 import type { PendingTransport } from './pendingAssignment'
+import { abortableRuntimeRead } from '../../../wework/src/features/workbench/runtimeConversationReadCancellation'
 import {
   assertDeviceCommandSucceeded,
   browseProjectDirectory,
   readRecordedAttachment,
 } from './mobileRemoteFiles'
 import { assertRemoteAttachments, remoteMessages } from './remoteMessages'
+import { notificationTask } from './taskNotificationLookup'
 import type { WorkspaceChangeSummary } from '@/types/workspaceGit'
 import { gitRelativePath } from '@/domain/mobileWorkspaceGit'
 import type {
@@ -235,7 +237,7 @@ export class RuntimeApi {
     const checkAccount = this.captureBackendGuard()
     const request = async <T>(endpoint: string, init: RequestInit) => {
       checkAccount()
-      return this.request<T>(endpoint, init)
+      return this.request<T>(endpoint, init, init.signal ? 'abortable' : undefined)
     }
     return {
       get: (path, options) => request(path, options ?? {}),
@@ -1262,6 +1264,18 @@ export class RuntimeApi {
     )
   }
 
+  async notificationTask(deviceId: string, taskId: string, signal: AbortSignal) {
+    const generation = this.backendGeneration
+    const task = await notificationTask(
+      taskId,
+      this.runtime?.isAppDevice?.(deviceId) === true,
+      (method, params) => this.requestRuntime(method, params, deviceId, signal),
+      () => this.collaborationTask(deviceId, taskId, signal)
+    )
+    this.assertBackendGeneration(generation)
+    return task
+  }
+
   async collaborationTask(deviceId: string, taskId: string, signal?: AbortSignal) {
     const generation = this.backendGeneration
     type Result = {
@@ -1429,7 +1443,7 @@ export class RuntimeApi {
   private async request<T>(
     path: string,
     init: RequestInit = {},
-    timeout?: RequestTimeout,
+    policy?: RequestTimeout | 'abortable',
     token = this.getAccessToken(),
     useUpdatedToken = true
   ): Promise<T> {
@@ -1440,6 +1454,9 @@ export class RuntimeApi {
       path.startsWith('/devices/mobile-local')
     )
       throw new MobileRequestNotSentError('当前账号的本机执行环境尚未就绪')
+    const abortable = policy === 'abortable'
+    const timeout = abortable ? undefined : policy
+    if (abortable) throwIfAborted(init.signal ?? undefined)
     const generation = this.backendGeneration
     const controller = new AbortController()
     const abort = () => controller.abort()
@@ -1449,6 +1466,8 @@ export class RuntimeApi {
     // Native cancellation can leave a pending read unresolved. Only actual bytes
     // advance the idle deadline; response headers alone do not count as progress.
     const idle = timeout && watchRequestIdleTime(controller, timeout)
+    const wait = <R>(pending: Promise<R>) =>
+      abortable ? abortableRuntimeRead(pending, controller.signal) : pending
     try {
       const pending = fetch(`${this.requireBackend().apiBaseUrl}${path}`, {
         ...init,
@@ -1470,13 +1489,15 @@ export class RuntimeApi {
         throw cause
       })
 
-      const response = await (idle ? idle.headers(pending) : pending)
+      const response = await (idle ? idle.headers(pending) : wait(pending))
       this.assertBackendGeneration(generation)
+      if (abortable) throwIfAborted(controller.signal)
       const body =
         response.status === 204
           ? null
-          : parseTextBody(await (idle ? idle.text(response) : response.text()))
+          : parseTextBody(await (idle ? idle.text(response) : wait(response.text())))
       this.assertBackendGeneration(generation)
+      if (abortable) throwIfAborted(controller.signal)
       const nextToken = this.getAccessToken()
       if (
         response.status === 401 &&
@@ -1484,7 +1505,7 @@ export class RuntimeApi {
         token !== nextToken &&
         (!init.method || init.method === 'GET')
       )
-        return this.request<T>(path, init, timeout, nextToken, false)
+        return this.request<T>(path, init, policy, nextToken, false)
       if (!response.ok) {
         const message = errorMessage(body) ?? `请求失败 (${response.status})`
         throw new RuntimeApiError(message, response.status, body)
@@ -1492,6 +1513,7 @@ export class RuntimeApi {
       return body as T
     } catch (error) {
       if (idle?.expired && timeout) throw new MobileTransportError(timeout.message)
+      if (abortable) this.assertBackendGeneration(generation)
       throw error
     } finally {
       idle?.dispose()

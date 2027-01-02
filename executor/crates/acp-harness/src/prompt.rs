@@ -19,14 +19,14 @@ use super::{
 };
 
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_PENDING_PERMISSIONS: usize = 32;
+const MAX_PENDING_REQUESTS: usize = 32;
 
-struct PendingPermission {
+struct PendingRequest {
     native_id: Value,
-    options: BTreeSet<String>,
+    options: Option<BTreeSet<String>>,
 }
 
-type Pending = BTreeMap<u64, PendingPermission>;
+type Pending = BTreeMap<u64, PendingRequest>;
 
 pub(crate) async fn run(
     session: &mut AcpSession,
@@ -42,7 +42,7 @@ pub(crate) async fn run(
     let mut pending = Pending::new();
     let outcome = receive(session, prompt_id, controls, &mut pending, &mut emit).await;
     for request_id in pending.into_keys() {
-        emit(Event::PermissionSettled { request_id });
+        emit(Event::InputSettled { request_id });
     }
     outcome
 }
@@ -77,14 +77,19 @@ async fn receive(
                 match control {
                     Some(Control::Approve { request_id, option_id }) => {
                         if pending.get(&request_id).is_some_and(|entry| {
-                            entry.options.contains(&option_id)
+                            entry.options.as_ref().is_some_and(|options| options.contains(&option_id))
                         }) {
-                            settle_permission(session, pending, request_id,
-                                json!({"outcome":"selected","optionId":option_id}), emit).await?;
+                            settle_request(session, pending, request_id,
+                                Some(json!({"outcome":{"outcome":"selected","optionId":option_id}})), emit).await?;
+                        }
+                    }
+                    Some(Control::Elicitation { request_id, result }) => {
+                        if pending.get(&request_id).is_some_and(|entry| entry.options.is_none()) {
+                            settle_request(session, pending, request_id, Some(result), emit).await?;
                         }
                     }
                     Some(Control::Dismiss { request_id }) => {
-                        settle_permission(session, pending, request_id, json!({"outcome":"cancelled"}), emit).await?;
+                        settle_request(session, pending, request_id, None, emit).await?;
                     }
                     Some(Control::Cancel) | None => {
                         let deadline = Instant::now() + CANCEL_TIMEOUT;
@@ -146,13 +151,35 @@ async fn handle_frame(
             }
             emit(Event::Update(update));
         }
-        Some("session/request_permission") if frame_is_request(&frame) => {
+        Some(method @ ("elicitation/create" | "session/request_permission"))
+            if frame_is_request(&frame) =>
+        {
+            let form = method == "elicitation/create";
             let native_id = frame["id"].take();
+            let params = frame["params"].take();
             if !belongs_to_session {
                 session.transport.reject(native_id, -32602).await?;
+            } else if pending.values().any(|entry| entry.native_id == native_id) {
+                return Err(AcpError::InvalidResponse("duplicate request ID"));
             } else {
-                let params = frame["params"].take();
-                register_permission(session, native_id, params, cancelling, pending, emit).await?;
+                let request_id = session.next_input_id;
+                let Some((event, options)) = input_request(session, request_id, form, params)
+                else {
+                    session.transport.reject(native_id, -32602).await?;
+                    return Ok(None);
+                };
+                let entry = PendingRequest { native_id, options };
+                if cancelling
+                    || pending.len() >= MAX_PENDING_REQUESTS
+                    || entry.options.as_ref().is_some_and(BTreeSet::is_empty)
+                {
+                    let reply = entry.cancelled();
+                    session.transport.reply(entry.native_id, reply).await?;
+                } else {
+                    session.next_input_id += 1;
+                    pending.insert(request_id, entry);
+                    emit(event);
+                }
             }
         }
         Some(_) if frame_is_request(&frame) => {
@@ -167,74 +194,71 @@ async fn handle_frame(
     Ok(None)
 }
 
-async fn register_permission(
-    session: &mut AcpSession,
-    native_id: Value,
-    mut params: Value,
-    cancelling: bool,
-    pending: &mut Pending,
-    emit: &mut impl FnMut(Event),
-) -> Result<(), AcpError> {
-    let approval_metadata = session.profile.approval_metadata(&params);
-    let Ok(mut options) = serde_json::from_value::<Vec<PermissionOption>>(params["options"].take())
-    else {
-        return session.transport.reject(native_id, -32602).await;
-    };
-    if !params["toolCall"].is_object() {
-        return session.transport.reject(native_id, -32602).await;
+impl PendingRequest {
+    fn cancelled(&self) -> Value {
+        if self.options.is_some() {
+            json!({"outcome":{"outcome":"cancelled"}})
+        } else {
+            json!({"action":"cancel"})
+        }
     }
-    if pending.values().any(|entry| entry.native_id == native_id) {
-        return Err(AcpError::InvalidResponse("duplicate approval request ID"));
+}
+
+fn input_request(
+    session: &AcpSession,
+    request_id: u64,
+    form: bool,
+    mut params: Value,
+) -> Option<(Event, Option<BTreeSet<String>>)> {
+    if form {
+        if params.get("mode").is_some_and(|m| m != "form")
+            || !params["requestedSchema"]["properties"].is_object()
+        {
+            return None;
+        }
+        return Some((Event::Elicitation { request_id, params }, None));
+    }
+    let approval_metadata = session.profile.approval_metadata(&params);
+    let mut options: Vec<PermissionOption> =
+        serde_json::from_value(params["options"].take()).ok()?;
+    if !params["toolCall"].is_object() {
+        return None;
     }
     let mut option_ids = BTreeSet::new();
     if options
         .iter()
         .any(|option| option.option_id.is_empty() || !option_ids.insert(&option.option_id))
     {
-        return session.transport.reject(native_id, -32602).await;
+        return None;
     }
     // A Wework decision for a single call cannot grant permission to future calls.
     options.retain(|option| matches!(option.kind.as_str(), "allow_once" | "reject_once"));
-    if cancelling || options.is_empty() || pending.len() >= MAX_PENDING_PERMISSIONS {
-        return session
-            .transport
-            .reply(native_id, json!({"outcome":{"outcome":"cancelled"}}))
-            .await;
-    }
-    let request_id = session.next_permission_id;
-    session.next_permission_id += 1;
-    pending.insert(
-        request_id,
-        PendingPermission {
-            native_id,
-            options: options
-                .iter()
-                .map(|option| option.option_id.clone())
-                .collect(),
+    let ids = options
+        .iter()
+        .map(|option| option.option_id.clone())
+        .collect();
+    Some((
+        Event::Permission {
+            request_id,
+            tool_call: params["toolCall"].take(),
+            options,
+            approval_metadata,
         },
-    );
-    emit(Event::Permission {
-        request_id,
-        tool_call: params["toolCall"].take(),
-        options,
-        approval_metadata,
-    });
-    Ok(())
+        Some(ids),
+    ))
 }
 
-async fn settle_permission(
+async fn settle_request(
     session: &mut AcpSession,
     pending: &mut Pending,
     request_id: u64,
-    decision: Value,
+    decision: Option<Value>,
     emit: &mut impl FnMut(Event),
 ) -> Result<(), AcpError> {
     if let Some(entry) = pending.remove(&request_id) {
-        let result = session
-            .transport
-            .reply(entry.native_id, json!({"outcome":decision}))
-            .await;
-        emit(Event::PermissionSettled { request_id });
+        let reply = decision.unwrap_or_else(|| entry.cancelled());
+        let result = session.transport.reply(entry.native_id, reply).await;
+        emit(Event::InputSettled { request_id });
         result?;
     }
     Ok(())
@@ -250,14 +274,7 @@ async fn cancel_prompt(
         .send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":session.session_id}}))
         .await?;
     while let Some(request_id) = pending.first_key_value().map(|(&id, _)| id) {
-        settle_permission(
-            session,
-            pending,
-            request_id,
-            json!({"outcome":"cancelled"}),
-            emit,
-        )
-        .await?;
+        settle_request(session, pending, request_id, None, emit).await?;
     }
     Ok(())
 }

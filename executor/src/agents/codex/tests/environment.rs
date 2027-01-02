@@ -27,6 +27,10 @@ impl LaunchEnvironment {
     pub(crate) fn new() -> Self {
         let lock = crate::test_env::lock();
         let root = tempfile::tempdir().unwrap();
+        // Initialize the shared endpoint's SQLite file before other test workers
+        // can discover it through the process-wide executor home.
+        crate::task_runtime::LocalTaskStore::open(root.path().join("executor/data/tasks.sqlite"))
+            .unwrap();
         let mut restore = Vec::new();
         for (key, directory) in [
             ("HOME", "home"),

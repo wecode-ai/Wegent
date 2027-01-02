@@ -109,6 +109,7 @@ vi.mock('@/telemetry/useMobileTelemetry', () => ({
   }),
 }))
 vi.mock('@/telemetry/useMobileTaskTelemetry', () => ({ useMobileTaskTelemetry: vi.fn() }))
+vi.mock('@/hooks/useTaskNotifications', () => ({ useTaskNotifications: () => ({}) }))
 vi.mock('@/components/TelemetryConsentDialog', () => ({
   TelemetryConsentDialog: 'TelemetryConsentDialog',
 }))

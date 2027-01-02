@@ -271,6 +271,7 @@ pub struct PermissionOption {
 pub enum Control {
     Approve { request_id: u64, option_id: String },
     Dismiss { request_id: u64 },
+    Elicitation { request_id: u64, result: Value },
     Cancel,
 }
 
@@ -278,13 +279,17 @@ pub enum Control {
 pub enum Event {
     PromptStage(PromptStage),
     Update(Value),
+    Elicitation {
+        request_id: u64,
+        params: Value,
+    },
     Permission {
         request_id: u64,
         tool_call: Value,
         options: Vec<PermissionOption>,
         approval_metadata: Option<ApprovalMetadata>,
     },
-    PermissionSettled {
+    InputSettled {
         request_id: u64,
     },
 }
@@ -313,7 +318,7 @@ pub struct AcpSession {
     live_mcp: Option<Arc<Vec<ConfiguredMcpServer>>>,
     live_system_prompt_append: Option<String>,
     system_prompt_appended: bool,
-    next_permission_id: u64,
+    next_input_id: u64,
     ready: bool,
 }
 
@@ -476,7 +481,7 @@ impl AcpSession {
             modes,
             profile: launch.profile,
             session_id,
-            next_permission_id: 0,
+            next_input_id: 0,
             ready: true,
         })
     }
@@ -718,8 +723,7 @@ async fn initialize(launch: &Launch) -> Result<(Transport, Value), AcpError> {
         return Err(AcpError::InvalidResponse("workspace path must be absolute"));
     }
     let mut transport = Transport::spawn(launch)?;
-    let mut capabilities =
-        json!({"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false});
+    let mut capabilities = json!({"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"elicitation":{"form":{}}});
     if let Some(metadata) = &launch.client_meta {
         capabilities["_meta"] = metadata.clone();
     }

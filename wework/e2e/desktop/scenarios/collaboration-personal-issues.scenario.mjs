@@ -4,6 +4,7 @@ import {
   verifyRecipientStory,
 } from '../modules/agent-recipient-ui.mjs'
 import { sharingSteps } from '../modules/agent-sharing-story.mjs'
+import { verifyMobileTaskNotifications } from '../modules/mobile-task-notifications.mjs'
 import { openIssueLinkedTasks, openIssueSection } from '../modules/issue-linked-tasks.mjs'
 import { verifyLocalProjectMigration } from '../modules/local-project-migration.mjs'
 import {
@@ -1108,6 +1109,7 @@ export function createDesktopScenario({
       } finally {
         await control.command('setMainWindowSize', 'body', { value: previousWindowSize })
       }
+      await verifyMobileTaskNotifications(cloud, participantToken)
     },
   }
 }

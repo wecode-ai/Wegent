@@ -849,6 +849,24 @@ impl RuntimeWorkRpcHandler {
                             &mut tool_calls,
                         )
                     }
+                    Event::Elicitation { request_id, params } => {
+                        acknowledge_boundary();
+                        if !sequence_started {
+                            sequence_started = true;
+                            self.record_sequence_shell_started(id, &request, execution_id);
+                        }
+                        while approvals.try_join_next().is_some() {}
+                        let sink = sink.clone();
+                        let control = control.clone();
+                        let revocation = lease.revocation();
+                        approvals.spawn(async move {
+                            let id = format!("acp-{execution_id}-{request_id}");
+                            let result = sink.elicit_form(id, params, revocation).await;
+                            let _ = control
+                                .send(Control::Elicitation { request_id, result })
+                                .await;
+                        });
+                    }
                     Event::Permission {
                         request_id,
                         tool_call,
@@ -926,7 +944,7 @@ impl RuntimeWorkRpcHandler {
                             let _ = control.send(decision).await;
                         });
                     }
-                    Event::PermissionSettled { .. } => {}
+                    Event::InputSettled { .. } => {}
                 },
             );
             tokio::pin!(prompt);
