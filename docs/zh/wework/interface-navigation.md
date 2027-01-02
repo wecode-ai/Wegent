@@ -72,6 +72,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 切换任务视图 | 任务 → 新建任务右侧的按钮 | 左侧图标执行当前操作，右侧箭头打开菜单。三条横线表示按优先级筛选。 |
 | 在新标签页或新窗口打开目标 | 按住 `⌘`（Windows、Linux 用 `Ctrl`）点击侧栏标签或条目可打开新标签页。右键点击具体任务、助理或事项还可选择 **在新标签页中打开** 或 **在新窗口中打开** | [保留原页面并打开目标](./workbench.md#workspace-top-tabs) |
 | 当前对话内查找 | 任务、临时聊天或助理对话 → 按 `⌘F`（Windows / Linux 为 `Ctrl+F`）；内置浏览器 → 工具栏 … → 查找 | 焦点决定查找目标，但内置浏览器全宽展开时，即使焦点不在浏览器内也会由 `⌘F` / `Ctrl+F` 打开页内查找；浏览器内 macOS 用 `⌘G` / `Shift+⌘G`，Windows / Linux 用 `Ctrl+G` / `Shift+Ctrl+G` 或 `F3` / `Shift+F3` 切换匹配项，按 `Esc` 关闭。见[工作台](./workbench.md)、[内置浏览器](./browser.md)和[个人助理](./personal-stand-in.md)。 |
+| 回到最新消息 | 对话中向上滚动 → 输入框正上方的向下箭头（下拉到底） | [浏览长对话](./workbench.md#conversation-navigation) |
 | 编辑最近发送的消息 | 会话 → 悬停最后一条可编辑的普通用户消息 → 铅笔 → 修改后点向上箭头发送 | 按 Esc 取消，见[消息操作](./workbench.md#message-actions)。 |
 | 修正已发送的引导 | 会话 → 回复结束后悬停最后一条引导 → 修改后继续 → 向上箭头发送修正 | [消息操作](./workbench.md#message-actions) |
 | 转发侧聊文字 | 右侧工作区 → 临时聊天 → 消息底部或选中文字 → 添加到主对话输入框 | 主对话可输入时可用，见[临时聊天](./workbench.md#temporary-chat)。 |

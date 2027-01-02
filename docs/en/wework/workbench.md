@@ -487,7 +487,11 @@ A subagent with its own thread finishes on its own completion event and can keep
 
 Click a subagent activity to view its execution in the right workspace. The panel shows model-provided reasoning summaries, progress messages, tool calls, and results in order. Content updates live while the subagent runs, and saved process content remains available after completion or reloading the task.
 
+<a id="conversation-navigation"></a>
+
 ## Navigate long conversations
+
+When you scroll up to read earlier messages, a down arrow appears centered above the composer. Select **Scroll to bottom** to return to the latest message and follow new replies.
 
 When a conversation is taller than the current viewport, turn markers appear along the left side of the message area. The navigation stays centered in the conversation viewport instead of scrolling with message content. Select a marker to jump to that turn, or hover over it to preview the user request and assistant response summary.
 
