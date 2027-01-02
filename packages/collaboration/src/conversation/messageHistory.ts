@@ -19,7 +19,6 @@ import {
 import { isStandInActivityMessage, isCompletedStandInActivityTrace } from './standInActivity'
 import { questionPresentationOverrides } from './answeredQuestionPresentation'
 import { getMessageLayoutSignature } from './messagePretextLayout'
-import { lastUserMessageIndex } from './conversationScrollGeometry'
 
 // Search, scroll restoration and guidance all target the first occurrence.
 // Build the index only for a transcript that actually needs a lookup.
@@ -64,22 +63,20 @@ export function hasNewScrollPrompt(
   const last = previous.messages.length - 1
   const tail = previous.messages[last]
   if (!tail) return newUser && userIndex === messages.length - 1
-  const position = retainedMessageIndex(messages, last, tail.id)
-  if (position >= 0) {
-    return (newUser && userIndex > position) || (newGuidance && guidanceIndex > position)
-  }
-  if (!newGuidance) return false
-  if (Date.parse(guidance.createdAt) > Date.parse(tail.createdAt)) return true
+  let position = retainedMessageIndex(messages, last, tail.id)
+  if (position < 0) {
+    if (newGuidance && Date.parse(guidance.createdAt) > Date.parse(tail.createdAt)) return true
 
-  // Guidance can replace an empty reply without a timestamp. The prompt may
-  // also have shifted if the same commit loaded an older page.
-  if (tail.role !== 'assistant' || tail.content || !tail.turnId || tail.turnId !== guidance.turnId)
-    return false
-  const index = lastUserMessageIndex(previous.messages)
-  const prompt = previous.messages[index]
-  if (prompt?.turnId !== tail.turnId) return false
-  const retained = retainedMessageIndex(messages, index, prompt.id)
-  return retained >= 0 && retained < guidanceIndex
+    // Even automated guidance can replace an empty reply in the same commit
+    // as a manual send. Its turn's prompt still separates paging from appends.
+    if (tail.role !== 'assistant' || tail.content || !tail.turnId) return false
+    const index = last - 1
+    const prompt = previous.messages[index]
+    if (prompt?.role !== 'user' || prompt.turnId !== tail.turnId) return false
+    position = retainedMessageIndex(messages, index, prompt.id)
+    if (position < 0) return false
+  }
+  return (newUser && userIndex > position) || (newGuidance && guidanceIndex > position)
 }
 
 // A streaming item can be anywhere in the transcript, including before a later prompt.

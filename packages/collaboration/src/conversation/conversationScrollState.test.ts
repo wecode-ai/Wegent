@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { projectRuntimeConversationTurns } from '@wegent/chat-core/runtime-conversation-turns'
 import { setupTestRoot } from '../test/setupTestRoot'
 import { useConversationScrollController } from './useConversationScrollController'
 import {
@@ -85,7 +86,7 @@ it('keeps the opened message readable as a short transcript fills in, then follo
 describe('reading during streaming', () => {
   const view = setupTestRoot('sync')
 
-  it('keeps the reader in place across automated prompts and guidance until a human sends', () => {
+  function setupReader() {
     const viewport = view.container
     const externalScrollRef = { current: viewport }
     let height = 3600
@@ -99,18 +100,6 @@ describe('reading during streaming', () => {
       return createElement('div', { ref: bindContentRef })
     }
     const render = (messages: Messages) => view.renderSync(createElement(Pane, { messages }))
-    const prompt = {
-      id: 'prompt',
-      role: 'user',
-      content: 'Start',
-      status: 'done',
-      createdAt: '',
-    } as const
-    const reply = { ...prompt, id: 'reply', role: 'assistant', status: 'streaming' } as const
-    const source = { source: 'connection_event' }
-    const opening = { ...prompt, source, turnId: 'live' }
-    let messages: Messages = [opening, { ...reply, id: 'empty', turnId: 'live', content: '' }]
-    render(messages)
     function scrollUp() {
       expect(viewport.scrollTop).toBe(height - 800)
       const reading = viewport.scrollTop - 640
@@ -121,6 +110,56 @@ describe('reading during streaming', () => {
       })
       return reading
     }
+    function grow(amount: number) {
+      height += amount
+    }
+    return { viewport, render, scrollUp, grow }
+  }
+
+  const prompt = {
+    id: 'prompt',
+    role: 'user',
+    content: 'Start',
+    status: 'done',
+    createdAt: '',
+  } as const
+  const source = { source: 'connection_event' }
+  const opening = { ...prompt, source, turnId: 'live' }
+
+  it.each(['append', 'prepend'] as const)(
+    'distinguishes a first manual %s when automated guidance replaces the empty reply',
+    placement => {
+      const { viewport, render, scrollUp } = setupReader()
+      const start = { type: 'user_message', id: opening.id, message: opening } as const
+      const live = { id: 'live', status: 'streaming' as const, items: [start] }
+      render(projectRuntimeConversationTurns([live]))
+      const bottom = viewport.scrollTop
+      const reading = scrollUp()
+      const notice = { ...opening, id: 'notice', runtimeGuidance: true }
+      const updated = {
+        ...live,
+        items: [start, { type: 'user_message' as const, id: notice.id, message: notice }],
+      }
+      const manual = { ...prompt, id: 'manual' }
+      const human = {
+        id: 'human',
+        status: 'done' as const,
+        items: [{ type: 'user_message' as const, id: manual.id, message: manual }],
+      }
+      const turns = placement === 'append' ? [updated, human] : [human, updated]
+      render(projectRuntimeConversationTurns(turns))
+      expect(viewport.scrollTop).toBe(placement === 'append' ? bottom : reading)
+    }
+  )
+
+  it('keeps the reader in place across automated prompts and guidance until a human sends', () => {
+    const { viewport, render, scrollUp, grow } = setupReader()
+    const reply = { ...prompt, id: 'reply', role: 'assistant', status: 'streaming' } as const
+    let messages: ConversationScrollInput['messages'] = [
+      opening,
+      { ...reply, id: 'empty', turnId: 'live', content: '' },
+    ]
+    render(messages)
     // Paging shifts the prompt as the first guidance replaces the empty reply.
     scrollUp()
     messages = [
@@ -139,13 +178,13 @@ describe('reading during streaming', () => {
         source,
         runtimeGuidance,
       }
-      height += 120
+      grow(120)
       render([...messages, event])
       expect(viewport.scrollTop).toBe(reading)
       act(() => {
         viewport.dispatchEvent(new Event('scrollend'))
       })
-      height += 300
+      grow(300)
       const continued = { ...reply, id: 'continued-' + id, content: 'More output' }
       render([...messages, { ...event, id: 'replayed-' + id }, continued])
       expect(viewport.scrollTop).toBe(reading)
@@ -158,7 +197,7 @@ describe('reading during streaming', () => {
         ? [...messages, manual, { ...event, id: 'batched' }]
         : [...messages, manual]
       render(messages)
-      expect(viewport.scrollTop).toBe(height - 800)
+      expect(viewport.scrollTop).toBe(viewport.scrollHeight - viewport.clientHeight)
     }
   })
 })
