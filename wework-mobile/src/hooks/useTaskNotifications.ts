@@ -149,7 +149,12 @@ export function useTaskNotifications(options: Options) {
       if (!relevant() || (currentPermission.current && currentPermission.current !== 'granted'))
         return delivery.finish()
       const deliver = async () => {
-        if (owner.transport && (!(await setting.refresh()) || !relevant())) return
+        if (owner.transport) {
+          const result = await setting.refresh()
+          // Only a failed read leaves an unsent question eligible for a later replay.
+          if (result === 'failed') return delivery.failed?.()
+          if (result !== 'enabled' || !relevant()) return
+        }
         if (!currentPermission.current) await check(false)
         if (eligible())
           await deliverTaskReminder(

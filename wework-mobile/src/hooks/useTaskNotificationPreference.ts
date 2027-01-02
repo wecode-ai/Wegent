@@ -4,14 +4,15 @@ import type { TaskReminderReceipts } from '@/domain/taskReminder'
 import { notificationScope, taskSystemPreference } from '@/services/taskNotifications'
 
 type State = { enabled?: boolean; busy?: boolean; error?: unknown; retryValue?: boolean }
+type PreferenceResult = 'enabled' | 'disabled' | 'failed' | undefined
 type Owner = {
   scope: string
   transport?: ReturnType<RuntimeApi['collaborationTransport']>
   devices: Map<string, TaskReminderReceipts>
   state: State
   request?: AbortController
-  reading?: Promise<boolean>
-  queued?: Promise<boolean>
+  reading?: Promise<PreferenceResult>
+  queued?: Promise<PreferenceResult>
 }
 
 function invalidate(owner: Owner) {
@@ -48,8 +49,8 @@ export function useTaskNotificationPreference(
     }
   }, [owner])
 
-  async function update(enabled?: boolean) {
-    if (!owner || current.current !== owner || owner.state.busy) return false
+  async function update(enabled?: boolean): Promise<PreferenceResult> {
+    if (!owner || current.current !== owner || owner.state.busy) return
     if (enabled !== undefined) invalidate(owner)
     const request = new AbortController()
     owner.request = request
@@ -68,9 +69,9 @@ export function useTaskNotificationPreference(
     try {
       if (enabled && !(await authorize())) {
         if (!request.signal.aborted) publish({ enabled: previous })
-        return false
+        return
       }
-      if (request.signal.aborted) return false
+      if (request.signal.aborted) return
       if (owner.transport) timeout = setTimeout(() => request.abort(), 7000)
       const value = await taskSystemPreference(
         owner.scope,
@@ -78,14 +79,14 @@ export function useTaskNotificationPreference(
         request.signal,
         enabled
       )
-      if (owner.request !== request) return false
+      if (owner.request !== request) return
       publish({ enabled: value })
-      return value
+      return value ? 'enabled' : 'disabled'
     } catch (cause) {
-      if (owner.request !== request) return false
+      if (owner.request !== request) return
       const error = request.signal.aborted ? new Error('任务通知设置请求超时') : cause
       publish({ enabled: enabled === undefined ? undefined : previous, error, retryValue: enabled })
-      return false
+      return 'failed'
     } finally {
       clearTimeout(timeout)
       if (owner.request === request) owner.request = undefined
@@ -103,8 +104,8 @@ export function useTaskNotificationPreference(
     )
       return
     if (owner.queued) return owner.queued
-    const queued: Promise<boolean> = Promise.resolve(owner.reading).then(() => {
-      if (owner.queued !== queued) return false
+    const queued: Promise<PreferenceResult> = Promise.resolve(owner.reading).then(() => {
+      if (owner.queued !== queued) return
       owner.queued = undefined
       owner.reading = update()
       return owner.reading

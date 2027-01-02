@@ -843,14 +843,9 @@ describe('task notifications through live runtime events', () => {
   })
 
   it('rechecks the account preference once per background burst without delaying phone tasks', async () => {
-    const { emit, state, get } = await mountNotifications()
+    const { emit, state, get, finish } = await mountNotifications()
     const read = Promise.withResolvers<unknown>()
     get.mockReturnValueOnce(read.promise)
-    const finish = (taskId: string) => {
-      const address = { ...remote, taskId }
-      emit(address, 'response.created')
-      emit(address, 'response.completed')
-    }
     await act(async () => {
       for (let i = 0; i < 50; i++) finish(String(i))
       emit(phone, 'response.created')
@@ -877,7 +872,7 @@ describe('task notifications through live runtime events', () => {
   it('refreshes disabled accounts on foreground and suppresses invalid or failed remote reads', async () => {
     native.read.mockResolvedValue('false')
     const appState = mockAppState()
-    const { emit, get, state } = await mountNotifications(false)
+    const { emit, get, state, ask, update } = await mountNotifications(false)
     expect(native.permission).not.toHaveBeenCalled()
     get.mockResolvedValue({ tasks: { system: true } })
     await act(async () => appState('active'))
@@ -925,10 +920,23 @@ describe('task notifications through live runtime events', () => {
     })
     expect(native.schedule).toHaveBeenCalledTimes(2)
     get.mockRejectedValueOnce(failure)
-    await act(async () => finish())
+    await act(async () => {
+      emit(remote, 'response.created')
+      ask(1)
+      ask(2)
+      update(2, 'answered')
+    })
+    expect(state().settings.remote?.error).toBe(failure)
+    expect(native.schedule).toHaveBeenCalledTimes(2)
     await act(async () => state().settings.remote!.retry())
     await act(async () => emit(waiting, 'response.block.created', question))
+    await act(async () => ask(2))
     expect(native.schedule).toHaveBeenCalledTimes(2)
+    await act(async () => ask(1))
+    expect(native.schedule).toHaveBeenCalledTimes(3)
+    await act(async () => ask(1))
+    expect(native.schedule).toHaveBeenCalledTimes(3)
+    expect(native.schedule.mock.lastCall![0].content.title).toBe('任务需要你回复')
   })
 
   it('invalidates pending preference checks on writes and account changes', async () => {
@@ -968,11 +976,7 @@ describe('task notifications through live runtime events', () => {
 
   it('releases a hung background read and passively checks permission on desktop opt-in', async () => {
     native.read.mockResolvedValue(null)
-    const { emit, state, get } = await mountNotifications(false)
-    const finish = () => {
-      emit(remote, 'response.created')
-      emit(remote, 'response.completed')
-    }
+    const { state, get, finish } = await mountNotifications(false)
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       get.mockReturnValueOnce(new Promise(() => {})).mockResolvedValue({ tasks: { system: true } })

@@ -241,6 +241,11 @@ export async function mountNotifications(remoteEnabled = true) {
         renderer!.update(<Harness account={account} />)
       }),
     emit,
+    finish(taskId = remote.taskId) {
+      const address = { ...remote, taskId }
+      emit(address, 'response.created')
+      emit(address, 'response.completed')
+    },
     ask(requestId: number, expiresAtUnixMs?: number) {
       emit(remote, 'response.block.created', {
         block: {
