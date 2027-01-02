@@ -1451,6 +1451,11 @@
       "id": "workspaceCodingChat",
       "module": "workbench",
       "text": "在本机工作区的底部面板或右侧工作区点「+ → 新建编码会话」，就能在当前工作目录开始新对话。"
+    },
+    {
+      "id": "multipleChoiceAnswers",
+      "module": "questions",
+      "text": "在 AI 提问卡片上，带方框的选项可以多选。勾选需要的答案，再点「提交」一起发送。"
     }
   ]
 }

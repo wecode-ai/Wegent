@@ -1,3 +1,8 @@
+import {
+  answerAcpQuestions,
+  questionCheck,
+  verifyAnsweredAcpQuestions,
+} from '../modules/acp-questions.mjs'
 import { desktopToolChecks } from '../modules/desktop-tool-checks.mjs'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
@@ -410,7 +415,7 @@ export function createDesktopScenario({
   const subagentsFixture = createAntigravitySubagentsFixture(workspacePath, token.slice(0, 10))
   const modelFixture = createAntigravityModelFixture(
     workspacePath,
-    [devices, diagnostics, ...desktopToolChecks, ...externalFiles],
+    [devices, diagnostics, questionCheck, ...desktopToolChecks, ...externalFiles],
     scopedEvents,
     subagentsFixture
   )
@@ -820,6 +825,8 @@ export function createDesktopScenario({
       await control.command('waitFor', planPill, { visible: false, timeoutMs: uiTimeoutMs })
       await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '' })
 
+      await answerAcpQuestions(control, sendTask, modelResponseTimeoutMs)
+
       await sendTask(
         `Use one terminal command to create ${leaf} in the current project. Run precisely: printf '%s' 'ACP-STOP' > '${leaf}'. Do not use another tool.`
       )
@@ -876,6 +883,7 @@ export function createDesktopScenario({
           value: JSON.stringify(address),
         })
       )
+      verifyAnsweredAcpQuestions(readStoredConversation(executorHome, taskId))
       const interrupted = restored.findLast(
         message => message.role === 'assistant' && message.content?.includes(partial)
       )

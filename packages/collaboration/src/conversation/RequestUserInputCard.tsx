@@ -2,7 +2,15 @@ import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from '
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react'
 import { CollapsiblePanel, CollapsibleRoot, CollapsibleTrigger } from '../controls/Collapsible'
 import { Button as ControlButton } from '../markdown/Button'
-import { ChevronDown, CornerDownLeft, MessageCircleQuestion, Pencil, Shield } from 'lucide-react'
+import {
+  ChevronDown,
+  CornerDownLeft,
+  MessageCircleQuestion,
+  Pencil,
+  Shield,
+  Square,
+  SquareCheck,
+} from 'lucide-react'
 import { useConversationTranslation } from './ConversationTranslation'
 import { isImeEnterEvent } from '@wegent/chat-core/ime'
 import { activityClassNames as cn } from '../issue-detail/activityClassNames'
@@ -139,6 +147,7 @@ function RequestUserInputForm({
     compact &&
     questions.length === 1 &&
     questions[0].options.length > 0 &&
+    !questions[0].multiple &&
     !questions[0].allowCustom
   const [localAnswers, setLocalAnswers] = useState<Record<string, string>>(() =>
     directApproval ? {} : { ...initialAnswers(questions), ...draftOptionAnswers }
@@ -274,6 +283,9 @@ function RequestUserInputForm({
           )
         ),
       }
+  // One flag per option keeps draft lookups independent of label text and length.
+  const optionFlags = (id: string) =>
+    (customModes[id] ?? Boolean(draftAnswers?.[id])) ? '' : (localAnswers[id] ?? '')
   const setSelectedAnswers = (
     update: Record<string, string> | ((current: Record<string, string>) => Record<string, string>)
   ) => {
@@ -343,6 +355,14 @@ function RequestUserInputForm({
       answersOverride ?? selectedAnswers,
       activeQuestionIdOverride ?? selectedQuestionId
     )
+    for (const question of questions) {
+      const id = question.id
+      if (!question.multiple || !answers[id] || (customModes[id] ?? Boolean(draftAnswers?.[id]))) {
+        continue
+      }
+      const flags = optionFlags(id)
+      answers[id].answers = question.options.filter((_, i) => flags[i] === '1').map(o => o.value)
+    }
     for (const [id, answer] of Object.entries(answers)) {
       const attachments = answerAttachments[id]
       if (attachments?.length) answer.attachments = attachments
@@ -394,16 +414,23 @@ function RequestUserInputForm({
 
   const selectOption = (
     question: ReturnType<typeof normalizeQuestions>[number],
-    option: RequestUserInputOption
+    option: RequestUserInputOption,
+    index: number
   ) => {
     if (isDisabled || !onSubmit) return
     if (directApproval) {
       if (option.value) void handleSubmit({ [question.id]: option.value }, question.id)
       return
     }
+    let value = option.value ?? ''
+    if (question.multiple) {
+      const flags = optionFlags(question.id).padEnd(index + 1, '0')
+      const toggled = flags[index] === '1' ? '0' : '1'
+      value = flags.slice(0, index) + toggled + flags.slice(index + 1)
+    }
     const nextAnswers = {
       ...selectedAnswers,
-      [question.id]: option.value ?? '',
+      [question.id]: value,
       ...emptyCustomAnswersForImplementationPlan(questions),
     }
     setActiveQuestionId(question.id)
@@ -411,9 +438,9 @@ function RequestUserInputForm({
     setSelectedAnswers(nextAnswers)
     onDraftOptionAnswersChange?.({
       ...(draftOptionAnswers ?? {}),
-      [question.id]: option.value ?? '',
+      [question.id]: value,
     })
-    if (shouldSubmitOnOptionSelect(question, option, questions)) {
+    if (!question.multiple && shouldSubmitOnOptionSelect(question, option, questions)) {
       void handleSubmit(nextAnswers, question.id)
     }
   }
@@ -588,8 +615,11 @@ function RequestUserInputForm({
                   <div className={cn('flex', compact ? 'flex-wrap gap-2' : 'flex-col gap-1')}>
                     {question.options.map((option, index) => {
                       const isSelected =
-                        selectedAnswers[question.id] === option.value &&
+                        (question.multiple
+                          ? optionFlags(question.id)[index] === '1'
+                          : selectedAnswers[question.id] === option.value) &&
                         (!isImplementationPlanRequest || selectedQuestionId === question.id)
+                      const ChoiceIcon = isSelected ? SquareCheck : Square
                       return (
                         <ControlButton
                           variant="unstyled"
@@ -597,7 +627,8 @@ function RequestUserInputForm({
                           type="button"
                           data-testid={`request-user-input-option-${question.id}-${index}`}
                           disabled={isDisabled || !onSubmit}
-                          onClick={() => selectOption(question, option)}
+                          aria-pressed={question.multiple ? isSelected : undefined}
+                          onClick={() => selectOption(question, option, index)}
                           className={cn(
                             'flex min-w-0 items-start gap-2.5 px-2.5 py-1.5 text-left transition-colors',
                             compact
@@ -607,7 +638,10 @@ function RequestUserInputForm({
                             (isDisabled || !onSubmit) && 'cursor-not-allowed opacity-60'
                           )}
                         >
-                          {!compact && (
+                          {question.multiple && (
+                            <ChoiceIcon aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+                          )}
+                          {!compact && !question.multiple && (
                             <span
                               className={cn(
                                 'flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold leading-none',
