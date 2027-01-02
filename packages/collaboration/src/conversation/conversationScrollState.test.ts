@@ -134,14 +134,20 @@ describe('reading during streaming', () => {
   const source = { source: 'connection_event' }
   const opening = { ...prompt, source, turnId: 'live' }
 
-  it.each([false, true])('keeps reading on send rollback after a notice (page: %s)', async page => {
+  it.each([
+    { page: false, accepted: false },
+    { page: true, accepted: false },
+    { page: false, accepted: true },
+    { page: true, accepted: true },
+  ])('keeps reading on send rollback after a notice %j', async ({ page, accepted }) => {
     const { viewport, render, scrollUp } = setupReader()
+    let deliverReply!: (subtaskId: string, clientUserMessageId: string) => void
     const session = createRuntimeConversationSession(
       {
         async getTranscript({ beforeCursor }) {
           const id = beforeCursor ? 'older' : 'first'
           const messageIndex = beforeCursor ? 0 : 1
-          const message = { ...prompt, id, messageIndex }
+          const message = { ...prompt, id, messageIndex, source: accepted ? source : undefined }
           const item = { type: 'user_message' as const, id, message }
           return {
             workspacePath: '/workspace',
@@ -154,7 +160,18 @@ describe('reading during streaming', () => {
             rangeEnd: messageIndex + 1,
           }
         },
-        subscribe: async () => () => {},
+        async subscribe(_, handlers) {
+          deliverReply = (subtaskId, clientUserMessageId) => {
+            handlers.onMessageAction?.({ type: 'assistant_started', subtaskId, clientUserMessageId })
+            handlers.onMessageAction?.({
+              type: 'assistant_chunk',
+              subtaskId,
+              itemId: 'text',
+              content: 'Reply',
+            })
+          }
+          return () => {}
+        },
         cancel: vi.fn(),
         dispose: vi.fn(),
       },
@@ -162,18 +179,35 @@ describe('reading during streaming', () => {
     )
     session.start()
     await session.reload()
+    if (accepted) {
+      deliverReply('reply', prompt.id)
+      session.acceptUserMessage(prompt, new Set(['first']), 'reply')
+    }
     session.addUserMessage({ ...prompt, id: 'pending' })
     session.addUserMessage({ ...prompt, id: 'notice', source })
-    render(session.getSnapshot().messages)
+    const initial = session.getSnapshot().messages
+    if (accepted) expect(initial[2]).toMatchObject({ role: 'assistant', content: 'Reply' })
+    const history = accepted ? ['first', prompt.id, initial[2].id] : ['first']
+    expect(initial.map(m => m.id)).toEqual([...history, 'pending', 'notice'])
+    render(initial)
+    const bottom = viewport.scrollTop
     const reading = scrollUp()
     if (page) await session.loadMoreBefore()
     session.removeUserMessage('pending')
     const messages = session.getSnapshot().messages
-    expect(messages.map(m => m.id)).toEqual(
-      page ? ['older', 'first', 'notice'] : ['first', 'notice']
-    )
+    expect(messages.map(m => m.id)).toEqual([...(page ? ['older'] : []), ...history, 'notice'])
     render(messages)
     expect(viewport.scrollTop).toBe(reading)
+
+    const beforeSend = new Set(session.getSnapshot().turns.flatMap(turn => turn.id ?? []))
+    deliverReply('retry', 'retry-prompt')
+    render(session.getSnapshot().messages)
+    expect(viewport.scrollTop).toBe(reading)
+    session.acceptUserMessage({ ...prompt, id: 'retry-prompt' }, beforeSend, 'retry')
+    const retry = session.getSnapshot().messages
+    expect(retry.at(-2)?.id).toBe('retry-prompt')
+    render(retry)
+    expect(viewport.scrollTop).toBe(bottom)
     session.stop()
   })
 

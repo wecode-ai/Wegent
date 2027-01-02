@@ -2,6 +2,7 @@ import type {
   RuntimeConversationTurn,
   WorkbenchMessage,
 } from '@wegent/chat-core/runtime-conversation'
+import { isAutomatedRuntimeUserMessage } from '@wegent/chat-core/runtime-user-input'
 import { stripPluginWorkspaceResultMarkers } from '@wegent/chat-core/plugin-workspace-result'
 import {
   createHistoryFold,
@@ -65,6 +66,12 @@ function retainedScrollBoundary(
   return position < 0 && predecessor ? findMessageIndex(messages, predecessor.id) : position
 }
 
+// A pending send can hide the last accepted prompt. Its position may change
+// when history loads in the same commit as the pending send's rollback.
+const lastAcceptedPromptIndex = createLastHistoryIndex<WorkbenchMessage>(
+  message => isAcceptedPrompt(message) && !isAutomatedRuntimeUserMessage(message)
+)
+
 export function hasNewScrollPrompt(
   previous: { messages: WorkbenchMessage[]; user: string | null; guidance: string | null },
   messages: WorkbenchMessage[],
@@ -86,8 +93,13 @@ export function hasNewScrollPrompt(
       (shift !== 0 && previous.messages[index]?.id === id)
     )
   }
-  const newUser = userChanged && (previous.user === null || !retained(userIndex, user.id))
-  if (newUser && isAcceptedPrompt(user)) return true
+  let newUser = userChanged && (previous.user === null || !retained(userIndex, user.id))
+  if (newUser && isAcceptedPrompt(user)) {
+    if (previous.user === null) return true
+    const accepted = lastAcceptedPromptIndex(previous.messages)
+    if (previous.messages[accepted]?.id !== user.id) return true
+    newUser = false
+  }
   const newGuidance = guidanceChanged && !retained(guidanceIndex, guidance.id)
   if (!newUser && !newGuidance) return false
 
