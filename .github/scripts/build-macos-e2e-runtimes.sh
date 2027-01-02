@@ -47,7 +47,11 @@ if [[ "$component" != backend-rs && ! -x "$executor_destination" ]]; then
     "$executor_destination"
 fi
 
-[[ -f "$executor_destination" && -s "$executor_destination" && -x "$executor_destination" ]]
+# Bash 3.2 does not apply errexit to a standalone [[ ... ]] failure.
+if [[ ! -f "$executor_destination" || ! -s "$executor_destination" || ! -x "$executor_destination" ]]; then
+  echo "Missing, empty or non-executable macOS Executor: $executor_destination" >&2
+  exit 1
+fi
 if [[ "$component" == executor ]]; then
   exit 0
 fi

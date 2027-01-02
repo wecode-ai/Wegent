@@ -326,9 +326,24 @@ runs:
         done
         exit "$result"
 
+    - name: Verify macOS arm64 Executor before caching
+      id: verify-executor-runtime
+      if: >-
+        inputs.include-backend == 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' &&
+        steps.native.outcome == 'success' && steps.macos-executor-runtime-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        executor="$HOME/.cache/wegent/wework-macos-e2e-runtimes/wegent-executor"
+        test -f "$executor" || exit 1
+        test -s "$executor" || exit 1
+        test -x "$executor" || exit 1
+
     # Preserve a verified Executor even if the Backend download fails.
     - name: Save macOS arm64 executor runtime
-      if: inputs.include-backend == 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.macos-build.outputs.cache-hit != 'true' && steps.macos-executor-runtime-cache.outputs.cache-hit != 'true'
+      if: >-
+        inputs.include-backend == 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' &&
+        steps.macos-build.outputs.cache-hit != 'true' && steps.macos-executor-runtime-cache.outputs.cache-hit != 'true' &&
+        steps.native.outcome == 'success' && steps.verify-executor-runtime.outcome == 'success'
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
         path: ~/.cache/wegent/wework-macos-e2e-runtimes/wegent-executor

@@ -180,13 +180,21 @@ steps.each do |step|
     puts ')'
     puts 'fi' if step['id'] == 'native-backend'
   end
+  if step['id'] == 'native'
+    puts 'if [[ "$TRUNCATE_EXECUTOR" == true ]]; then : > "$TEST_RUNTIME_ROOT/wegent-executor"; fi'
+  end
+  if step['id'] == 'verify-executor-runtime'
+    puts 'if [[ "$DEFER_BACKEND" == true ]]; then'
+    puts step.fetch('run').sub('$HOME/.cache/wegent/wework-macos-e2e-runtimes', '$TEST_RUNTIME_ROOT')
+    puts 'fi'
+  end
   if step['name'] == 'Save macOS arm64 executor runtime'
     puts <<~'SH'
       if [[ "$DEFER_BACKEND" == true ]]; then
-        test -s "$TEST_RUNTIME_ROOT/wegent-executor"
-        test -x "$TEST_RUNTIME_ROOT/wegent-executor"
         cp "$TEST_RUNTIME_ROOT/wegent-executor" "$TEST_RUNTIME_ROOT/saved-executor"
         echo save >> "$BUILD_EVENTS"
+        test -s "$TEST_RUNTIME_ROOT/saved-executor"
+        test -x "$TEST_RUNTIME_ROOT/saved-executor"
       fi
     SH
   end
@@ -252,7 +260,8 @@ verify_build() {
   local warm="${6:-false}" restored="${7:-false}" matched="${8:-}" fail_backend="${9:-0}"
   local primary=target-current defer_backend="$include_backend"
   if [[ "$restored" == true ]]; then primary=""; defer_backend=false; fi
-  local case_id="$include_backend-$fail_runtime-$fail_install-$opt_level-$warm-$restored-$matched-$fail_backend"
+  local truncate="${TRUNCATE_EXECUTOR:-false}"
+  local case_id="$truncate-$include_backend-$fail_runtime-$fail_install-$opt_level-$warm-$restored-$matched-$fail_backend"
   local events="$temp_dir/build-$case_id.events" status=0
   touch "$events" "$temp_dir/output-$case_id"
   if [[ "$restored" == true ]]; then
@@ -267,11 +276,16 @@ verify_build() {
       EXECUTOR_PRIMARY="$primary" EXECUTOR_MATCH="$matched" BACKEND_PRIMARY="" BACKEND_MATCH="" \
       WEWORK_EXECUTOR_TARGET_DIR="$temp_dir/target-$case_id" \
       WEWORK_BACKEND_RS_TARGET_DIR="$temp_dir/backend-$case_id" \
-      DEFER_BACKEND="$defer_backend" FAIL_BACKEND="$fail_backend" \
+      TRUNCATE_EXECUTOR="$truncate" DEFER_BACKEND="$defer_backend" FAIL_BACKEND="$fail_backend" \
       FAIL_RUNTIME_BUILD="$fail_runtime" FAIL_DEPENDENCIES="$fail_install" \
       bash -e -o pipefail "$temp_dir/build.sh"
   ) || status=$?
-  test "$status" -eq "$((fail_install || fail_runtime || fail_backend))"
+  if [[ "$truncate" == true ]]; then
+    test "$status" -ne 0
+    test ! -e "$temp_dir/runtime-$case_id/saved-executor"
+  else
+    test "$status" -eq "$((fail_install || fail_runtime || fail_backend))"
+  fi
   test "$(cat "$events")" = "$expected"
   if [[ "$restored" == true ]]; then
     test ! -s "$temp_dir/output-$case_id"
@@ -285,6 +299,7 @@ verify_build() {
   fi
 }
 
+TRUNCATE_EXECUTOR=true verify_build true 0 0 executor
 verify_build true 0 0 $'executor\nsave\nbackend' 3 false false "" 1
 verify_build true 0 0 $'executor\nsave\nbackend\npackage'
 verify_build true 0 0 $'backend\npackage' 3 false true
