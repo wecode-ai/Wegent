@@ -8,11 +8,13 @@ import { Field, FieldLabel } from '@wegent/collaboration/controls/Field'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { LoaderCircle, Plus } from 'lucide-react'
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
 import { ApiError } from '@/api/http'
 import type { RuntimeProfile } from '@/api/runtimeProfiles'
 import type { DeviceInfo } from '@/types/devices'
+import { WorkspaceTabPortalOwnerContext } from '@/components/topnav/workspaceTabPortalOwnership'
+import { useOptionalWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { ConfirmDialog } from '@/components/common/ConfirmDialog'
 import { getWorkbenchDeviceAliasIndex, readRegisteredDeviceNames } from '@/lib/workbench-device'
 import { MenuSelect } from '@/components/common/MenuSelect'
@@ -74,6 +76,10 @@ function createRuntimeSettingsResources({
 export function RuntimeSettingsPage(props: RuntimeSettingsPageProps) {
   const { t } = useTranslation('common')
   const [source, setSource] = useState({ ...props, revision: 0 })
+  const owner = useContext(WorkspaceTabPortalOwnerContext)
+  const workspace = useOptionalWorkspaceTabs()
+  // Retained tabs observe the same settings URL. Only the active tab owns this list.
+  if (owner && workspace && owner !== workspace.activeTabId) return null
   if (
     source.runtimeProfileApi !== props.runtimeProfileApi ||
     source.deviceApi !== props.deviceApi ||
