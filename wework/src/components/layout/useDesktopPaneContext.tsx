@@ -144,7 +144,7 @@ export function useDesktopPaneContext({
     enableShellProjectActions: true,
     standaloneTaskScope: state.standaloneWorkspacePath
       ? 'workspace'
-      : runtimeWork
+      : state.initialWorkLoadSettled
         ? 'standalone'
         : 'loading',
   })

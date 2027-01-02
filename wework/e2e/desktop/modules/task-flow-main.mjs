@@ -4876,24 +4876,22 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       }
       phase = 'standalone-new-task-state'
       await control.command('click', '[data-testid="runtime-chat-section-new-chat-button"]')
-      const standaloneTaskSnapshot = await waitForSnapshot(
-        control,
-        snapshot =>
-          snapshot.testIds.includes('project-work-button') &&
-          (snapshot.text.includes('请选择项目') || snapshot.text.includes('Select project')),
-        'The task-section new-task action selected a project'
-      )
-      assert.ok(
-        standaloneTaskSnapshot.testIds.includes('project-work-button'),
-        'The standalone new task did not render the project selector'
-      )
+      const waitForStandalonePicker = async message => {
+        const selector =
+          '[data-testid="project-work-button"]:is([aria-label="独立任务"], [aria-label="Standalone task"])'
+        try {
+          await control.command('waitFor', selector, {
+            visible: true,
+            timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+          })
+        } catch (cause) {
+          throw new Error(message, { cause })
+        }
+      }
+      await waitForStandalonePicker('The task-section new-task action selected a project')
 
       await control.command('click', '[data-testid="new-chat-button"]')
-      await waitForSnapshot(
-        control,
-        snapshot =>
-          snapshot.testIds.includes('project-work-button') &&
-          (snapshot.text.includes('请选择项目') || snapshot.text.includes('Select project')),
+      await waitForStandalonePicker(
         'The global new-task action did not preserve the standalone project state'
       )
 
@@ -4986,11 +4984,7 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       )
 
       await control.command('click', '[data-testid="runtime-chat-section-new-chat-button"]')
-      await waitForSnapshot(
-        control,
-        snapshot =>
-          snapshot.testIds.includes('project-work-button') &&
-          (snapshot.text.includes('请选择项目') || snapshot.text.includes('Select project')),
+      await waitForStandalonePicker(
         'The standalone new task did not clear the composer-created project'
       )
       await control.command(
