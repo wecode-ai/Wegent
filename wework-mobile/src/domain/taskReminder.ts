@@ -303,8 +303,56 @@ type Delivery = {
 
 type Slot<T> = { key: string; value: T; index: number }
 
-// The decoder visits the full inventory once. Partition existing slots in place
-// so publishing a small change only visits the missing keys.
+// The decoder supplies distinct IDs. Coalesce consecutive slots in either order
+// so a gap at the front of a list never shifts the remaining receipts.
+class ListedSlots {
+  private start = 0
+  private end = -1
+  private count = 0
+  private readonly ranges = new Map<number, number>()
+
+  add(index: number) {
+    this.count++
+    if (index === this.end + 1) this.end = index
+    else if (index === this.start - 1) this.start = index
+    else {
+      if (this.start <= this.end) this.flush()
+      this.start = this.end = index
+    }
+  }
+
+  // An out-of-order run can bridge two earlier runs. Index both endpoints.
+  private flush() {
+    const left = this.ranges.get(this.start - 1)
+    const right = this.ranges.get(this.end + 1)
+    if (left !== undefined) {
+      this.ranges.delete(this.start - 1)
+      this.start = left
+    }
+    if (right !== undefined) {
+      this.ranges.delete(this.end + 1)
+      this.end = right
+    }
+    this.ranges.set(this.start, this.end)
+    this.ranges.set(this.end, this.start)
+  }
+
+  missing(slots: readonly { key: string }[]) {
+    if (this.count === slots.length) return []
+    if (slots.length - this.count > this.count) return
+    this.flush()
+    const missing: string[] = []
+    for (let i = 0; i < slots.length;) {
+      const end = this.ranges.get(i)
+      if (end === undefined) missing.push(slots[i++].key)
+      else i = end + 1
+    }
+    return missing
+  }
+}
+
+// Keep slot numbers stable during reads. Only a committed removal can move
+// the last slot into a hole.
 class ReceiptIndex<T extends { version: number }> {
   private byKey = new Map<string, Slot<T>>()
   private slots: Slot<T>[] = []
@@ -340,31 +388,22 @@ class ReceiptIndex<T extends { version: number }> {
   }
 
   observe(version: number) {
-    let matched = 0
-    let missing: Slot<T>[] | undefined
+    const matches = new ListedSlots()
+    let missing: string[] | undefined
     return {
       listed: (key: string) => {
         const slot = this.byKey.get(key)
         if (!slot) return false
-        if (slot.index < matched) return true
-        const next = this.slots[matched++]
-        if (slot !== next) {
-          this.slots[slot.index] = next
-          this.slots[next.index] = slot
-          const index = slot.index
-          slot.index = next.index
-          next.index = index
-        }
+        matches.add(slot.index)
         return true
       },
       complete: () => {
-        // Another list may decode before this one is accepted. Capture the
-        // difference now, but never remove anything on a discarded read.
-        if (this.size - matched <= matched) missing = this.slots.slice(matched)
+        // A task may be removed or reused between decoding and publication.
+        missing = matches.missing(this.slots)
       },
       retain: (candidates: ReadonlySet<string>) => {
         if (missing) {
-          for (const { key } of missing) {
+          for (const key of missing) {
             const value = this.get(key)
             if (value && value.version <= version && !candidates.has(key)) this.delete(key)
           }

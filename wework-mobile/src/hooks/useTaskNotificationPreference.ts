@@ -4,7 +4,8 @@ import type { TaskReminderReceipts } from '@/domain/taskReminder'
 import { notificationScope, taskSystemPreference } from '@/services/taskNotifications'
 
 type State = { enabled?: boolean; busy?: boolean; error?: unknown; retryValue?: boolean }
-type PreferenceResult = 'enabled' | 'disabled' | 'failed' | undefined
+type PreferenceResult =
+  { status: 'enabled' | 'disabled' | 'failed'; deliveryEpoch: number } | undefined
 type Owner = {
   scope: string
   transport?: ReturnType<RuntimeApi['collaborationTransport']>
@@ -86,12 +87,12 @@ export function useTaskNotificationPreference(
       )
       if (owner.request !== request) return
       publish({ enabled: value })
-      return value ? 'enabled' : 'disabled'
+      return { status: value ? 'enabled' : 'disabled', deliveryEpoch: owner.deliveryEpoch }
     } catch (cause) {
       if (owner.request !== request) return
       const error = request.signal.aborted ? new Error('任务通知设置请求超时') : cause
       publish({ enabled: enabled === undefined ? undefined : previous, error, retryValue: enabled })
-      return 'failed'
+      return { status: 'failed', deliveryEpoch: owner.deliveryEpoch }
     } finally {
       clearTimeout(timeout)
       if (owner.request === request) owner.request = undefined

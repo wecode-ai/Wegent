@@ -137,7 +137,7 @@ export function useTaskNotifications(options: Options) {
       // Keep lifecycle and deduplication current even while this phone is muted.
       if (!owner.transport && !owner.state.enabled) return delivery.finish()
       const epoch = foreground.current
-      const { deliveryEpoch } = owner
+      let { deliveryEpoch } = owner
       const currentDelivery = () =>
         active &&
         preference(deviceId)?.owner === owner &&
@@ -157,9 +157,12 @@ export function useTaskNotifications(options: Options) {
       const deliver = async () => {
         if (owner.transport) {
           const result = await setting.refresh()
+          if (!result) return
+          // A queued check can follow an older opt-out. Use this batch's grant.
+          deliveryEpoch = result.deliveryEpoch
           // Only a failed read leaves an unsent question eligible for a later replay.
-          if (result === 'failed' && currentDelivery()) return delivery.failed?.()
-          if (result !== 'enabled' || !relevant()) return
+          if (result.status === 'failed' && currentDelivery()) return delivery.failed?.()
+          if (result.status !== 'enabled' || !relevant()) return
         }
         if (!currentPermission.current) await check(false)
         if (eligible())

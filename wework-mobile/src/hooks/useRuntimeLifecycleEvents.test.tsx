@@ -1,6 +1,6 @@
-import React from 'react'
 import {
   mountNotifications as renderNotifications,
+  renderLifecycle,
   native,
   resetNotifications,
   mockAppState,
@@ -16,16 +16,14 @@ import {
 } from './taskNotificationTestFixtures'
 import { adaptRuntimeWorkListResponse } from '@/domain/runtimeWorkAdapter'
 
-import { act, create, type ReactTestRenderer } from 'react-test-renderer'
+import { act, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { runtimeTaskKey, RuntimeTaskLifecycleProjection } from '@/domain/runtimeTaskLifecycle'
+import { runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
 import {
   clearMobileTaskOutcomes,
   recordMobileTaskOutcome,
   takeMobileTaskOutcome,
 } from '@/telemetry/taskOutcome'
-import { useRuntimeLifecycleEvents } from './useRuntimeLifecycleEvents'
-import type { RuntimeStream } from '@/services/runtimeStream'
 import { RuntimeApi } from '@/services/runtimeApi'
 const errorAlert = vi.hoisted(() => vi.fn())
 vi.mock('@/services/errorAlerts', () => ({ showErrorAlert: errorAlert }))
@@ -40,35 +38,9 @@ afterEach(async () => {
 })
 
 async function mountLifecycle(onCommandExit?: () => void) {
-  let listener!: Parameters<RuntimeStream['subscribeLifecycle']>[0]
-  const lifecycle = new RuntimeTaskLifecycleProjection()
-  const reloadTranscript = vi.fn()
-  const commitDeviceWork = vi.fn()
-  const publishTaskLifecycle = vi.fn()
-  const stream = {
-    subscribeLifecycle: vi.fn(callback => {
-      listener = callback
-      return () => {}
-    }),
-  } as unknown as RuntimeStream
-  function Harness() {
-    useRuntimeLifecycleEvents({
-      stream,
-      lifecycle,
-      currentAddressRef: { current: null },
-      workByDeviceRef: { current: {} },
-      setCurrentAddress: vi.fn(),
-      commitDeviceWork,
-      publishTaskLifecycle,
-      onCommandExit,
-      reloadTranscript,
-    })
-    return null
-  }
-  await act(() => {
-    renderer = create(<Harness />)
-  })
-  return { listener, lifecycle, reloadTranscript, commitDeviceWork, publishTaskLifecycle }
+  const mounted = await renderLifecycle(onCommandExit)
+  renderer = mounted.renderer
+  return mounted
 }
 
 it('reports asynchronous archived deletion failure even without an active conversation', async () => {
@@ -899,6 +871,28 @@ describe('task notifications through live runtime events', () => {
     await act(async () => ask(1))
     expect(native.schedule).toHaveBeenCalledTimes(3)
     expect(native.schedule.mock.lastCall![0].content.title).toBe('任务需要你回复')
+  })
+
+  it('uses the new background grant when an earlier foreground read returns disabled', async () => {
+    const appState = mockAppState()
+    const { emit, ask, get, finish } = await mountNotifications()
+    const stale = Promise.withResolvers<unknown>()
+    get.mockReturnValueOnce(stale.promise)
+    await act(async () => appState('active'))
+    await act(async () => {
+      appState('background')
+      emit(remote, 'response.created')
+      ask(1)
+      finish('other')
+    })
+    expect(native.schedule).not.toHaveBeenCalled()
+    await act(async () => stale.resolve({ tasks: { system: false } }))
+    expect(native.schedule.mock.calls.map(([notice]) => notice.content.title).sort()).toEqual([
+      '任务已完成',
+      '任务需要你回复',
+    ])
+    await act(async () => ask(1))
+    expect(native.schedule).toHaveBeenCalledTimes(2)
   })
 
   it.each(['phone', 'remote', 'desktop'] as const)(

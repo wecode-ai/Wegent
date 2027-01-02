@@ -320,3 +320,36 @@ export async function mountNotifications(remoteEnabled = true) {
     },
   }
 }
+
+export async function renderLifecycle(onCommandExit?: () => void) {
+  let renderer!: ReactTestRenderer
+  let listener!: Parameters<RuntimeStream['subscribeLifecycle']>[0]
+  const lifecycle = new RuntimeTaskLifecycleProjection()
+  const reloadTranscript = vi.fn()
+  const commitDeviceWork = vi.fn()
+  const publishTaskLifecycle = vi.fn()
+  const stream = {
+    subscribeLifecycle: vi.fn(callback => {
+      listener = callback
+      return () => {}
+    }),
+  } as unknown as RuntimeStream
+  function Harness() {
+    useRuntimeLifecycleEvents({
+      stream,
+      lifecycle,
+      currentAddressRef: { current: null },
+      workByDeviceRef: { current: {} },
+      setCurrentAddress: vi.fn(),
+      commitDeviceWork,
+      publishTaskLifecycle,
+      onCommandExit,
+      reloadTranscript,
+    })
+    return null
+  }
+  await act(() => {
+    renderer = create(<Harness />)
+  })
+  return { renderer, listener, lifecycle, reloadTranscript, commitDeviceWork, publishTaskLifecycle }
+}
