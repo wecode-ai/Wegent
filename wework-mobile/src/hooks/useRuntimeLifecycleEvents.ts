@@ -237,13 +237,13 @@ export function useRuntimeLifecycleEvents({
               reminderCategory: reminderCategory(asRecord(data.task)?.runtimeHandle),
             }
           }
-          const started = lifecycle.executorStarted(address, turn)
-          // Admission can replace a turn without changing the task's running flag.
-          if (turn?.id && turn.id !== previous?.id)
-            pendingSignals?.changed(address, 'continuation', {
+          // Only a replacement can leave a receipt behind without a running-state change.
+          if (turn?.id && turn.id !== previous?.id && pendingSignals?.isRunning(address))
+            pendingSignals.changed(address, 'continuation', {
               kind: 'admitted',
               subtaskId: turn.id,
             })
+          const started = lifecycle.executorStarted(address, turn)
           if (started) {
             clearMobileTaskOutcome(address)
             publishTaskLifecycle()
