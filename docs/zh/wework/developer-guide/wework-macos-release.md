@@ -292,12 +292,13 @@ Electron 主进程也可能由终端、开发脚本或自动化 runner 通过管
 
 ## Bundled sidecars 与资源
 
-构建前必须准备 Codex 和 DWS：
+以下命令均在仓库根目录执行。仅在升级 Codex 时，先运行 `node wework/scripts/update-codex-lock.mjs` 按 npm 的 `latest` 标签更新锁文件，再运行 `pnpm --filter wework prepare:codex --all` 校验所有支持平台的归档。
+
+每次打包前，准备本机的 Codex 和 DWS。
 
 ```bash
-cd wework
-pnpm run prepare:codex --materialize
-pnpm run prepare:dws
+pnpm --filter wework prepare:codex --materialize
+pnpm --filter wework prepare:dws
 ```
 
 Codex 下载包按 `wework/codex-binaries.lock.json` 固定并校验 SHA-512。准备后的桌面
@@ -305,8 +306,7 @@ Codex 下载包按 `wework/codex-binaries.lock.json` 固定并校验 SHA-512。�
 `wework/electron/scripts/prepare-package-assets.mjs` 会把 sidecar、插件、图标和运行时
 描述复制到应用资源目录。不要重新建立第二份桌面资源目录或资源清单。
 
-仅在升级 Codex 时，在仓库根目录运行 `node wework/scripts/update-codex-lock.mjs`，按 npm 的 `latest` 标签更新所有已支持平台。
-运行 `pnpm --filter wework prepare:codex --all` 校验各平台归档，再从锁文件中选择本机的 `<target>` 及其 `<binaryPath>`。
+从锁文件中选择本机的 `<target>` 及其 `<binaryPath>`。
 运行 `wework/resources/binaries/codex/<target>/<binaryPath> debug models --bundled`，确认内置模型目录包含 `gpt-6.3-astra`。Codex `0.152` 开始默认关闭
 `tools.update_plan.enabled`，但 Wework 会消费对应的计划事件并渲染计划块，因此
 Executor 启动 Codex 时必须显式启用该工具。桌面 E2E 默认验证锁文件中的二进制；
