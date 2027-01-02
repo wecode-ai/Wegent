@@ -83,9 +83,9 @@ export function createWorkbenchSessionProjects(owner: Owner) {
     }
   }
   function restore() {
-    const { state, projectRestoreAttempted } = owner.state.getSnapshot()
+    const { state, projectSelectionSettled } = owner.state.getSnapshot()
     if (
-      projectRestoreAttempted ||
+      projectSelectionSettled ||
       !state.runtimeWork ||
       state.runtimeWorkLoad.phase === 'loading' ||
       state.runtimeWorkLoad.phase === 'refreshing'

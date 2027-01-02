@@ -6929,7 +6929,20 @@ describe('WorkbenchProvider runtime tasks', () => {
       renderWorkbench(<ProjectSendProbe />, runtimeServices(api))
 
       expect(screen.getByTestId('project-selection')).toHaveTextContent('pending')
-      await userEvent.click(screen.getByText(action))
+      const setItem = Storage.prototype.setItem
+      const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+        this: Storage,
+        key,
+        value
+      ) {
+        if (key.startsWith('wework.lastProjectId.')) throw new Error('Storage unavailable')
+        setItem.call(this, key, value)
+      })
+      try {
+        await userEvent.click(screen.getByText(action))
+      } finally {
+        storage.mockRestore()
+      }
       expect(screen.getByTestId('project-selection')).toHaveTextContent('settled')
 
       await act(async () => pending.resolve(createRuntimeWork()))

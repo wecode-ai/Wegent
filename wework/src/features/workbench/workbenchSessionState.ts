@@ -51,14 +51,13 @@ export function createWorkbenchSessionState(
   options: WorkbenchSessionStateOptions = {}
 ) {
   let alive = true
-  let standaloneSelected = false
   let lifecycleEnabled = initialLifecycleEnabled
   const initialState = workbenchReducer(initialWorkbenchState, {
     type: 'user_updated',
     user: identity,
   })
   let snapshot = {
-    projectRestoreAttempted: false,
+    projectSelectionSettled: false,
     state: {
       ...initialState,
       standaloneChatKey: options.initialStandaloneChatKey ?? initialState.standaloneChatKey,
@@ -79,9 +78,7 @@ export function createWorkbenchSessionState(
       snapshot
     // A first inventory can arrive before a newer refresh allows project restoration.
     const projectSelectionSettled =
-      snapshot.projectRestoreAttempted ||
-      standaloneSelected ||
-      state.runtimeWorkLoad.phase === 'error'
+      snapshot.projectSelectionSettled || state.runtimeWorkLoad.phase === 'error'
     const currentContextUsage = state.currentRuntimeTask
       ? contextUsageByRuntimeTask[runtimeConversationKey(state.currentRuntimeTask)]
       : undefined
@@ -176,8 +173,13 @@ export function createWorkbenchSessionState(
     }
     if (state.standaloneChatKey !== previous.standaloneChatKey)
       options.onStandaloneChatKeyChange?.(state.standaloneChatKey)
-    if (action.type === 'project_cleared') standaloneSelected = true
-    snapshot = { ...snapshot, state }
+    // A committed clear wins over a stale saved project even if storage rejected the write.
+    snapshot = {
+      ...snapshot,
+      state,
+      projectSelectionSettled:
+        snapshot.projectSelectionSettled || action.type === 'project_cleared',
+    }
     if (
       !inventoryOnly &&
       (previous.user?.preferences !== state.user?.preferences ||
@@ -296,9 +298,9 @@ export function createWorkbenchSessionState(
     getSnapshot: () => snapshot,
     getRenderSnapshot,
     finishProjectRestore(project?: ProjectWithTasks | null) {
-      snapshot = { ...snapshot, projectRestoreAttempted: true }
+      snapshot = { ...snapshot, projectSelectionSettled: true }
       if (project) dispatch({ type: 'project_selected', project })
-      else if (!standaloneSelected) publish()
+      else publish()
     },
     getCurrentRuntimeTask: () => snapshot.state.currentRuntimeTask,
     applyRuntimeTaskSnapshot,
