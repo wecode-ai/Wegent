@@ -76,7 +76,7 @@ export interface ProjectWorkBarProps {
   className?: string
   buttonClassName?: string
   menuClassName?: string
-  standaloneTaskScope?: 'standalone' | 'workspace' | 'loading'
+  standaloneTaskScope?: 'standalone' | 'loading'
   emptyLabel?: string
   selectorLabel?: string
   menuLabels?: Partial<
@@ -274,13 +274,11 @@ export function ProjectWorkBar({
   )
   const standaloneSelected = standaloneTaskScope === 'standalone' && currentProjectId == null
   const scopeLabel =
-    standaloneTaskScope === 'workspace'
-      ? t('workbench.specified_folder', '指定目录')
-      : standaloneTaskScope === 'loading'
-        ? t('workbench.choose_task_scope', '选择项目或独立任务')
-        : standaloneSelected
-          ? t('workbench.standalone_task', '独立任务')
-          : undefined
+    standaloneTaskScope === 'loading'
+      ? t('workbench.choose_task_scope', '选择项目或独立任务')
+      : standaloneSelected
+        ? t('workbench.standalone_task', '独立任务')
+        : undefined
   const EmptyProjectIcon = standaloneSelected ? FolderX : FolderPlus
   const projectWorkTriggerLabel =
     scopeLabel ??

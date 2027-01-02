@@ -142,11 +142,7 @@ export function useDesktopPaneContext({
   const projectWork = useWorkbenchProjectWorkControls({
     pane,
     enableShellProjectActions: true,
-    standaloneTaskScope: state.standaloneWorkspacePath
-      ? 'workspace'
-      : state.initialWorkLoadSettled
-        ? 'standalone'
-        : 'loading',
+    standaloneTaskScope: state.initialWorkLoadSettled ? 'standalone' : 'loading',
   })
   const paneProjectWorkspace =
     !currentRuntimeTask && currentProject
