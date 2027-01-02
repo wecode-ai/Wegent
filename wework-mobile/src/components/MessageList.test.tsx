@@ -54,7 +54,7 @@ vi.mock('react-native-reanimated', () => ({
   },
 }))
 vi.mock('react-native', () => ({
-  AppState: { addEventListener: () => ({ remove: vi.fn() }) },
+  AppState: { addEventListener: vi.fn(() => ({ remove: vi.fn() })) },
   PanResponder: { create: (panHandlers: unknown) => ({ panHandlers }) },
   Modal: () => null,
   ActivityIndicator: 'ActivityIndicator',
@@ -166,6 +166,8 @@ describe('conversation waiting, streaming and native list integration (PC contra
     if (renderer) await act(() => renderer!.unmount())
     renderer = null
     preview.current = null
+    vi.useRealTimers()
+    vi.unstubAllEnvs()
   })
 
   async function render(messages: ChatMessage[], options: RenderOptions = {}) {
@@ -199,13 +201,8 @@ describe('conversation waiting, streaming and native list integration (PC contra
       .findAllByProps({ testID: 'message-completion-time' })
       .map(node => node.props.children)
 
-  it('shows executor time beside copy and updates at local midnight', async ({
-    onTestFinished,
-  }) => {
+  it('shows executor time beside copy and updates at local midnight', async () => {
     vi.useFakeTimers({ now: new Date(2027, 0, 1, 23, 59, 59) })
-    onTestFinished(() => {
-      vi.useRealTimers()
-    })
     const completedAt = new Date(2027, 0, 1, 9, 5).getTime()
     const payload = { subtaskId: 'turn', data: { itemId: 'reply', delta: 'Ready' } }
     const live = chatReducer([], {

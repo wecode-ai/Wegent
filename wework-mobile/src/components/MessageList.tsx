@@ -525,33 +525,37 @@ const Message = memo(
         [...previous.pendingInputKeys].every(key => next.pendingInputKeys.has(key))))
 )
 
-const MessageDay = createContext(0)
+const MessageDay = createContext({ today: 0, yesterday: 0 })
+
+function localMessageDay() {
+  const today = new Date().setHours(0, 0, 0, 0)
+  return {
+    today,
+    yesterday: new Date(today).setHours(-24, 0, 0, 0),
+    tomorrow: new Date(today).setHours(24, 0, 0, 0),
+  }
+}
 
 // One local calendar boundary per list, independent of streaming updates.
 function MessageDayProvider({ children }: { children: ReactElement }) {
-  const [today, setToday] = useState(() => new Date().setHours(0, 0, 0, 0))
+  const [day, setDay] = useState(localMessageDay)
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>
-    const refresh = () => {
-      clearTimeout(timer)
-      const now = new Date()
-      setToday(now.setHours(0, 0, 0, 0))
-      timer = setTimeout(refresh, Math.max(1, now.setHours(24, 0, 0, 0) - Date.now()))
-    }
     const subscription = AppState.addEventListener('change', state => {
-      if (state === 'active') refresh()
+      // Zones with the same midnight today can have different offsets for older replies.
+      if (state === 'active') setDay(localMessageDay())
     })
-    refresh()
-    return () => {
-      clearTimeout(timer)
-      subscription.remove()
-    }
+    return () => subscription.remove()
   }, [])
-  return <MessageDay.Provider value={today}>{children}</MessageDay.Provider>
+  useEffect(() => {
+    const delay = Math.max(1, day.tomorrow - Date.now())
+    const timer = setTimeout(() => setDay(localMessageDay()), delay)
+    return () => clearTimeout(timer)
+  }, [day])
+  return <MessageDay.Provider value={day}>{children}</MessageDay.Provider>
 }
 
 const AssistantCompletionTime = memo(function AssistantCompletionTime({ at }: { at: number }) {
-  const today = useContext(MessageDay)
+  const { today, yesterday } = useContext(MessageDay)
   const theme = useTheme()
   const date = new Date(at)
   if (at <= 0 || !Number.isFinite(date.getTime())) return null
@@ -560,7 +564,7 @@ const AssistantCompletionTime = memo(function AssistantCompletionTime({ at }: { 
   const prefix =
     day === today
       ? ''
-      : day === new Date(today).setHours(-24, 0, 0, 0)
+      : day === yesterday
         ? '昨天 '
         : `${date.getMonth() + 1}月${date.getDate()}日 `
   const label = prefix + time

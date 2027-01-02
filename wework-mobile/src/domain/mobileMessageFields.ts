@@ -4,6 +4,7 @@ import { isCancelledAssistantMessage } from '../../../packages/chat-core/src/run
 import type { ChatMessage, RuntimeTaskAddress } from '@/types/runtime'
 import type { RuntimeStreamEvent } from './chatReducer'
 import { runtimeAddressThreadId } from './conversationActions'
+import { activeMessage } from './messageActivity'
 
 export function parseRecord(value: unknown): Record<string, unknown> | undefined {
   if (value && typeof value === 'object' && !Array.isArray(value))
@@ -339,7 +340,8 @@ export function streamCompletionTiming(
     finiteNumber(record(record(data.task).executionState).completedAt)
   const durationMs = finiteNumber(data.durationMs) ?? finiteNumber(data.duration_ms)
   return {
-    completedAt: completedAt ?? previous ?? (message ? Date.now() : undefined),
+    // Only a live transition can use receipt time. A replay cannot date an untimed reply.
+    completedAt: completedAt ?? previous ?? (activeMessage(message) ? Date.now() : undefined),
     ...(durationMs !== undefined && { durationMs }),
   }
 }

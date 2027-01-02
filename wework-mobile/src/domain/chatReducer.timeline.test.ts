@@ -13,7 +13,7 @@ function stream(state: ReturnType<typeof chatReducer>, event: RuntimeStreamEvent
 }
 
 describe('streaming assistant timeline', () => {
-  it.each(['before', 'during'])('keeps executor timing received %s a history read', when => {
+  it.each(['before', 'during', 'after'])('keeps executor timing %s a history read', when => {
     const completedAt = Date.parse('2026-09-16T10:00:10Z')
     const event = {
       name: 'response.completed',
@@ -40,6 +40,19 @@ describe('streaming assistant timeline', () => {
           },
         ],
       })
+    const untimed = {
+      name: event.name,
+      payload: { ...event.payload, data: { itemId: 'answer', value: 'Live' } },
+    }
+    if (when === 'after') {
+      const history = hydrateRuntimeTranscript([], page('thread'), [], false).messages
+      expect(history[0]).toMatchObject({ status: 'completed', completedAt: undefined })
+      const replayed = stream(history, untimed)
+      expect(replayed).toHaveLength(1)
+      expect(replayed[0]?.completedAt).toBeUndefined()
+      expect(stream(replayed, event)[0]).toMatchObject({ completedAt, durationMs: 7900 })
+      return
+    }
     const read = (thread: string, time?: number) =>
       hydrateRuntimeTranscript(
         when === 'before' ? stream([], event) : [],
@@ -61,10 +74,7 @@ describe('streaming assistant timeline', () => {
         })),
       })
       const reply = page('thread')
-      const previous = stream(history, {
-        name: event.name,
-        payload: { ...event.payload, data: { itemId: 'answer', value: 'Live' } },
-      })
+      const previous = stream(history, untimed)
       expect(previous[512]?.completedAt).toBeDefined()
       const refreshed = hydrateRuntimeTranscript(previous, reply, [{ type: 'stream', event }], true)
       expect(refreshed.messages).toHaveLength(513)
