@@ -281,6 +281,7 @@ describe('task notifications through live runtime events', () => {
   it.each(questionCases)(
     'rechecks the current question during a preference read (%s)',
     async (action, expected, exit = waitingForInput) => {
+      const running = action.startsWith('running')
       const { emit, ask, update, pendingSignals, readList, holdPreference, hasQueued } =
         await mountNotifications()
       const allow = holdPreference()
@@ -292,12 +293,17 @@ describe('task notifications through live runtime events', () => {
         const earlier = action === 'pending' ? readList(true) : undefined
         const task = { taskId: remote.taskId, interactionStatus: null }
         if (action === 'follow-up') hasQueued.mockReturnValueOnce(true)
-        if (action === 'running') readList(true)(true, task)
-        else emit(remote, 'response.completed', exit)
+        if (running) {
+          ask(1)
+          update(1, 'answered')
+          readList(action === 'running')(true, task)
+          ask(0)
+          ask(1)
+        } else emit(remote, 'response.completed', exit)
         earlier?.()
         if (action === 'missing') readList(false)()
         if (action === 'idle') readList(true)(false, task)
-        if (action !== 'running') ask(1)
+        if (!running) ask(1)
         if (action === 'patch') update(0, 'answered')
         if (action === 'answer')
           pendingSignals.answered(remote, { requestId: 0, interactionScope: 'turn', answers: {} })
@@ -310,11 +316,12 @@ describe('task notifications through live runtime events', () => {
         allow()
       })
       expect(native.schedule.mock.calls.map(([request]) => request.content.title)).toEqual(expected)
+      if (running) await act(async () => ask(2))
       await act(async () => {
         emit(remote, 'response.created', {}, 'next')
         emit(remote, 'response.block.created', question, 'next')
       })
-      expect(native.schedule).toHaveBeenCalledTimes(expected.length + 1)
+      expect(native.schedule).toHaveBeenCalledTimes(expected.length + (running ? 2 : 1))
     }
   )
 

@@ -286,6 +286,7 @@ function updateResult(pending: DeferredResult, event: RuntimeStreamEvent) {
 
 type QuestionTurn = {
   version: number
+  clearedThrough?: number
   subtaskId?: string
   idle: boolean
   inFlight: number
@@ -357,7 +358,12 @@ export class TaskReminderReceipts {
           (!task.running && task.executionState?.outcome === 'cancelled')
         )
           return this.cancel(key)
-        if (task.interactionStatus === null) this.questions.delete(key)
+        if (task.interactionStatus === null) {
+          // Replayed blocks from the same run must still match the original IDs.
+          const turn = this.questions.get(key)
+          if (turn && task.running) turn.clearedThrough = turn.version
+          else this.questions.delete(key)
+        }
         if (task.running) return this.runningChanged(key, true)
         this.endQuestions(key, true)
         if (!kind || kind === 'waiting') return
@@ -447,14 +453,16 @@ export class TaskReminderReceipts {
     if (reminder.kind === 'question') {
       const turn = this.turn(key, reminder.subtaskId)
       if (turn.entries.has(reminder.id)) return
-      turn.version = this.advance(key)
+      const version = this.advance(key)
+      turn.version = version
       const receipt = { answered: false }
+      const pending = () => !receipt.answered && version > (turn.clearedThrough ?? 0)
       turn.entries.set(reminder.id, receipt)
       turn.inFlight++
       return {
         kind: reminder.kind,
         valid: () =>
-          !receipt.answered &&
+          pending() &&
           this.questions.get(key) === turn &&
           (reminder.expiresAtUnixMs == null || Date.now() < reminder.expiresAtUnixMs),
         finish: () => {
@@ -463,7 +471,7 @@ export class TaskReminderReceipts {
             this.questions.delete(key)
         },
         failed: () => {
-          if (!receipt.answered) turn.entries.delete(reminder.id)
+          if (pending()) turn.entries.delete(reminder.id)
         },
       }
     }
