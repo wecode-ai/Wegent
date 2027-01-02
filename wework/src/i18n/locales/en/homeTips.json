@@ -1453,6 +1453,11 @@
       "text": "In a local workspace, choose + → New coding session in the bottom panel or right workspace to start a chat in your current working directory."
     },
     {
+      "id": "multipleChoiceAnswers",
+      "module": "questions",
+      "text": "On an AI question card, checkboxes let you choose more than one answer. Select the options you want, then click Submit."
+    },
+    {
       "id": "templateRoutingReceipt",
       "module": "collab",
       "text": "After importing a template with a routing rule under Project settings → Configuration sharing, choose View automatic processing to check activation. Assign existing issues from Assignee in issue details."

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Bind each native Claude permission request to its exact live desktop turn.
+//! Bind shell permissions and form requests to their exact live desktop turn.
 use super::*;
 use std::{future::Future, pin::Pin};
 use wegent_claude_harness::permission::ToolApproval;
@@ -73,15 +73,25 @@ impl TaskApprovalAuthority {
     }
 }
 
+struct ShellAnswer {
+    answers: Value,
+    content: Option<Value>,
+}
+
+enum ShellInput {
+    Approval { allow_once: bool },
+    Form(crate::agents::elicitation_form::Form),
+}
+
 pub(in crate::runtime_work::handler) struct PendingApproval {
     runtime: &'static str,
-    allow_once: bool,
+    input: ShellInput,
     turn: String,
     deadline: i64,
     transcript: Arc<Mutex<TurnTranscript>>,
     revocation: Option<tokio::sync::watch::Receiver<bool>>,
     authority: Option<TaskApprovalAuthority>,
-    answer: Option<oneshot::Sender<Option<bool>>>,
+    answer: Option<oneshot::Sender<Option<ShellAnswer>>>,
 }
 
 impl RuntimeWorkRpcHandler {
@@ -155,28 +165,42 @@ impl RuntimeWorkRpcHandler {
         // Hold the lease observation through publishing the answer. Revocation
         // and releasing approval must have a single order.
         let revoked = pending.revocation.as_ref().map(|binding| binding.borrow());
-        if response["interactionScope"] != pending.turn
+        if pending.answer.is_none()
+            || response["interactionScope"] != pending.turn
             || now_ms() >= pending.deadline
             || pending.transcript.lock().unwrap().closed
             || revoked.as_deref() == Some(&true)
         {
             return Ok(rejected());
         }
-        let allowed = match &response["answers"] {
-            answers
-                if pending.allow_once
-                    && answers == &json!({"__mcp_approval":{"answers":["Allow"]}}) =>
-            {
-                Some(true)
-            }
-            answers if answers == &json!({"__mcp_approval":{"answers":["Decline"]}}) => Some(false),
-            answers if answers == &json!({}) => None,
-            _ => return Ok(rejected()),
-        };
-        if pending.answer.is_none() {
+        let Some(answers) = response["answers"].as_object() else {
             return Ok(rejected());
-        }
-        let mut publish = |current: bool| -> Result<bool, AppIpcError> {
+        };
+        let answer = if answers.is_empty() {
+            None
+        } else {
+            if let ShellInput::Approval { allow_once } = pending.input {
+                let choice = &response["answers"];
+                if choice != &json!({"__mcp_approval":{"answers":["Decline"]}})
+                    && !(allow_once && choice == &json!({"__mcp_approval":{"answers":["Allow"]}}))
+                {
+                    return Ok(rejected());
+                }
+            }
+            let content = if let ShellInput::Form(form) = &pending.input {
+                let Some(content) = form.content(&response["answers"]) else {
+                    return Ok(rejected());
+                };
+                Some(content)
+            } else {
+                None
+            };
+            Some(ShellAnswer {
+                answers: response["answers"].clone(),
+                content,
+            })
+        };
+        let publish = |current: bool| -> Result<bool, AppIpcError> {
             if !current {
                 if let Some(answer) = pending.answer.take() {
                     let _ = answer.send(None);
@@ -195,7 +219,7 @@ impl RuntimeWorkRpcHandler {
             Ok(pending
                 .answer
                 .take()
-                .is_some_and(|answer| answer.send(allowed).is_ok()))
+                .is_some_and(|sender| sender.send(answer).is_ok()))
         };
         let sent = if let Some(authority) = pending.authority {
             // A permission update and release of a Claude decision have a single order.
@@ -423,84 +447,116 @@ impl ShellRuntimeEventSink {
         allow_once: bool,
     ) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
         Box::pin(async move {
-            let (sender, receiver) = oneshot::channel();
-            let created = now_ms();
-            let deadline = created + APPROVAL_TIMEOUT.as_millis() as i64;
-            let turn = &self.request.subtask_id;
             let mut options = Vec::with_capacity(2);
             if allow_once {
                 options.push(json!({"label":"Allow","description":"Allow this call once."}));
             }
             options.push(json!({"label":"Decline","description":"Deny this call."}));
             let header = (question != tool).then_some(tool.as_str());
-            let mut item = json!({
-                "id":format!("request-user-input-{id}"), "createdAt":created,
-                "renderPayload":{
-                    "kind":"request_user_input","requestId":id,"interactionScope":turn,
-                    "interactionStatus":"pending","interactionKind":"mcp_form","expiresAtUnixMs":deadline,
-                    "toolName":tool,"toolTitle":tool,"toolArguments":input,
-                    "questions":[{"id":"__mcp_approval","header":header,"question":question,
-                        "options":options}]
-                }
+            let mut payload = json!({
+                "toolName":tool,"toolTitle":tool,"toolArguments":input,
+                "questions":[{"id":"__mcp_approval","header":header,"question":question,"options":options}]
             });
             let revocation = tool_context.and_then(|context| {
-                if let Some(payload) = item["renderPayload"].as_object_mut() {
-                    payload.extend(context.fields);
-                }
+                payload.as_object_mut().unwrap().extend(context.fields);
                 context.revocation
             });
-            let mut lease;
-            {
-                let _lifecycle = self.handler.stand_in_lifecycle_gate.lock().unwrap();
-                let mut active = self.handler.active_local_executions.lock().unwrap();
-                let Some(execution) = active.get_mut(&self.local_task_id).filter(|control| {
-                    control.execution_id == self.execution_id && !control.stop_requested
-                }) else {
-                    return false;
-                };
-                if self.transcript.lock().unwrap().closed {
-                    return false;
-                }
-                let std::collections::hash_map::Entry::Vacant(slot) =
-                    execution.claude_approvals.entry(id.clone())
-                else {
-                    return false;
-                };
-                slot.insert(PendingApproval {
-                    runtime: self.runtime,
-                    allow_once,
-                    turn: turn.clone(),
-                    deadline,
-                    transcript: self.transcript.clone(),
-                    revocation,
-                    authority: (self.runtime == "claude_code" || self.requires_task_link)
-                        .then(|| self.task_approval_authority()),
-                    answer: Some(sender),
-                });
-                lease = ApprovalLease {
-                    sink: self,
-                    id,
-                    item,
-                    status: "cancelled",
-                };
-                self.handler.set_interaction_status_under_gate(
-                    &self.local_task_id,
-                    Some(INTERACTION_WAITING_FOR_USER_INPUT),
-                );
-                lease.publish(true);
-            }
-            match tokio::time::timeout(APPROVAL_TIMEOUT, receiver).await {
-                Ok(Ok(Some(decision))) => {
-                    lease.status = "answered";
-                    lease.item["renderPayload"]["response"] = json!({"requestId":lease.id,"interactionScope":turn,"answers":{"__mcp_approval":{"answers":[if decision {"Allow"} else {"Decline"}]}}});
-                    decision
-                }
-                Err(_) => {
-                    lease.status = "expired";
-                    false
-                }
-                Ok(Ok(None) | Err(_)) => false,
-            }
+            self.request_shell_input(id, payload, ShellInput::Approval { allow_once }, revocation)
+                .await
+                .is_some_and(|answers| answers["__mcp_approval"]["answers"][0] == "Allow")
         })
+    }
+
+    pub(in crate::runtime_work::handler) async fn elicit_form(
+        &self,
+        id: String,
+        params: Value,
+        revocation: tokio::sync::watch::Receiver<bool>,
+    ) -> Value {
+        let schema = &params["requestedSchema"];
+        let mut questions = Vec::new();
+        let form = crate::agents::elicitation_form::Form::new(schema, Some(&mut questions));
+        if questions.is_empty() || questions.iter().any(|q| q["id"] == "__mcp_approval") {
+            return json!({"action":"cancel"});
+        }
+        let payload = json!({"message":params["message"], "questions":questions});
+        let Some(content) = self
+            .request_shell_input(id, payload, ShellInput::Form(form), Some(revocation))
+            .await
+        else {
+            return json!({"action":"cancel"});
+        };
+        json!({"action":"accept", "content":content})
+    }
+
+    async fn request_shell_input(
+        &self,
+        id: String,
+        mut payload: Value,
+        input: ShellInput,
+        revocation: Option<tokio::sync::watch::Receiver<bool>>,
+    ) -> Option<Value> {
+        let (sender, receiver) = oneshot::channel();
+        let created = now_ms();
+        let deadline = created + APPROVAL_TIMEOUT.as_millis() as i64;
+        let turn = &self.request.subtask_id;
+        payload["kind"] = json!("request_user_input");
+        payload["requestId"] = json!(id);
+        payload["interactionScope"] = json!(turn);
+        payload["interactionStatus"] = json!("pending");
+        payload["interactionKind"] = json!("mcp_form");
+        payload["expiresAtUnixMs"] = json!(deadline);
+        let item = json!({"id":format!("request-user-input-{id}"),"createdAt":created,"renderPayload":payload});
+        let mut lease;
+        {
+            let _lifecycle = self.handler.stand_in_lifecycle_gate.lock().unwrap();
+            let mut active = self.handler.active_local_executions.lock().unwrap();
+            let execution = active.get_mut(&self.local_task_id).filter(|control| {
+                control.execution_id == self.execution_id && !control.stop_requested
+            })?;
+            if self.transcript.lock().unwrap().closed {
+                return None;
+            }
+            let std::collections::hash_map::Entry::Vacant(slot) =
+                execution.claude_approvals.entry(id.clone())
+            else {
+                return None;
+            };
+            slot.insert(PendingApproval {
+                runtime: self.runtime,
+                input,
+                turn: turn.clone(),
+                deadline,
+                transcript: self.transcript.clone(),
+                revocation,
+                authority: (self.runtime == "claude_code" || self.requires_task_link)
+                    .then(|| self.task_approval_authority()),
+                answer: Some(sender),
+            });
+            lease = ApprovalLease {
+                sink: self,
+                id,
+                item,
+                status: "cancelled",
+            };
+            self.handler.set_interaction_status_under_gate(
+                &self.local_task_id,
+                Some(INTERACTION_WAITING_FOR_USER_INPUT),
+            );
+            lease.publish(true);
+        }
+        match tokio::time::timeout(APPROVAL_TIMEOUT, receiver).await {
+            Ok(Ok(Some(ShellAnswer { answers, content }))) => {
+                lease.status = "answered";
+                lease.item["renderPayload"]["response"] =
+                    json!({"requestId":lease.id,"interactionScope":turn,"answers":answers});
+                Some(content.unwrap_or(answers))
+            }
+            Err(_) => {
+                lease.status = "expired";
+                None
+            }
+            Ok(Ok(None) | Err(_)) => None,
+        }
     }
 }

@@ -436,6 +436,33 @@ describe("shared conversation cards without Electron", () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
+  it('submits multiple choices together after toggling individual options', async () => {
+    const submit = vi.fn().mockResolvedValue(true)
+    render(
+      <RequestUserInputCard
+        payload={{
+          delivery: 'async',
+          itemId: 'call_1',
+          interactionScope: 'turn',
+          questions: [{
+            id: 'colors', question: 'Colors?', multi_select: true,
+            options: [{ label: 'Red' }, { label: 'Blue' }, { label: 'Green' }],
+          }],
+        }}
+        onSubmit={submit}
+      />
+    )
+    for (const i of [0, 1, 0, 2]) {
+      await act(async () => element(`request-user-input-option-colors-${i}`).click())
+    }
+    expect(submit).not.toHaveBeenCalled()
+    await act(async () => element('request-user-input-submit-button').click())
+    expect(submit).toHaveBeenCalledExactlyOnceWith({
+      delivery: 'async', itemId: 'call_1', interactionScope: 'turn',
+      answers: { colors: { answers: ['Blue', 'Green'] } },
+    })
+  })
+
   it("preserves runtime request identity and selected answers", async () => {
     const submit = vi.fn().mockResolvedValue(true);
     render(

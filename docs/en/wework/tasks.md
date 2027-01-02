@@ -437,6 +437,8 @@ When you reopen a stopped reply, Wework checks the child thread’s execution hi
 
 ### Answer AI questions
 
+When Antigravity asks several questions at once, answer them on the same card. Checkboxes let you select multiple options. You can also type your own answer in the corresponding field. Click **Submit** to continue the task in the same conversation.
+
 Question cards show the full question above the answer field. Long questions wrap, and oversized cards scroll. Questions without options remain visible while you type. Enter your answer in the field labeled “Type your answer”, then click **Submit**.
 
 The pending question stays in the composer as you scroll through the conversation. When you submit a text answer to an asynchronous question, the conversation shows the question and answer together. Later messages appear separately.

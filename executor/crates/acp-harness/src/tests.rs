@@ -75,6 +75,10 @@ echo '{"jsonrpc":"2.0","id":2,"result":{"config_options":[{"type":"select","id":
 expect '"method":"session/prompt"'
 echo '{"jsonrpc":"2.0","id":"host","method":"fs/read_text_file","params":{"sessionId":"saved","path":"private"}}'
 expect '"code":-32601'
+echo '{"jsonrpc":"2.0","id":"foreign-form","method":"elicitation/create","params":{"sessionId":"other","requestedSchema":{"properties":{}}}}'
+expect '"code":-32602'
+echo '{"jsonrpc":"2.0","id":"form","method":"elicitation/create","params":{"sessionId":"saved","mode":"form","requestedSchema":{"properties":{"color":{"type":"string"}}}}}'
+expect '"content":{"color":"blue"}'
 echo '{"jsonrpc":"2.0","id":"cross-session","method":"session/request_permission","params":{"sessionId":"other","toolCall":{},"options":[]}}'
 expect '"code":-32602'
 echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"saved","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}}'
@@ -341,7 +345,20 @@ async fn exercise_prompt(action: &str, expected_reason: &str, antigravity: bool)
                     }
                     notifications.push("permission");
                 }
-                Event::PermissionSettled { .. } => notifications.push("settled"),
+                Event::Elicitation { request_id, params } => {
+                    assert_eq!(params["mode"], "form");
+                    tx.try_send(Control::Approve {
+                        request_id,
+                        option_id: "once".into(),
+                    })
+                    .unwrap();
+                    tx.try_send(Control::Elicitation {
+                        request_id,
+                        result: json!({"action":"accept","content":{"color":"blue"}}),
+                    })
+                    .unwrap();
+                }
+                Event::InputSettled { .. } => notifications.push("settled"),
             },
         ),
     )
@@ -355,6 +372,7 @@ async fn exercise_prompt(action: &str, expected_reason: &str, antigravity: bool)
             [
                 "sent",
                 "first_frame",
+                "settled",
                 "first_text",
                 "update",
                 "commands",
@@ -365,7 +383,7 @@ async fn exercise_prompt(action: &str, expected_reason: &str, antigravity: bool)
     } else {
         assert_eq!(
             notifications,
-            ["update", "commands", "permission", "settled"]
+            ["settled", "update", "commands", "permission", "settled"]
         );
     }
     assert_eq!(
