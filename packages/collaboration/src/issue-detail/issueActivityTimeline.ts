@@ -261,15 +261,20 @@ export function indexDiscussionExecutions(
   for (const entry of executions) {
     if (entry.kind !== 'comment') continue
     const { root } = entry.card
-    // A trigger alone cannot replace a run's own public answer or assignment.
-    const hasBody = (publicExecutionReplyText(root) ?? root.content).trim().length > 0
+    // Mirrored results have already been removed by groupIssueTimelineThreads.
+    // A reply must never replace the execution's own public text or assignment.
+    if (
+      root.metadata.activity_type === 'manager_assignment' ||
+      (publicExecutionReplyText(root) ?? root.content).trim()
+    ) {
+      standalone.push(entry)
+      continue
+    }
     const owner =
       outputByRun.get(root.messageId) ??
-      (!hasBody && root.metadata.activity_type !== 'manager_assignment'
-        ? [root.triggerMessageId, root.replyToMessageId, root.rootMessageId].find(
-            id => id && outputs.has(id)
-          )
-        : undefined)
+      [root.triggerMessageId, root.replyToMessageId, root.rootMessageId].find(
+        id => id && outputs.has(id)
+      )
     if (!owner) {
       standalone.push(entry)
       continue

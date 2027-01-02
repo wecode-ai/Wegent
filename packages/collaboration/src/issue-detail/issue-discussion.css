@@ -215,7 +215,7 @@
 }
 
 @media (max-width: 767px), (pointer: coarse) {
-  .issue-execution-attribute button {
+  .desktop-issue-detail .task-detail-workspace-panel .is-timeline .issue-execution-attribute button {
     min-width: 44px;
     min-height: 44px;
   }

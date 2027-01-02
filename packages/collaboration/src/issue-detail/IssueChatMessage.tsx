@@ -410,6 +410,7 @@ export function IssueChatMessage({
       <div
         {...focusAttributes}
         className="issue-inline-execution"
+        data-activity-sequence={message.sequenceNumber}
         data-testid={`cloud-task-activity-task-summary-${message.messageId}`}
       >
         <ExecutionStatusBadge

@@ -324,11 +324,12 @@ describe("shared Issue threads", () => {
     })
     const comments = timeline(Array.from({ length: 30 }, (_, index) => ({
       ...message, messageId: String(index), sequenceNumber: index + 1,
+      replyToMessageId: index === 9 ? 'unlinked' : undefined,
     })))
     const runs = timeline([
       { ...message, messageId: 'second', content: '', triggerMessageId: '8', sequenceNumber: 33 },
       { ...message, messageId: 'first', content: '', triggerMessageId: '8', sequenceNumber: 32 },
-      { ...message, messageId: 'unlinked', triggerMessageId: '8', sequenceNumber: 31 },
+      { ...message, messageId: 'unlinked', content: 'Independent answer', triggerMessageId: '8', sequenceNumber: 31 },
     ])
     const merge = indexDiscussionExecutions(comments, runs)
     const all = merge(comments, false)
