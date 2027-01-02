@@ -25,6 +25,27 @@ async function render(src: string, services: Partial<MarkdownServices> = {}) {
 }
 
 describe('platform Markdown image resolution', () => {
+  it('keeps inline media local and never plays agent audio automatically', async () => {
+    const resolveImageUrl = vi.fn()
+    await view.renderSync(
+      <MarkdownServicesProvider value={{ ...browserMarkdownServices, resolveImageUrl }}>
+        <AssistantMarkdown
+          content={
+            '![audio/wav](wegent://media/audio/wav;base64,YQ==)\n\n![test](wegent://media/image/png;base64,Yg==)\n\n![unsafe](wegent://media/image/svg+xml;base64,Yw==)'
+          }
+        />
+      </MarkdownServicesProvider>
+    )
+    const audio = view.container.querySelector('audio')
+    expect(audio?.getAttribute('src')).toBe('data:audio/wav;base64,YQ==')
+    expect(view.container.querySelectorAll('img')).toHaveLength(1)
+    expect(view.container.querySelector('img')?.getAttribute('src')).toBe(
+      'data:image/png;base64,Yg=='
+    )
+    expect(audio?.autoplay).toBe(false)
+    expect(audio?.preload).toBe('none')
+    expect(resolveImageUrl).not.toHaveBeenCalled()
+  })
   it.each([
     '/api/v1/loop-item-attachments/123/content',
     '/api/v1/loop-item-attachments/image-uuid/content',
@@ -33,7 +54,11 @@ describe('platform Markdown image resolution', () => {
     const fetchAttachmentBlob = vi.fn().mockRejectedValue(new Error('wrong legacy route'))
     const readLocalFile = vi.fn().mockRejectedValue(new Error('wrong device'))
     const renderMarkdownImage = vi.fn(() => <span>Wrong local image owner</span>)
-    await render(src, { fetchAttachmentBlob, readLocalFile, renderMarkdownImage })
+    await render(src, {
+      fetchAttachmentBlob,
+      readLocalFile,
+      renderMarkdownImage,
+    })
     expect(fetchAttachmentBlob).not.toHaveBeenCalled()
     expect(readLocalFile).not.toHaveBeenCalled()
     expect(renderMarkdownImage).not.toHaveBeenCalled()
@@ -50,7 +75,10 @@ describe('platform Markdown image resolution', () => {
   it('preserves resource owners and link navigation when a local image renderer exists', async () => {
     const renderMarkdownImage = vi.fn(() => <span>Wrong local image owner</span>)
     const resolveImageUrl = vi.fn().mockResolvedValue('https://example.test/owned.png')
-    await render('/workspace/owned.png', { resolveImageUrl, renderMarkdownImage })
+    await render('/workspace/owned.png', {
+      resolveImageUrl,
+      renderMarkdownImage,
+    })
     expect(view.container.querySelector('img')?.getAttribute('src')).toBe(
       'https://example.test/owned.png'
     )
@@ -88,7 +116,9 @@ describe('platform Markdown image resolution', () => {
         }}
       >
         <AssistantMarkdown
-          content={'![Generated image](<file:///workspace/image.png> "A &quot;cat&quot;&#10;on a mat")'}
+          content={
+            '![Generated image](<file:///workspace/image.png> "A &quot;cat&quot;&#10;on a mat")'
+          }
         />
       </MarkdownServicesProvider>
     )

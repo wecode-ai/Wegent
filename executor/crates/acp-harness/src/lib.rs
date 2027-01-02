@@ -4,9 +4,21 @@
 
 //! ACP v1 client for Executor-owned Harness processes.
 
+mod account;
+mod children;
+mod configuration;
+pub use account::{AccountConnection, TerminalLogin};
+pub use configuration::valid_config_value;
+mod host;
+pub use host::open_regular_attachment;
 mod models;
 mod modes;
 mod prompt;
+mod requests;
+mod reverse;
+use requests::complete_request_with_timeout;
+mod sessions;
+pub use sessions::{CatalogPage, SessionCatalog, SessionCommand};
 
 mod providers;
 pub use providers::{
@@ -23,7 +35,7 @@ use serde_json::{json, Value};
 use thiserror::Error;
 use tokio::{
     sync::mpsc,
-    time::{timeout, timeout_at, Instant},
+    time::{timeout_at, Instant},
 };
 
 use models::{config_options, Models};
@@ -48,6 +60,9 @@ pub struct Launch {
     mcp_servers: Arc<Vec<ConfiguredMcpServer>>,
     system_prompt_append: Option<String>,
     read_only: Option<ReadOnlyProcess>,
+    host_tools: bool,
+    additional_directories: Arc<Vec<PathBuf>>,
+    input_handler: Option<Arc<requests::Handler>>,
 }
 
 struct ReadOnlyProcess {
@@ -75,7 +90,40 @@ impl Launch {
             mcp_servers: Arc::default(),
             system_prompt_append: None,
             read_only: None,
+            host_tools: false,
+            additional_directories: Arc::default(),
+            input_handler: None,
         }
+    }
+
+    /// Only interactive turns with a trusted one-shot approval handler may opt in.
+    pub fn enable_host_tools(&mut self) {
+        self.host_tools = true;
+    }
+
+    /// Use the ordered, executor-owned workspace grant, never agent-reported roots.
+    pub fn set_workspace_roots(&mut self, roots: &[String]) -> Result<(), AcpError> {
+        let mut paths = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for root in roots {
+            let path = std::path::Path::new(root);
+            if !path.is_absolute()
+                || path
+                    .components()
+                    .any(|part| part == std::path::Component::ParentDir)
+            {
+                return Err(AcpError::InvalidResponse("invalid ACP workspace root"));
+            }
+            if path != self.cwd && seen.insert(path) {
+                paths.push(path.to_owned());
+            }
+        }
+        self.additional_directories = Arc::new(paths);
+        Ok(())
+    }
+
+    fn allows_host_tools(&self) -> bool {
+        self.host_tools && self.read_only.is_none()
     }
 
     /// Append session-level instructions when the ACP server advertises support.
@@ -138,6 +186,15 @@ impl Launch {
         });
     }
 
+    pub fn add_sse_mcp_server(
+        &mut self,
+        name: String,
+        url: String,
+        headers: BTreeMap<String, String>,
+    ) {
+        Arc::make_mut(&mut self.mcp_servers).push(ConfiguredMcpServer::Sse { name, url, headers });
+    }
+
     pub fn add_stdio_mcp_server(&mut self, name: impl Into<String>, server: StdioMcpServer) {
         Arc::make_mut(&mut self.mcp_servers).push(ConfiguredMcpServer::Stdio {
             name: name.into(),
@@ -149,6 +206,11 @@ impl Launch {
 #[derive(Clone, PartialEq)]
 enum ConfiguredMcpServer {
     Managed(McpServer),
+    Sse {
+        name: String,
+        url: String,
+        headers: BTreeMap<String, String>,
+    },
     Http {
         name: String,
         url: String,
@@ -161,9 +223,23 @@ enum ConfiguredMcpServer {
 }
 
 impl ConfiguredMcpServer {
-    fn descriptor(&self, http: bool, protected_opencode: bool) -> Result<Value, AcpError> {
+    fn descriptor(
+        &self,
+        capabilities: &Value,
+        protected_opencode: bool,
+    ) -> Result<Value, AcpError> {
+        let http = capabilities["http"] == true;
         match self {
-            Self::Managed(server) if http => Ok(http_mcp_descriptor(
+            Self::Sse { name, url, headers }
+                if capabilities["sse"] == true && !protected_opencode =>
+            {
+                Ok(remote_mcp_descriptor("sse", name, url, headers))
+            }
+            Self::Sse { .. } => Err(AcpError::InvalidResponse(
+                "the configured MCP server requires ACP SSE support",
+            )),
+            Self::Managed(server) if http => Ok(remote_mcp_descriptor(
+                "http",
                 server.name,
                 &server.url,
                 &server.headers,
@@ -172,7 +248,7 @@ impl ConfiguredMcpServer {
                 Ok(server.stdio.descriptor(server.name))
             }
             Self::Http { name, url, headers } if http => {
-                Ok(http_mcp_descriptor(name, url, headers))
+                Ok(remote_mcp_descriptor("http", name, url, headers))
             }
             Self::Stdio { name, server } if !protected_opencode => Ok(server.descriptor(name)),
             Self::Stdio { .. } => Err(AcpError::InvalidResponse(
@@ -185,9 +261,14 @@ impl ConfiguredMcpServer {
     }
 }
 
-fn http_mcp_descriptor(name: &str, url: &str, headers: &BTreeMap<String, String>) -> Value {
+fn remote_mcp_descriptor(
+    transport: &str,
+    name: &str,
+    url: &str,
+    headers: &BTreeMap<String, String>,
+) -> Value {
     json!({
-        "type": "http", "name": name, "url": url,
+        "type": transport, "name": name, "url": url,
         "headers": named_values(headers),
     })
 }
@@ -283,7 +364,11 @@ pub enum Event {
         request_id: u64,
         params: Value,
     },
+    ElicitationComplete {
+        elicitation_id: String,
+    },
     Permission {
+        host_request: bool,
         request_id: u64,
         tool_call: Value,
         options: Vec<PermissionOption>,
@@ -317,8 +402,9 @@ pub struct AcpSession {
     session_id: String,
     live_mcp: Option<Arc<Vec<ConfiguredMcpServer>>>,
     live_system_prompt_append: Option<String>,
+    additional_directories: Arc<Vec<PathBuf>>,
     system_prompt_appended: bool,
-    next_input_id: u64,
+    children: children::ChildSessions,
     ready: bool,
 }
 
@@ -351,7 +437,7 @@ impl AcpSession {
     /// Only discovery needs the full account catalog. Opening a turn uses the
     /// session's native selector and the model pinned by the executor.
     pub async fn discover(launch: &Launch) -> Result<Self, AcpError> {
-        let mut session = Self::open(launch, SessionStart::New).await?;
+        let mut session = Self::open_session(launch, SessionStart::New, false).await?;
         if let Some(method) = launch
             .model_list_method
             .filter(|_| session.models().is_empty())
@@ -365,7 +451,21 @@ impl AcpSession {
     }
 
     pub async fn open(launch: &Launch, start: SessionStart<'_>) -> Result<Self, AcpError> {
-        let (mut transport, initialization) = initialize(launch).await?;
+        Self::open_session(launch, start, launch.allows_host_tools()).await
+    }
+
+    async fn open_session(
+        launch: &Launch,
+        start: SessionStart<'_>,
+        interactive: bool,
+    ) -> Result<Self, AcpError> {
+        let host = if interactive {
+            Some(host::Host::new(&launch.cwd, &launch.additional_directories).await?)
+        } else {
+            None
+        };
+        let (mut transport, initialization) = initialize_with_host(launch, interactive).await?;
+        transport.host = host;
         if launch.gemini_proxy {
             providers::authenticate_gemini(&mut transport, &initialization).await?;
         }
@@ -381,10 +481,7 @@ impl AcpSession {
             ));
         }
         let capabilities = &initialization["agentCapabilities"];
-        let http = capabilities
-            .pointer("/mcpCapabilities/http")
-            .and_then(Value::as_bool)
-            == Some(true);
+
         let protected_opencode = matches!(
             launch
                 .read_only
@@ -395,23 +492,34 @@ impl AcpSession {
         let mcp_servers = launch
             .mcp_servers
             .iter()
-            .map(|server| server.descriptor(http, protected_opencode))
+            .map(|server| server.descriptor(&capabilities["mcpCapabilities"], protected_opencode))
             .collect::<Result<Vec<_>, _>>()?;
         let cwd = launch
             .cwd
             .to_str()
             .ok_or(AcpError::InvalidResponse("workspace path must be UTF-8"))?;
         let mut params = json!({"cwd": cwd, "mcpServers": mcp_servers});
+        if !launch.additional_directories.is_empty()
+            && capabilities["sessionCapabilities"]["additionalDirectories"].is_object()
+            && !matches!(start, SessionStart::Fork { .. })
+        {
+            params["additionalDirectories"] = json!(launch.additional_directories.as_ref());
+        }
         let supports_prompt_append = supports_system_prompt_append(capabilities);
         let system_prompt_appended = if supports_prompt_append {
             if let Some(append) = launch.system_prompt_append.as_deref() {
-                params["_meta"] = json!({
-                    "antigravity": {
-                        "systemPrompt": {
-                            "append": append,
+                if capabilities["sessionCapabilities"]["systemPrompt"].is_object() {
+                    params["systemPrompt"] =
+                        json!({"mode":"append","content":[{"type":"text","text":append}]});
+                } else {
+                    params["_meta"] = json!({
+                        "antigravity": {
+                            "systemPrompt": {
+                                "append": append,
+                            }
                         }
-                    }
-                });
+                    });
+                }
                 true
             } else {
                 false
@@ -470,6 +578,7 @@ impl AcpSession {
             live_mcp: resume_method(capabilities)
                 .is_none()
                 .then(|| launch.mcp_servers.clone()),
+            additional_directories: launch.additional_directories.clone(),
             live_system_prompt_append: supports_prompt_append
                 .then(|| launch.system_prompt_append.clone())
                 .flatten(),
@@ -481,7 +590,7 @@ impl AcpSession {
             modes,
             profile: launch.profile,
             session_id,
-            next_input_id: 0,
+            children: children::ChildSessions::default(),
             ready: true,
         })
     }
@@ -500,7 +609,16 @@ impl AcpSession {
 
     /// A live process cannot replace or revoke any of its original MCP grants.
     pub fn can_reuse_for(&self, launch: &Launch) -> bool {
-        self.live_mcp.as_ref() == Some(&launch.mcp_servers)
+        self.additional_directories == launch.additional_directories
+            && self.transport.is_open()
+            && !self.transport.signed_out
+            && self.transport.host.is_some() == launch.allows_host_tools()
+            && self
+                .transport
+                .host
+                .as_ref()
+                .is_none_or(|h| h.cwd == launch.cwd)
+            && self.live_mcp.as_ref() == Some(&launch.mcp_servers)
             && (!supports_system_prompt_append(self.agent_capabilities())
                 || self.live_system_prompt_append == launch.system_prompt_append)
     }
@@ -545,9 +663,8 @@ impl AcpSession {
         if self.modes.current_mode_id() == Some(target) {
             return Ok(());
         }
-        let (method, mut params) = self.modes.select_request(target);
-        params["sessionId"] = json!(self.session_id);
-        let response = match complete_request(&mut self.transport, method, params, |_| {}).await {
+        let (method, params) = self.modes.select_request(target);
+        let response = match self.config_request(method, params).await {
             Ok(response) => response,
             Err(error) => {
                 self.close();
@@ -586,11 +703,10 @@ impl AcpSession {
         } else {
             self.models.select(model_id)?
         };
-        let Some((method, mut params)) = selection else {
+        let Some((method, params)) = selection else {
             return Ok(());
         };
-        params["sessionId"] = json!(self.session_id);
-        let result = complete_request(&mut self.transport, method, params, |_| {}).await;
+        let result = self.config_request(method, params).await;
         match result {
             Ok(response) => {
                 if method == "session/set_config_option" {
@@ -696,10 +812,11 @@ impl AcpSession {
 }
 
 fn supports_system_prompt_append(capabilities: &Value) -> bool {
-    capabilities
-        .pointer("/_meta/antigravity/systemPrompt/append")
-        .and_then(Value::as_bool)
-        == Some(true)
+    capabilities["sessionCapabilities"]["systemPrompt"].is_object()
+        || capabilities
+            .pointer("/_meta/antigravity/systemPrompt/append")
+            .and_then(Value::as_bool)
+            == Some(true)
 }
 
 fn resume_method(capabilities: &Value) -> Option<&'static str> {
@@ -719,11 +836,28 @@ pub async fn probe(launch: &Launch) -> Result<Value, AcpError> {
 }
 
 async fn initialize(launch: &Launch) -> Result<(Transport, Value), AcpError> {
+    initialize_with_host(launch, false).await
+}
+
+async fn initialize_with_host(
+    launch: &Launch,
+    interactive: bool,
+) -> Result<(Transport, Value), AcpError> {
     if !launch.cwd.is_absolute() {
         return Err(AcpError::InvalidResponse("workspace path must be absolute"));
     }
     let mut transport = Transport::spawn(launch)?;
-    let mut capabilities = json!({"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false,"elicitation":{"form":{}}});
+    let mut capabilities = json!({
+        "fs":{"readTextFile":interactive,"writeTextFile":interactive},
+        "terminal":interactive,
+        "elicitation":{"form":{},"url":{}},
+        "plan":{},
+        "session":{"compaction": {}, "notices": {}, "configOptions":{"boolean":{}}},
+        "subagents":{}
+    });
+    if account::supports_terminal_login(launch) {
+        capabilities["auth"] = json!({"terminal":true});
+    }
     if let Some(metadata) = &launch.client_meta {
         capabilities["_meta"] = metadata.clone();
     }
@@ -748,26 +882,9 @@ async fn complete_request(
     transport: &mut Transport,
     method: &'static str,
     params: Value,
-    mut on_update: impl FnMut(Value),
+    on_update: impl FnMut(Value),
 ) -> Result<Value, AcpError> {
-    let id = transport.request(method, params).await?;
-    timeout(STARTUP_TIMEOUT, async {
-        loop {
-            let mut frame = transport.read().await?;
-            match frame["method"].as_str() {
-                Some("session/update") if !frame_is_request(&frame) => {
-                    on_update(frame["params"].take())
-                }
-                Some(_) if frame_is_request(&frame) => {
-                    transport.reject(frame["id"].take(), -32601).await?
-                }
-                None if frame["id"].as_u64() == Some(id) => return response(method, frame),
-                _ => {}
-            }
-        }
-    })
-    .await
-    .map_err(|_| AcpError::Timeout(method))?
+    complete_request_with_timeout(transport, method, params, on_update, STARTUP_TIMEOUT).await
 }
 
 fn frame_is_request(frame: &Value) -> bool {
@@ -810,6 +927,10 @@ fn remember_setup_update(updates: &mut Value, mut params: Value) {
             updates["sessionId"] = json!(session_id);
             updates["availableCommands"] = params["update"]["availableCommands"].take();
         }
+        Some("session_info_update") => {
+            updates["sessionId"] = json!(session_id);
+            children::patch_info(updates, &params["update"]);
+        }
         Some("current_mode_update") => {
             if let Some(mode_id) = params["update"]["currentModeId"].as_str() {
                 updates["sessionId"] = json!(session_id);
@@ -824,7 +945,7 @@ fn apply_setup_updates(metadata: &mut Value, mut updates: Value, session_id: &st
     if updates["sessionId"] != session_id {
         return;
     }
-    for key in ["configOptions", "availableCommands"] {
+    for key in ["configOptions", "availableCommands", "sessionInfo"] {
         let missing = if key == "configOptions" {
             config_options(metadata)
                 .is_none_or(|options| options.as_array().is_some_and(Vec::is_empty))

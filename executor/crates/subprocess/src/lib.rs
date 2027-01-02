@@ -19,7 +19,7 @@ mod windows_batch;
 #[cfg(windows)]
 mod windows_job;
 #[cfg(windows)]
-pub use windows_batch::shell_command as windows_shell_command;
+pub use windows_batch::{is_batch_file, shell_command as windows_shell_command};
 
 /// Tracks a child tree for cleanup on cancellation. On Linux the root must
 /// still be alive for detached descendants to be reachable via their parents.

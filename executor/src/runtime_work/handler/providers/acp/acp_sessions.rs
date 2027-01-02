@@ -18,12 +18,14 @@ type AcpBindings<T> = BTreeMap<(String, String), Arc<AcpBinding<T>>>;
 /// Non-resumable sessions retain a live process while their task and provider binding exist.
 pub(super) struct AcpSessions<T> {
     by_binding: Mutex<AcpBindings<T>>,
+    pub(super) catalog: super::native_sessions::CatalogCache,
 }
 
 impl<T> Default for AcpSessions<T> {
     fn default() -> Self {
         Self {
             by_binding: Mutex::default(),
+            catalog: Default::default(),
         }
     }
 }
@@ -83,7 +85,7 @@ impl<T> AcpSessions<T> {
         }
     }
 
-    pub(super) fn invalidate_instance(&self, instance: &str) {
+    pub(super) fn invalidate_instance(&self, instance: &str) -> Vec<BTreeMap<String, T>> {
         // Tuple keys sort by instance first. Bound the range to that exact
         // string, excluding other providers with the same prefix.
         let start = (instance.to_owned(), String::new());
@@ -94,18 +96,20 @@ impl<T> AcpSessions<T> {
             .expect("ACP bindings poisoned")
             .extract_if(start..end, |_, _| true)
             .collect();
-        for (_, binding) in bindings {
-            binding.revoke();
-        }
+        // Callers can release their transaction before reaping parked processes.
+        bindings
+            .into_iter()
+            .filter_map(|(_, binding)| binding.revoke())
+            .collect()
     }
 }
 
 impl<T> AcpBinding<T> {
-    fn revoke(&self) {
+    fn revoke(&self) -> Option<BTreeMap<String, T>> {
         let retired = self.idle.lock().expect("ACP idle sessions poisoned").take();
         self.revoked.send_replace(true);
         // Child cleanup may call into the OS. Do it outside the cache locks.
-        drop(retired);
+        retired
     }
 }
 

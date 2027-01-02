@@ -2846,6 +2846,10 @@ describe('resolveTemporaryChatSource', () => {
         runtime: 'acp',
         taskId: 'source',
         workspacePath: '/project',
+        runtimeHandle: {
+          providerInstanceId: 'test',
+          executorSession: { sessionId: 'source', canFork: true },
+        },
       },
       attachments: [attachment()],
       onError,
@@ -2893,6 +2897,41 @@ describe('resolveTemporaryChatSource', () => {
     })
   })
 
+  test.each([false, true])(
+    'keeps the selected workspace without sending a native fork when canFork=%s and the draft is independent',
+    async canFork => {
+      const { messaging, prepare, createRuntimeTask, listRuntimeWork } = messagingFixture(
+        {},
+        {},
+        { devices: [device('local-device', 'local'), device('remote-device', 'remote')] }
+      )
+      prepare.mockResolvedValue(true)
+      const source = {
+        deviceId: 'remote-device',
+        taskId: 'main-task',
+        workspacePath: '/work/project',
+        runtime: 'acp',
+        runtimeHandle: {
+          providerInstanceId: 'custom',
+          executorSession: { sessionId: 'private', canFork },
+        },
+      }
+      await messaging.createTemporaryRuntimeTask('Independent question', {
+        source,
+        nativeFork: !canFork,
+      })
+      const [request] = createRuntimeTask.mock.calls[0]
+      expect(request).toMatchObject({
+        deviceId: source.deviceId,
+        workspacePath: source.workspacePath,
+        ephemeral: true,
+      })
+      expect(request.sideSource).toBeUndefined()
+      expect(request.execution).toBeUndefined()
+      expect(listRuntimeWork).not.toHaveBeenCalled()
+    }
+  )
+
   test('starts and continues an App Key side chat without reloading the task list', async () => {
     const { messaging, prepare, createRuntimeTask, listRuntimeWork, send, refresh } =
       messagingFixture(
@@ -2908,7 +2947,7 @@ describe('resolveTemporaryChatSource', () => {
       runtime: 'acp',
       runtimeHandle: {
         providerInstanceId: 'antigravity_app',
-        executorSession: { sessionId: 'private-session' },
+        executorSession: { sessionId: 'private-session', canFork: true },
       },
     }
     const executionModel = {
@@ -2958,6 +2997,26 @@ describe('resolveTemporaryChatSource', () => {
     })
     expect(listRuntimeWork).not.toHaveBeenCalled()
     expect(refresh).not.toHaveBeenCalled()
+  })
+
+  test('uses the settled task capability before the next inventory refresh without exposing the native ID', async () => {
+    const { messaging, prepare, createRuntimeTask, store } = messagingFixture()
+    prepare.mockResolvedValue(true)
+    const source = {
+      deviceId: 'local-device',
+      taskId: 'source',
+      workspacePath: '/project',
+      runtime: 'acp',
+    }
+    store.syncRuntimeTask(source, {
+      ...source,
+      title: 'Parent',
+      running: false,
+      continuable: true,
+      runtimeHandle: { providerInstanceId: 'custom', executorSession: { canFork: true } },
+    })
+    await messaging.createTemporaryRuntimeTask('Side question', { source, nativeFork: true })
+    expect(createRuntimeTask.mock.calls[0][0].sideSource).toEqual(source)
   })
 
   test('rejects incomplete sources instead of creating an unrelated temporary task', async () => {

@@ -2730,6 +2730,46 @@ impl RuntimeWorkStore {
         })
     }
 
+    /// Resolve only the candidates announced on one provider page. Reject
+    /// collisions rather than guessing which task owns a native session ID.
+    pub(super) fn native_catalog_owners(
+        &self,
+        ids: &[&str],
+        account: Option<&str>,
+        mut accepts: impl FnMut(usize, &str, &RuntimeTaskLink) -> bool,
+    ) -> io::Result<BTreeMap<String, String>> {
+        let mut owners = self.with_catalog_index(|index| {
+            let now = current_time_ms();
+            ids.iter()
+                .enumerate()
+                .filter_map(|(pos, &id)| {
+                    let tasks = index.native_tasks.get(id)?;
+                    let owner = tasks.first()?;
+                    if tasks.len() != 1
+                        || !index.public_catalog_identity(id)
+                        || !index.public_catalog_identity(owner)
+                        || index.closed_catalog_threads.contains_key(id)
+                        || index.has_current_tombstone(owner, now)
+                        || index.has_current_tombstone(id, now)
+                        || !accepts(pos, id, index.tasks.get(owner)?)
+                    {
+                        return None;
+                    }
+                    Some((id.to_owned(), owner.clone()))
+                })
+                .collect::<BTreeMap<_, _>>()
+        })?;
+        if let Some(sqlite) = self.sqlite.as_ref().filter(|_| !owners.is_empty()) {
+            let excluded = sqlite
+                .lock()
+                .map_err(|_| io::Error::other("Runtime work storage lock is poisoned"))?
+                .database
+                .other_account_tasks(&owners, account)?;
+            owners.retain(|_, owner| !excluded.contains(owner));
+        }
+        Ok(owners)
+    }
+
     pub(super) fn refresh_catalog_visibility(&self) -> io::Result<()> {
         self.with_catalog_index(|_| ())
     }

@@ -281,6 +281,15 @@ export function createDesktopWorkbenchPaneChrome(
   ) : (
     <WorkspacePaneMenu
       paneId={paneId}
+      nativeTask={
+        currentRuntimeProvider.nativeSessions &&
+        !issueExecutionReadOnly &&
+        !currentRuntimeTask?.projectSession &&
+        !currentRuntimeTask?.issueExecution &&
+        !Object.keys(runtimeTaskSummary?.runtimeHandle?.origin ?? {}).length
+          ? (currentRuntimeTask ?? undefined)
+          : undefined
+      }
       onForkDialogOpenChange={canForkCurrentRuntimeTask ? setForkDialogOpen : undefined}
       currentProject={currentProject}
       devices={devices}

@@ -326,14 +326,16 @@ pub async fn prepare_runtime_attachments(mut request: ExecutionRequest) -> Execu
     request
 }
 
-pub(crate) async fn runtime_attachment_prompt(request: ExecutionRequest) -> ExecutionRequest {
+pub(crate) async fn runtime_attachment_prompt(
+    request: ExecutionRequest,
+) -> (ExecutionRequest, Vec<AttachmentRecord>) {
     let mut request = prepare_runtime_attachments(request).await;
     let attachments = attachment_records(&request);
     let ready = prepared_success_attachments(&attachments);
     let failed = prepared_failed_attachments(&attachments);
     let subtask = attachment_subtask_id(&attachments, &request);
     apply_attachment_prompt_updates(&mut request, &ready, &failed, subtask);
-    request
+    (request, ready)
 }
 
 fn merge_synced_attachments(original: &[Value], synced: &[Value]) -> Vec<Value> {

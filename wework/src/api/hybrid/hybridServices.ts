@@ -1885,6 +1885,22 @@ export function createHybridWorkbenchServices(
     localParticipationIdentity: localServices.localParticipationIdentity,
     localIssueHumanRequestsApi: localServices.localIssueHumanRequestsApi,
     composerCatalogApi: {
+      async sessionConfig(deviceId, taskId, change) {
+        const local = (await runtimeApiForDevice(deviceId)) === localServices.runtimeWorkApi
+        const api = (local ? localServices : cloudServices).composerCatalogApi
+        if (!api?.sessionConfig) throw new Error('ACP session service is unavailable')
+        if (local) return api.sessionConfig(deviceId, taskId, change)
+        const device = runtimeDevices.resolve(deviceId)
+        if (!device) throw new Error(`executor-not-found:${deviceId}`)
+        // The backend routes by registration. The receiving executor verifies its own ID.
+        const appId = isAppDeviceRegistration(device) && device.app_device_id?.trim()
+        return api.sessionConfig(
+          appId || device.socket_device_id || device.device_id,
+          taskId,
+          change,
+          device.execution_target_id || device.device_id
+        )
+      },
       async readCatalog(address, forceRefresh, options) {
         const runtime = await runtimeApiForDevice(address.deviceId)
         if (runtime === localServices.runtimeWorkApi) {

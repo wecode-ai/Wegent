@@ -2,6 +2,7 @@ import { ActionMenu, type ActionMenuItem } from '@/components/common/ActionMenu'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
   ArrowLeftRight,
+  History,
   PanelBottom,
   PanelLeft,
   PanelRight,
@@ -22,11 +23,13 @@ const splitDirections = [
 
 export interface WorkbenchPaneMenuProps {
   paneId: string
+  onNativeSessions?: () => void
   onForkDialogOpenChange?: (open: boolean) => void
 }
 
 export const WorkbenchPaneMenu = memo(function WorkbenchPaneMenu({
   paneId,
+  onNativeSessions,
   onForkDialogOpenChange,
   children,
 }: WorkbenchPaneMenuProps & { children?: ReactNode }) {
@@ -63,6 +66,14 @@ export const WorkbenchPaneMenu = memo(function WorkbenchPaneMenu({
       icon: ArrowLeftRight,
       testId: 'fork-runtime-task-button',
       onSelect: () => onForkDialogOpenChange(true),
+    })
+  }
+  if (onNativeSessions) {
+    items.push({
+      label: t('nativeSessions.title'),
+      icon: History,
+      testId: 'acp-sessions-open',
+      onSelect: onNativeSessions,
     })
   }
   if (!items.length) return null

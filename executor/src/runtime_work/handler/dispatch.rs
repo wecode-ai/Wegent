@@ -397,6 +397,9 @@ impl RuntimeWorkRpcHandler {
             "runtime.tasks.get" => {
                 boxed_rpc(move || async move { self.get_task_with_active_provider(&payload).await })
             }
+            "runtime.tasks.acp_config" => {
+                boxed_rpc(move || async move { self.acp_config_rpc(payload) })
+            }
             "runtime.tasks.permissions.set" => {
                 boxed_rpc(move || async move { self.set_stand_in_task_permissions(payload).await })
             }
@@ -669,6 +672,12 @@ impl RuntimeWorkRpcHandler {
             }
             "runtime.runner.acp_provider.list" => {
                 boxed_rpc(move || async move { self.list_acp_providers(payload).await })
+            }
+            "runtime.runner.acp_provider.sessions" => {
+                boxed_rpc(move || async move { self.acp_native_sessions(payload).await })
+            }
+            "runtime.runner.acp_provider.account" => {
+                boxed_rpc(move || async move { self.acp_account(payload).await })
             }
             "runtime.runner.acp_provider.save" => {
                 boxed_rpc(move || async move { self.write_acp_provider(payload).await })

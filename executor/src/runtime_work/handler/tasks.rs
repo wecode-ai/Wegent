@@ -789,13 +789,8 @@ impl RuntimeWorkRpcHandler {
                     "A side chat requires a new temporary session",
                 ));
             }
-            let (source, generation) = self.antigravity_side_source(
-                address,
-                &local_task_id,
-                &request,
-                instance,
-                revision,
-            )?;
+            let (source, generation) =
+                self.acp_side_source(address, &local_task_id, &request, instance, revision)?;
             pending_fork = Some(json!({
                 "deviceId": self.device_id,
                 "taskId": runtime_task_id(address),

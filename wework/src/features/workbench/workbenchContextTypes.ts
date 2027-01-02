@@ -169,6 +169,7 @@ export interface SendCurrentInputOptions {
 }
 
 export interface CreateTemporaryRuntimeTaskOptions {
+  nativeFork?: boolean
   additionalContext?: RuntimeAdditionalContext
   project?: ProjectWithTasks | null
   source?: RuntimeTaskAddress | null

@@ -503,7 +503,7 @@ test('sends image-only turns through both peer App HTTP endpoints', async () => 
   expect(sent.get('send')).toMatchObject({ ...turn, message: 'Describe it' })
 })
 
-test('routes peer App composer catalog and plugin image reads to canonical execution_target_id', async () => {
+test('routes peer App composer requests to the registration while preserving executor identity', async () => {
   status.mockResolvedValue({ running: true, ready: true, deviceId: 'desktop' })
   const app = {
     id: 2,
@@ -553,6 +553,20 @@ test('routes peer App composer catalog and plugin image reads to canonical execu
     { taskId: 'peer-task', forceRefresh: true },
     'remote-runtime'
   )
+
+  const change = { revision: 'revision', changes: { speed: true } }
+  for (const update of [undefined, change]) {
+    await composerCatalogApi!.sessionConfig!(
+      update ? 'remote-alias' : 'remote-runtime',
+      'peer-task',
+      update
+    )
+    expect(remoteRequest).toHaveBeenLastCalledWith(
+      'runtime.tasks.acp_config',
+      { deviceId: 'remote-alias', taskId: 'peer-task', ...update },
+      'remote-runtime'
+    )
+  }
 
   await expect(
     composerCatalogApi!.readPluginImage!('remote-alias', '/plugins/pdf/icon.png')

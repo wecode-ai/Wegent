@@ -41,10 +41,15 @@ const BASE_ENVIRONMENT: &[&str] = &[
 ];
 
 pub(crate) struct Transport {
+    pub(super) host: Option<super::host::Host>,
+    pub(super) next_input_id: u64,
+    pub(super) profile: super::SessionProfile,
+    pub(super) input_handler: Option<std::sync::Weak<super::requests::Handler>>,
     child: Option<GroupedChild>,
     stdout: LineReader<BufReader<ChildStdout>>,
     stdin: ChildStdin,
     next_id: u64,
+    pub(crate) signed_out: bool,
 }
 
 impl Transport {
@@ -62,9 +67,14 @@ impl Transport {
         let stdin = child.take_stdin().expect("piped ACP stdin");
         Ok(Self {
             child: Some(child),
+            host: None,
+            next_input_id: 0,
+            profile: launch.profile,
+            input_handler: launch.input_handler.as_ref().map(Arc::downgrade),
             stdout: LineReader::new(BufReader::new(stdout)),
             stdin,
             next_id: 0,
+            signed_out: false,
         })
     }
 
@@ -133,21 +143,30 @@ impl Transport {
     }
 
     pub(crate) async fn reject(&mut self, id: Value, code: i64) -> Result<(), AcpError> {
-        let message = if code == -32602 {
-            "Invalid params"
-        } else {
-            "Method not found"
+        let message = match code {
+            -32602 => "Invalid params",
+            -32800 => "Request cancelled",
+            -32000 => "Host resource busy",
+            -32001 => "Operation denied",
+            -32002 => "Resource not found",
+            -32603 => "Host operation failed",
+            _ => "Method not found",
         };
         self.send(json!({"jsonrpc":"2.0", "id":id, "error":{"code":code, "message":message}}))
             .await
     }
 
+    pub(crate) fn is_open(&self) -> bool {
+        self.child.is_some()
+    }
+
     pub(crate) fn close(&mut self) {
+        self.host = None;
         drop(self.child.take());
     }
 }
 
-fn ordinary_command(launch: &Launch) -> Command {
+pub(crate) fn ordinary_command(launch: &Launch) -> Command {
     let (program, prefix) = spawn_program_parts(&launch.program);
     let mut command = Command::new(program);
     command

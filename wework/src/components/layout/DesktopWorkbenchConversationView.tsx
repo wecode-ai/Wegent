@@ -5,6 +5,7 @@ import { useDesktopPaneMessageSequence } from './useDesktopPaneMessageSequence'
 import { findRuntimeProvider, resolveRuntimeProvider, supportsRuntimeCapability } from '@/providers'
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
 import { memo, useCallback, useLayoutEffect, useId, useMemo, useRef, useState } from 'react'
+import { AcpSessionSettings } from '@/components/chat/composer/AcpSessionSettings'
 import { ComposerCatalogContext } from '@/components/chat/composer/ComposerCatalogContext'
 import { useRuntimeComposerCatalog } from '@/components/chat/composer/useRuntimeComposerCatalog'
 import { requestUserInputPayloadKey } from '@/components/chat/requestUserInputMessages'
@@ -276,6 +277,15 @@ function DesktopWorkbenchConversationSurface({
     ? runtimeConversationTurnGuidanceIds(paneSession.turns.at(-1))
     : undefined
   const activeNewChatProvider = findRuntimeProvider(activeNewChatRuntime)
+  const sessionConfig = services?.composerCatalogApi?.sessionConfig
+  const configTask =
+    currentRuntimeTask?.runtime === 'acp' &&
+    !currentRuntimeTask.projectSession &&
+    !currentRuntimeTask.runtimeHandle?.origin &&
+    !runtimeTaskSummary?.parent &&
+    !runtimeTaskSummary?.optimistic
+      ? currentRuntimeTask
+      : null
   const sequenceTask =
     currentRuntimeTask &&
     !currentRuntimeTask.projectSession &&
@@ -601,6 +611,22 @@ function DesktopWorkbenchConversationSurface({
         draftScope={paneSession.scopeKey}
         writeDraft={paneSession.setInputForScope}
         messageSequenceTarget={messageSequenceTarget}
+        toolbarLeadingContext={
+          sessionConfig && configTask ? (
+            <AcpSessionSettings
+              key={paneSession.scopeKey}
+              busy={paneIsBusy}
+              sessionConfig={change =>
+                sessionConfig(
+                  findWorkbenchDevice(devices, configTask.deviceId)?.device_id ??
+                    configTask.deviceId,
+                  configTask.taskId,
+                  change
+                )
+              }
+            />
+          ) : undefined
+        }
         disabledReason={inlineComposerDisabledReason}
         variant="desktop"
         workbenchPicker={workbenchPicker}

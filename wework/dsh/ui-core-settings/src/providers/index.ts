@@ -7,6 +7,8 @@ import {
 } from '@/providers'
 import { AntigravityLoginStatus } from './antigravity/AntigravityLoginStatus'
 
+export { ProviderAccountButton } from './ProviderAccountButton'
+
 export type ProviderKind = ManagedProviderKind
 
 interface ProviderAccountStatusProps {

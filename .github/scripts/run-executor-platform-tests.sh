@@ -39,9 +39,11 @@ fi
 
 if [[ "$RUNNER_OS" != macOS || "$MACOS_EXECUTOR" == true ]]; then
   if [[ "$RUNNER_OS" == Windows ]]; then
+    packages+=(-p wegent-acp-harness)
     run_platform_tests app::windows_plugin_recovery_tests::named_pipe_health_responds_while_plugin_recovery_is_pending --exact
   fi
   run_platform_tests \
+    windows_terminal_uses_authorized_directory \
     plugin_account_auth::broker::runtime::tests \
     plugin_python::tests::legacy_knowledge_checks_the_bytes_it_executes \
     runtime_work::local_connector_auth::tests \

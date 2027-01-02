@@ -1,3 +1,4 @@
+import { requestLocalExecutor } from '@/desktop/localExecutor'
 import type { RuntimeProvider, RuntimeProviderUsageService } from '../contracts'
 import { createDefaultConversationPolicy } from '../defaults'
 import { listAcpSubAdapters } from './adapters/registry'
@@ -13,6 +14,7 @@ function resolveAcpUsageService(): RuntimeProviderUsageService | undefined {
 
 export const acpProvider: RuntimeProvider = {
   ...acpDescriptor,
+  nativeSessions: params => requestLocalExecutor('runtime.runner.acp_provider.sessions', params),
   modelPolicy: acpModelPolicy,
   conversationPolicy: createDefaultConversationPolicy({
     resumesGoalWithContinuationMessage: true,

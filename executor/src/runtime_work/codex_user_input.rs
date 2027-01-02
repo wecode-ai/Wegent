@@ -42,17 +42,27 @@ pub(super) fn request_item(message: &Value) -> Option<Value> {
     }))
 }
 
-pub(super) fn interaction_block(item: &Value, terminal: bool) -> Value {
-    let mut payload = item["renderPayload"].clone();
+/// Apply terminal status to both live cards and the final transcript snapshot.
+pub(super) fn finalize_interaction(payload: &mut Value, terminal: bool) {
+    let now = now_ms();
     if payload["interactionStatus"] == "pending" {
         let expired = payload["expiresAtUnixMs"]
             .as_i64()
-            .is_some_and(|deadline| deadline <= now_ms());
-        if terminal || expired {
-            payload["interactionStatus"] = json!(if expired { "expired" } else { "cancelled" });
-            payload["settledAtUnixMs"] = json!(now_ms());
+            .is_some_and(|deadline| deadline <= now);
+        if !terminal && !expired {
+            return;
         }
+        payload["interactionStatus"] = json!(if expired { "expired" } else { "cancelled" });
+        payload["settledAtUnixMs"] = json!(now);
     }
+    if payload["interactionKind"] == "mcp_url" {
+        payload["url"] = Value::Null;
+    }
+}
+
+pub(super) fn interaction_block(item: &Value, terminal: bool) -> Value {
+    let mut payload = item["renderPayload"].clone();
+    finalize_interaction(&mut payload, terminal);
     json!({
         "id": item["id"], "type": "tool", "tool_name": "request_user_input",
         "status": if payload["interactionStatus"] == "pending" { "pending" } else { "done" },

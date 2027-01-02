@@ -50,7 +50,7 @@ impl RuntimeWorkRpcHandler {
     }
 
     // Resolve the native session locally. Recheck the same binding when a queued turn starts.
-    pub(super) fn antigravity_side_source(
+    pub(super) fn acp_side_source(
         &self,
         address: &Value,
         child_id: &str,
@@ -61,7 +61,7 @@ impl RuntimeWorkRpcHandler {
         let unavailable = || {
             AppIpcError::new(
                 "side_source_unavailable",
-                "Open an Antigravity conversation with the same profile to start a side chat.",
+                "Open an ACP conversation with the same profile to start a side chat.",
             )
         };
         let device = address.get("deviceId").or_else(|| address.get("device_id"));
@@ -69,34 +69,15 @@ impl RuntimeWorkRpcHandler {
         if device.and_then(Value::as_str) != Some(self.device_id.as_str())
             || task == child_id
             || crate::workbench_control::restricted_request(request)
-            || !matches!(
-                instance,
-                acp_providers::ANTIGRAVITY_ID | acp_providers::app_key::ID
-            )
             || revision == providers::antigravity::catalog::MANAGED_REVISION
         {
             return Err(unavailable());
         }
-        let enrollment = self
-            .store
-            .sync_enrollment(&task)
-            .map_err(|_| unavailable())?;
-        let generation = {
-            let current = self.portable_scope.lock().map_err(|_| unavailable())?;
-            if enrollment
-                .as_ref()
-                .is_some_and(|scope| current.as_ref().map(|(account, _)| account) != Some(scope))
-            {
-                return Err(unavailable());
-            }
-            current.as_ref().map(|(_, generation)| generation.clone())
-        };
+        let generation = self.acp_session_scope(&task).map_err(|_| unavailable())?;
         self.store
             .read_retained_task(&task, |parent| {
                 let handle = &parent.runtime_handle;
-                if parent.runtime != "acp"
-                    || parent.status == "archived"
-                    || !turns::personal_runtime_handle_scope(handle)
+                if !native_sessions::personal_session(parent)
                     || handle["providerInstanceId"] != instance
                     || handle["providerRevision"] != revision
                     || parent.workspace_path.trim().is_empty()
@@ -112,7 +93,7 @@ impl RuntimeWorkRpcHandler {
                     .ok_or_else(|| {
                         AppIpcError::new(
                             "side_source_not_ready",
-                            "The Antigravity session is not ready yet.",
+                            "The ACP session is not ready yet.",
                         )
                     })?;
                 Ok((

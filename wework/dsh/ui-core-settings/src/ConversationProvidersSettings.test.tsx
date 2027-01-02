@@ -16,7 +16,7 @@ import {
   selectedModelExecutionFields,
 } from '@/features/workbench/runtimeModelSelection'
 import {
-  antigravitySideDraft,
+  nativeSessionSideDraft,
   useAntigravityBillingPicker,
 } from '@/features/workbench/antigravityBillingPicker'
 import {
@@ -198,6 +198,7 @@ test('one Antigravity row switches billing directly and remembers the configured
     runtime: 'acp',
     runtimeHandle: {
       providerInstanceId: sub.id,
+      executorSession: { sessionId: 'source', canFork: true },
       modelSelection: {
         modelName: originalName,
         modelType: 'runtime',
@@ -349,7 +350,7 @@ test('one Antigravity row switches billing directly and remembers the configured
         modelId: originalName,
         modelOptions: { providerInstanceId: sub.id, nativeModelId: onlyOnApp },
       })
-      const draft = antigravitySideDraft(
+      const draft = nativeSessionSideDraft(
         source,
         null,
         reopened.result.current.resolveRuntimeTaskModelSelection

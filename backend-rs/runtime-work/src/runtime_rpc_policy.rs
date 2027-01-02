@@ -12,7 +12,7 @@ use crate::remote_control_is_enabled;
 use super::runtime_rpc::Route;
 use super::runtime_work_project_snapshot::PROJECT_TASK_SNAPSHOT_METHOD;
 
-const PERSONAL_TASK_METHODS: [&str; 34] = [
+const PERSONAL_TASK_METHODS: [&str; 35] = [
     "runtime.tasks.create",
     "runtime.tasks.open_platform_task",
     "runtime.tasks.list",
@@ -21,6 +21,7 @@ const PERSONAL_TASK_METHODS: [&str; 34] = [
     "runtime.tasks.transcript.search",
     "runtime.tasks.send",
     "runtime.tasks.permissions.set",
+    "runtime.tasks.acp_config",
     "runtime.tasks.guidance",
     "runtime.tasks.cancel",
     "runtime.text.predict_reply",
@@ -515,6 +516,7 @@ mod tests {
                 "runtime.stand_in.role_task.unknown",
                 "runtime.tasks.send",
                 "runtime.tasks.permissions.set",
+                "runtime.tasks.acp_config",
             ] {
                 assert_ne!(
                     authorize(&target, method, false),

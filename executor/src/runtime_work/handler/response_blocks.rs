@@ -34,7 +34,16 @@ impl ResponseBlocks {
                     return;
                 };
                 for (key, value) in updates {
-                    block.insert(key.clone(), value.clone());
+                    if !matches!(key.as_str(), "content_delta" | "content_offset") {
+                        block.insert(key.clone(), value.clone());
+                    }
+                }
+                // The live block reducer appends content_delta to the current snapshot.
+                // Keep the same materialized content when reopening a stored transcript.
+                if let Some(Value::String(delta)) = updates.get("content_delta") {
+                    if let Some(Value::String(content)) = block.get_mut("content") {
+                        content.push_str(delta);
+                    }
                 }
             }
             _ => {}

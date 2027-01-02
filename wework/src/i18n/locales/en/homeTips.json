@@ -18,6 +18,16 @@
   },
   "items": [
     {
+      "id": "acp-account",
+      "module": "settings",
+      "text": "In Settings → Coding → Coding tools, choose Account for an ACP tool to see its sign-in methods. For a custom tool, open the edit form first."
+    },
+    {
+      "id": "native-session",
+      "module": "chat",
+      "text": "After a reply in a local personal ACP task, open More → Native session. Choose View history to see saved messages when the execution tool supports replay."
+    },
+    {
       "id": "mention",
       "module": "composer",
       "text": "Type @ and choose a chat or issue before asking a question. AI can refer back to the discussion without you copying it into the new chat."
@@ -1476,6 +1486,16 @@
       "id": "issueReplyExecution",
       "module": "collab",
       "text": "In an issue discussion, click the execution status on an agent’s reply to see the details of that run."
+    },
+    {
+      "id": "acp-session-settings",
+      "module": "composer",
+      "text": "After a reply in a regular ACP task, open ACP session settings on the composer toolbar to see the agent’s options. Saved changes apply on the next turn."
+    },
+    {
+      "id": "acpImageInput",
+      "module": "composer",
+      "text": "In a local task, choose an image-capable ACP runner and attach a screenshot to ask about its details. Screenshots exceeding the turn’s inline limit are sent as file links."
     }
   ]
 }

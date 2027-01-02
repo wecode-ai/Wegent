@@ -572,6 +572,7 @@ export interface RuntimeProviderInstanceManagementService {
   listInstances(
     connectKind?: ManagedProviderKind
   ): Promise<{ device_id?: string; provider_instances?: ManagedProviderInstance[] }>
+  accountRequest<T>(params: Record<string, unknown>): Promise<T>
   saveInstance(input: ManagedProviderSaveInput): Promise<ManagedProviderInstance>
   setAntigravityBilling(
     useAppKey: boolean
@@ -633,7 +634,21 @@ export interface RuntimeProviderDescriptor {
   readonly harnessLaunch?: RuntimeProviderHarnessLaunchPolicy
 }
 
+export interface NativeSessionResponse {
+  sessionId: string
+  generation?: string
+  capabilities: Partial<Record<'list' | 'rename' | 'delete' | 'history' | 'options', boolean>>
+  nextCursor?: string
+  session?: { title?: string; updatedAt?: string }
+  sessions?: { taskId: string; sessionId: string; title?: string; updatedAt?: string }[]
+  messages?: [boolean, string][]
+  truncated?: boolean
+  configOptions?: { name: string; currentValue: string | boolean }[]
+  modes?: { currentModeId: string }
+}
+
 export interface RuntimeProvider extends RuntimeProviderDescriptor {
+  readonly nativeSessions?: (params: Record<string, unknown>) => Promise<NativeSessionResponse>
   readonly modelPolicy: RuntimeProviderModelPolicy
   readonly conversationPolicy: RuntimeProviderConversationPolicy
   readonly standInPolicy: RuntimeProviderStandInPolicy

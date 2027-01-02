@@ -706,6 +706,11 @@ fn task_list_overlay_uses_the_same_compact_subscriptions_as_the_task_response() 
     });
     let link = RuntimeTaskLink {
         runtime_handle: json!({
+            "executorSession":{
+                "sessionId":"native", "canFork":true, "modelId":"model",
+                "config":{"mode":{"choices":{"build":{"name":"Build"}}}},
+                "configRevision":"private", "pendingConfig":{"mode":"build"}
+            },
             "delegatedCiWait":{"scope":{"id":true}},
             "delegatedCiWaitSeq":{"scope":42},
             "delegatedCiClosedCommand":"command",
@@ -732,6 +737,7 @@ fn task_list_overlay_uses_the_same_compact_subscriptions_as_the_task_response() 
         "delegatedCiClosedCommand",
         "delegatedCiRepositories",
         "standInResult",
+        "executorSession",
     ] {
         assert_eq!(internal.runtime_handle[field], link.runtime_handle[field]);
     }
@@ -753,6 +759,10 @@ fn task_list_overlay_uses_the_same_compact_subscriptions_as_the_task_response() 
         ] {
             assert!(handle.get(field).is_none());
         }
+        assert_eq!(
+            handle["executorSession"],
+            json!({"sessionId":"native","canFork":true,"modelId":"model"})
+        );
         assert_eq!(
             handle["standInResult"],
             json!({"status":"waiting_ci","generation":1})

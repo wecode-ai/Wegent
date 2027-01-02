@@ -1324,8 +1324,12 @@ fn local_task_json_with_location(
         _ => Map::new(),
     };
     runtime_handle.retain(|key, _| !runtime_handle_list_payload_key(key) && !private_ci_field(key));
-    if let Some(Value::Object(result)) = runtime_handle.get_mut("standInResult") {
-        result.retain(|key, _| !private_ci_result_field(key));
+    for (key, private) in PRIVATE_SUMMARY_FIELDS {
+        if let Some(Value::Object(fields)) = runtime_handle.get_mut(*key) {
+            for field in *private {
+                fields.remove(*field);
+            }
+        }
     }
     apply_runtime_handle_list_summary_fields(&mut runtime_handle, fields);
     apply_runtime_handle_identity(&mut runtime_handle, &link, permissions);
@@ -1647,8 +1651,36 @@ fn private_ci_field(key: &str) -> bool {
     )
 }
 
-fn private_ci_result_field(key: &str) -> bool {
-    matches!(key, "ciWaits" | "ciWaitsSeq" | "ciOutcome" | "ciAdmission")
+// Both owned responses and borrowed list projections use this boundary.
+// Session options and pending changes are only returned by the scoped ACP RPC.
+const PRIVATE_SUMMARY_FIELDS: &[(&str, &[&str])] = &[
+    (
+        "standInResult",
+        &["ciWaits", "ciWaitsSeq", "ciOutcome", "ciAdmission"],
+    ),
+    (
+        "executorSession",
+        &["config", "configRevision", "pendingConfig"],
+    ),
+];
+
+fn clone_summary_field(key: &str, value: &Value, client: bool) -> Value {
+    if !client {
+        return value.clone();
+    }
+    let Some((_, private)) = PRIVATE_SUMMARY_FIELDS.iter().find(|(name, _)| key == *name) else {
+        return value.clone();
+    };
+    let Some(fields) = value.as_object() else {
+        return value.clone();
+    };
+    Value::Object(
+        fields
+            .iter()
+            .filter(|(field, _)| !private.contains(&field.as_str()))
+            .map(|(field, value)| (field.clone(), value.clone()))
+            .collect(),
+    )
 }
 
 fn project_runtime_handle_list(
@@ -1668,19 +1700,7 @@ fn project_runtime_handle_list(
                         && (include_turn_mappings
                             || !matches!(key.as_str(), "turnIdsBySubtask" | "turn_ids_by_subtask"))
                 })
-                .map(|(key, value)| {
-                    if client && key == "standInResult" {
-                        if let Some(result) = value.as_object() {
-                            let visible = result
-                                .iter()
-                                .filter(|(field, _)| !private_ci_result_field(field))
-                                .map(|(field, value)| (field.clone(), value.clone()))
-                                .collect();
-                            return (key.clone(), Value::Object(visible));
-                        }
-                    }
-                    (key.clone(), value.clone())
-                })
+                .map(|(key, value)| (key.clone(), clone_summary_field(key, value, client)))
                 .collect()
         })
         .unwrap_or_default();

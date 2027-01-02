@@ -79,6 +79,7 @@ struct ShellAnswer {
 }
 
 enum ShellInput {
+    Url,
     Approval { allow_once: bool },
     Form(crate::agents::elicitation_form::Form),
 }
@@ -259,16 +260,7 @@ impl ShellRuntimeEventSink {
             {
                 continue;
             }
-            let settled = now_ms();
-            payload["interactionStatus"] = json!(if payload["expiresAtUnixMs"]
-                .as_i64()
-                .is_some_and(|ms| ms <= settled)
-            {
-                "expired"
-            } else {
-                "cancelled"
-            });
-            payload["settledAtUnixMs"] = json!(settled);
+            crate::runtime_work::codex_user_input::finalize_interaction(payload, true);
             block["status"] = json!("done");
             self.emit(
                 "response.block.updated",
@@ -467,12 +459,22 @@ impl ShellRuntimeEventSink {
         })
     }
 
-    pub(in crate::runtime_work::handler) async fn elicit_form(
+    pub(in crate::runtime_work::handler) async fn elicit(
         &self,
         id: String,
         params: Value,
         revocation: tokio::sync::watch::Receiver<bool>,
     ) -> Value {
+        if params["mode"] == "url" {
+            use crate::agents::elicitation_url;
+            let Some(payload) = elicitation_url::request_params(&params) else {
+                return json!({"action":"cancel"});
+            };
+            let answers = self
+                .request_shell_input(id, payload, ShellInput::Url, Some(revocation))
+                .await;
+            return elicitation_url::response_result(&json!({"answers": answers}));
+        }
         let schema = &params["requestedSchema"];
         let mut questions = Vec::new();
         let form = crate::agents::elicitation_form::Form::new(schema, Some(&mut questions));
@@ -504,7 +506,9 @@ impl ShellRuntimeEventSink {
         payload["requestId"] = json!(id);
         payload["interactionScope"] = json!(turn);
         payload["interactionStatus"] = json!("pending");
-        payload["interactionKind"] = json!("mcp_form");
+        if !matches!(input, ShellInput::Url) {
+            payload["interactionKind"] = json!("mcp_form");
+        }
         payload["expiresAtUnixMs"] = json!(deadline);
         let item = json!({"id":format!("request-user-input-{id}"),"createdAt":created,"renderPayload":payload});
         let mut lease;

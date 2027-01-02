@@ -26,6 +26,29 @@ export function AssistantMarkdownImage({
   const { renderMarkdownImage, readMarkdownImage, resolveImageUrl } = useMarkdownServices()
   const insideLink = useContext(MarkdownLinkScope)
   const src = typeof props.src === 'string' ? props.src.trim() : ''
+  // ACP media is already embedded. Never forward its bytes to a host URL resolver.
+  if (src.startsWith('wegent://media/')) {
+    const source = src.slice('wegent://media/'.length)
+    if (/^image\/(?:png|jpeg|webp|gif|avif);base64,[A-Za-z0-9+/]+={0,2}$/.test(source)) {
+      return <img className="max-w-full rounded-lg" src={`data:${source}`} alt={props.alt ?? ''} />
+    }
+    if (
+      !insideLink &&
+      /^audio\/(?:mpeg|mp3|mp4|aac|wav|ogg|webm|flac);base64,[A-Za-z0-9+/]+={0,2}$/.test(source)
+    ) {
+      return (
+        <audio
+          className="max-w-full"
+          aria-label={props.alt || undefined}
+          data-testid="assistant-markdown-audio"
+          controls
+          preload="none"
+          src={`data:${source}`}
+        />
+      )
+    }
+    return <span>{props.alt}</span>
+  }
   if (
     src &&
     getMarkdownAttachmentId(src) === null &&

@@ -21,6 +21,7 @@ import { useId, useMemo, useState, useSyncExternalStore } from 'react'
 import {
   createProviderAccountSession,
   getProviderInstanceManager,
+  ProviderAccountButton,
   ProviderAccountStatus,
   type ProviderKind,
 } from './providers'
@@ -446,6 +447,17 @@ export function ConversationProvidersSettings() {
                   )}
                 </Button>
               ) : null}
+              {capabilities.connectInstalled && instance.installed !== false && !draft ? (
+                <ProviderAccountButton
+                  provider={{
+                    kind: instance.kind,
+                    id: instance.id,
+                    label: instance.label,
+                    executable: instance.resolved_executable ?? instance.executable,
+                  }}
+                  disabled={controlsDisabled}
+                />
+              ) : null}
               {capabilities.connectInstalled && !instance.available && !draft ? (
                 <Button
                   type="button"
@@ -695,6 +707,18 @@ export function ConversationProvidersSettings() {
                     : 'workbench.conversation_provider_remove'
                 )}
               </Button>
+            ) : null}
+            {draftCapabilities.custom && !confirmRemove ? (
+              <ProviderAccountButton
+                disabled={controlsDisabled || !draft.executable.trim() || !draft.label.trim()}
+                provider={{
+                  kind: draft.kind,
+                  label: draft.label.trim(),
+                  executable: draft.executable.trim(),
+                  args: providerArguments(draft.argsText),
+                  id: draft.id,
+                }}
+              />
             ) : null}
             {account && !confirmRemove ? (
               <Button

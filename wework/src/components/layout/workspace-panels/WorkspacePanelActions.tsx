@@ -1,3 +1,5 @@
+import type { RuntimeTaskAddress } from '@/types/api'
+import { useNativeSessionDialog } from '../useNativeSessionDialog'
 import { formatOperationError } from '@/lib/operation-error'
 import { TitlebarTooltip } from '@/components/topnav/TitlebarTooltip'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -51,6 +53,7 @@ import { WorkspaceOpenerMenu } from './LocalWorkspaceOpenerMenu'
 import { usesLocalProjectConfig } from './workspace-panel-tools'
 
 interface WorkspacePaneMenuProps extends WorkbenchPaneMenuProps {
+  nativeTask?: RuntimeTaskAddress
   currentProject?: ProjectWithTasks | null
   devices?: DeviceInfo[]
   workspaceTarget?: WorkspaceTarget | null
@@ -59,6 +62,7 @@ interface WorkspacePaneMenuProps extends WorkbenchPaneMenuProps {
 
 export const WorkspacePaneMenu = memo(function WorkspacePaneMenu({
   paneId,
+  nativeTask,
   onForkDialogOpenChange,
   currentProject = null,
   devices = [],
@@ -182,6 +186,9 @@ export const WorkspacePaneMenu = memo(function WorkspacePaneMenu({
     }
   }
 
+  const sessions = useNativeSessionDialog(
+    localOwner && !remoteWorkspaceSession ? nativeTask : undefined
+  )
   const showIde = Boolean(remoteWorkspaceSession && device && !isAppDevice(device))
   const showOpenMenu = localWorkspaceEnabled || showIde
   const controlId = localWorkspaceEnabled
@@ -194,7 +201,11 @@ export const WorkspacePaneMenu = memo(function WorkspacePaneMenu({
         data-testid={showOpenMenu ? controlId : undefined}
         data-current-opener={defaultOpener ?? undefined}
       >
-        <WorkbenchPaneMenu paneId={paneId} onForkDialogOpenChange={onForkDialogOpenChange}>
+        <WorkbenchPaneMenu
+          paneId={paneId}
+          onNativeSessions={sessions.open}
+          onForkDialogOpenChange={onForkDialogOpenChange}
+        >
           {showOpenMenu && (
             <WorkspaceOpenerMenu
               local={localWorkspaceEnabled}
@@ -214,6 +225,7 @@ export const WorkspacePaneMenu = memo(function WorkspacePaneMenu({
           )}
         </WorkbenchPaneMenu>
       </div>
+      {sessions.dialog}
       {openerLoadError && (
         <div
           role="alert"

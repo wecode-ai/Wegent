@@ -139,6 +139,8 @@ mod archives;
 mod assignment_receipts;
 pub(in crate::runtime_work) mod assignment_runtime_states;
 mod async_questions;
+#[path = "handler/providers/acp/native_sessions.rs"]
+mod native_sessions;
 mod providers;
 mod question_replies;
 mod response_blocks;

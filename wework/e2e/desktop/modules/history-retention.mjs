@@ -156,9 +156,11 @@ export async function seedHistoryRetention(executorHome, sqliteHome, parent) {
         )
       }
       insert.run(materialized, plain + '.zst', 1, parent)
-      db.prepare('INSERT INTO history.thread_history_projection_state VALUES (?, 128, 1)').run(
-        projected
-      )
+      db.prepare(
+        `INSERT INTO history.thread_history_projection_state
+        (thread_id, next_rollout_byte_offset, next_rollout_ordinal)
+        VALUES (?, 128, 1)`
+      ).run(projected)
       db.prepare(
         `INSERT INTO tasks.loop_items
         (id, resource_type, task_id, created_at, updated_at)

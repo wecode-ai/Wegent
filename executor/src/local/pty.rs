@@ -100,7 +100,7 @@ impl UnixPtyManager {
             #[cfg(unix)]
             fd: pair.master.as_raw_fd(),
             master: pair.master,
-            writer,
+            writer: Some(writer),
             killer,
             read_rx,
             exit_rx,
@@ -122,7 +122,7 @@ pub struct UnixPtyProcess {
     #[cfg(unix)]
     fd: Option<RawFd>,
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    writer: Option<Box<dyn Write + Send>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     read_rx: Receiver<PtyReadEvent>,
     exit_rx: Receiver<std::io::Result<u32>>,
@@ -141,9 +141,19 @@ impl UnixPtyProcess {
         self.fd
     }
 
+    /// Move only the blocking input stream to a worker. The caller retains
+    /// the child and can still terminate it to interrupt a blocked write.
+    pub(crate) fn take_writer(&mut self) -> Option<Box<dyn Write + Send>> {
+        self.writer.take()
+    }
+
     pub fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        let written = self.writer.write(data)?;
-        self.writer.flush()?;
+        let writer = self
+            .writer
+            .as_mut()
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?;
+        let written = writer.write(data)?;
+        writer.flush()?;
         Ok(written)
     }
 

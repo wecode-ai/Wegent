@@ -674,7 +674,7 @@ jobs:
           if [[ ",$WEWORK_E2E_SEGMENTS," == *",acp-conversation,"* ]]; then
             export WEWORK_E2E_ANTIGRAVITY_BINARY="$GITHUB_WORKSPACE/.ci-artifacts/antigravity-cli/antigravity"
             test "$("$WEWORK_E2E_ANTIGRAVITY_BINARY" --version)" = "1.5.29"
-            WEWORK_E2E_SEGMENTS="$WEWORK_E2E_SEGMENTS,antigravity-runtime"
+            WEWORK_E2E_SEGMENTS="$WEWORK_E2E_SEGMENTS,antigravity-runtime,acp-capabilities"
           fi
           if [[ "$CLAUDE_WITHOUT_CODEX" == "true" ]]; then
             segments=",$WEWORK_E2E_SEGMENTS,"

@@ -4894,6 +4894,10 @@ export function createLocalAppServices(
     deps.listCloudInstalledPlugins ?? (async () => [])
   )
   const composerCatalogApi: NonNullable<WorkbenchServices['composerCatalogApi']> = {
+    async sessionConfig(deviceId, taskId, change) {
+      if (deviceId !== (await getLocalDeviceId())) throw new Error('ACP session is not local')
+      return localCatalog.sessionConfig(deviceId, taskId, change)
+    },
     async readCatalog(address, forceRefresh, options) {
       const deviceId = await getLocalDeviceId()
       // New workspaces can open with the local alias before discovery completes.
