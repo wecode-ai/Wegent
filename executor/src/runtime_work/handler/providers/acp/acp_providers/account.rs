@@ -87,7 +87,11 @@ impl AccountBinding {
                 let tx = db
                     .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                     .map_err(store_error)?;
-                if *owner.revoked.borrow()
+                // Another panel may have revoked our lease while this operation
+                // was changing credentials. Its completion still invalidates
+                // leases acquired in the meantime, only for the same generation.
+                let finishing_change = revoke && owner.changing;
+                if (*owner.revoked.borrow() && !finishing_change)
                     || generation_in(&tx, &owner.instance)?.as_ref() != Some(&owner.generation)
                 {
                     return Err(failure());
@@ -485,6 +489,17 @@ fn account_changes_revoke_current_instance_leases_and_cursors_only() {
         let fresh = sessions.acquire(&provider.id, &revision).revocation();
         assert!(AccountBinding::check(&mut stale, true).await.is_err());
         assert!(!*fresh.borrow());
+        let mut concurrent = AccountBinding::capture(sessions.clone(), &provider).unwrap();
+        AccountBinding::check(&mut concurrent, false).await.unwrap();
+        AccountBinding::check(&mut owner, false).await.unwrap();
+        AccountBinding::check(&mut concurrent, true).await.unwrap();
+        assert!(*fresh.borrow());
+        let between = sessions.acquire(&provider.id, &revision).revocation();
+        AccountBinding::check(&mut owner, true).await.unwrap();
+        assert!(*between.borrow());
+        assert!(!*other.borrow());
+
+        let fresh = sessions.acquire(&provider.id, &revision).revocation();
         let mut interrupted = AccountBinding::capture(sessions.clone(), &provider).unwrap();
         AccountBinding::check(&mut interrupted, false)
             .await

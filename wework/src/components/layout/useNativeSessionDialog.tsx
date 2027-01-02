@@ -11,7 +11,7 @@ type Response = Awaited<ReturnType<NonNullable<RuntimeProvider['nativeSessions']
 type Action = 'list' | 'rename' | 'history' | 'options' | 'delete'
 interface State {
   key: string
-  busy?: Action
+  busy?: { action: Action }
   error?: boolean
   page?: Response
   detail?: Response
@@ -39,7 +39,8 @@ export function useNativeSessionDialog(task?: RuntimeTaskAddress) {
   const discarding = state?.confirm === 'discard'
   const close = () => {
     if (state && dirty) {
-      if (!busy) setCurrent({ ...state, confirm: discarding ? undefined : 'discard' })
+      if (state.busy?.action === 'rename' || state.busy?.action === 'delete') return
+      setCurrent({ ...state, confirm: discarding ? undefined : 'discard' })
       return
     }
     setCurrent(undefined)
@@ -50,7 +51,11 @@ export function useNativeSessionDialog(task?: RuntimeTaskAddress) {
     owner?: NonNullable<Response['sessions']>[number]
   ) {
     if (!request || busy) return
-    const pending = { ...state, key, busy: action, error: false }
+    const pending = { ...state, key, busy: { action }, error: false }
+    // Keep a read in flight across dismissal prompts. A late response can only
+    // release its own busy state once the user has moved to another view.
+    const settleRead = (previous?: State) =>
+      previous?.busy === pending.busy ? { ...previous, busy: undefined } : previous
     setCurrent(pending)
     try {
       const result = await request({
@@ -64,7 +69,7 @@ export function useNativeSessionDialog(task?: RuntimeTaskAddress) {
         ...(action === 'rename' && { title: title.trim() }),
       })
       setCurrent(previous => {
-        if (previous !== pending) return previous
+        if (previous !== pending) return settleRead(previous)
         if (action === 'delete') return { key, deleted: true }
         if (action === 'rename') {
           return {
@@ -92,7 +97,9 @@ export function useNativeSessionDialog(task?: RuntimeTaskAddress) {
         }
       })
     } catch {
-      setCurrent(previous => (previous === pending ? { ...state, key, error: true } : previous))
+      setCurrent(previous =>
+        previous === pending ? { ...state, key, error: true } : settleRead(previous)
+      )
     }
   }
   const open = () => void run('list')
@@ -265,7 +272,7 @@ export function useNativeSessionDialog(task?: RuntimeTaskAddress) {
               <Button
                 size="sm"
                 variant="outline"
-                disabled={busy}
+                disabled={busy && !discarding}
                 data-testid="acp-sessions-cancel"
                 onClick={() => setCurrent({ ...state, confirm: undefined })}
               >
@@ -275,7 +282,7 @@ export function useNativeSessionDialog(task?: RuntimeTaskAddress) {
             <Button
               size="sm"
               variant={state.confirm ? 'destructive' : 'destructive-ghost'}
-              disabled={busy}
+              disabled={busy && !discarding}
               data-testid={
                 discarding
                   ? 'acp-sessions-discard'
