@@ -923,7 +923,7 @@ fn transcript_user_preview(content: &str) -> String {
     )
 }
 
-fn truncate_navigation_preview(content: &str) -> String {
+pub(super) fn truncate_navigation_preview(content: &str) -> String {
     let mut preview = String::new();
     let mut space = false;
     let mut count = 0;

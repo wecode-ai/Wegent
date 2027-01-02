@@ -2764,8 +2764,19 @@ export function createRuntimeWorkApiFromIpc(
     ): Promise<RuntimeTranscriptSearchResponse> {
       return requestWithLocalDevice('runtime.tasks.transcript.search', data)
     },
-    searchRuntimeWork(data: RuntimeWorkSearchRequest): Promise<RuntimeWorkSearchResponse> {
-      return requestWithLocalDevice('runtime.tasks.search', data)
+    async searchRuntimeWork(data: RuntimeWorkSearchRequest): Promise<RuntimeWorkSearchResponse> {
+      const response: RuntimeWorkSearchResponse = await requestWithLocalDevice(
+        'runtime.tasks.search',
+        data
+      )
+      if (transportLabel === 'Cloud') return response
+      return {
+        items: response.items.map(item => ({
+          ...item,
+          deviceSource: 'local',
+          deviceName: options.resolveDeviceName?.(item.address.deviceId)?.trim() || item.deviceName,
+        })),
+      }
     },
     searchRuntimeWorkspace(
       data: RuntimeWorkspaceSearchRequest
@@ -4121,6 +4132,8 @@ export function createLocalAppServices(
       materializeRuntimeTask: deps.materializeRuntimeTask,
       resolveCloudDeviceId: deps.resolveCloudDeviceId,
       getLocalRuntimeSidebarIdentity,
+      resolveDeviceName: id =>
+        id === lastStatus?.deviceId ? (lastStatus?.deviceName ?? undefined) : undefined,
       prepareLocalModelCatalog: async () => {
         await ensureStatus()
       },

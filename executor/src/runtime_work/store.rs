@@ -258,6 +258,7 @@ pub(crate) struct RuntimeWorkStore {
 }
 
 mod frozen_navigation;
+mod search_preview;
 use frozen_navigation::FrozenRows;
 
 // Only sealed rows may be skipped. A peer commit must be attributable
