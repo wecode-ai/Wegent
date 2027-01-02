@@ -7,6 +7,7 @@ license.workspace = true
 description = "Remote workspace authorization, status, file transport, and projections"
 
 [dependencies]
+tokio = { workspace = true, features = ["macros"] }
 zip.workspace = true
 wegent-identity = { workspace = true }
 wegent-http-compat = { workspace = true }

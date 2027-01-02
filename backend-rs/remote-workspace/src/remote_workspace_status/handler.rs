@@ -15,6 +15,7 @@ use serde_json::json;
 use tracing::warn;
 
 use super::app_state::AppState;
+use super::http_deps::HttpDependencies;
 use super::subtask_history;
 use super::task_detail;
 
@@ -84,12 +85,20 @@ async fn status(
         }
     };
 
-    let sandbox_payload = get_sandbox_payload(state, task_id)
+    let binding = connected_executor_binding(&detail.subtasks);
+    let response = workspace_status(&state.http, task_id, binding).await?;
+    Ok((StatusCode::OK, response))
+}
+
+async fn workspace_status(
+    http: &HttpDependencies,
+    task_id: i64,
+    binding: Option<(String, String)>,
+) -> Result<RemoteWorkspaceStatusResponse, StatusError> {
+    let sandbox = get_sandbox_payload(http, task_id)
         .await
         .map_err(internal_error)?;
-    let connected =
-        connected_executor_binding(&detail.subtasks).is_some() || sandbox_payload.is_some();
-
+    let connected = binding.is_some() || matches!(sandbox, SandboxLookup::Found(_));
     let response = if !connected {
         RemoteWorkspaceStatusResponse {
             connected: false,
@@ -97,26 +106,25 @@ async fn status(
             root_path: format!("{WORKSPACE_ROOT}/{task_id}"),
             reason: Some("not_connected"),
         }
+    } else if matches!(&sandbox, SandboxLookup::Found(payload) if payload.sandbox_available()) {
+        RemoteWorkspaceStatusResponse {
+            connected: true,
+            available: true,
+            root_path: SANDBOX_HOME_ROOT.to_string(),
+            reason: None,
+        }
     } else {
-        // `_resolve_workspace_base_url`: the sandbox payload is re-queried
-        // when the first query produced none, then falls back to the
-        // connected executor binding's address lookup.
-        let base_url =
-            resolve_workspace_base_url(state, task_id, &detail.subtasks, &sandbox_payload)
-                .await
-                .map_err(internal_error)?;
+        let base_url = resolve_base_url(http, task_id, sandbox, binding)
+            .await
+            .map_err(internal_error)?;
         let (available, root_path, reason) = match base_url.as_deref() {
             None => (
                 false,
                 format!("{WORKSPACE_ROOT}/{task_id}"),
                 Some("sandbox_not_running"),
             ),
-            Some(_) if sandbox_available(&sandbox_payload) => {
-                (true, SANDBOX_HOME_ROOT.to_string(), None)
-            }
             Some(base_url) => {
-                match resolve_executor_workspace_root(state.http.client(), base_url, task_id).await
-                {
+                match resolve_executor_workspace_root(http.client(), base_url, task_id).await {
                     Ok(root_path) => (true, root_path, None),
                     Err(ResolveWorkspaceRootError::NotFound) => (
                         false,
@@ -135,7 +143,7 @@ async fn status(
         }
     };
 
-    Ok((StatusCode::OK, response))
+    Ok(response)
 }
 
 fn workspace_root_status_error(error: ResolveWorkspaceRootError) -> StatusError {
@@ -152,62 +160,91 @@ fn workspace_root_status_error(error: ResolveWorkspaceRootError) -> StatusError 
     }
 }
 
-/// `RemoteWorkspaceService._get_sandbox_payload`: a non-200 or undecodable
-/// sandbox response yields no payload, not an error.
+enum SandboxLookup {
+    Found(ExecutorPayload),
+    Missing,
+    Failed,
+}
+
 async fn get_sandbox_payload(
-    state: &AppState<impl Mysql, impl brz_redis::Redis>,
+    http: &HttpDependencies,
     task_id: i64,
-) -> anyhow::Result<Option<ExecutorPayload>> {
-    let endpoint = state.http.sandbox_status_endpoint(task_id)?;
+) -> anyhow::Result<SandboxLookup> {
+    let endpoint = http.sandbox_status_endpoint(task_id)?;
     let response = match endpoint.get().send().await {
         Ok(response) => response,
         Err(error) => {
             warn!(%task_id, %error, "[remote_workspace] sandbox query failed");
-            return Ok(None);
+            return Ok(SandboxLookup::Failed);
         }
     };
+    if response.status().as_u16() == 404 {
+        return Ok(SandboxLookup::Missing);
+    }
     if response.status().as_u16() != 200 {
         warn!(
             %task_id,
             status = response.status().as_u16(),
             "[remote_workspace] sandbox query non_200"
         );
-        return Ok(None);
+        return Ok(SandboxLookup::Failed);
     }
     Ok(response
         .bytes()
         .await
         .ok()
-        .and_then(|body| ExecutorPayload::parse(&body)))
+        .and_then(|body| ExecutorPayload::parse(&body))
+        .map_or(SandboxLookup::Failed, SandboxLookup::Found))
 }
 
-/// `RemoteWorkspaceService._resolve_workspace_base_url`: the sandbox payload
-/// when available, else the executor address fallback
-/// (`_get_executor_payload` + status/base_url interpretation). A `None`
-/// sandbox payload is re-queried first, exactly like the source's
-/// `if sandbox_payload is None: sandbox_payload = self._get_sandbox_payload(...)`.
-async fn resolve_workspace_base_url(
-    state: &AppState<impl Mysql, impl brz_redis::Redis>,
+async fn resolve_base_url(
+    http: &HttpDependencies,
     task_id: i64,
-    subtasks: &[subtask_history::SubtaskRow],
-    sandbox_payload: &Option<ExecutorPayload>,
+    sandbox: SandboxLookup,
+    binding: Option<(String, String)>,
 ) -> anyhow::Result<Option<String>> {
-    let sandbox_payload = match sandbox_payload {
-        Some(payload) => Some(payload.clone()),
-        None => get_sandbox_payload(state, task_id).await?,
-    };
-    if sandbox_available(&sandbox_payload)
-        && let Some(base_url) = sandbox_payload
-            .as_ref()
-            .and_then(|payload| payload.base_url.as_deref())
-            .filter(|base_url| !base_url.is_empty())
-    {
-        return Ok(Some(base_url.trim_end_matches('/').to_string()));
-    }
-    let Some((executor_name, executor_namespace)) = connected_executor_binding(subtasks) else {
+    let Some((name, namespace)) = binding else {
         return Ok(None);
     };
-    let executor_payload = get_executor_payload(state, &executor_name, &executor_namespace).await?;
+    let address = resolve_executor_base_url(http, &name, &namespace);
+    // A definitive miss needs no retry. On transport or manager failure,
+    // overlap the existing recovery attempt with address resolution while
+    // preserving sandbox priority and cancelling an unneeded address lookup.
+    if !matches!(sandbox, SandboxLookup::Failed) {
+        return address.await;
+    }
+    recover_base_url(get_sandbox_payload(http, task_id), address).await
+}
+
+async fn recover_base_url(
+    retry: impl Future<Output = anyhow::Result<SandboxLookup>>,
+    address: impl Future<Output = anyhow::Result<Option<String>>>,
+) -> anyhow::Result<Option<String>> {
+    tokio::pin!(address);
+    tokio::pin!(retry);
+    let (sandbox, resolved) = tokio::select! {
+        result = &mut retry => (result?, None),
+        result = &mut address => (retry.await?, Some(result)),
+    };
+    if let SandboxLookup::Found(payload) = sandbox
+        && payload.sandbox_available()
+    {
+        return Ok(payload
+            .base_url
+            .map(|url| url.trim_end_matches('/').to_string()));
+    }
+    match resolved {
+        Some(result) => result,
+        None => address.await,
+    }
+}
+
+async fn resolve_executor_base_url(
+    http: &HttpDependencies,
+    name: &str,
+    namespace: &str,
+) -> anyhow::Result<Option<String>> {
+    let executor_payload = get_executor_payload(http, name, namespace).await?;
     let Some(payload) = executor_payload else {
         return Ok(None);
     };
@@ -231,11 +268,11 @@ async fn resolve_workspace_base_url(
 /// Transport failures, non-200 responses, and non-object payloads yield
 /// `None`, not an error.
 async fn get_executor_payload(
-    state: &AppState<impl Mysql, impl brz_redis::Redis>,
+    http: &HttpDependencies,
     executor_name: &str,
     executor_namespace: &str,
 ) -> anyhow::Result<Option<ExecutorPayload>> {
-    let endpoint = state.http.executor_address_endpoint()?;
+    let endpoint = http.executor_address_endpoint()?;
     let response = endpoint
         .get()
         .query(&[
@@ -267,12 +304,6 @@ async fn get_executor_payload(
         return Ok(None);
     }
     Ok(body.as_deref().and_then(ExecutorPayload::parse))
-}
-
-fn sandbox_available(payload: &Option<ExecutorPayload>) -> bool {
-    payload
-        .as_ref()
-        .is_some_and(ExecutorPayload::sandbox_available)
 }
 
 /// `RemoteWorkspaceService._has_executor_binding` via
@@ -325,11 +356,10 @@ fn internal_error(error: anyhow::Error) -> StatusError {
 mod tests {
     use super::*;
     fn sandbox_available(value: &Option<serde_json::Value>) -> bool {
-        super::sandbox_available(
-            &value
-                .as_ref()
-                .and_then(|value| ExecutorPayload::parse(&serde_json::to_vec(value).unwrap())),
-        )
+        value
+            .as_ref()
+            .and_then(|value| ExecutorPayload::parse(&serde_json::to_vec(value).unwrap()))
+            .is_some_and(|p| p.sandbox_available())
     }
 
     #[test]
@@ -339,5 +369,51 @@ mod tests {
         let stopped = json!({"status": "stopped", "base_url": "http://sandbox"});
         assert!(!sandbox_available(&Some(stopped)));
         assert!(!sandbox_available(&None));
+    }
+
+    #[tokio::test]
+    async fn recovered_sandbox_takes_priority_over_executor_address() {
+        let recovered = || {
+            SandboxLookup::Found(ExecutorPayload {
+                status: Some("running".into()),
+                base_url: Some("http://sandbox/".into()),
+            })
+        };
+        let (ready, wait) = tokio::sync::oneshot::channel();
+        let retry = async {
+            wait.await?;
+            Ok(recovered())
+        };
+        let address = async {
+            ready.send(()).unwrap();
+            Ok(Some("http://executor".to_string()))
+        };
+        let result = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            let url = recover_base_url(retry, address).await.unwrap();
+            assert_eq!(url.as_deref(), Some("http://sandbox"));
+            recover_base_url(async { Ok(recovered()) }, std::future::pending())
+                .await
+                .unwrap()
+        })
+        .await
+        .expect("sandbox recovery must not wait for the executor");
+        assert_eq!(result.as_deref(), Some("http://sandbox"));
+    }
+
+    #[tokio::test]
+    async fn missing_sandbox_uses_executor_address_without_repeating_the_lookup() {
+        use crate::remote_workspace_tree::workspace_root::test_support::server;
+        let (url, requests) = server([(404, "{}"), (200, r#"{"status":"stopped"}"#)]).await;
+        let http = HttpDependencies::new(brz_http::Client::builder().build().unwrap(), &url);
+        let status = workspace_status(&http, 42, Some(("worker".into(), "default".into())))
+            .await
+            .ok()
+            .expect("workspace status");
+        assert!(status.connected);
+        assert!(!status.available);
+        assert_eq!(status.reason, Some("sandbox_not_running"));
+        let requests = requests.await.unwrap();
+        assert!(requests[0].starts_with("GET /executor-manager/sandboxes/42 "));
+        assert!(requests[1].starts_with("GET /executor-manager/executor/address?"));
     }
 }
