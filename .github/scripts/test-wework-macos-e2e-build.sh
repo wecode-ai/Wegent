@@ -170,29 +170,52 @@ test "$reference_after_template_data" != "$(resolve_reference)"
 
 ruby -ryaml - "$script_dir/../actions/build-wework-macos-e2e/action.yml" >"$temp_dir/build.sh" <<'RUBY'
 steps = YAML.load_file(ARGV.fetch(0)).fetch('runs').fetch('steps')
-build = steps.find { |step| step['name'] == 'Build Wework Electron E2E application' }.fetch('run')
-prepare = steps.find { |step| step['name'] == 'Build native runtimes and install dependencies' }.fetch('run')
-puts "(set -e\n#{prepare}\n) || exit $?".sub('$HOME/.cache/wegent/wework-macos-e2e-runtimes', '$TEST_RUNTIME_ROOT')
-puts build.sub('$HOME/.cache/wegent/wework-macos-e2e-runtimes', '$TEST_RUNTIME_ROOT')
+# Run the actual build steps in order. Snapshot the runtime locally at the cache
+# upload boundary so a subsequent Cargo failure cannot hide an ordering bug.
+steps.each do |step|
+  if %w[native native-backend package].include?(step['id'])
+    puts %q{if grep -Fxq 'build-backend=true' "$GITHUB_OUTPUT"; then} if step['id'] == 'native-backend'
+    puts '('
+    puts step.fetch('run').sub('$HOME/.cache/wegent/wework-macos-e2e-runtimes', '$TEST_RUNTIME_ROOT')
+    puts ')'
+    puts 'fi' if step['id'] == 'native-backend'
+  end
+  if step['name'] == 'Save macOS arm64 executor runtime'
+    puts <<~'SH'
+      if [[ "$DEFER_BACKEND" == true ]]; then
+        test -s "$TEST_RUNTIME_ROOT/wegent-executor"
+        test -x "$TEST_RUNTIME_ROOT/wegent-executor"
+        cp "$TEST_RUNTIME_ROOT/wegent-executor" "$TEST_RUNTIME_ROOT/saved-executor"
+        echo save >> "$BUILD_EVENTS"
+      fi
+    SH
+  end
+end
 RUBY
 
 mkdir -p "$repo/bin"
-cat >"$repo/.github/scripts/build-macos-e2e-runtimes.sh" <<'EOF'
-#!/usr/bin/env bash
-set -euo pipefail
-echo runtimes >> "$BUILD_EVENTS"
-if ((FAIL_RUNTIME_BUILD)); then exit "$FAIL_RUNTIME_BUILD"; fi
-mkdir -p "$(dirname "$1")"
-for destination in "$@"; do
-  printf '#!/bin/sh\nexit 0\n' > "$destination"
-  chmod +x "$destination"
-done
-EOF
 cat >"$repo/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "$*" == *"backend-rs/Cargo.toml"* ]]; then
+  echo backend >> "$BUILD_EVENTS"
+  if [[ "$DEFER_BACKEND" == true ]]; then
+    test -x "$TEST_RUNTIME_ROOT/saved-executor"
+    cmp "$TEST_RUNTIME_ROOT/wegent-executor" "$TEST_RUNTIME_ROOT/saved-executor"
+  fi
+  if ((FAIL_BACKEND)); then exit 1; fi
+  output="$CARGO_TARGET_DIR/debug/wegent-backend-rs"
+  mkdir -p "$(dirname "$output")"
+  printf '#!/bin/sh\nexit 0\n' > "$output"
+  chmod +x "$output"
+  exit 0
+fi
 echo executor >> "$BUILD_EVENTS"
-[[ "$*" == *"--config profile.release.package.wegent-executor.opt-level=$EXECUTOR_OPT_LEVEL" ]]
+if [[ "$INCLUDE_BACKEND" == true ]]; then
+  [[ "$*" == *"--features antigravity-desktop-e2e"* ]]
+else
+  [[ "$*" == *"--config profile.release.package.wegent-executor.opt-level=$EXECUTOR_OPT_LEVEL" ]]
+fi
 if [[ "$EXPECT_WARM" == true || "$EXECUTOR_OPT_LEVEL" != 0 ]]; then
   test -z "${CARGO_PROFILE_RELEASE_OPT_LEVEL:-}"
 else
@@ -226,10 +249,10 @@ chmod +x "$repo/.github/scripts/build-macos-e2e-runtimes.sh" "$repo/bin/pnpm" "$
 
 verify_build() {
   local include_backend="$1" fail_runtime="$2" fail_install="$3" expected="$4" opt_level="${5:-3}"
-  local warm="${6:-false}" restored="${7:-false}" matched="${8:-}"
-  local primary=target-current
-  if [[ "$restored" == true ]]; then primary=""; fi
-  local case_id="$include_backend-$fail_runtime-$fail_install-$opt_level-$warm-$restored-$matched"
+  local warm="${6:-false}" restored="${7:-false}" matched="${8:-}" fail_backend="${9:-0}"
+  local primary=target-current defer_backend="$include_backend"
+  if [[ "$restored" == true ]]; then primary=""; defer_backend=false; fi
+  local case_id="$include_backend-$fail_runtime-$fail_install-$opt_level-$warm-$restored-$matched-$fail_backend"
   local events="$temp_dir/build-$case_id.events" status=0
   touch "$events" "$temp_dir/output-$case_id"
   if [[ "$restored" == true ]]; then
@@ -243,10 +266,12 @@ verify_build() {
       EXECUTOR_OPT_LEVEL="$opt_level" EXPECT_WARM="$warm" \
       EXECUTOR_PRIMARY="$primary" EXECUTOR_MATCH="$matched" BACKEND_PRIMARY="" BACKEND_MATCH="" \
       WEWORK_EXECUTOR_TARGET_DIR="$temp_dir/target-$case_id" \
+      WEWORK_BACKEND_RS_TARGET_DIR="$temp_dir/backend-$case_id" \
+      DEFER_BACKEND="$defer_backend" FAIL_BACKEND="$fail_backend" \
       FAIL_RUNTIME_BUILD="$fail_runtime" FAIL_DEPENDENCIES="$fail_install" \
       bash -e -o pipefail "$temp_dir/build.sh"
   ) || status=$?
-  test "$status" -eq "$((fail_install || fail_runtime))"
+  test "$status" -eq "$((fail_install || fail_runtime || fail_backend))"
   test "$(cat "$events")" = "$expected"
   if [[ "$restored" == true ]]; then
     test ! -s "$temp_dir/output-$case_id"
@@ -260,8 +285,10 @@ verify_build() {
   fi
 }
 
-verify_build true 0 0 $'runtimes\npackage'
-verify_build true 1 0 runtimes
+verify_build true 0 0 $'executor\nsave\nbackend' 3 false false "" 1
+verify_build true 0 0 $'executor\nsave\nbackend\npackage'
+verify_build true 0 0 $'backend\npackage' 3 false true
+verify_build true 1 0 executor
 verify_build false 0 0 $'executor\npackage' 0
 verify_build false 0 0 $'executor\npackage' 1
 verify_build false 0 0 $'executor\npackage' 1 true false target-current
