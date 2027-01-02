@@ -1,4 +1,17 @@
 import React from 'react'
+import {
+  mountNotifications as renderNotifications,
+  native,
+  resetNotifications,
+  phone,
+  pendingReview,
+  remote,
+  question,
+  reused,
+  result,
+  response,
+  waitingForInput,
+} from './taskNotificationTestFixtures'
 import { adaptRuntimeWorkListResponse } from '@/domain/runtimeWorkAdapter'
 
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
@@ -12,17 +25,6 @@ import {
 import { useRuntimeLifecycleEvents } from './useRuntimeLifecycleEvents'
 import type { RuntimeStream } from '@/services/runtimeStream'
 import { RuntimeApi } from '@/services/runtimeApi'
-import {
-  mountNotifications as renderNotifications,
-  phone,
-  pendingReview,
-  remote,
-  question,
-  reused,
-  result,
-  response,
-  waitingForInput,
-} from './taskNotificationTestFixtures'
 const errorAlert = vi.hoisted(() => vi.fn())
 vi.mock('@/services/errorAlerts', () => ({ showErrorAlert: errorAlert }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'test-id' }))
@@ -173,44 +175,6 @@ it('keeps an outcome that arrives while a send is already projected as running',
   expect(takeMobileTaskOutcome(address)).toBe('failure')
 })
 
-const native = vi.hoisted(() => ({
-  app: { currentState: 'background', addEventListener: vi.fn() },
-  platform: { OS: 'ios', Version: 34 },
-  permission: vi.fn(),
-  request: vi.fn(),
-  channel: vi.fn(),
-  schedule: vi.fn(),
-  read: vi.fn(),
-  write: vi.fn(),
-  last: vi.fn(),
-  clear: vi.fn(),
-  listen: vi.fn(),
-  settings: vi.fn(),
-}))
-
-vi.mock('react-native', () => ({
-  AppState: native.app,
-  Platform: native.platform,
-  Linking: { openSettings: native.settings },
-}))
-vi.mock('expo-secure-store', () => ({
-  getItemAsync: native.read,
-  setItemAsync: native.write,
-  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 1,
-}))
-vi.mock('expo-notifications', () => ({
-  AndroidImportance: { HIGH: 4, NONE: 0 },
-  IosAuthorizationStatus: { PROVISIONAL: 3 },
-  DEFAULT_ACTION_IDENTIFIER: 'open',
-  getPermissionsAsync: native.permission,
-  requestPermissionsAsync: native.request,
-  setNotificationChannelAsync: native.channel,
-  scheduleNotificationAsync: native.schedule,
-  getLastNotificationResponse: native.last,
-  clearLastNotificationResponse: native.clear,
-  addNotificationResponseReceivedListener: native.listen,
-}))
-
 async function mountNotifications(enabled = true) {
   const mounted = await renderNotifications(enabled)
   renderer = mounted.renderer
@@ -218,14 +182,7 @@ async function mountNotifications(enabled = true) {
 }
 
 describe('task notifications through live runtime events', () => {
-  beforeEach(() => {
-    native.app.addEventListener.mockReturnValue({ remove: vi.fn() })
-    native.platform.OS = 'ios'
-    native.app.currentState = 'background'
-    native.permission.mockResolvedValue({ granted: true })
-    native.read.mockResolvedValue('true')
-    native.listen.mockReturnValue({ remove: vi.fn() })
-  })
+  beforeEach(resetNotifications)
   it('delivers only new background results and pending questions, scoped by device and turn', async () => {
     const { emit, hasQueued, pendingSignals } = await mountNotifications()
     expect(native.request).not.toHaveBeenCalled()
@@ -319,18 +276,24 @@ describe('task notifications through live runtime events', () => {
     }
   })
 
-  it.each(['patch', 'answer', 'cancel', 'pending', 'nested'])(
+  it.each(['patch', 'answer', 'cancel', 'pending', 'nested', 'completed', 'missing', 'idle'])(
     'rechecks a question after the executor goes idle during a preference read (%s)',
     async action => {
-      const { emit, ask, update, pendingSignals, holdPreference } = await mountNotifications()
+      const { emit, ask, update, pendingSignals, readList, holdPreference } =
+        await mountNotifications()
       const allow = holdPreference()
       await act(async () => {
         emit(remote, 'response.created')
         ask(0)
       })
       await act(async () => {
+        const earlier = action === 'pending' ? readList(true) : undefined
         const exit = action === 'nested' ? { response: waitingForInput } : waitingForInput
-        emit(remote, 'response.completed', exit)
+        const done = { task: { taskId: remote.taskId, interactionStatus: null } }
+        emit(remote, 'response.completed', action === 'completed' ? done : exit)
+        earlier?.()
+        if (action === 'missing') readList(false)()
+        if (action === 'idle') readList(true)(false, done.task)
         ask(1)
         if (action === 'patch') update(0, 'answered')
         if (action === 'answer')
@@ -343,14 +306,14 @@ describe('task notifications through live runtime events', () => {
         }
         allow()
       })
-      const expected = action === 'pending' || action === 'nested' ? 1 : 0
-      expect(native.schedule).toHaveBeenCalledTimes(expected)
-      if (expected) expect(native.schedule.mock.lastCall![0].content.title).toBe('任务需要你回复')
+      const expected = action === 'pending' || action === 'nested' ? ['任务需要你回复'] : []
+      if (action === 'completed') expected.push('任务已完成')
+      expect(native.schedule.mock.calls.map(([request]) => request.content.title)).toEqual(expected)
       await act(async () => {
         emit(remote, 'response.created', {}, 'next')
         emit(remote, 'response.block.created', question, 'next')
       })
-      expect(native.schedule).toHaveBeenCalledTimes(expected + 1)
+      expect(native.schedule).toHaveBeenCalledTimes(expected.length + 1)
     }
   )
 
@@ -669,6 +632,42 @@ describe('task notifications through live runtime events', () => {
         allow()
       })
       expect(native.schedule).toHaveBeenCalledTimes(4)
+    }
+  )
+
+  it.each([true, false])(
+    'retires missing tasks only on a complete device list (hidden=%s)',
+    async hidden => {
+      const { emit, readList, ask, holdPreference } = await mountNotifications()
+      const read = () => readList(hidden)
+      for (const count of [1, 2]) {
+        read()(true)
+        await act(async () => ask(1))
+        readList(hidden, false)()
+        read()(true, { running: undefined })
+        read()(true)
+        await act(async () => ask(1))
+        expect(native.schedule).toHaveBeenCalledTimes(count)
+        read()()
+      }
+      const allow = holdPreference()
+      const deferred = { ...remote, taskId: 'deferred' }
+      await act(async () => {
+        emit(remote, 'response.created')
+        ask(1)
+        emit(deferred, 'response.created')
+        emit(deferred, 'response.completed', { task: { goalStatus: 'active' } })
+      })
+      await act(async () => {
+        const earlier = read()
+        ask(2)
+        earlier()
+        emit(deferred, 'runtime.goal.cleared')
+        allow()
+      })
+      expect(native.schedule.mock.calls.map(([r]) => r.content.title)).toEqual(
+        Array(4).fill('任务需要你回复')
+      )
     }
   )
 

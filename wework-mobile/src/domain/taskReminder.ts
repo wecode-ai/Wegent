@@ -282,17 +282,40 @@ type Delivery = {
   failed?: () => void
 }
 
+// Rebuild from the smaller side. Dropping an entire inventory never walks old receipts.
+function retained<T>(receipts: Map<string, T>, candidates: ReadonlySet<string>) {
+  if (!receipts.size) return receipts
+  const next = new Map<string, T>()
+  const keys = candidates.size < receipts.size ? candidates : receipts.keys()
+  for (const key of keys) {
+    const receipt = receipts.get(key)
+    if (receipt && candidates.has(key)) next.set(key, receipt)
+  }
+  return next
+}
+
 // Per account and device. Retain live questions and results only through delivery.
 export class TaskReminderReceipts {
   private version = 0
-  private readonly questions = new Map<string, QuestionTurn>()
-  private readonly results = new Map<string, PendingResult>()
+  private questions = new Map<string, QuestionTurn>()
+  private results = new Map<string, PendingResult>()
+
+  constructor(private readonly changed: (key: string) => void) {}
+
+  private advance(key: string) {
+    this.changed(key)
+    return ++this.version
+  }
 
   // Match only receipts that predate the read, including when a task ID is reused.
   observeList(deliver: (taskId: string, kind: ResultKind, subtaskId?: string) => void) {
     if (!this.questions.size && !this.results.size) return
     const version = this.version
     return {
+      retain: (candidates: ReadonlySet<string>) => {
+        this.questions = retained(this.questions, candidates)
+        this.results = retained(this.results, candidates)
+      },
       matches: (key: string) => {
         const tracked = this.results.get(key) ?? this.questions.get(key)
         return tracked !== undefined && tracked.version <= version
@@ -303,7 +326,11 @@ export class TaskReminderReceipts {
         const kind = pending && updateSnapshot(pending, record(task))
         if (pending && !kind) return
         if (task.running) return this.runningChanged(key, true)
-        this.terminal(key, task.executionState?.outcome === 'cancelled')
+        this.terminal(
+          key,
+          task.executionState?.outcome === 'cancelled' || task.status === 'archived'
+        )
+        if (task.interactionStatus === null) this.questions.delete(key)
         if (!kind || kind === 'waiting') return
         this.results.delete(key)
         if (kind !== 'cancelled') deliver(key, kind, pending?.subtaskId)
@@ -317,14 +344,17 @@ export class TaskReminderReceipts {
     if (this.questions.get(key)?.idle) this.questions.delete(key)
   }
 
-  terminal(key: string, cancelled: boolean, subtaskId?: string) {
-    if (cancelled && !isOtherRuntimeTurn(this.results.get(key)?.subtaskId, subtaskId))
+  terminal(key: string, settled: boolean, subtaskId?: string) {
+    if (settled && !isOtherRuntimeTurn(this.results.get(key)?.subtaskId, subtaskId))
       this.results.delete(key)
     const turn = this.questions.get(key)
     if (!turn || isOtherRuntimeTurn(turn.subtaskId, subtaskId)) return
     // Keep a waiting question reachable by its answer until the last check finishes.
-    if (turn.inFlight && !cancelled) turn.idle = true
-    else this.questions.delete(key)
+    if (!turn.inFlight || settled) this.questions.delete(key)
+    else if (!turn.idle) {
+      turn.idle = true
+      turn.version = this.advance(key)
+    }
   }
 
   private turn(key: string, subtaskId?: string) {
@@ -344,11 +374,11 @@ export class TaskReminderReceipts {
     if (receipt) receipt.answered = true
     else if (running) turn.entries.set(id, { answered: true })
     else return
-    turn.version = ++this.version
+    turn.version = this.advance(key)
   }
 
   private result(key: string, kind: ResultKind, subtaskId?: string): Delivery {
-    const token = { version: ++this.version, subtaskId }
+    const token = { version: this.advance(key), subtaskId }
     this.results.set(key, token)
     const valid = () => this.results.get(key) === token
     return {
@@ -374,7 +404,7 @@ export class TaskReminderReceipts {
       if (!pending?.deferred) return
       const kind = updateResult(pending.deferred, reminder.event)
       if (kind === 'waiting') {
-        pending.version = ++this.version
+        pending.version = this.advance(key)
         return
       }
       if (!kind) return
@@ -385,7 +415,7 @@ export class TaskReminderReceipts {
     if (reminder.kind === 'question') {
       const turn = this.turn(key, reminder.subtaskId)
       if (turn.entries.has(reminder.id)) return
-      turn.version = ++this.version
+      turn.version = this.advance(key)
       const receipt = { answered: false }
       turn.entries.set(reminder.id, receipt)
       turn.inFlight++
@@ -407,7 +437,7 @@ export class TaskReminderReceipts {
     }
     if (reminder.deferred)
       this.results.set(key, {
-        version: ++this.version,
+        version: this.advance(key),
         subtaskId: reminder.deferred.subtaskId,
         deferred: reminder.deferred,
       })

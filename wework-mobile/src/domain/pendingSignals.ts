@@ -21,6 +21,7 @@ export function createPendingSignals(lifecycle: RuntimeTaskLifecycleProjection) 
   return {
     subscribeRunning: lifecycle.subscribeRunning,
     subscribeListed: lifecycle.subscribeListed,
+    receiptChanged: lifecycle.receiptChanged,
     isRunning: (address: RuntimeTaskAddress) =>
       lifecycle.isRunning(runtimeTaskKey(address), undefined, address),
     subscribeHiddenStop(listener: StopListener) {

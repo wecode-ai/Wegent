@@ -11,6 +11,55 @@ import { RuntimeTaskLifecycleProjection } from '@/domain/runtimeTaskLifecycle'
 import { useRuntimeLifecycleEvents } from './useRuntimeLifecycleEvents'
 import type { RuntimeStream } from '@/services/runtimeStream'
 
+const native = vi.hoisted(() => ({
+  app: { currentState: 'background', addEventListener: vi.fn() },
+  platform: { OS: 'ios', Version: 34 },
+  permission: vi.fn(),
+  request: vi.fn(),
+  channel: vi.fn(),
+  schedule: vi.fn(),
+  read: vi.fn(),
+  write: vi.fn(),
+  last: vi.fn(),
+  clear: vi.fn(),
+  listen: vi.fn(),
+  settings: vi.fn(),
+}))
+
+vi.mock('react-native', () => ({
+  AppState: native.app,
+  Platform: native.platform,
+  Linking: { openSettings: native.settings },
+}))
+vi.mock('expo-secure-store', () => ({
+  getItemAsync: native.read,
+  setItemAsync: native.write,
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 1,
+}))
+vi.mock('expo-notifications', () => ({
+  AndroidImportance: { HIGH: 4, NONE: 0 },
+  IosAuthorizationStatus: { PROVISIONAL: 3 },
+  DEFAULT_ACTION_IDENTIFIER: 'open',
+  getPermissionsAsync: native.permission,
+  requestPermissionsAsync: native.request,
+  setNotificationChannelAsync: native.channel,
+  scheduleNotificationAsync: native.schedule,
+  getLastNotificationResponse: native.last,
+  clearLastNotificationResponse: native.clear,
+  addNotificationResponseReceivedListener: native.listen,
+}))
+
+export { native }
+
+export function resetNotifications() {
+  native.app.addEventListener.mockReturnValue({ remove: vi.fn() })
+  native.platform.OS = 'ios'
+  native.app.currentState = 'background'
+  native.permission.mockResolvedValue({ granted: true })
+  native.read.mockResolvedValue('true')
+  native.listen.mockReturnValue({ remove: vi.fn() })
+}
+
 export const phone = { taskId: 'shared', deviceId: 'mobile-local:phone' }
 export const remote = { taskId: 'shared', deviceId: 'remote' }
 export const waitingForInput = {
@@ -191,13 +240,16 @@ export async function mountNotifications(remoteEnabled = true) {
         subtaskId
       )
     },
-    readList(hidden: boolean) {
+    readList(hidden: boolean, complete = true) {
       const { deviceId, taskId } = remote
       const version = lifecycle.workVersion(deviceId)
       return (running?: boolean, fields = {}) => {
         const tasks = running === undefined ? [] : [{ taskId, running, ...fields }]
         const next = adaptRuntimeWorkListResponse(
-          { workspaces: [{ workspacePath: '/work', tasks }] },
+          {
+            coverage: { authorized_index_complete: complete },
+            workspaces: [{ workspacePath: '/work', tasks }],
+          },
           deviceId,
           undefined,
           version.onListed

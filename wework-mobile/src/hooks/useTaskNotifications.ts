@@ -120,14 +120,19 @@ export function useTaskNotifications(options: Options) {
       let receipts = owner.devices.get(deviceId)
       if (reminder?.kind === 'cancelled')
         return receipts?.terminal(taskId, true, reminder.subtaskId)
-      if (event === 'terminal') receipts?.terminal(taskId, reminder?.kind === 'failed')
+      if (event === 'terminal') {
+        // Waiting exits have no result. A real result supersedes pending input.
+        const result =
+          reminder?.kind === 'completed' || reminder?.kind === 'failed' ? reminder : undefined
+        receipts?.terminal(taskId, !!result, result?.subtaskId ?? result?.deferred?.subtaskId)
+      }
       if (answered) reminder = { kind: 'settled', id: answered }
       if (!reminder) return
       const idleAnswer = reminder.kind === 'settled' && !signals.isRunning(address)
       if (!receipts) {
         // An executor settlement can arrive before the corresponding question.
         if (idleAnswer || (event === 'continuation' && reminder.kind !== 'settled')) return
-        receipts = new TaskReminderReceipts()
+        receipts = new TaskReminderReceipts(key => signals.receiptChanged(deviceId, key))
         owner.devices.set(deviceId, receipts)
       }
       if (reminder.kind === 'settled')

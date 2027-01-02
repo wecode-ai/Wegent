@@ -5,7 +5,7 @@ import {
 } from '../../../packages/chat-core/src/conversation-queue'
 import { RuntimeTaskSnapshotIndex } from '../../../wework/src/features/workbench/runtimeTaskLifecycle/RuntimeTaskSnapshotIndex'
 import { isPhoneLocalDeviceId } from './phoneDeviceId'
-import { listedTaskStatuses } from './runtimeWorkAdapter'
+import { hasCompleteInventory, listedTaskStatuses } from './runtimeWorkAdapter'
 import type { ReminderCategory, ReminderGoal } from './taskReminder'
 import type {
   RuntimeDeviceWorkspace,
@@ -76,6 +76,7 @@ interface WorkCursor {
 type ListedObserver = {
   matches: (taskId: string) => boolean
   accept: (task: RuntimeTaskSummary) => void
+  retain: (candidates: ReadonlySet<string>) => void
 }
 type ListedListener = (deviceId: string) => ListedObserver | undefined
 
@@ -205,6 +206,11 @@ export class RuntimeTaskLifecycleProjection {
     if (device?.workRead === read.cursor) device.workRead = undefined
   }
 
+  // A question or deferred result can change without a running-state transition.
+  readonly receiptChanged = (deviceId: string, taskId: string) => {
+    this.noteWorkChange({ deviceId, taskId })
+  }
+
   workVersion(deviceId: string): WorkRead {
     const device = this.device(deviceId)
     const cursor = (device.workRead ??= {})
@@ -258,6 +264,8 @@ export class RuntimeTaskLifecycleProjection {
     const running = listedTaskStatuses(work)
     if (running) this.workStatuses.set(work, { version: read.version, running })
     this.finishWorkRead(read)
+    if (hasCompleteInventory(work))
+      for (const observer of read.observers) observer.retain(read.candidates)
     const turns = this.devices.get(read.deviceId)?.turns
     if (!turns?.listed.size || !running) return
     // Only carry matches collected during decoding. A missing terminal
