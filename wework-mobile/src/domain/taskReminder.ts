@@ -30,6 +30,7 @@ export type TaskReminder =
   | { kind: 'question'; id: string; subtaskId?: string; expiresAtUnixMs?: number }
   | { kind: 'settled'; id: string; subtaskId?: string }
   | { kind: 'cancelled'; subtaskId?: string }
+  | { kind: 'admitted'; subtaskId: string }
   | { kind: 'update'; event: RuntimeStreamEvent }
 
 // Stand-in reports and project questions have their own notification categories.
@@ -336,7 +337,8 @@ export class TaskReminderReceipts {
   }
 
   answered(key: string, id: string, running: boolean, subtaskId?: string) {
-    const turn = running ? this.turn(key, subtaskId) : this.questions.get(key)
+    // A list-only run has no active subtask to reject late answers upstream.
+    const turn = this.questions.get(key) ?? (running ? this.turn(key, subtaskId) : undefined)
     if (!turn || isOtherRuntimeTurn(turn.subtaskId, subtaskId)) return
     const receipt = turn.entries.get(id)
     if (receipt) receipt.answered = true
@@ -362,6 +364,11 @@ export class TaskReminderReceipts {
     key: string,
     reminder: Exclude<TaskReminder, { kind: 'settled' | 'cancelled' }>
   ): Delivery | undefined {
+    if (reminder.kind === 'admitted') {
+      if (isOtherRuntimeTurn(this.questions.get(key)?.subtaskId, reminder.subtaskId))
+        this.questions.delete(key)
+      return
+    }
     if (reminder.kind === 'update') {
       const pending = this.results.get(key)
       if (!pending?.deferred) return

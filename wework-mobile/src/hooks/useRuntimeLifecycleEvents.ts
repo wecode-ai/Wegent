@@ -101,7 +101,7 @@ export function useRuntimeLifecycleEvents({
         lifecycle.isOtherTurn(target, identity?.subtaskId)
       )
         return
-      subtaskId = identity?.subtaskId
+      subtaskId = identity?.subtaskId ?? lifecycle.activeSubtaskId(target)
     }
     return liveTaskReminder(target, event, task, {
       subtaskId,
@@ -238,6 +238,12 @@ export function useRuntimeLifecycleEvents({
             }
           }
           const started = lifecycle.executorStarted(address, turn)
+          // Admission can replace a turn without changing the task's running flag.
+          if (turn?.id && turn.id !== previous?.id)
+            pendingSignals?.changed(address, 'continuation', {
+              kind: 'admitted',
+              subtaskId: turn.id,
+            })
           if (started) {
             clearMobileTaskOutcome(address)
             publishTaskLifecycle()

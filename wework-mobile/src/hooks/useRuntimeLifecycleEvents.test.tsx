@@ -15,6 +15,7 @@ import { RuntimeApi } from '@/services/runtimeApi'
 import {
   mountNotifications as renderNotifications,
   phone,
+  pendingReview,
   remote,
   question,
   reused,
@@ -353,6 +354,21 @@ describe('task notifications through live runtime events', () => {
     }
   )
 
+  it('retires an in-flight question when another turn starts without an idle event', async () => {
+    const { emit, ask, holdPreference } = await mountNotifications()
+    const allow = holdPreference()
+    await act(async () => {
+      emit(remote, 'response.created')
+      ask(0)
+    })
+    await act(async () => {
+      emit(remote, 'response.created', {}, 'new')
+      emit(remote, 'response.incomplete', {}, 'new')
+      allow()
+    })
+    expect(native.schedule).not.toHaveBeenCalled()
+  })
+
   it.each([false, true])(
     'drops a result superseded during a preference read (next turn finished=%s)',
     async finished => {
@@ -596,32 +612,19 @@ describe('task notifications through live runtime events', () => {
   it.each([false, true])(
     'reconciles only live receipts on confirmed list settlement (hidden=%s)',
     async hidden => {
-      const { emit, holdPreference, readList } = await mountNotifications()
-      const { taskId } = remote
+      const { emit, holdPreference, readList, update } = await mountNotifications()
       const read = () => readList(hidden)
       for (const n of [1, 2, 3]) {
         await act(async () => {
           read()(true)
           emit(remote, 'response.block.created', reused)
           emit(remote, 'response.block.created', reused)
+          update(4, 'answered', 'old', 'previous')
         })
         expect(native.schedule).toHaveBeenCalledTimes(n)
         read()(false)
       }
-      const task = {
-        taskId,
-        threadId: 'thread',
-        executionState: { phase: 'idle', latestTurnId: 'native' },
-        snapshotRevision: '11',
-        goalStatus: 'active',
-        supervisorCompletionPending: true,
-      }
-      const final = {
-        ...task,
-        snapshotRevision: '13',
-        goalStatus: 'complete',
-        supervisorCompletionPending: false,
-      }
+      const { task, final } = pendingReview()
       await act(async () => {
         const stale = read()
         emit(remote, 'response.created')

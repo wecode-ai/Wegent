@@ -37,6 +37,24 @@ export const reused = {
     render_payload: { ...question.block.render_payload, interactionScope: undefined },
   },
 }
+export function pendingReview() {
+  const { taskId } = remote
+  const task = {
+    taskId,
+    threadId: 'thread',
+    executionState: { phase: 'idle', latestTurnId: 'native' },
+    snapshotRevision: '11',
+    goalStatus: 'active',
+    supervisorCompletionPending: true,
+  }
+  const final = {
+    ...task,
+    snapshotRevision: '13',
+    goalStatus: 'complete',
+    supervisorCompletionPending: false,
+  }
+  return { task, final }
+}
 export const result = {
   taskId: remote.taskId,
   runtime: 'codex',
