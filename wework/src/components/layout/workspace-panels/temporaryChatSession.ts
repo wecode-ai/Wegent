@@ -72,6 +72,7 @@ interface TemporaryChatSessionSnapshot {
   sending: boolean
   messages: WorkbenchMessage[]
   turns: RuntimeConversationTurn[]
+  followSentMessageId?: string
   acceptedSourceMessageIds: string[]
   loadedTranscriptRanges: LoadedTranscriptRange[]
   historyLoading: boolean
@@ -556,6 +557,7 @@ export function createTemporaryChatSession() {
                             ? state.error
                             : null,
                         sending: false,
+                        followSentMessageId: undefined,
                         acceptedSourceMessageIds: [],
                         hiddenRequestUserInputIds: new Set<string>(),
                       }
@@ -579,6 +581,7 @@ export function createTemporaryChatSession() {
           setInput: (value: SetStateAction<string>) => {
             if (currentScope(requested)) writeInput(value)
           },
+          followSentMessage: (id: string) => commandSet('followSentMessageId', id),
           setMessages: (value: SetStateAction<WorkbenchMessage[]>) => commandSet('messages', value),
           setError: (value: SetStateAction<string | null>) => commandSet('error', value),
           setSending: (value: SetStateAction<boolean>) => commandSet('sending', value),

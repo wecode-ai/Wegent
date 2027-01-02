@@ -48,6 +48,7 @@ export interface ConversationScrollInput {
   isWaitingForAssistant?: boolean
   autoScrollSuspended?: boolean
   initialScrollPosition?: 'restore' | 'latest'
+  followSentMessageId?: string
   messageTarget?: ScrollableMessageAreaProps['messageTarget']
   onLoadTranscriptGap?: (gap: RuntimeTranscriptGap) => Promise<void> | void
 }
@@ -602,10 +603,17 @@ export function createConversationScrollState(
       previousInput.isWaitingForAssistant !== next.isWaitingForAssistant ||
       previousInput.autoScrollSuspended !== next.autoScrollSuspended ||
       previousInput.initialScrollPosition !== next.initialScrollPosition
+    // A transcript refresh can publish the prompt before its local receipt.
+    // Only the new receipt is a follow request, even if the rows are identical.
+    const receivedSend =
+      previousInput !== null &&
+      next.followSentMessageId !== undefined &&
+      next.followSentMessageId !== previousInput.followSentMessageId &&
+      messages[lastHumanMessageIndex(messages)]?.id === next.followSentMessageId
     const followRequested =
-      next.messageTarget === 'latest' &&
-      previousInput?.messageTarget !== 'latest' &&
-      state.mode !== 'follow'
+      state.mode !== 'follow' &&
+      ((next.messageTarget === 'latest' && previousInput?.messageTarget !== 'latest') ||
+        (receivedSend && (!next.messageTarget || next.messageTarget === 'latest')))
     if (changed || followRequested) reconcile(followRequested)
     else if (
       refresh ||

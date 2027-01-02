@@ -162,6 +162,7 @@ import { useTranslation } from '@/hooks/useTranslation'
 import type {
   ModelOptions,
   RequestUserInputResponse,
+  RuntimeSendResponse,
   RuntimeTaskAddress,
   UnifiedModel,
 } from '@/types/api'
@@ -805,6 +806,7 @@ export function TemporaryChatPanel({
     messages,
     turns,
     acceptedSourceMessageIds,
+    followSentMessageId,
     input,
     replaceDraftKey,
     error,
@@ -1282,6 +1284,7 @@ export function TemporaryChatPanel({
     setError(null)
     try {
       const turnIdsBeforeSend = getRuntimeConversationTurnIds(address)
+      let receipt: RuntimeSendResponse | undefined
       await retryRuntimeConversation({
         messageId: message.id,
         messages: presentation.messages,
@@ -1300,7 +1303,8 @@ export function TemporaryChatPanel({
           missing: t('workbench.retry_message_missing'),
           failed: t('workbench.retry_failed'),
         },
-        acceptUserMessage: (message, turnId) =>
+        acceptUserMessage: (message, turnId) => {
+          if (!receipt) return
           setMessages(
             appendAcceptedRuntimeConversationMessage(
               address,
@@ -1308,7 +1312,9 @@ export function TemporaryChatPanel({
               turnId ?? lifecycleStore.getTask(address)?.turn.id ?? null,
               turnIdsBeforeSend
             )
-          ),
+          )
+          if (!receipt.replayed) sessionCommands.followSentMessage(message.id)
+        },
         send: async request => {
           let queued = false
           const retryRequest =
@@ -1319,6 +1325,9 @@ export function TemporaryChatPanel({
                 }
               : request
           const accepted = await sendRuntimePaneMessage(retryRequest, {
+            onAccepted: response => {
+              receipt = response
+            },
             onQueued: () => {
               queued = true
             },
@@ -1810,6 +1819,7 @@ export function TemporaryChatPanel({
         onLoadSearchContext={conversationSearch.onLoadSearchContext}
         onReleaseSearchPage={conversationSearch.onReleaseSearchPage}
         onFillSelectionToAnswer={onFillSelectionToAnswer}
+        followSentMessageId={followSentMessageId}
         messageTarget={messageTarget}
         messages={presentation.messages}
         turns={presentation.turns}

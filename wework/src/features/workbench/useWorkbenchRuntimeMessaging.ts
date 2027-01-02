@@ -1012,6 +1012,7 @@ export function useWorkbenchRuntimeMessaging({
           await executorClient.runtime.interruptAndSendRuntimeMessage(outboundRequest)
         if (!response.accepted) throw runtimeRejectionError(response, '打断并发送失败')
         lifecycleStore.sendAccepted(outboundRequest.address)
+        options?.onAccepted?.(response)
         void refreshWorkLists().catch(error => {
           console.warn('[Wework] Interrupt-and-send accepted but work list refresh failed', {
             taskId: response.taskId ?? outboundRequest.address.taskId,

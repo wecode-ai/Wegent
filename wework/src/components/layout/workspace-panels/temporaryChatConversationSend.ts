@@ -6,7 +6,7 @@ import {
 import { createRuntimeUserMessage } from '@/features/workbench/runtimeUserMessage'
 import type { WorkbenchPaneContextValue } from '@/features/workbench/workbenchContextTypes'
 import type { RuntimeTaskLifecycleStore } from '@/features/workbench/runtimeTaskLifecycle'
-import type { RuntimeTaskAddress } from '@/types/api'
+import type { RuntimeSendResponse, RuntimeTaskAddress } from '@/types/api'
 import type { RuntimePaneQueuedMessage } from '@/types/workbench'
 import type { TemporaryChatSessionCommands } from './temporaryChatSession'
 
@@ -35,6 +35,7 @@ export async function sendTemporaryConversationMessage(
     return { sent: false, error: context.failureText }
   const turnIdsBeforeSend = getRuntimeConversationTurnIds(address)
   let error: string | null = null
+  let receipt: RuntimeSendResponse | undefined
   let queued = false
   let guided = false
   const sendMessage = interrupt
@@ -53,6 +54,9 @@ export async function sendTemporaryConversationMessage(
     onError: value => {
       error = value
     },
+    onAccepted: response => {
+      receipt = response
+    },
     onGuided: () => {
       guided = true
     },
@@ -60,7 +64,8 @@ export async function sendTemporaryConversationMessage(
       queued = true
     },
   })
-  if (sent && !queued && !guided)
+  // A cancelled send can return true without an acceptance.
+  if (sent && receipt && !queued && !guided) {
     context.setMessages(
       appendAcceptedRuntimeConversationMessage(
         address,
@@ -69,5 +74,7 @@ export async function sendTemporaryConversationMessage(
         turnIdsBeforeSend
       )
     )
+    if (!receipt.replayed) sessionCommands.followSentMessage(message.id)
+  }
   return { sent, error, guided }
 }

@@ -103,11 +103,13 @@ describe('reading during streaming', () => {
       scrollHeight: { get: () => height },
     })
     type Messages = ConversationScrollInput['messages']
-    function Pane({ messages }: { messages: Messages }) {
-      const { bindContentRef } = useConversationScrollController({ messages, externalScrollRef })
+    type Delivery = Pick<ConversationScrollInput, 'loading' | 'followSentMessageId'>
+    function Pane(props: Delivery & { messages: Messages }) {
+      const { bindContentRef } = useConversationScrollController({ ...props, externalScrollRef })
       return createElement('div', { ref: bindContentRef })
     }
-    const render = (messages: Messages) => view.renderSync(createElement(Pane, { messages }))
+    const render = (messages: Messages, delivery?: Delivery) =>
+      view.renderSync(createElement(Pane, { messages, ...delivery }))
     function scrollUp() {
       expect(viewport.scrollTop).toBe(height - 800)
       const reading = viewport.scrollTop - 640
@@ -211,7 +213,7 @@ describe('reading during streaming', () => {
     session.stop()
   })
 
-  it('does not follow when paging restores the prompt of a visible reply', () => {
+  it('follows a restored prompt only on a fresh matching local receipt', () => {
     const { viewport, render, scrollUp } = setupReader()
     const reply: RuntimeConversationTurn = {
       id: 'reply',
@@ -222,6 +224,7 @@ describe('reading during streaming', () => {
     }
     const turns = hydrateRuntimeConversationTurns([], [reply], [])
     render(projectRuntimeConversationTurns(turns))
+    const bottom = viewport.scrollTop
     const reading = scrollUp()
     const user = { type: 'user_message' as const, id: prompt.id, position: 1, message: prompt }
     const older = { ...reply, items: [user, ...reply.items] }
@@ -230,6 +233,20 @@ describe('reading during streaming', () => {
     expect(messages[0].id).toBe(prompt.id)
     render(messages)
     expect(viewport.scrollTop).toBe(reading)
+    render(messages, { followSentMessageId: 'older' })
+    expect(viewport.scrollTop).toBe(reading)
+    const accepted = appendAcceptedRuntimeConversationUser(page, prompt, 'reply', new Set())
+    expect(accepted).toBe(page)
+    render(messages, { followSentMessageId: prompt.id, loading: true })
+    expect(viewport.scrollTop).toBe(bottom)
+    scrollUp()
+    render(messages, { followSentMessageId: prompt.id })
+    expect(viewport.scrollTop).toBe(reading)
+    const next = [...messages, { ...prompt, id: 'next' }]
+    render(next, { followSentMessageId: prompt.id, loading: true })
+    expect(viewport.scrollTop).toBe(reading)
+    render(next, { followSentMessageId: 'next' })
+    expect(viewport.scrollTop).toBe(bottom)
   })
 
   it.each([0, 32, 2048])('follows a late send receipt without scanning %i older prompts', size => {
