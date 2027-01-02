@@ -296,19 +296,13 @@ pub(super) async fn finish(
     pending: &mut Pending,
     emit: &mut impl FnMut(Event),
 ) -> Result<(), AcpError> {
-    for request_id in pending.revoke_all() {
-        if let Some((_, Request::Running(task, _))) = pending.remove(request_id) {
-            if let Some(host) = session.host.as_mut() {
-                host.abandon(request_id);
-            }
-            task.abort();
-        } else {
-            emit(Event::InputSettled { request_id });
-        }
-    }
-    // An agent can finish the prompt before reading our reply. Committed writes
-    // must still settle before this session is returned to the reuse pool.
+    // Revoke first, before any write to the transport can yield. The peer may
+    // reuse this connection and still needs one reply for each outstanding ID.
+    let revoked = pending.revoke_all();
     let settle = async {
+        for request_id in revoked {
+            settle_request(session, pending, request_id, None, emit).await?;
+        }
         while !pending.entries.is_empty() {
             let job = pending
                 .jobs
@@ -324,9 +318,8 @@ pub(super) async fn finish(
         Err(_) => {
             // The blocking worker owns its permit until the committed write exits.
             // Never reuse a connection whose final write is still outstanding.
-            session.host = None;
             session.close();
-            Err(AcpError::Timeout("settling committed host writes"))
+            Err(AcpError::Timeout("settling outstanding ACP requests"))
         }
     }
 }

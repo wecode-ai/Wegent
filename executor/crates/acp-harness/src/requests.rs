@@ -134,6 +134,21 @@ pub(super) fn valid_elicitation(params: &Value) -> bool {
     }
 }
 
+// Dropping a setup future (including on timeout) cannot leave a partially read
+// response or an outstanding host operation on a reusable connection.
+struct Exchange<'a> {
+    transport: &'a mut Transport,
+    settled: bool,
+}
+
+impl Drop for Exchange<'_> {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.transport.close();
+        }
+    }
+}
+
 /// Keep one reader throughout initialization, login, configuration and history.
 /// User input pauses the agent deadline for at most five minutes in total.
 pub(super) async fn complete_request_with_timeout(
@@ -147,6 +162,11 @@ pub(super) async fn complete_request_with_timeout(
         .get("sessionId")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let mut exchange = Exchange {
+        transport,
+        settled: false,
+    };
+    let transport = &mut *exchange.transport;
     let id = transport.request(method, params).await?;
     let mut questions = Questions::default();
     let handler = transport
@@ -229,6 +249,8 @@ pub(super) async fn complete_request_with_timeout(
                     questions.emit(handler.as_deref(), event)
                 })
                 .await?;
+                // A well-framed RPC error also ends the exchange.
+                exchange.settled = frame.get("result").is_some() || frame["error"].is_object();
                 return response(method, frame);
             }
             _ => {}
@@ -292,6 +314,49 @@ mod tests {
             .collect();
         assert_eq!(frames[0]["error"]["code"], -32602);
         assert_eq!(frames[1]["result"]["content"], "granted");
+    }
+
+    #[tokio::test]
+    async fn setup_replies_to_abandoned_input_and_closes_on_broken_exchange() {
+        let script = r#"
+        read -r first
+        echo '{"jsonrpc":"2.0","id":"input","method":"elicitation/create","params":{"requestId":0,"requestedSchema":{"properties":{}}}}'
+        echo '{"jsonrpc":"2.0","id":0,"result":{}}'
+        IFS= read -r reply
+        printf '%s' "$reply" > reply
+        read -r second
+        echo 'invalid'
+        "#;
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = Launch::stdio(
+            "/bin/sh".into(),
+            vec!["-c".into(), script.into()],
+            dir.path().into(),
+        );
+        launch.set_elicitation_handler(|_| pending());
+        let mut transport = Transport::spawn(&launch).unwrap();
+        let request = || json!({"sessionId":"s"});
+        let limit = Duration::from_secs(5);
+        complete_request_with_timeout(&mut transport, "session/load", request(), |_| {}, limit)
+            .await
+            .unwrap();
+        assert!(transport.is_open());
+        assert!(complete_request_with_timeout(
+            &mut transport,
+            "session/resume",
+            request(),
+            |_| {},
+            limit
+        )
+        .await
+        .is_err());
+        assert!(!transport.is_open());
+        let reply: Value =
+            serde_json::from_slice(&std::fs::read(dir.path().join("reply")).unwrap()).unwrap();
+        assert_eq!(
+            reply,
+            json!({"jsonrpc":"2.0","id":"input","result":{"action":"cancel"}})
+        );
     }
 
     use std::future::pending;

@@ -260,16 +260,7 @@ impl ShellRuntimeEventSink {
             {
                 continue;
             }
-            let settled = now_ms();
-            payload["interactionStatus"] = json!(if payload["expiresAtUnixMs"]
-                .as_i64()
-                .is_some_and(|ms| ms <= settled)
-            {
-                "expired"
-            } else {
-                "cancelled"
-            });
-            payload["settledAtUnixMs"] = json!(settled);
+            crate::runtime_work::codex_user_input::finalize_interaction(payload, true);
             block["status"] = json!("done");
             self.emit(
                 "response.block.updated",
@@ -319,9 +310,6 @@ impl Drop for ApprovalLease<'_> {
         execution.claude_approvals.remove(&self.id);
         self.item["renderPayload"]["interactionStatus"] = json!(self.status);
         self.item["renderPayload"]["settledAtUnixMs"] = json!(now_ms());
-        if self.item["renderPayload"]["interactionKind"] == "mcp_url" {
-            self.item["renderPayload"]["url"] = Value::Null;
-        }
         self.publish(false);
         if execution.claude_approvals.is_empty() {
             handler.set_interaction_status_under_gate(&self.sink.local_task_id, None);

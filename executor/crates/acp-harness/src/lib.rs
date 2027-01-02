@@ -610,6 +610,7 @@ impl AcpSession {
     /// A live process cannot replace or revoke any of its original MCP grants.
     pub fn can_reuse_for(&self, launch: &Launch) -> bool {
         self.additional_directories == launch.additional_directories
+            && self.transport.is_open()
             && !self.transport.signed_out
             && self.transport.host.is_some() == launch.allows_host_tools()
             && self
@@ -748,7 +749,6 @@ impl AcpSession {
 
     pub fn close(&mut self) {
         self.ready = false;
-        self.transport.host = None;
         self.transport.close();
     }
 

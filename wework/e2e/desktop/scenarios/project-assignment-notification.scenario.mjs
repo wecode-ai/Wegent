@@ -478,6 +478,18 @@ async function verifyManualCommentFlow(control, request, projectId, owner, uiTim
     }
   )
   assert.equal(reassigned.status, 'completed')
+  // The reassignment refreshes the activity list and moves the status selector.
+  // Wait for this assignment's receipt before scrolling the selector into view.
+  const current = await request(`/api/v1/loop-items/${manualIssue.id}`)
+  const assignmentId = current.human_task_binding?.assignmentId
+  assert.ok(assignmentId)
+  await control.command(
+    'waitFor',
+    scoped(`[data-testid="issue-assignment-receipt-${assignmentId}"]`),
+    {
+      timeoutMs: uiTimeoutMs,
+    }
+  )
   await changeIssueStatus(control, request, manualIssue.id, 'in_progress', uiTimeoutMs)
   await control.command('click', '[data-testid="cloud-todo-detail-close"]')
   // The visible card is still covered while the modal Issue drawer closes.

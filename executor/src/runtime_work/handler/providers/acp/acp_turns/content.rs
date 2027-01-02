@@ -41,10 +41,11 @@ pub(super) async fn prompt_blocks(
                 blocks.push(block);
             }
         }
-        if attachments.is_empty() {
-            return Ok::<_, String>((input, blocks));
-        }
-        let roots = authorized_roots(&task, allow_drafts);
+        let roots = if attachments.is_empty() {
+            Vec::new()
+        } else {
+            authorized_roots(&task, allow_drafts)
+        };
         for attachment in attachments {
             let Some(path) = attachment.local_path.as_deref().map(Path::new) else {
                 continue;
@@ -68,12 +69,34 @@ pub(super) async fn prompt_blocks(
                 "name": attachment.original_filename, "mimeType": mime,
             }));
         }
-        Ok((input, blocks))
+        budget_resource_text(&mut blocks, remaining);
+        Ok::<_, String>((input, blocks))
     })
     .await
     .map_err(|_| "ACP attachment preparation failed".to_owned())??;
     *prompt = input;
     Ok(blocks)
+}
+
+// The caller has already charged the raw bytes. Charge JSON escape expansion
+// against the same aggregate budget, or send the original bytes as a blob.
+// Base64 expansion is covered by the headroom reserved above.
+fn budget_resource_text(blocks: &mut [Value], mut remaining: usize) {
+    for block in blocks {
+        let Some(text) = block["resource"]["text"].as_str() else {
+            continue;
+        };
+        let quoted = text.len() + 2;
+        if let Some(size) = crate::json_size::encoded_len_within(text, quoted + remaining) {
+            remaining -= size - quoted;
+        } else {
+            let blob = STANDARD.encode(text);
+            if let Some(resource) = block["resource"].as_object_mut() {
+                resource.remove("text");
+                resource.insert("blob".into(), Value::String(blob));
+            }
+        }
+    }
 }
 
 fn media_type(mime: &str, caps: &Value) -> Option<&'static str> {
@@ -354,6 +377,16 @@ mod tests {
             json!({"type":"image","data":"YQ==","mimeType":"image/png"})
         );
         assert!(inline_input(&image, &caps, &mut limit).is_err());
+    }
+
+    #[test]
+    fn resource_text_shares_the_wire_budget_across_attachments() {
+        let text = || embedded("resource", "text/plain", "file:///a", vec![1]);
+        let mut blocks = [text(), text()];
+        budget_resource_text(&mut blocks, 5);
+        assert_eq!(blocks[0]["resource"]["text"], "\u{1}");
+        assert!(blocks[1]["resource"].get("text").is_none());
+        assert_eq!(blocks[1]["resource"]["blob"], "AQ==");
     }
 
     #[test]

@@ -45,11 +45,16 @@ export function createRuntimeComposerApi(
   listCloudInstalledPlugins: (deviceId: string) => Promise<InstalledPlugin[]>
 ) {
   return {
-    sessionConfig: (deviceId: string, taskId: string, change?: AcpConfigChange) =>
+    sessionConfig: (
+      deviceId: string,
+      taskId: string,
+      change?: AcpConfigChange,
+      routeDeviceId = deviceId
+    ) =>
       ipc.request<AcpSessionConfig>(
         'runtime.tasks.acp_config',
         { deviceId, taskId, ...change },
-        deviceId
+        routeDeviceId
       ),
     readCatalog: async (
       address: RuntimeComposerCatalogTarget,

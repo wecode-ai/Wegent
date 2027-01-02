@@ -18,7 +18,9 @@ use tokio::{
 };
 use wegent_subprocess::GroupedChild;
 
-use super::{Environment, MAX_BYTES};
+use super::{Environment, HOME_SETTINGS, MAX_BYTES};
+
+const PIPE_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
 
 pub(super) struct Terminal {
     output: Arc<Mutex<Output>>,
@@ -88,7 +90,10 @@ impl Terminal {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        for key in ["PATH", "LANG", "SystemRoot", "TEMP", "TMP", "TMPDIR"] {
+        for key in ["PATH", "LANG", "SystemRoot", "TEMP", "TMP", "TMPDIR"]
+            .into_iter()
+            .chain(HOME_SETTINGS.iter().copied())
+        {
             if let Some(value) = std::env::var_os(key) {
                 cmd.env(key, value);
             }
@@ -111,8 +116,7 @@ impl Terminal {
                     _ = stop => Some(json!({"signal":"SIGKILL"})),
                 }
             };
-            let (result, _, _) =
-                tokio::join!(wait, drain(stdout, &capture), drain(stderr, &capture));
+            let result = capture_until_exit(wait, stdout, stderr, &capture).await;
             if let Some(result) = result {
                 done.send_replace(Some(result));
             }
@@ -164,6 +168,29 @@ fn status(exit: ExitStatus) -> Value {
     json!({"exitCode":exit.code()})
 }
 
+// Detached descendants can inherit the pipes after the foreground process is
+// gone. Drain buffered data, but bound the lifetime of the two readers.
+async fn capture_until_exit(
+    wait: impl Future<Output = Option<Value>>,
+    stdout: impl AsyncRead + Unpin,
+    stderr: impl AsyncRead + Unpin,
+    output: &Mutex<Output>,
+) -> Option<Value> {
+    let readers = async {
+        tokio::join!(drain(stdout, output), drain(stderr, output));
+    };
+    tokio::pin!(readers, wait);
+    tokio::select! {
+        _ = &mut readers => wait.await,
+        status = &mut wait => {
+            if tokio::time::timeout(PIPE_DRAIN_TIMEOUT, readers).await.is_err() {
+                output.lock().unwrap().truncated = true;
+            }
+            status
+        }
+    }
+}
+
 async fn drain(mut stream: impl AsyncRead + Unpin, output: &Mutex<Output>) {
     let mut buf = [0; 8192];
     while let Ok(n) = stream.read(&mut buf).await {
@@ -171,5 +198,39 @@ async fn drain(mut stream: impl AsyncRead + Unpin, output: &Mutex<Output>) {
             break;
         }
         output.lock().unwrap().append(&buf[..n]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn inherited_open_pipe_does_not_hold_exit_or_lose_buffered_bytes() {
+        use tokio::io::AsyncWriteExt;
+        let (mut writer, reader) = tokio::io::duplex(64);
+        writer.write_all(b"before exit").await.unwrap();
+        let output = Mutex::new(Output {
+            limit: 64,
+            ..Output::default()
+        });
+        let exit = json!({"exitCode":7});
+        let result = tokio::time::timeout(
+            PIPE_DRAIN_TIMEOUT * 2,
+            capture_until_exit(
+                std::future::ready(Some(exit.clone())),
+                reader,
+                tokio::io::empty(),
+                &output,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, Some(exit));
+        assert_eq!(
+            output.lock().unwrap().snapshot(),
+            json!({"output":"before exit", "truncated":true})
+        );
+        drop(writer);
     }
 }

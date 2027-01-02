@@ -134,9 +134,17 @@ impl AccountConnection {
         self.capabilities[capability].is_object()
     }
 
+    pub fn can_login(&self, method_id: &str) -> bool {
+        self.methods.contains_key(method_id)
+    }
+
+    pub fn can_logout(&self) -> bool {
+        self.supports("logout")
+    }
+
     pub fn snapshot(&self) -> Value {
         let methods: Vec<_> = self.methods.values().map(Method::summary).collect();
-        json!({"methods":methods,"logout":self.supports("logout"),"status":self.status})
+        json!({"methods":methods,"logout":self.can_logout(),"status":self.status})
     }
 
     pub async fn refresh(&mut self) -> Result<(), AcpError> {
@@ -166,7 +174,7 @@ impl AccountConnection {
     }
 
     pub async fn logout(&mut self) -> Result<(), AcpError> {
-        if !self.supports("logout") {
+        if !self.can_logout() {
             return Err(AcpError::InvalidResponse("unsupported logout"));
         }
         self.change("logout", json!({})).await

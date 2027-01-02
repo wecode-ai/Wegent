@@ -1,5 +1,6 @@
 {
   "nativeSessions": {
+    "discardPrompt": "放弃未保存的标题？",
     "related": "查看工作区中其他个人会话的历史",
     "title": "原生会话",
     "close": "关闭",

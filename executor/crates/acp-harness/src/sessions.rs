@@ -44,7 +44,7 @@ impl SessionCatalog {
         let caps = &self.capabilities["sessionCapabilities"];
         json!({
             "list":caps["list"].is_object(),
-            "options":caps["options"].is_object(),
+            "options":caps["options"].is_object() && super::resume_method(&self.capabilities).is_some(),
             "history":self.capabilities["loadSession"] == true,
             "rename":caps["title"].is_object(),
             "delete":caps["delete"].is_object()
@@ -84,6 +84,11 @@ impl SessionCatalog {
                 ("history", "session/load")
             }
             SessionCommand::Rename(title) => {
+                if !valid_title(title) {
+                    return Err(AcpError::InvalidResponse(
+                        "session title exceeds size limit",
+                    ));
+                }
                 params["title"] = json!(title);
                 ("rename", "session/set_title")
             }
@@ -109,6 +114,13 @@ impl SessionCatalog {
         }
         let mut reply = json!({"capabilities":support});
         match name {
+            "rename" => {
+                let title = result["title"]
+                    .as_str()
+                    .filter(|title| valid_title(title))
+                    .ok_or(AcpError::InvalidResponse("invalid stored session title"))?;
+                reply["session"] = json!({"title":title});
+            }
             "options" => {
                 if let Some(mode) = result["modes"]["currentModeId"].as_str() {
                     reply["modes"] = json!({"currentModeId":mode});
@@ -161,9 +173,7 @@ impl Row {
         let id = item["sessionId"]
             .as_str()
             .filter(|s| !s.is_empty() && s.len() <= MAX_FIELD)?;
-        let title = item["title"]
-            .as_str()
-            .filter(|s| s.len() <= MAX_FIELD && escaped_bytes(s) <= MAX_FIELD * 3);
+        let title = item["title"].as_str().filter(|s| valid_title(s));
         let updated = item["updatedAt"].as_str().filter(|s| s.len() <= 128);
         // Charge control characters at their longest JSON escape and include
         // the object keys, quotes, separators and array delimiters.
@@ -184,6 +194,10 @@ impl Row {
     fn value(&self) -> Value {
         json!({"sessionId":self.id,"title":self.title,"updatedAt":self.updated})
     }
+}
+
+fn valid_title(value: &str) -> bool {
+    value.len() <= MAX_FIELD && escaped_bytes(value) <= MAX_FIELD * 3
 }
 
 fn escaped_bytes(value: &str) -> usize {
@@ -332,7 +346,7 @@ echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"mine","u
 echo '{"id":4,"jsonrpc":"2.0","result":{}}'
 read_method session/set_title
 case "$line" in *'"title":"changed"'*) ;; *) exit 13 ;; esac
-echo '{"id":5,"jsonrpc":"2.0","result":{}}'
+echo '{"id":5,"jsonrpc":"2.0","result":{"title":"Changed"}}'
 read_method session/delete
 case "$line" in *'"sessionId":"mine"'*) ;; *) exit 14 ;; esac
 echo '{"id":6,"jsonrpc":"2.0","result":{}}'
@@ -358,10 +372,11 @@ echo '{"id":6,"jsonrpc":"2.0","result":{}}'
             .await
             .unwrap();
         assert_eq!(events, vec![json!({"content":{"text":"visible"}})]);
-        catalog
+        let renamed = catalog
             .execute("mine", SessionCommand::Rename("changed"), |_| {})
             .await
             .unwrap();
+        assert_eq!(renamed["session"]["title"], "Changed");
         catalog
             .execute("mine", SessionCommand::Delete, |_| {})
             .await

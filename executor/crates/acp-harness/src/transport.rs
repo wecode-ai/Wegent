@@ -155,7 +155,12 @@ impl Transport {
             .await
     }
 
+    pub(crate) fn is_open(&self) -> bool {
+        self.child.is_some()
+    }
+
     pub(crate) fn close(&mut self) {
+        self.host = None;
         drop(self.child.take());
     }
 }

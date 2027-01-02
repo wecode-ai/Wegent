@@ -70,11 +70,21 @@ const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_TERMINALS: usize = 16;
 // Keep untrusted input to a single approval within the tool argument budget.
 const MAX_APPROVAL_BYTES: usize = 32 * 1024;
+// Only the host may choose where approved tools load their user configuration.
+const HOME_SETTINGS: &[&str] = &[
+    "HOME",
+    "USERPROFILE",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "XDG_CONFIG_HOME",
+];
 pub(super) const ALLOW: &str = "allow_once";
 
 pub(super) struct Host {
     pub(super) cwd: PathBuf,
-    roots: BTreeMap<PathBuf, Arc<Dir>>,
+    roots: BTreeMap<PathBuf, Option<Arc<Dir>>>,
     terminals: BTreeMap<String, Arc<OnceLock<Terminal>>>,
 }
 
@@ -122,14 +132,13 @@ pub(super) fn valid_environment<'a>(mut env: impl Iterator<Item = (&'a str, &'a 
         !key.is_empty()
             && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
             && !value.contains('\0')
+            && !HOME_SETTINGS.contains(&key.as_str())
             && !matches!(
                 key.as_str(),
                 "PATH"
                     | "PATHEXT"
                     | "SYSTEMROOT"
                     | "COMSPEC"
-                    | "HOME"
-                    | "USERPROFILE"
                     | "TMP"
                     | "TEMP"
                     | "TMPDIR"
@@ -273,7 +282,8 @@ fn relative(cwd: &Path, path: &Path) -> io::Result<PathBuf> {
 impl Host {
     pub(super) async fn new(cwd: &Path, additional: &[PathBuf]) -> io::Result<Self> {
         let mut paths = additional.to_vec();
-        paths.push(cwd.into());
+        let required = cwd.to_owned();
+        paths.push(required.clone());
         let roots = tokio::task::spawn_blocking(move || {
             let mut roots = BTreeMap::new();
             for path in paths {
@@ -281,8 +291,14 @@ impl Host {
                 {
                     return Err(io::Error::from(io::ErrorKind::InvalidInput));
                 }
-                let dir = Dir::open_ambient_dir(&path, cap_std::ambient_authority())?;
-                roots.insert(path, Arc::new(dir));
+                // Keep an unavailable nested grant in the index so lookup cannot
+                // silently fall through to a broader ancestor directory.
+                let dir = match Dir::open_ambient_dir(&path, cap_std::ambient_authority()) {
+                    Ok(dir) => Some(Arc::new(dir)),
+                    Err(error) if path == required => return Err(error),
+                    Err(_) => None,
+                };
+                roots.insert(path, dir);
             }
             Ok(roots)
         })
@@ -297,7 +313,8 @@ impl Host {
     fn resolve(&self, path: &Path) -> io::Result<(Arc<Dir>, PathBuf)> {
         for ancestor in path.ancestors() {
             if let Some(dir) = self.roots.get(ancestor) {
-                return Ok((dir.clone(), relative(ancestor, path)?));
+                let handle = dir.as_ref().ok_or(io::ErrorKind::NotFound)?;
+                return Ok((handle.clone(), relative(ancestor, path)?));
             }
         }
         Err(io::ErrorKind::PermissionDenied.into())

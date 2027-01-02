@@ -155,6 +155,11 @@ echo '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}'
 fn approval_rejects_process_injection_and_oversized_arguments() {
     for name in [
         "Path",
+        "Home",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "APPDATA",
+        "XDG_CONFIG_HOME",
         "LD_PRELOAD",
         "BASH_ENV",
         "NODE_OPTIONS",
@@ -180,9 +185,15 @@ async fn only_explicit_workspace_roots_grant_access_to_siblings() {
         std::fs::create_dir(path).unwrap();
     }
     let granted = extra.join("note");
-    let mut host = Host::new(&root, std::slice::from_ref(&extra))
+    let unavailable = root.join("unmounted");
+    let mut host = Host::new(&root, &[extra.clone(), unavailable.clone()])
         .await
         .unwrap();
+    assert!(Host::new(&unavailable, &[]).await.is_err());
+    std::fs::create_dir(&unavailable).unwrap();
+    assert!(
+        matches!(host.resolve(&unavailable.join("note")),Err(e) if e.kind()==io::ErrorKind::NotFound)
+    );
     let write = Action::Write {
         path: granted.clone(),
         content: "scoped".into(),
@@ -191,6 +202,14 @@ async fn only_explicit_workspace_roots_grant_access_to_siblings() {
     work.await.unwrap();
     assert!(!guard.try_cancel());
     assert_eq!(std::fs::read_to_string(&granted).unwrap(), "scoped");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let control = extra.join("control");
+        std::fs::write(&control, "control").unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&granted), mode(&control));
+    }
     assert!(host.resolve(&sibling.join("note")).is_err());
     assert!(host.resolve(&extra.join("../extra-private/note")).is_err());
     let restricted = Host::new(&root, &[]).await.unwrap();

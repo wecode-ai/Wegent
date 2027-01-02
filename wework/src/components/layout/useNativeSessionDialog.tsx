@@ -16,7 +16,7 @@ interface State {
   page?: Response
   detail?: Response
   viewing?: string
-  confirm?: boolean
+  confirm?: 'delete' | 'discard'
   deleted?: boolean
   title?: string
 }
@@ -35,7 +35,15 @@ export function useNativeSessionDialog(task?: RuntimeTaskAddress) {
   const capabilities = page?.capabilities
   const title = state?.title ?? page?.session?.title ?? ''
   const busy = Boolean(state?.busy)
-  const close = () => setCurrent(undefined)
+  const dirty = title !== (page?.session?.title ?? '')
+  const discarding = state?.confirm === 'discard'
+  const close = () => {
+    if (state && dirty) {
+      if (!busy) setCurrent({ ...state, confirm: discarding ? undefined : 'discard' })
+      return
+    }
+    setCurrent(undefined)
+  }
   async function run(
     action: Action,
     cursor?: Response['nextCursor'],
@@ -58,8 +66,30 @@ export function useNativeSessionDialog(task?: RuntimeTaskAddress) {
       setCurrent(previous => {
         if (previous !== pending) return previous
         if (action === 'delete') return { key, deleted: true }
-        if (action === 'list' || action === 'rename') return { key, page: result }
-        return { key, page, title, detail: result, viewing: owner?.title || owner?.sessionId }
+        if (action === 'rename') {
+          return {
+            key,
+            page: { ...page, ...result, session: { ...page?.session, ...result.session } },
+          }
+        }
+        if (action === 'list') {
+          const sameSession = page?.sessionId === result.sessionId
+          return {
+            key,
+            page:
+              cursor && sameSession
+                ? { ...result, session: page?.session ?? result.session }
+                : result,
+            title: sameSession ? state?.title : undefined,
+          }
+        }
+        return {
+          key,
+          page,
+          title: state?.title,
+          detail: result,
+          viewing: owner?.title || owner?.sessionId,
+        }
       })
     } catch {
       setCurrent(previous => (previous === pending ? { ...state, key, error: true } : previous))
@@ -100,7 +130,7 @@ export function useNativeSessionDialog(task?: RuntimeTaskAddress) {
                 {page.sessionId} {page.session?.updatedAt}
               </div>
               {state.confirm ? (
-                <p>{t('nativeSessions.warning')}</p>
+                <p>{t(discarding ? 'nativeSessions.discardPrompt' : 'nativeSessions.warning')}</p>
               ) : (
                 <>
                   {capabilities?.rename ? (
@@ -229,7 +259,7 @@ export function useNativeSessionDialog(task?: RuntimeTaskAddress) {
             </div>
           )}
         </div>
-        {capabilities?.delete && !state.viewing && (
+        {(discarding || (capabilities?.delete && !state.viewing)) && (
           <footer className="flex justify-end gap-2">
             {state.confirm && (
               <Button
@@ -237,7 +267,7 @@ export function useNativeSessionDialog(task?: RuntimeTaskAddress) {
                 variant="outline"
                 disabled={busy}
                 data-testid="acp-sessions-cancel"
-                onClick={() => setCurrent({ ...state, confirm: false })}
+                onClick={() => setCurrent({ ...state, confirm: undefined })}
               >
                 {t('nativeSessions.cancel')}
               </Button>
@@ -246,12 +276,22 @@ export function useNativeSessionDialog(task?: RuntimeTaskAddress) {
               size="sm"
               variant={state.confirm ? 'destructive' : 'destructive-ghost'}
               disabled={busy}
-              data-testid={state.confirm ? 'acp-sessions-confirm' : 'acp-sessions-delete'}
+              data-testid={
+                discarding
+                  ? 'acp-sessions-discard'
+                  : state.confirm
+                    ? 'acp-sessions-confirm'
+                    : 'acp-sessions-delete'
+              }
               onClick={() =>
-                state.confirm ? void run('delete') : setCurrent({ ...state, confirm: true })
+                discarding
+                  ? setCurrent(undefined)
+                  : state.confirm
+                    ? void run('delete')
+                    : setCurrent({ ...state, confirm: 'delete' })
               }
             >
-              {t('nativeSessions.delete')}
+              {t(discarding ? 'acpConfig.discard' : 'nativeSessions.delete')}
             </Button>
           </footer>
         )}

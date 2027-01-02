@@ -41,6 +41,7 @@ struct AccountBinding {
     revision: String,
     generation: String,
     revoked: watch::Receiver<bool>,
+    changing: bool,
 }
 
 impl AccountBinding {
@@ -62,7 +63,16 @@ impl AccountBinding {
             revision,
             generation,
             revoked,
+            changing: false,
         }))
+    }
+
+    async fn finish_if_interrupted(binding: &mut Option<Self>) {
+        // An RPC error, terminal exit, cancellation or timeout does not prove
+        // that credentials are unchanged. Recheck the original generation.
+        if binding.as_ref().is_some_and(|owner| owner.changing) {
+            let _ = Self::check(binding, true).await;
+        }
     }
 
     async fn check(binding: &mut Option<Self>, revoke: bool) -> Result<(), AcpError> {
@@ -82,6 +92,7 @@ impl AccountBinding {
                 {
                     return Err(failure());
                 }
+                owner.changing = !revoke;
                 if revoke {
                     // Running turns, parked processes and history cursors share
                     // the same revocation signal, including earlier revisions.
@@ -141,15 +152,11 @@ impl RuntimeWorkRpcHandler {
             }
             "answer" => {
                 let key = payload["key"].as_str().ok_or_else(failure)?;
-                let reply = panel
-                    .questions
-                    .lock()
-                    .map_err(store_error)?
-                    .remove(key)
-                    .ok_or_else(failure)?;
-                reply
-                    .send(payload["response"].take())
-                    .map_err(|_| failure())?;
+                let reply = panel.questions.lock().map_err(store_error)?.remove(key);
+                // A cancellation may race a click while the settlement is in transit.
+                if let Some(reply) = reply {
+                    let _ = reply.send(payload["response"].take());
+                }
             }
             "next" => {
                 let mut events = panel.events.try_lock().map_err(|_| failure())?;
@@ -189,11 +196,13 @@ fn open_panel(mut launch: Launch, binding: Option<AccountBinding>) -> Result<Val
     panels.insert(id.clone(), panel.clone());
     let response = json!({"panel":id});
     tokio::spawn(async move {
+        let mut binding = binding;
         let mut writers = JoinSet::new();
         tokio::select! {
             _ = panel.stop.notified()=>{},
-            _ = tokio::time::timeout(Duration::from_secs(300),run(launch,binding,rx,tx,&mut writers))=>{},
+            _ = tokio::time::timeout(Duration::from_secs(300),run(launch,&mut binding,rx,tx,&mut writers))=>{},
         }
+        AccountBinding::finish_if_interrupted(&mut binding).await;
         // Dropping run first closes the PTY process group and the input queue.
         // Only then can a blocking write return and its worker be joined.
         writers.shutdown().await;
@@ -211,7 +220,7 @@ async fn send(tx: &mpsc::Sender<Value>, value: Value) -> Result<(), AcpError> {
 
 async fn run(
     launch: Launch,
-    mut binding: Option<AccountBinding>,
+    binding: &mut Option<AccountBinding>,
     mut rx: mpsc::Receiver<Value>,
     tx: mpsc::Sender<Value>,
     writers: &mut JoinSet<std::io::Result<()>>,
@@ -222,29 +231,30 @@ async fn run(
         tokio::select! {
             frame=connection.read()=>{
                 if !connection.handle(frame?).await? {continue;}
-                AccountBinding::check(&mut binding,true).await?;
+                AccountBinding::check(binding,true).await?;
             }
             command=rx.recv()=>{
                 let command=command.ok_or(AcpError::Closed)?;
-                AccountBinding::check(&mut binding,false).await?;
                 match command["action"].as_str(){
                     Some("login")=>{
-                        let method=command["method"].as_str().ok_or(AcpError::Closed)?;
+                        let method=command["method"].as_str().filter(|id|connection.can_login(id)).ok_or(AcpError::Closed)?;
+                        AccountBinding::check(binding,false).await?;
                         if let Some(terminal)=connection.login(method).await?{
                             let process=LoginPty::open(&launch,terminal).await?;
                             drop(connection);
                             process.interact(&mut rx,&tx,writers).await?;
-                            AccountBinding::check(&mut binding,true).await?;
+                            AccountBinding::check(binding,true).await?;
                             writers.shutdown().await;
                             connection = AccountConnection::after_terminal_login(&launch).await?;
                         } else {
-                            AccountBinding::check(&mut binding,true).await?;
+                            AccountBinding::check(binding,true).await?;
                             connection.refresh().await?;
                         }
                     }
-                    Some("logout")=>{
+                    Some("logout") if connection.can_logout()=>{
+                        AccountBinding::check(binding,false).await?;
                         connection.logout().await?;
-                        AccountBinding::check(&mut binding,true).await?;
+                        AccountBinding::check(binding,true).await?;
                         connection.refresh().await?;
                     }
                     _=>return Err(AcpError::Closed),
@@ -351,13 +361,19 @@ async fn forward_input(
     Err(AcpError::Closed)
 }
 
-struct QuestionGuard(Questions, String, mpsc::Sender<Value>);
-impl Drop for QuestionGuard {
+struct QuestionGuard<'a> {
+    pending: Questions,
+    key: String,
+    settlement: Option<mpsc::Permit<'a, Value>>,
+}
+impl Drop for QuestionGuard<'_> {
     fn drop(&mut self) {
-        if let Ok(mut pending) = self.0.lock() {
-            pending.remove(&self.1);
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.remove(&self.key);
         }
-        let _ = self.2.try_send(json!({"settled":self.1}));
+        if let Some(permit) = self.settlement.take() {
+            permit.send(json!({"settled":self.key}));
+        }
     }
 }
 
@@ -376,6 +392,14 @@ async fn request_input(pending: Questions, tx: mpsc::Sender<Value>, params: Valu
         }
         _ => return cancel,
     };
+    // Reserve both slots atomically. A cancelled task cannot await in Drop,
+    // and independent reservations could exhaust the queue before publishing.
+    let Ok(mut slots) = tx.reserve_many(2).await else {
+        return cancel;
+    };
+    let (Some(question), Some(settlement)) = (slots.next(), slots.next()) else {
+        return cancel;
+    };
     let key = uuid::Uuid::new_v4().to_string();
     let (reply, response) = tokio::sync::oneshot::channel();
     if let Ok(mut items) = pending.lock() {
@@ -383,11 +407,13 @@ async fn request_input(pending: Questions, tx: mpsc::Sender<Value>, params: Valu
     } else {
         return cancel;
     }
-    let _guard = QuestionGuard(pending, key.clone(), tx.clone());
     payload["requestId"] = json!(key);
-    if send(&tx, json!({"question":payload})).await.is_err() {
-        return cancel;
-    }
+    let _guard = QuestionGuard {
+        pending,
+        key,
+        settlement: Some(settlement),
+    };
+    question.send(json!({"question":payload}));
     let Ok(response) = response.await else {
         return cancel;
     };
@@ -398,6 +424,31 @@ async fn request_input(pending: Questions, tx: mpsc::Sender<Value>, params: Valu
         Some(content) => json!({"action":"accept","content":content}),
         None => cancel,
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn cancelled_login_question_settles_even_when_the_event_queue_is_full() {
+    let pending = Questions::default();
+    let (tx, mut rx) = mpsc::channel(2);
+    let question = tokio::spawn(request_input(
+        pending.clone(),
+        tx.clone(),
+        json!({
+            "mode":"form","requestedSchema":{"type":"object","properties":{"name":{"type":"string"}}}
+        }),
+    ));
+    let displayed = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .expect("first question was not published")
+        .unwrap();
+    let key = displayed["question"]["requestId"].as_str().unwrap();
+    while tx.try_send(json!({"other":true})).is_ok() {}
+    question.abort();
+    assert!(question.await.unwrap_err().is_cancelled());
+    assert!(pending.lock().unwrap().is_empty());
+    assert!(rx.try_recv().unwrap()["other"] == true);
+    assert_eq!(rx.try_recv().unwrap(), json!({"settled":key}));
 }
 
 #[cfg(test)]
@@ -425,14 +476,25 @@ fn account_changes_revoke_current_instance_leases_and_cursors_only() {
         assert!(*cursor.borrow() && *previous.borrow());
         assert!(!*other.borrow());
 
+        let after_login = sessions.acquire(&provider.id, &revision).revocation();
+        AccountBinding::finish_if_interrupted(&mut owner).await;
+        assert!(!*after_login.borrow());
+        AccountBinding::check(&mut owner, false).await.unwrap();
+        AccountBinding::finish_if_interrupted(&mut owner).await;
+        assert!(*after_login.borrow());
         let fresh = sessions.acquire(&provider.id, &revision).revocation();
         assert!(AccountBinding::check(&mut stale, true).await.is_err());
         assert!(!*fresh.borrow());
+        let mut interrupted = AccountBinding::capture(sessions.clone(), &provider).unwrap();
+        AccountBinding::check(&mut interrupted, false)
+            .await
+            .unwrap();
         let generation = provider_generation(&provider.id).unwrap().unwrap();
         handler
             .persist_acp_provider(&provider, &discovery, Some(&generation))
             .unwrap();
         assert!(AccountBinding::check(&mut owner, true).await.is_err());
+        AccountBinding::finish_if_interrupted(&mut interrupted).await;
         assert!(!*fresh.borrow());
     });
 }

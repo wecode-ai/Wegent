@@ -334,7 +334,7 @@ impl RuntimeWorkRpcHandler {
         }
         let reply = execute(client, &target.session, payload).await?;
         if writing {
-            self.commit_native_edit(task, target, payload)?;
+            self.commit_native_edit(task, target, payload["action"] == "delete", &reply)?;
         }
         Ok(reply)
     }
@@ -408,9 +408,9 @@ impl RuntimeWorkRpcHandler {
         &self,
         task: &str,
         target: &Target,
-        payload: &Value,
+        delete: bool,
+        reply: &Value,
     ) -> Result<(), AppIpcError> {
-        let delete = payload["action"] == "delete";
         self.store
             .update_task_metadata_when(
                 task,
@@ -420,7 +420,7 @@ impl RuntimeWorkRpcHandler {
                     if delete {
                         *session = Value::Null;
                     } else {
-                        session["sessionInfo"]["title"] = payload["title"].clone();
+                        session["sessionInfo"]["title"] = reply["session"]["title"].clone();
                     }
                 },
             )

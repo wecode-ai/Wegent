@@ -1,5 +1,6 @@
 {
   "nativeSessions": {
+    "discardPrompt": "Discard the unsaved title?",
     "related": "History of other personal sessions in this workspace",
     "title": "Native session",
     "close": "Close",

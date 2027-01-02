@@ -441,10 +441,11 @@ impl Projection {
         {
             return;
         }
-        let cursor = self.messages.entry(key.clone()).or_default();
         if replace {
-            self.message_bytes -= cursor.bytes;
-            *cursor = MessageCursor::default();
+            if let Some(cursor) = self.messages.get_mut(&key) {
+                self.message_bytes -= cursor.bytes;
+                *cursor = MessageCursor::default();
+            }
         }
         let available = (8 * 1024 * 1024usize).saturating_sub(self.message_bytes);
         if content.len() > available {
@@ -455,9 +456,10 @@ impl Projection {
                 String::new()
             });
         }
-        if content.is_empty() && !replace {
+        if content.is_empty() && (created || !replace) {
             return;
         }
+        let cursor = self.messages.entry(key.clone()).or_default();
         let offset = cursor.chars;
         cursor.chars += content.chars().count();
         cursor.bytes += content.len();

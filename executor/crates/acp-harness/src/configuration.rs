@@ -127,8 +127,11 @@ impl AcpSession {
                 remember_setup_update(&mut updates, params);
             }
         })
-        .await?;
-        if updates["configOptions"].is_array() && config_options(&result).is_none() {
+        .await;
+        // A rejected write does not invalidate a notification of actual agent state.
+        if updates["configOptions"].is_array()
+            && result.as_ref().ok().and_then(config_options).is_none()
+        {
             self.refresh_config_options(updates["configOptions"].take());
         }
         if let Some(mode) = updates["currentModeId"].as_str() {
@@ -139,7 +142,7 @@ impl AcpSession {
                 self.metadata[field] = updates[field].take();
             }
         }
-        Ok(result)
+        result
     }
 
     pub async fn apply_configuration(
@@ -234,6 +237,9 @@ mod tests {
             case "$update" in *"$key"*) ;; *) exit 4 ;; esac
         done
         echo '{"jsonrpc":"2.0","id":2,"result":{"configOptions":[{"id":"a","type":"boolean","currentValue":true}]}}'
+        read -r reset || exit 5
+        echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"a","type":"boolean","currentValue":false}]}}}'
+        echo '{"jsonrpc":"2.0","id":3,"error":{"code":-32001,"message":"Rejected"}}'
         "#;
         let launch = crate::Launch::stdio(
             "/bin/sh".into(),
@@ -249,5 +255,13 @@ mod tests {
         let current = session.configuration();
         assert_eq!(current["a"]["current"], true);
         assert!(current.get("b").is_none());
+
+        let reset = json!({"a":false});
+        let error = session
+            .apply_configuration(reset.as_object().unwrap())
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AcpError::Rpc { code: -32001, .. }));
+        assert_eq!(session.configuration()["a"]["current"], false);
     }
 }

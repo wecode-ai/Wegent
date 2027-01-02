@@ -1658,8 +1658,22 @@ async fn terminal_claude_transcript_closes_approval_before_its_waiter_drops() {
             ["interactionStatus"],
         "pending"
     );
+    let (_revoke, revocation) = tokio::sync::watch::channel(false);
+    let mut url = Box::pin(sink.elicit(
+        "url".into(),
+        json!({"mode":"url","url":"https://example.test/login","elicitationId":"example"}),
+        revocation,
+    ));
+    assert!(futures_util::poll!(&mut url).is_pending());
     assert!(handler.request_active_turn_stop(task));
     let blocks = sink.finish_transcript();
+    let card = blocks
+        .iter()
+        .find(|block| block["render_payload"]["interactionKind"] == "mcp_url")
+        .unwrap();
+    assert_eq!(card["render_payload"]["interactionStatus"], "cancelled");
+    assert!(card["render_payload"]["url"].is_null());
+    drop(url);
     let outcome = ExecutionOutcome::Cancelled {
         message: "cancelled".into(),
     };

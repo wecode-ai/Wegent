@@ -25,7 +25,7 @@
     {
       "id": "native-session",
       "module": "chat",
-      "text": "In a local ACP task, open More → Native session. Choose View history to see saved messages when the execution tool supports replay."
+      "text": "After a reply in a local personal ACP task, open More → Native session. Choose View history to see saved messages when the execution tool supports replay."
     },
     {
       "id": "mention",
