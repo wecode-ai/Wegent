@@ -38,6 +38,32 @@ export function getDefaultKeybindings(platform = getPlatform()): KeybindingComma
   return platformKeybindings(platform === 'win')
 }
 
+/** Match complete keys in any order, including adjacent keycap symbols. */
+export function createKeybindingMatcher(query: string) {
+  const parts = new Set<string>()
+  const tokens = query
+    .trim()
+    .replace(/\+$/, ' Plus')
+    .matchAll(/[⌘⌃⌥⇧]|[^+\s⌘⌃⌥⇧]+/gu)
+  for (const [token] of tokens) {
+    // A binding contains at most four modifiers and one main key.
+    const part = normalizeKeybinding(
+      token.replace(/[↵⏎]/g, 'Enter').replace(/−/g, '-')
+    ).toLowerCase()
+    if (parts.size === 5 || parts.has(part)) return () => false
+    parts.add(part)
+  }
+
+  return (key: string | null) => {
+    if (!key || !parts.size) return false
+    const keys = key.toLowerCase().split('+')
+    for (const part of parts) {
+      if (!keys.includes(part)) return false
+    }
+    return true
+  }
+}
+
 let activeKeybindings = mergeKeybindings([])
 
 export function mergeKeybindings(

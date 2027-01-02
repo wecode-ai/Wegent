@@ -2,6 +2,7 @@ import { createLocalAppServices } from '@/api/local/localServices'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
   COLLAPSE_READ_CONVERSATIONS_COMMAND,
+  createKeybindingMatcher,
   DECREASE_FONT_SIZE_COMMAND,
   getDefaultKeybindings,
   GO_BACK_COMMAND,
@@ -27,7 +28,7 @@ import { TextField as ControlInput } from '@wegent/collaboration/controls/TextFi
 import { useWindowEvent } from '@wegent/collaboration/dom-events'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { CornerDownLeft, Loader2, RotateCcw, Search } from 'lucide-react'
-import { useMemo, useState, useSyncExternalStore } from 'react'
+import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createKeyboardShortcutsResource } from './keyboardShortcutsResource'
 import { SettingsPage, SettingsPageHeader } from '@/components/settings/settings-ui'
 
@@ -155,6 +156,7 @@ export function KeyboardShortcutsSettingsPage() {
   const state = useSyncExternalStore(resource.subscribe, resource.getSnapshot, resource.getSnapshot)
   const { overrides, loading } = state
   const [recordingCommand, setRecordingCommand] = useState<string | null>(null)
+  const searchInput = useRef<HTMLInputElement>(null)
   const [query, setQuery] = useState('')
   const error =
     state.error === 'save'
@@ -168,6 +170,7 @@ export function KeyboardShortcutsSettingsPage() {
   const filteredCommands = useMemo(() => {
     const trimmedQuery = query.trim().toLowerCase()
     if (!trimmedQuery) return defaultBindings
+    const matchesKey = createKeybindingMatcher(trimmedQuery)
     return defaultBindings.filter(item => {
       const labels = COMMAND_LABELS[item.command]
       const label = t(`workbench.${labels.label}`, commandFallback(item.command)).toLowerCase()
@@ -178,10 +181,12 @@ export function KeyboardShortcutsSettingsPage() {
       return (
         item.command.toLowerCase().includes(trimmedQuery) ||
         label.includes(trimmedQuery) ||
-        description.includes(trimmedQuery)
+        description.includes(trimmedQuery) ||
+        matchesKey(bindings[item.command]) ||
+        item.secondaryKeys?.some(key => key.toLowerCase().includes(trimmedQuery))
       )
     })
-  }, [query, t, defaultBindings])
+  }, [query, t, defaultBindings, bindings])
 
   const saveOverride = async (command: string, key: string | null) => {
     if (await resource.save(command, key))
@@ -214,6 +219,7 @@ export function KeyboardShortcutsSettingsPage() {
       <div className="relative mb-6 max-w-md">
         <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />
         <ControlInput
+          ref={searchInput}
           density="compact"
           data-testid="keyboard-shortcuts-search-input"
           value={query}
@@ -238,6 +244,30 @@ export function KeyboardShortcutsSettingsPage() {
           </div>
         ) : null}
         <div className="overflow-hidden rounded-lg border border-border">
+          {!loading && !error && !filteredCommands.length ? (
+            <div className="flex flex-col items-center gap-2 px-4 py-6 text-center text-sm">
+              <div role="status">
+                <p className="font-medium text-text-primary">
+                  {t('workbench.keyboard_shortcuts_no_matches')}
+                </p>
+                <p className="mt-1 text-text-secondary">
+                  {t('workbench.keyboard_shortcuts_search_hint')}
+                </p>
+              </div>
+              <ControlButton
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="keyboard-shortcuts-clear-search"
+                onClick={() => {
+                  setQuery('')
+                  searchInput.current?.focus()
+                }}
+              >
+                {t('workbench.keyboard_shortcuts_clear_search')}
+              </ControlButton>
+            </div>
+          ) : null}
           {filteredCommands.map(item => {
             const labels = COMMAND_LABELS[item.command]
             const currentKey = bindings[item.command]

@@ -365,7 +365,7 @@ Click the gear on the left of the status bar to open **Settings** directly, then
 | Personal → Context              | Personality and task context preferences                                                                     | `/settings/personal/context`            |
 | Personal → Models               | Codex subscription → Manage account → Sign in. Codex auth sync → Target device → Force sync. For custom models and Catalog, see [Model settings](./user-guide/model-settings.md)                  | `/settings/personal/models`             |
 | Personal → Proxy                | Local and cloud model network proxies                                                                        | `/settings/personal/proxy`              |
-| Personal → Shortcuts            | View and customize keyboard bindings; desktop only                                                           | `/settings/personal/keyboard-shortcuts` |
+| Personal → Shortcuts            | [Search and customize shortcuts](./settings.md#shortcut-search); desktop only                                                           | `/settings/personal/keyboard-shortcuts` |
 | Personal → Quick phrases        | [Add, reorder, edit and delete phrases](./settings.md#quick-phrase-actions)                                                                                             | `/settings/personal/quick-phrases`      |
 | Personal → Runtime              | Runtime profiles and project defaults                                                                        | `/settings/personal/runtimes`           |
 | Personal → About                | Application version and information                                                                          | `/settings/about`                       |
