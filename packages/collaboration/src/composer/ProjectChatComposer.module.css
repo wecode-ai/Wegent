@@ -39,7 +39,7 @@
 
 @container composer-actions (min-width: 40rem) {
   .toolbar [data-permission-summary] {
-    display: block;
+    display: inline;
   }
 }
 
