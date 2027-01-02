@@ -96,7 +96,7 @@ export function useRuntimeLifecycleEvents({
       if (hasQueued?.(target)) return
     } else {
       if (event.name !== 'response.block.created' && event.name !== 'response.block.updated') return
-      const identity = transcriptEventIdentity(event.payload)
+      const identity = transcriptEventIdentity(event)
       if (
         transcriptEventRoute(identity, target, readEventScope?.(target)) !== 'current' ||
         lifecycle.isOtherTurn(target, identity?.subtaskId)
