@@ -2903,6 +2903,24 @@ describe('creating a conversation on the only computer', () => {
     }
   )
 
+  it('can stop the same remote task again after changing accounts before confirmation', async () => {
+    const work = workFor('app-record-11')
+    work.chats[0]!.tasks[0]!.running = true
+    await openRunning(work)
+    for (const account of [8, 7, 8]) {
+      await act(async () => {
+        expect(await state.stop()).toBe(true)
+      })
+      expect(state.stopping).toBe(true)
+      expect(await state.stop()).toBe(false)
+      await act(() => renderer.update(<Harness userId={account} />))
+      await act(() => state.openConversation(state.conversations[0]!))
+      expect(state.running).toBe(true)
+      expect(state.stopping).toBe(false)
+    }
+    expect(mocks.cancelTask).toHaveBeenCalledTimes(3)
+  })
+
   it.each(['listed', 'settled', 'started', 'unlisted'])(
     'isolates %s goals across backend accounts',
     async source => {

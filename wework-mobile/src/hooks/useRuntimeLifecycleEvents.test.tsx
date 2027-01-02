@@ -282,6 +282,65 @@ describe('task notifications through live runtime events', () => {
     )
   })
 
+  it('rechecks each question after a delayed account preference read', async () => {
+    const { emit, get } = await mountNotifications()
+    const read = Promise.withResolvers<unknown>()
+    get.mockReturnValueOnce(read.promise)
+    const ask = (requestId: number, expiresAtUnixMs?: number) =>
+      emit(remote, 'response.block.created', {
+        block: {
+          ...question.block,
+          id: `request-user-input-${requestId}`,
+          render_payload: { ...question.block.render_payload, requestId, expiresAtUnixMs },
+        },
+      })
+    const update = (requestId: number, interactionStatus: string, interactionScope = 'turn') =>
+      emit(remote, 'response.block.updated', {
+        block_id: `request-user-input-${requestId}`,
+        updates: {
+          status: 'done',
+          render_payload: {
+            kind: 'request_user_input',
+            requestId,
+            interactionScope,
+            interactionStatus,
+          },
+        },
+      })
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(1000)
+      await act(async () => {
+        emit(remote, 'response.created')
+        update(0, 'answered')
+        ask(0)
+        ask(1)
+        ask(2)
+        ask(3)
+        ask(4, 2000)
+        ask(5, 2001)
+      })
+      expect(native.schedule).not.toHaveBeenCalled()
+      await act(async () => {
+        update(1, 'answered')
+        update(2, 'cancelled')
+        update(3, 'expired')
+        update(5, 'answered', 'other')
+        vi.setSystemTime(2000)
+        read.resolve({ tasks: { system: true } })
+      })
+      expect(native.schedule).toHaveBeenCalledOnce()
+      expect(native.schedule.mock.lastCall![0].content.title).toBe('任务需要你回复')
+      await act(async () => {
+        ask(1)
+        ask(5, 2001)
+      })
+      expect(native.schedule).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps project and stand-in questions out of task notifications and invalidates cancelled input', async () => {
     const { work, emit } = await mountNotifications()
     const task = {

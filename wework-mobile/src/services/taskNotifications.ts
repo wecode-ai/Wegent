@@ -3,6 +3,7 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
 import type { NotificationResponse } from 'expo-notifications'
 import { abortableRuntimeRead } from '../../../wework/src/features/workbench/runtimeConversationReadCancellation'
+import { throwIfAborted } from './mobileAbort'
 import type { PendingTransport } from './pendingAssignment'
 
 // Share one lazy native module load across concurrent delivery and tap listeners.
@@ -36,6 +37,7 @@ export async function taskSystemPreference(
   enabled?: boolean
 ): Promise<boolean> {
   if (transport) {
+    throwIfAborted(signal)
     type Preferences = { tasks?: { system?: boolean } }
     const operation =
       enabled === undefined

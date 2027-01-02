@@ -93,7 +93,7 @@ export function useRuntimeLifecycleEvents({
     if (terminal) {
       if (hasQueued?.(target)) return
     } else {
-      if (event.name !== 'response.block.created') return
+      if (event.name !== 'response.block.created' && event.name !== 'response.block.updated') return
       const identity = transcriptEventIdentity(event.payload)
       if (
         transcriptEventRoute(identity, target, readEventScope?.(target)) !== 'current' ||
@@ -159,10 +159,12 @@ export function useRuntimeLifecycleEvents({
             }
           }
         }
-        if (onCommandExit && event.name === 'response.block.updated') {
+        let inputUpdated = false
+        if (event.name === 'response.block.updated' && (onCommandExit || pendingSignals)) {
           const updates = asRecord(eventResult(event.payload).updates)
-          const payload = asRecord(updates?.render_payload)
-          if (typeof payload?.exitCode === 'number') onCommandExit(address)
+          const payload = asRecord(updates.renderPayload ?? updates.render_payload)
+          if (typeof payload.exitCode === 'number') onCommandExit?.(address)
+          inputUpdated = payload.kind === 'request_user_input'
         }
         if (pendingSignals) {
           if (terminal)
@@ -179,8 +181,12 @@ export function useRuntimeLifecycleEvents({
               [item?.tool_name, item?.toolName, item?.type, item?.name].includes(
                 'request_user_input'
               )
-            )
+            ) {
               pendingSignals.changed(address, 'question', reminder(address, event, false))
+            } else if (inputUpdated) {
+              const settled = reminder(address, event, false)
+              if (settled) pendingSignals.changed(address, 'continuation', settled)
+            }
           }
         }
         if (event.name === 'runtime.work.changed') {

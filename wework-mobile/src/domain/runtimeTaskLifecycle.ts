@@ -89,7 +89,12 @@ export interface WorkRead {
   onListed?: (taskId: string) => void
 }
 
-type RunningListener = (key: string, running: boolean | undefined, address: TaskIdentity) => void
+type RunningListener = (
+  key: string,
+  running: boolean | undefined,
+  address: TaskIdentity,
+  previousDeviceVersion: number
+) => void
 
 class DeviceTurns {
   readonly settled = new Map<string, Set<string>>()
@@ -107,6 +112,7 @@ class DeviceLifecycle {
   readonly tracked = new Set<string>()
   readonly revisions = new Map<string, number>()
   readonly transcripts = new Map<string, number>()
+  readonly stops = new Map<string, number>()
   readonly pendingSends = new Map<string, number>()
   readonly statusReads = new Map<string, { token: symbol; version: number }>()
   phoneSnapshot?: RuntimeTaskSnapshotIndex<boolean>
@@ -277,7 +283,8 @@ export class RuntimeTaskLifecycleProjection {
   resetRemoteDevices(phoneId?: string | null) {
     // Replace the account as a unit. In particular, do not publish thousands
     // of fake per-task transitions to subscribers of the departing account.
-    const phone = phoneId ? this.devices.get(phoneId) : undefined
+    // A cached phone inventory can already be subscribed before the first live read.
+    const phone = phoneId ? this.device(phoneId) : undefined
     const active = phoneId ? this.runningOverrides.get(phoneId) : undefined
     this.devices = new Map()
     this.runningOverrides = new Map()
@@ -313,35 +320,47 @@ export class RuntimeTaskLifecycleProjection {
     return read && read.version > version ? read.running.get(address.taskId)?.running : undefined
   }
 
+  stopRequested({ deviceId, taskId }: TaskIdentity) {
+    const version = ++this.clock
+    this.device(deviceId).stops.set(taskId, version)
+    return version
+  }
+
+  pendingStop({ deviceId, taskId }: TaskIdentity) {
+    return this.devices.get(deviceId)?.stops.get(taskId)
+  }
+
+  clearStop({ deviceId, taskId }: TaskIdentity) {
+    return this.devices.get(deviceId)?.stops.delete(taskId)
+  }
+
   // A stop may finish via a list alone when the terminal event was missed.
   // Only a read started after this request may settle it.
-  observeStop(address: RuntimeTaskAddress) {
+  confirmStop(address: RuntimeTaskAddress, read: WorkRead) {
+    const device = this.devices.get(address.deviceId)
+    const version = device?.stops.get(address.taskId)
+    if (!device || version === undefined || read.deviceId !== address.deviceId) return false
     const key = runtimeTaskKey(address)
-    const device = this.device(address.deviceId)
-    const version = ++this.clock
-    return (read: WorkRead) => {
-      if (this.devices.get(address.deviceId) !== device) return false
-      const work = this.currentWork?.(address.deviceId)
-      const listed = work && this.workStatuses.get(work)
-      const task = listed?.running.get(address.taskId)
-      if (
-        listed?.version !== read.version ||
-        read.version <= version ||
-        task?.running !== false ||
-        (device.revisions.get(address.taskId) ?? 0) > read.version ||
-        device.pendingSends.has(address.taskId)
-      )
-        return false
-      const confirmed = read.confirmations.get(key)
-      if (confirmed && confirmed.version > read.version && confirmed.running !== false) {
-        if (confirmed.running) this.setRunning(address, key, true)
-        return false
-      }
-      this.settleFromSnapshot(address)
-      device.revisions.set(address.taskId, read.version)
-      this.setRunning(address, key, undefined)
-      return task
+    const work = this.currentWork?.(address.deviceId)
+    const listed = work && this.workStatuses.get(work)
+    const task = listed?.running.get(address.taskId)
+    if (
+      listed?.version !== read.version ||
+      read.version <= version ||
+      task?.running !== false ||
+      (device.revisions.get(address.taskId) ?? 0) > read.version ||
+      device.pendingSends.has(address.taskId)
+    )
+      return false
+    const confirmed = read.confirmations.get(key)
+    if (confirmed && confirmed.version > read.version && confirmed.running !== false) {
+      if (confirmed.running) this.setRunning(address, key, true)
+      return false
     }
+    this.settleFromSnapshot(address)
+    device.revisions.set(address.taskId, read.version)
+    this.setRunning(address, key, undefined)
+    return task
   }
 
   finishSend(transition: RuntimeSendTransition) {
@@ -365,13 +384,15 @@ export class RuntimeTaskLifecycleProjection {
   observeStatus(address: RuntimeTaskAddress, token = Symbol()) {
     const key = runtimeTaskKey(address)
     const { deviceId, taskId } = address
-    const device = this.device(deviceId)
+    const source = this.device(deviceId)
     const version = ++this.clock
-    const pending = device.pendingSends.has(taskId)
-    device.statusReads.set(taskId, { token, version })
+    const pending = source.pendingSends.has(taskId)
+    source.statusReads.set(taskId, { token, version })
     return (running: boolean, previous?: boolean) => {
+      const device = this.devices.get(deviceId)
       if (
-        this.devices.get(deviceId)?.statusReads.get(taskId)?.token !== token ||
+        device?.statusReads.get(taskId)?.token !== token ||
+        version <= device.since ||
         pending ||
         this.newerListedStatus(address, version) !== undefined ||
         (device.revisions.get(taskId) ?? 0) > version
@@ -435,8 +456,10 @@ export class RuntimeTaskLifecycleProjection {
       if (active) active.add(key)
       else this.runningOverrides.set(deviceId, new Set([key]))
     } else if (active?.delete(key) && !active.size) this.runningOverrides.delete(deviceId)
+    const previousDeviceVersion = device.runningVersion
     device.runningVersion = ++this.runningVersion
-    for (const listener of this.runningListeners) listener(key, running, address)
+    for (const listener of this.runningListeners)
+      listener(key, running, address, previousDeviceVersion)
     return true
   }
 
@@ -450,7 +473,7 @@ export class RuntimeTaskLifecycleProjection {
 
   private readonly runningIndexes = new WeakMap<
     ReadonlyMap<string, unknown>,
-    { version: number; active: Set<string> }
+    { version: number; deviceId?: string; active: Set<string> }
   >()
 
   // Keep the visible inventory current by delta. Reuse it on reconnect if no
@@ -461,10 +484,8 @@ export class RuntimeTaskLifecycleProjection {
     deviceId?: string
   ) {
     const cached = this.runningIndexes.get(tasks)
-    if (cached && cached.version >= this.runningVersionFor(deviceId)) {
-      cached.version = this.runningVersion
-      return cached.active
-    }
+    const version = this.runningVersionFor(deviceId)
+    if (cached && cached.deviceId === deviceId && cached.version === version) return cached.active
     const active = new Set<string>()
     for (const key of snapshot) if (this.runningByTask.get(key) !== false) active.add(key)
     const overrides =
@@ -474,7 +495,7 @@ export class RuntimeTaskLifecycleProjection {
     for (const keys of overrides) {
       if (keys) for (const key of keys) if (tasks.has(key)) active.add(key)
     }
-    this.runningIndexes.set(tasks, { version: this.runningVersion, active })
+    this.runningIndexes.set(tasks, { version, deviceId, active })
     return active
   }
 
@@ -484,9 +505,12 @@ export class RuntimeTaskLifecycleProjection {
     deviceId?: string
   ) {
     this.runningKeys(snapshot, tasks, deviceId)
-    return this.subscribeRunning((key, running) => {
+    return this.subscribeRunning((key, running, address, previousDeviceVersion) => {
+      if (deviceId !== undefined && deviceId !== address.deviceId) return
+      // A remote reset advances the global version, but cannot skip a phone delta.
       const index = this.runningIndexes.get(tasks)
-      if (!index || index.version !== this.runningVersion - 1) return
+      const previous = deviceId === undefined ? this.runningVersion - 1 : previousDeviceVersion
+      if (!index || index.deviceId !== deviceId || index.version !== previous) return
       index.version = this.runningVersion
       if (!tasks.has(key)) return
       if (running ?? snapshot.has(key)) index.active.add(key)
@@ -509,12 +533,17 @@ export class RuntimeTaskLifecycleProjection {
 
   // An asynchronous answer can finish before its acceptance arrives.
   captureTurnStart(address: RuntimeTaskAddress) {
-    const device = this.device(address.deviceId)
-    const revision = device.revisions.get(address.taskId)
-    return () =>
-      this.devices.get(address.deviceId) === device &&
-      device.revisions.get(address.taskId) === revision &&
-      this.executorStarted(address)
+    const version = ++this.clock
+    const revision = this.device(address.deviceId).revisions.get(address.taskId)
+    return () => {
+      const device = this.devices.get(address.deviceId)
+      return (
+        device !== undefined &&
+        version > device.since &&
+        device.revisions.get(address.taskId) === revision &&
+        this.executorStarted(address)
+      )
+    }
   }
 
   canGuideTurn(address: TaskIdentity, running: boolean, task?: RuntimeTaskSummary): boolean {

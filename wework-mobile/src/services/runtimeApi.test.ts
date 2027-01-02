@@ -8,7 +8,10 @@ vi.mock('expo-file-system', () => ({
 }))
 
 import { RuntimeApi, RuntimeApiError } from './runtimeApi'
+import { taskSystemPreference } from './taskNotifications'
 import type { LocalRuntimeApi } from './localRuntimeApi'
+
+vi.mock('react-native', () => ({ Platform: { OS: 'ios' } }))
 
 const config = {
   backendUrl: 'https://wegent.example',
@@ -88,6 +91,68 @@ describe('RuntimeApi', () => {
     expect(await api.listDevices()).toEqual({ items: [] })
     expect(await api.listModels()).toEqual({ data: [] })
     expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it.each(['headers', 'body'])(
+    'releases preference requests stalled on native %s even if cancellation is ignored',
+    async stage => {
+      const api = new RuntimeApi(config)
+      api.updateBackend(config, 1)
+      const transport = api.collaborationTransport()
+      const fetcher = vi.fn<typeof fetch>()
+      vi.stubGlobal('fetch', fetcher)
+      for (let i = 1; i <= 100; i++) {
+        const entered = Promise.withResolvers<void>()
+        const stall = () => {
+          entered.resolve()
+          return new Promise<never>(() => {})
+        }
+        const response = new Response()
+        response.text = stall
+        fetcher.mockImplementationOnce(stage === 'headers' ? stall : async () => response)
+        const controller = new AbortController()
+        const read = taskSystemPreference(
+          'scope',
+          transport,
+          controller.signal,
+          i % 2 ? undefined : false
+        )
+        await entered.promise
+        controller.abort()
+        await expect(read).rejects.toMatchObject({ name: 'AbortError' })
+        expect(api['requests'].size, `retained requests after ${i} cancellations`).toBe(0)
+      }
+      fetcher.mockResolvedValueOnce(Response.json({ tasks: { system: true } }))
+      await expect(
+        taskSystemPreference('scope', transport, new AbortController().signal)
+      ).resolves.toBe(true)
+    }
+  )
+
+  it('keeps account cancellation active across a preference GET with a refreshed token', async () => {
+    const api = new RuntimeApi(config)
+    api.updateBackend(config, 1)
+    const transport = api.collaborationTransport()
+    const retried = Promise.withResolvers<void>()
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response('{}', { status: 401 }))
+      .mockImplementationOnce(() => {
+        retried.resolve()
+        return new Promise<never>(() => {})
+      })
+    vi.stubGlobal('fetch', fetcher)
+    const cancelled = new AbortController()
+    cancelled.abort()
+    await expect(taskSystemPreference('scope', transport, cancelled.signal)).rejects.toMatchObject({
+      name: 'AbortError',
+    })
+    expect(fetcher).not.toHaveBeenCalled()
+    const read = taskSystemPreference('scope', transport, new AbortController().signal)
+    api.updateBackend({ ...config, accessToken: 'refreshed' }, 1)
+    await retried.promise
+    api.updateBackend(null)
+    await expect(read).rejects.toThrow('账号已变化')
   })
 
   it.each([null, { ...config, accessToken: 'account-b' }])(

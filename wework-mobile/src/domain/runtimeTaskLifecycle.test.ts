@@ -55,6 +55,25 @@ describe('RuntimeTaskLifecycleProjection', () => {
     expect(lifecycle.snapshot().size).toBe(0)
   })
 
+  it('keeps a subscribed phone inventory current across remote resets', () => {
+    const lifecycle = new RuntimeTaskLifecycleProjection()
+    const local = { ...address, deviceId: 'mobile-local:phone' }
+    const key = runtimeTaskKey(local)
+    const listed = new Set([key])
+    const inventory = new Map([[key, local]])
+    const stop = lifecycle.trackRunningKeys(listed, inventory, local.deviceId)
+    const active = lifecycle.runningKeys(listed, inventory, local.deviceId)
+    for (const running of [false, true, false, true]) {
+      lifecycle.executorStarted(address)
+      lifecycle.resetRemoteDevices(local.deviceId)
+      if (running) lifecycle.executorStarted(local)
+      else lifecycle.executorStopped(local)
+      expect(active.has(key)).toBe(running)
+      expect(lifecycle.runningKeys(listed, inventory, local.deviceId)).toBe(active)
+    }
+    stop()
+  })
+
   it('projects a task as running immediately after send acceptance begins', () => {
     const lifecycle = new RuntimeTaskLifecycleProjection()
 
@@ -222,19 +241,19 @@ describe('RuntimeTaskLifecycleProjection', () => {
     }
     lifecycle.executorStarted(address)
     const old = read()
-    const confirm = lifecycle.observeStop(address)
-    expect(confirm(old())).toBe(false)
+    lifecycle.stopRequested(address)
+    expect(lifecycle.confirmStop(address, old())).toBe(false)
     const disputed = read()
     lifecycle.observeStatus(address)(true, true)
-    expect(confirm(disputed())).toBe(false)
+    expect(lifecycle.confirmStop(address, disputed())).toBe(false)
     expect(lifecycle.isRunning(runtimeTaskKey(address))).toBe(true)
     const delayed = read()
     lifecycle.executorStarted(address, { id: 'next' })
-    expect(confirm(delayed())).toBe(false)
+    expect(lifecycle.confirmStop(address, delayed())).toBe(false)
     expect(lifecycle.activeSubtaskId(address)).toBe('next')
     const latest = read()
     const history = lifecycle.transcriptRequested(address)
-    expect(confirm(latest())).toMatchObject({ running: false })
+    expect(lifecycle.confirmStop(address, latest())).toMatchObject({ running: false })
     expect(lifecycle.activeSubtaskId(address)).toBeUndefined()
     expect(lifecycle.transcriptReceived(history, true)).toBe(true)
   })

@@ -6,7 +6,15 @@ import { useProjectActions } from './useProjectActions'
 import { worktreeWorkspaceDeviceId } from '../../../packages/chat-core/src/worktree-availability'
 import { recordMobileDiagnosticFailure } from '@/services/mobileDiagnostics'
 import * as Crypto from 'expo-crypto'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from 'react'
 
 import { useComposerResources } from './useComposerResources'
 import { predictionTurn } from '@/domain/replyPrediction'
@@ -251,7 +259,7 @@ export function useMobileRuntime(
   const modelConnection = offlineModel ? failures.find(f => f.id === 'cloud-connection') : undefined
   const [loading, setLoading] = useState(true)
   const [sending, setSending] = useState(false)
-  const [stoppingTaskKey, setStoppingTaskKey] = useState<string | null>(null)
+  const [, publishStops] = useReducer((version: number) => version + 1, 0)
   const [error, setError] = useState<string | null>(null)
   const connectionError = failures[0]?.error ?? null
   const unsubscribeRef = useRef<(() => void) | null>(null)
@@ -265,9 +273,6 @@ export function useMobileRuntime(
   const preferredDeviceIdRef = useRef<string | null>(null)
   const selectionRevisionRef = useRef(0)
   const allDevicesSelectedRef = useRef(false)
-  const stopRequestsRef = useRef(
-    new Map<string, ReturnType<RuntimeTaskLifecycleProjection['observeStop']>>()
-  )
 
   const tasksRef = useRef(tasks)
   tasksRef.current = tasks
@@ -328,34 +333,34 @@ export function useMobileRuntime(
     ? runtimeTaskRunning(currentAddress, tasks, lifecycle)
     : false
   const currentTaskStopping = currentAddress
-    ? stoppingTaskKey === runtimeTaskKey(currentAddress)
+    ? lifecycle.pendingStop(currentAddress) !== undefined
     : false
 
   const publishTaskLifecycle = useCallback(() => {
     setPublished(readRunning())
   }, [readRunning])
 
-  const clearStoppingTask = useCallback((address: RuntimeTaskAddress) => {
-    const key = runtimeTaskKey(address)
-    stopRequestsRef.current.delete(key)
-    setStoppingTaskKey(current => (current === key ? null : current))
-  }, [])
+  const clearStoppingTask = useCallback(
+    (address: RuntimeTaskAddress) => {
+      if (lifecycle.clearStop(address)) publishStops()
+    },
+    [lifecycle]
+  )
 
   const confirmListedStop = useCallback(
     (read: WorkRead, stopped?: RuntimeTaskAddress) => {
-      if (!stopRequestsRef.current.size) return
       const current = currentAddressRef.current
       const confirm = (address: RuntimeTaskAddress) => {
-        const key = runtimeTaskKey(address)
-        const task = stopRequestsRef.current.get(key)?.(read)
+        const task = lifecycle.confirmStop(address, read)
         if (!task) return
         clearStoppingTask(address)
-        if (!tasksRef.current.has(key)) pendingSignals.hiddenStop(address, task.status)
+        if (!tasksRef.current.has(runtimeTaskKey(address)))
+          pendingSignals.hiddenStop(address, task.status)
       }
       if (current?.deviceId === read.deviceId) confirm(current)
       if (stopped && !sameRuntimeAddress(current, stopped)) confirm(stopped)
     },
-    [clearStoppingTask, pendingSignals]
+    [clearStoppingTask, lifecycle, pendingSignals]
   )
 
   const retryCatalog = useCallback(
@@ -1385,21 +1390,19 @@ export function useMobileRuntime(
   const stop = useCallback(async (): Promise<boolean> => {
     const address = currentAddressRef.current
     if (!address || !runtimeTaskRunning(address, tasksRef.current, lifecycle)) return false
-    const key = runtimeTaskKey(address)
-    if (stopRequestsRef.current.has(key)) return false
+    if (lifecycle.pendingStop(address) !== undefined) return false
 
-    const request = lifecycle.observeStop(address)
-    stopRequestsRef.current.set(key, request)
-    setStoppingTaskKey(key)
+    const request = lifecycle.stopRequested(address)
+    publishStops()
     setError(null)
     try {
       const response = await api.cancelTask(address)
       if (!response.accepted) throw new Error(response.error || '停止当前回复失败')
-      if (stopRequestsRef.current.get(key) === request)
+      if (lifecycle.pendingStop(address) === request)
         void reloadWork(address.deviceId, undefined, address).catch(readFailureRecorded)
       return true
     } catch (cause) {
-      if (stopRequestsRef.current.get(key) !== request) return false
+      if (lifecycle.pendingStop(address) !== request) return false
       clearStoppingTask(address)
       setError(messageFrom(cause))
       return false

@@ -2,6 +2,8 @@ import { eventResult } from '../../../packages/chat-core/src/response-api-decode
 import { isRuntimeTaskQueued } from '../../../packages/chat-core/src/runtime-sidebar'
 import {
   isPendingRequestUserInputBlock,
+  isRequestUserInputBlock,
+  isSettledRequestUserInputBlock,
   requestUserInputPayloadKey,
 } from '../../../packages/chat-core/src/runtime-user-input'
 import type { RuntimeTaskAddress, RuntimeTaskSummary } from '@/types/runtime'
@@ -24,7 +26,8 @@ type DeferredResult = {
 
 export type TaskReminder =
   | { kind: ResultKind; deferred?: DeferredResult }
-  | { kind: 'question'; id: string }
+  | { kind: 'question'; id: string; expiresAtUnixMs?: number }
+  | { kind: 'settled'; id: string }
   | { kind: 'cancelled' }
   | { kind: 'update'; event: RuntimeStreamEvent }
 
@@ -105,6 +108,35 @@ function queued(task: Record<string, unknown>) {
   )
 }
 
+function questionReminder(
+  address: RuntimeTaskAddress,
+  data: Record<string, unknown>,
+  updated: boolean
+): TaskReminder | undefined {
+  // Approvals and MCP forms settle through a partial tool update without a block.
+  const patch = updated ? record(data.updates) : undefined
+  const renderPayload = patch?.renderPayload ?? patch?.render_payload
+  const source =
+    renderPayload == null
+      ? data.block
+      : { id: data.blockId ?? data.block_id, type: 'tool', status: patch?.status, renderPayload }
+  const block = normalizeBlock('', source, Date.now())
+  if (block?.type !== 'tool' || !isRequestUserInputBlock(block)) return
+  const key = requestUserInputPayloadKey(block.renderPayload)
+  if (!key) return
+  const id = interactionId(address, key)
+  if (updated) {
+    if (isSettledRequestUserInputBlock(block)) return { kind: 'settled', id }
+    return
+  }
+  if (!isPendingRequestUserInputBlock(block)) return
+  return {
+    kind: 'question',
+    id,
+    expiresAtUnixMs: finiteNumber(block.renderPayload.expiresAtUnixMs),
+  }
+}
+
 export function liveTaskReminder(
   address: RuntimeTaskAddress,
   event: RuntimeStreamEvent,
@@ -113,7 +145,8 @@ export function liveTaskReminder(
 ): TaskReminder | undefined {
   const data = eventResult(event.payload)
   const task = record(data.task)
-  const question = event.name === 'response.block.created'
+  const updated = event.name === 'response.block.updated'
+  const question = event.name === 'response.block.created' || updated
   const excluded = (category?: ReminderCategory) =>
     category === 'stand_in' || (question && category === 'project')
   if (
@@ -127,13 +160,7 @@ export function liveTaskReminder(
     task.status === 'archived'
   )
     return
-  if (question) {
-    const block = normalizeBlock('', data.block, Date.now())
-    if (block?.type !== 'tool' || !isPendingRequestUserInputBlock(block)) return
-    const key = requestUserInputPayloadKey(block.renderPayload)
-    if (key) return { kind: 'question', id: interactionId(address, key) }
-    return
-  }
+  if (question) return questionReminder(address, data, updated)
   const snapshot = data.task == null ? record(listed) : task
   if (data.silent_exit === true || snapshot.interactionStatus || queued(snapshot)) return
   const kind = event.name.endsWith('.completed')
@@ -296,6 +323,10 @@ export class TaskReminderReceipts {
 
   receive(key: string, reminder: TaskReminder): Delivery | undefined {
     if (reminder.kind === 'cancelled') return
+    if (reminder.kind === 'settled') {
+      this.answered(key, reminder.id)
+      return
+    }
     if (reminder.kind === 'update') {
       const pending = this.deferred.get(key)
       if (!pending) return
@@ -317,7 +348,10 @@ export class TaskReminderReceipts {
       turn.entries.set(reminder.id, receipt)
       return {
         kind: reminder.kind,
-        valid: () => !receipt.answered && !turn.cancelled,
+        valid: () =>
+          !receipt.answered &&
+          !turn.cancelled &&
+          (reminder.expiresAtUnixMs == null || Date.now() < reminder.expiresAtUnixMs),
         failed: () => {
           if (!receipt.answered) turn.entries.delete(reminder.id)
         },

@@ -123,7 +123,8 @@ export function useTaskNotifications(options: Options) {
       if (reminder?.kind === 'cancelled' || (!answered && !reminder)) return
       if (answered && !signals.isRunning(address)) return
       if (!receipts) {
-        if (event === 'continuation') return
+        // An executor settlement can arrive before the corresponding question.
+        if (event === 'continuation' && reminder?.kind !== 'settled') return
         receipts = new TaskReminderReceipts()
         owner.devices.set(deviceId, receipts)
       }
