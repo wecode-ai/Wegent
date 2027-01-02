@@ -11,7 +11,7 @@ import {
 } from "./IssueActivityThread";
 import { IssueQuestions, type IssueQuestion } from './IssueQuestions'
 import { issueDiscussionCards } from './issueDiscussionCards'
-import { indexDiscussionExecutions, issueActivityTimeline } from './issueActivityTimeline'
+import { collapsedIssueActivity, indexDiscussionExecutions, issueActivityTimeline } from './issueActivityTimeline'
 import { IssueProjectChatThread } from "./IssueProjectChatThread";
 import { IssueActivityMarkdown } from "./IssueActivityMarkdown";
 import { IssueChatMessage } from "./IssueChatMessage";
@@ -317,6 +317,32 @@ describe("shared Issue threads", () => {
     expect(view.queryAllByTestId('collaboration-chat-message-execution')).toHaveLength(1);
   });
 
+  it('keeps multiple runs with their answer through filtering and folded notification jumps', () => {
+    const timeline = (messages: ProjectChatMessage[]) => issueActivityTimeline({
+      cards: messages.map(root => ({ root, replies: [] })),
+      enabled: true, statusHistory: [], assignmentHistory: [],
+    })
+    const comments = timeline(Array.from({ length: 30 }, (_, index) => ({
+      ...message, messageId: String(index), sequenceNumber: index + 1,
+    })))
+    const runs = timeline([
+      { ...message, messageId: 'second', content: '', triggerMessageId: '8', sequenceNumber: 33 },
+      { ...message, messageId: 'first', content: '', triggerMessageId: '8', sequenceNumber: 32 },
+      { ...message, messageId: 'unlinked', triggerMessageId: '8', sequenceNumber: 31 },
+    ])
+    const merge = indexDiscussionExecutions(comments, runs)
+    const all = merge(comments, false)
+    expect(all).toHaveLength(31)
+    expect(all.at(-1)).toMatchObject({ card: { root: { messageId: 'unlinked' } } })
+    const filtered = merge([comments[8]], true)
+    expect(filtered).toMatchObject([{ card: { executions: [
+      { card: { root: { messageId: 'first' } } },
+      { card: { root: { messageId: 'second' } } },
+    ] } }])
+    const jump = collapsedIssueActivity(all, false, 'second')
+    expect(jump.some(row => row.kind === 'activity' && row.activity === all[8])).toBe(true)
+  })
+
   it.each([
     { activity_type: "member_execution" },
     { dispatch_role: "member", execution_id: 17 },
@@ -385,10 +411,10 @@ describe("shared Issue threads", () => {
     const comments = timeline(discussion)
     const merge = indexDiscussionExecutions(comments, timeline(executions))
     const rows = merge(comments, false)
-    expect(rows.map(row => row.kind === 'comment' && row.card.root.messageId)).toEqual(['result', 'start'])
+    expect(rows.map(row => row.kind === 'comment' && row.card.root.messageId)).toEqual(['result'])
+    expect(rows[0]).toMatchObject({ card: { executions: [{ card: { root: { messageId: 'start', runtimeAddress } } }] } })
     expect(merge([], true)).toEqual([])
     expect(merge(comments, false)).toBe(rows)
-    expect(merge(comments, false, true).toReversed()).toEqual(rows)
     expect(discussion.map(card => card.root.messageId)).toEqual([result.messageId])
     expect(discussion[0].replyContext?.replies[0].runtimeAddress).toEqual(runtimeAddress)
     expect(discussion[0].quote).toBeUndefined()

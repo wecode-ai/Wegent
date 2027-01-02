@@ -5,7 +5,8 @@ import type {
   SharedIssueAssignmentHistoryEntry,
   SharedIssueStatusHistoryEntry,
 } from '../types'
-import type { IssueActivityThreadModel } from './issueThreads'
+import type { IssueActivityThreadModel, IssueCommentActivity } from './issueThreads'
+import { publicExecutionReplyText } from './activityDisplayBody'
 import { compareIssueTimestamps, issueThreadActivityTimestamp } from './issueTimestamp'
 
 export function issueActivityTimeline({
@@ -23,15 +24,15 @@ export function issueActivityTimeline({
   assignmentHistory: SharedIssueAssignmentHistoryEntry[]
   assignmentAgents?: ReadonlyMap<string, CollaborationAgent>
 }) {
-  const comments = cards.map((card, index) => ({
-    kind: 'comment' as const,
+  const comments: IssueCommentActivity<ProjectChatMessage>[] = cards.map((card, index) => ({
+    kind: 'comment',
     at: card.discussionAt ?? issueThreadActivityTimestamp(card),
     index,
     card,
   }))
   if (!enabled) return comments
   const creation =
-    createdAt && !statusHistory.some(entry => entry.trigger === 'create')
+    createdAt && !statusHistory.some((entry) => entry.trigger === 'create')
       ? [{ kind: 'created' as const, at: createdAt, index: -1 }]
       : []
   return [
@@ -103,8 +104,8 @@ class ActivityRangeIndex {
     this.last = new Float64Array(this.size * 2)
     activities.forEach((activity, index) => {
       if (activity.kind !== 'comment') return
-      const { root, replies } = activity.card
-      for (const message of [root, ...replies]) {
+      const { root, replies, executions } = activity.card
+      const indexMessage = (message: ProjectChatMessage) => {
         const indices = this.messageIndices.get(message.messageId)
         if (indices) {
           if (indices.at(-1) !== index) indices.push(index)
@@ -117,6 +118,9 @@ class ActivityRangeIndex {
           this.last[this.size + index] = Math.max(this.last[this.size + index], sequence)
         }
       }
+      indexMessage(root)
+      replies.forEach(indexMessage)
+      executions?.forEach((run) => indexMessage(run.card.root))
     })
     for (let index = this.size - 1; index > 0; index--) {
       this.first[index] = Math.min(this.first[index * 2], this.first[index * 2 + 1])
@@ -235,38 +239,43 @@ export function indexDiscussionExecutions(
   executions: readonly IssueActivity[]
 ) {
   if (!executions.length) return (visible: IssueActivity[]) => visible
-  const comments = new Set<string>()
+  const outputs = new Set<string>()
   const outputByRun = new Map<string, string>()
   for (const entry of discussion) {
     if (entry.kind !== 'comment') continue
     const { root } = entry.card
-    comments.add(root.messageId)
+    if (root.sender.type !== 'agent' || root.metadata.activity_type === 'manager_assignment')
+      continue
+    outputs.add(root.messageId)
     const run = root.metadata.collaboration_execution_activity_id
     if (root.metadata.collaboration_turn_output === true && typeof run === 'string') {
       outputByRun.set(run, root.messageId)
     }
     const parent = root.replyToMessageId ?? root.rootMessageId
-    if (root.sender.type === 'agent' && parent && !outputByRun.has(parent)) {
+    if (parent && !outputByRun.has(parent)) {
       outputByRun.set(parent, root.messageId)
     }
   }
-  const linked = new Map<string, IssueActivity[]>()
+  const linked = new Map<string, IssueCommentActivity<ProjectChatMessage>[]>()
   const standalone: IssueActivity[] = []
   for (const entry of executions) {
     if (entry.kind !== 'comment') continue
     const { root } = entry.card
-    const owner = [
-      outputByRun.get(root.messageId),
-      root.triggerMessageId,
-      root.replyToMessageId,
-      root.rootMessageId,
-    ].find(id => id && comments.has(id))
+    // A trigger alone cannot replace a run's own public answer or assignment.
+    const hasBody = (publicExecutionReplyText(root) ?? root.content).trim().length > 0
+    const owner =
+      outputByRun.get(root.messageId) ??
+      (!hasBody && root.metadata.activity_type !== 'manager_assignment'
+        ? [root.triggerMessageId, root.replyToMessageId, root.rootMessageId].find(
+            id => id && outputs.has(id)
+          )
+        : undefined)
     if (!owner) {
       standalone.push(entry)
       continue
     }
     const rows = linked.get(owner) ?? []
-    rows.push({ ...entry, card: { ...entry.card, executionParentId: owner } })
+    rows.push(entry)
     linked.set(owner, rows)
   }
 
@@ -275,13 +284,12 @@ export function indexDiscussionExecutions(
     IssueActivity[],
     {
       filtered: boolean
-      newestFirst: boolean
       rows: IssueActivity[]
     }
   >()
-  return (visible: IssueActivity[], filtered: boolean, newestFirst = false) => {
+  return (visible: IssueActivity[], filtered: boolean) => {
     const prior = projections.get(visible)
-    if (prior?.filtered === filtered && prior.newestFirst === newestFirst) return prior.rows
+    if (prior?.filtered === filtered) return prior.rows
     const merged: IssueActivity[] = []
     let cursor = 0
     for (const entry of visible) {
@@ -292,20 +300,13 @@ export function indexDiscussionExecutions(
       ) {
         merged.push(standalone[cursor++])
       }
-      // Timeline rows are reversed at render time. Keep the run below its owner in both orders.
-      const runs = entry.kind === 'comment' && linked.get(entry.card.root.messageId)
-      if (runs && newestFirst) {
-        for (let i = runs.length - 1; i >= 0; i--) merged.push(runs[i])
-      }
-      merged.push(entry)
-      if (runs && !newestFirst) {
-        for (const run of runs) merged.push(run)
-      }
+      const executions = entry.kind === 'comment' && linked.get(entry.card.root.messageId)
+      merged.push(executions ? { ...entry, card: { ...entry.card, executions } } : entry)
     }
     if (!filtered) {
       while (cursor < standalone.length) merged.push(standalone[cursor++])
     }
-    projections.set(visible, { filtered, newestFirst, rows: merged })
+    projections.set(visible, { filtered, rows: merged })
     return merged
   }
 }

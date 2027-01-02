@@ -181,3 +181,42 @@
     min-width: 44px;
   }
 }
+
+.issue-execution-attribute,
+.issue-inline-execution {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: rgb(var(--color-text-secondary));
+  font-size: var(--text-xs);
+}
+
+.issue-execution-attribute {
+  margin-block-start: 4px;
+  margin-inline-start: 40px;
+}
+
+.issue-inline-execution .task-detail-ai-run-open-task {
+  min-width: 0;
+  min-height: 24px;
+  margin: 0;
+  white-space: normal;
+  text-align: start;
+}
+
+.desktop-issue-detail
+  .task-detail-workspace-panel
+  .issue-execution-attribute
+  > .task-detail-thread-actions {
+  margin: 0;
+}
+
+@media (max-width: 767px), (pointer: coarse) {
+  .issue-execution-attribute button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

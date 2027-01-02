@@ -1,3 +1,4 @@
+import { IssueTaskLink } from './IssueTaskLink'
 import {
   IssueDiscussionActions,
   IssueDiscussionQuote,
@@ -292,6 +293,7 @@ export function IssueChatMessage({
   showInlineExecutionStatus = false,
   agentRole,
   eventOnly = false,
+  inlineExecution = false,
   taskAiState,
   executionStatus,
   executionDeviceName,
@@ -322,6 +324,7 @@ export function IssueChatMessage({
   showInlineExecutionStatus?: boolean
   agentRole?: 'manager' | 'member'
   eventOnly?: boolean
+  inlineExecution?: boolean
   taskAiState?: IssueActivityAiState | null
   /** Presentation only; never changes comment lifecycle or content. */
   executionStatus?: string
@@ -401,6 +404,33 @@ export function IssueChatMessage({
     : undefined
   const openExecution =
     onOpenExecution ?? (allowBackendExecutionFallback ? openBackendExecution : undefined)
+  if (inlineExecution) {
+    const at = issueActivityTimestamp(message)
+    return (
+      <div
+        {...focusAttributes}
+        className="issue-inline-execution"
+        data-testid={`cloud-task-activity-task-summary-${message.messageId}`}
+      >
+        <ExecutionStatusBadge
+          translate={t}
+          testId={executionTestId}
+          aliasTestId={executionAliasTestId}
+          messageId={message.messageId}
+          status={runStatus}
+          onOpenExecution={openExecution}
+          onStopExecution={onStopExecution}
+          stopping={stopping}
+        />
+        {taskSummary ? (
+          <IssueTaskLink messageId={message.messageId} taskSummary={taskSummary} />
+        ) : (
+          <span>{activityAuthor}</span>
+        )}
+        <time dateTime={at}>{formatIssueTimestamp(at)}</time>
+      </div>
+    )
+  }
   const stopManagerExecution = isExecutionTerminal(runStatus) ? undefined : onStopExecution
   const hasManagerOutput = isSucceeded && text.trim().length > 0
   if (
@@ -808,25 +838,7 @@ export function IssueChatMessage({
         </div>
         {taskSummary ? (
           <div className="task-detail-thread-task-link">
-            {taskSummary.onOpen ? (
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                data-testid={`cloud-task-activity-open-task-${message.messageId}`}
-                onClick={taskSummary.onOpen}
-                className="task-detail-ai-run-open-task"
-              >
-                <span data-testid={`cloud-task-activity-task-title-${message.messageId}`}>
-                  {taskSummary.title}
-                </span>
-                <ChevronRight className="h-3.5 w-3.5" />
-              </ControlButton>
-            ) : (
-              <span data-testid={`cloud-task-activity-task-title-${message.messageId}`}>
-                {taskSummary.title}
-              </span>
-            )}
-            {taskSummary.stageName ? <span>{taskSummary.stageName}</span> : null}
+            <IssueTaskLink messageId={message.messageId} taskSummary={taskSummary} />
           </div>
         ) : null}
       </IssueActivityMessage>

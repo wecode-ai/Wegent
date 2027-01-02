@@ -1,13 +1,20 @@
 import type { ProjectChatMessage } from '@wegent/chat-core'
 import { publicExecutionReplyText } from './activityDisplayBody'
 
+export interface IssueCommentActivity<T> {
+  kind: 'comment'
+  at: string
+  index: number
+  card: IssueActivityThreadModel<T>
+}
+
 export interface IssueActivityThreadModel<T> {
   root: T
   replies: T[]
   displayReplies?: T[]
   quote?: { targetId: string; author: string; text: string }
   discussionAt?: string
-  executionParentId?: string
+  executions?: IssueCommentActivity<T>[]
   replyContext?: IssueActivityThreadModel<T>
 }
 

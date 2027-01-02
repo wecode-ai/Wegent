@@ -1333,6 +1333,31 @@ export async function createDesktopScenario({
         memberResult: `${FIRST_TASK} 已完成：证据完整。`,
         timeoutMs: uiTimeoutMs,
       })
+      // From the published answer, identify the exact run and open its original conversation.
+      const answerCard = scoped(`[data-testid="cloud-task-activity-card-${memberFinal.id}"]`)
+      const executionBadge = `[data-testid="cloud-task-activity-execution-badge-${memberMessageId}"]`
+      await control.command('waitFor', answerCard, {
+        text: memberFinal.body,
+        timeoutMs: uiTimeoutMs,
+      })
+      await control.command(
+        'waitFor',
+        `${answerCard} ${executionBadge}[data-status="succeeded"]:enabled`,
+        {
+          text: '已完成',
+          timeoutMs: uiTimeoutMs,
+        }
+      )
+      assert.equal(
+        Number(await control.command('getElementCount', scoped(executionBadge))),
+        1,
+        'The execution must appear once, attached to its published answer'
+      )
+      await control.command(
+        'waitFor',
+        `${answerCard} [data-testid="cloud-task-activity-open-task-${memberMessageId}"]:enabled`,
+        { timeoutMs: uiTimeoutMs }
+      )
       const memberLink = scoped(`[data-testid="cloud-task-activity-open-task-${memberMessageId}"]`)
       await control.command('scrollIntoView', scoped(`[data-testid="${memberCard}"]`))
       assert.doesNotMatch(
