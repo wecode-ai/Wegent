@@ -7,7 +7,6 @@ use std::{
     collections::VecDeque,
     future::Future,
     io,
-    path::Path,
     process::{ExitStatus, Stdio},
     sync::{Arc, Mutex},
 };
@@ -56,10 +55,30 @@ impl Output {
     }
 }
 
+// CreateProcess takes a path. Resolve it from the authorized directory handle
+// so a redirected junction cannot select another directory after validation.
+#[cfg(windows)]
+fn directory_path(dir: &cap_std::fs::Dir) -> io::Result<std::path::PathBuf> {
+    use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+
+    let mut path = vec![0u16; 32768];
+    // SAFETY: dir remains open and the buffer holds the supplied number of WCHARs.
+    let len = unsafe {
+        GetFinalPathNameByHandleW(dir.as_raw_handle(), path.as_mut_ptr(), path.len() as u32, 0)
+    } as usize;
+    if len == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if len >= path.len() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(std::ffi::OsString::from_wide(&path[..len]).into())
+}
+
 impl Terminal {
     pub(super) fn start(
         dir: cap_std::fs::Dir,
-        _cwd: &Path,
         command: String,
         args: Vec<String>,
         env: Vec<Environment>,
@@ -81,10 +100,7 @@ impl Terminal {
             }
         }
         #[cfg(windows)]
-        {
-            let _pinned = dir;
-            cmd.current_dir(_cwd);
-        }
+        cmd.current_dir(directory_path(&dir)?);
         cmd.args(args)
             .env_clear()
             .stdin(Stdio::null())
@@ -100,6 +116,9 @@ impl Terminal {
         }
         cmd.envs(env.into_iter().map(|e| (e.name, e.value)));
         let mut child = GroupedChild::spawn(&mut cmd)?;
+        // Keep cap-std's deny-delete handle through CreateProcess.
+        #[cfg(windows)]
+        drop(dir);
         let stdout = child.take_stdout().expect("piped stdout");
         let stderr = child.take_stderr().expect("piped stderr");
         let output = Arc::new(Mutex::new(Output {

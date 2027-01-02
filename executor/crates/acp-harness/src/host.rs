@@ -419,7 +419,6 @@ impl Host {
                     }
                     let terminal = Terminal::start(
                         dir,
-                        &cwd,
                         command,
                         args.unwrap_or_default(),
                         env.unwrap_or_default(),

@@ -21,13 +21,15 @@ pub fn open_regular_attachment(root: &Path, relative: &Path) -> io::Result<File>
 }
 
 fn regular_options() -> OpenOptions {
-    let mut options = OpenOptions::new();
     #[cfg(unix)]
     {
         use cap_std::fs::OpenOptionsExt;
+        let mut options = OpenOptions::new();
         options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+        options
     }
-    options
+    #[cfg(not(unix))]
+    OpenOptions::new()
 }
 
 pub(super) fn perform(

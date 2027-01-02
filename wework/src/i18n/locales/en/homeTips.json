@@ -1495,7 +1495,7 @@
     {
       "id": "acpImageInput",
       "module": "composer",
-      "text": "In a local task, choose an ACP runner that supports images. Attach a screenshot and ask a question so the runner can use details from the image in its answer."
+      "text": "In a local task, choose an image-capable ACP runner and attach a screenshot to ask about its details. Screenshots exceeding the turn’s inline limit are sent as file links."
     }
   ]
 }
