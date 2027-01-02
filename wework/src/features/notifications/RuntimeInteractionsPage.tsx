@@ -521,7 +521,7 @@ export function RuntimeInteractionsPage({
                   )}
                   data-testid={countId}
                 >
-                  {count > 99 ? '99+' : count}
+                  {count}
                 </span>
               </span>
             ),
