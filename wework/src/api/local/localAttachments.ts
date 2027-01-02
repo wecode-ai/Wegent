@@ -28,6 +28,7 @@ function fileMimeType(file: File): string {
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
+  if ('toBase64' in bytes && typeof bytes.toBase64 === 'function') return bytes.toBase64()
   let binary = ''
   const stride = 32 * 1024
   for (let offset = 0; offset < bytes.byteLength; offset += stride) {
@@ -123,10 +124,11 @@ function createAttachmentStagingDiagnostic() {
   }
 }
 
-async function saveElectronAttachment(
+async function stageElectronFile(
   file: File,
+  temporary: boolean,
   onProgress?: (progress: number) => void
-): Promise<string> {
+) {
   const diagnostic = createAttachmentStagingDiagnostic()
   let completed = false
   try {
@@ -137,6 +139,7 @@ async function saveElectronAttachment(
       uploadId: crypto.randomUUID(),
       filename: file.name,
       size: file.size,
+      ...(temporary && { temporary: true }),
     })
     const chunkSize =
       Number.isSafeInteger(started.chunkSize) && started.chunkSize > 0
@@ -160,17 +163,27 @@ async function saveElectronAttachment(
         uploadId: started.uploadId,
       })
       completed = true
-      return path
-    } catch (error) {
-      await diagnostic
-        .invoke<void>('attachment.abort', {
-          uploadId: started.uploadId,
-        })
-        .catch(() => undefined)
-      throw error
+      return { path, uploadId: started.uploadId }
+    } finally {
+      if (!completed) {
+        await diagnostic
+          .invoke<void>('attachment.abort', { uploadId: started.uploadId })
+          .catch(() => console.warn('[Wework] Failed to release staged file'))
+      }
     }
   } finally {
     diagnostic.report(completed)
+  }
+}
+
+export async function withTemporaryLocalFile<T>(file: File, consume: (path: string) => Promise<T>) {
+  const { path, uploadId } = await stageElectronFile(file, true)
+  try {
+    return await consume(path)
+  } finally {
+    await invokeDesktopHost<void>('attachment.abort', { uploadId }).catch(() =>
+      console.warn('[Wework] Failed to release temporary file, awaiting host cleanup')
+    )
   }
 }
 
@@ -179,7 +192,8 @@ export function createLocalAttachmentApi(): LocalAttachmentApi {
     async uploadAttachment(sourceFile, onProgress) {
       const [file] = await normalizeClipboardImageFiles([sourceFile])
       onProgress?.(0)
-      const localPath = getNativeFilePath(file) ?? (await saveElectronAttachment(file, onProgress))
+      const localPath =
+        getNativeFilePath(file) ?? (await stageElectronFile(file, false, onProgress)).path
       onProgress?.(100)
 
       return {

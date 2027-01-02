@@ -35,8 +35,6 @@ interface DeviceMenuProps {
 }
 
 function DeviceMenu({ actions, installedCount, onInspect, onRefresh, close }: DeviceMenuProps) {
-  const { t } = useTranslation('common')
-  const refresh = t('workbench.plugin_view_refresh_device')
   return (
     <>
       {actions.length > 0 && (
@@ -62,34 +60,45 @@ function DeviceMenu({ actions, installedCount, onInspect, onRefresh, close }: De
           ))}
         </div>
       )}
-      <div className="flex items-center gap-1 text-text-secondary">
-        <Button
-          variant="ghost"
-          className="min-w-0 flex-1 justify-start font-normal"
-          data-testid="plugin-device-select-manage"
+      <DevicePickerFooter close={close} onRefresh={onRefresh} />
+    </>
+  )
+}
+
+export function DevicePickerFooter({
+  close,
+  onRefresh,
+}: Pick<DeviceMenuProps, 'close' | 'onRefresh'>) {
+  const { t } = useTranslation('common')
+  const refresh = t('workbench.plugin_view_refresh_device')
+  return (
+    <div className="flex items-center gap-1 text-text-secondary">
+      <Button
+        variant="ghost"
+        className="min-w-0 flex-1 justify-start font-normal"
+        data-testid="plugin-device-select-manage"
+        onClick={() => {
+          close()
+          navigateTo('/cloud-work')
+        }}
+      >
+        <Settings2 aria-hidden />
+        {t('workbench.manage_devices')}
+      </Button>
+      {onRefresh && (
+        <IconButton
+          aria-label={refresh}
+          tooltip={refresh}
+          data-testid="plugin-device-refresh"
           onClick={() => {
             close()
-            navigateTo('/cloud-work')
+            onRefresh()
           }}
         >
-          <Settings2 aria-hidden />
-          {t('workbench.manage_devices')}
-        </Button>
-        {onRefresh && (
-          <IconButton
-            aria-label={refresh}
-            tooltip={refresh}
-            data-testid="plugin-device-refresh"
-            onClick={() => {
-              close()
-              onRefresh()
-            }}
-          >
-            <RefreshCw aria-hidden />
-          </IconButton>
-        )}
-      </div>
-    </>
+          <RefreshCw aria-hidden />
+        </IconButton>
+      )}
+    </div>
   )
 }
 

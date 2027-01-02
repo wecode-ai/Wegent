@@ -24,7 +24,7 @@ function issueGuidance(
     ),
     manifest_missing: t(
       'workbench.plugins_import_issue_manifest_missing',
-      '这不是标准 Wework 插件包。Skill 和 MCP 也需要先放入插件目录，并在 ZIP 根目录提供 .codex-plugin/plugin.json。'
+      '此 ZIP 缺少 .codex-plugin/plugin.json。独立技能请到「技能」页签导入。'
     ),
     manifest_version_invalid: t(
       'workbench.plugins_import_issue_version',
@@ -258,7 +258,7 @@ export function PluginImportDialog({
             <p className="mt-1 text-sm text-text-secondary">
               {t(
                 'workbench.plugins_import_description',
-                '仅支持与 wework-plugins 一致的标准插件 ZIP。Skill 和 MCP 都需要放在插件内。'
+                '仅支持与 wework-plugins 一致的标准插件 ZIP。独立技能请到「技能」页签导入。'
               )}
             </p>
           </div>

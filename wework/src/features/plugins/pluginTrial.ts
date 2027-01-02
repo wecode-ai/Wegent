@@ -1,3 +1,4 @@
+import { localSkillReference } from '@/lib/local-skill-reference'
 import { beginOperation } from '@/telemetry/operationBus'
 import {
   isPendingSmartAppDevelopmentPreview,
@@ -14,6 +15,7 @@ export { pluginTrialTemplates } from '@wegent/chat-core/plugin-trial-templates'
 import type {
   InstalledPlugin,
   LocalDeviceApp,
+  LocalDeviceSkill,
   PluginPathComponent,
   ProjectWithTasks,
 } from '@/types/api'
@@ -490,3 +492,16 @@ export {
   buildContextualPluginPrompt,
   buildRefinedPluginPrompt,
 } from '@wegent/chat-core/composer-plugin-trial'
+
+export function queueStandaloneSkillTrial(
+  skill: Pick<LocalDeviceSkill, 'name' | 'path'>,
+  targetWorkspace?: PendingPluginTrial['targetWorkspace']
+) {
+  return queuePendingPluginTrial({
+    input: localSkillReference(skill),
+    pluginName: skill.name,
+    templates: [],
+    openInNewChat: true,
+    targetWorkspace,
+  })
+}

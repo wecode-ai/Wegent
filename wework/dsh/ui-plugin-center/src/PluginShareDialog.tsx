@@ -9,6 +9,7 @@ import { useRef, useState } from 'react'
 import { PluginShareTargetSearch } from '@/components/plugins/PluginShareTargetSearch'
 
 interface PluginShareDialogProps {
+  skillPreview?: React.ReactNode
   pluginName: string
   access: PluginAccessResponse
   saving: boolean
@@ -25,6 +26,7 @@ interface PluginShareDialogProps {
 
 export function PluginShareDialog({
   pluginName,
+  skillPreview,
   access,
   saving,
   error,
@@ -34,7 +36,8 @@ export function PluginShareDialog({
   searchGroups,
 }: PluginShareDialogProps) {
   const { t } = useTranslation('common')
-  const [scope, setScope] = useState(access.scope)
+  const { t: skillText } = useTranslation('capabilities')
+  const [scope, setScope] = useState(skillPreview && !access.pluginId ? 'restricted' : access.scope)
   const [targets, setTargets] = useState(access.targets)
   const [allowCopy, setAllowCopy] = useState(access.allowCopy)
   const dialogRef = useRef<HTMLElement>(null)
@@ -61,14 +64,16 @@ export function PluginShareDialog({
             ref={dialogRef}
             aria-labelledby="plugin-share-title"
             data-testid="plugin-share-dialog"
-            className="plugin-dialog-surface w-full max-w-lg rounded-b-none p-5 sm:rounded-b-[20px]"
+            className="plugin-dialog-surface max-h-[90vh] overflow-y-auto w-full max-w-lg rounded-b-none p-5 sm:rounded-b-[20px]"
           />
         }
       >
         <header className="flex items-start justify-between gap-4">
           <div>
             <h2 id="plugin-share-title" className="heading-small text-text-primary">
-              {t('workbench.plugins_share_title', '定向分享插件')}
+              {skillPreview
+                ? skillText('shareSkill')
+                : t('workbench.plugins_share_title', '定向分享插件')}
             </h2>
             <p className="mt-1 text-sm text-text-secondary">{pluginName}</p>
           </div>
@@ -78,6 +83,7 @@ export function PluginShareDialog({
             data-testid="plugin-share-close"
             aria-label={t('common.close', '关闭')}
             className="flex h-11 w-11 items-center justify-center rounded-lg text-text-muted hover:bg-surface focus-visible:outline-none keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus/20 sm:h-8 sm:w-8"
+            disabled={saving}
             onClick={onClose}
           >
             <X className="h-4 w-4" />
@@ -112,7 +118,9 @@ export function PluginShareDialog({
             }`}
             onClick={() => setScope('restricted')}
           >
-            {t('workbench.plugins_share_restricted', '指定成员')}
+            {skillPreview
+              ? skillText('shareTargets')
+              : t('workbench.plugins_share_restricted', '指定成员')}
           </ControlButton>
         </div>
 
@@ -155,7 +163,9 @@ export function PluginShareDialog({
             <label className="mt-4 flex min-h-11 items-center justify-between gap-4 rounded-xl border border-border/30 px-3 transition-colors hover:bg-surface">
               <span>
                 <strong className="block text-sm font-medium">
-                  {t('workbench.plugins_share_allow_copy', '允许复制')}
+                  {skillPreview
+                    ? skillText('allowCopy')
+                    : t('workbench.plugins_share_allow_copy', '允许复制')}
                 </strong>
                 <small className="block text-xs text-text-muted">
                   {t('workbench.plugins_share_allow_copy_hint', '接收者可创建独立的本地副本')}
@@ -172,11 +182,14 @@ export function PluginShareDialog({
         )}
 
         <p className="mt-4 text-xs text-text-muted">
-          {t(
-            'workbench.plugins_share_manage_hint',
-            '仅用于管理个人插件的可见成员；扩大到组织或全部请使用「发布」。'
-          )}
+          {skillPreview
+            ? skillText('shareHint')
+            : t(
+                'workbench.plugins_share_manage_hint',
+                '仅用于管理个人插件的可见成员；扩大到组织或全部请使用「发布」。'
+              )}
         </p>
+        {skillPreview}
         {error && (
           <p role="alert" className="mt-3 text-sm text-destructive wework:text-red-600">
             {error}
@@ -187,6 +200,7 @@ export function PluginShareDialog({
             variant="unstyled"
             type="button"
             className="h-10 rounded-lg px-4 text-sm hover:bg-surface"
+            disabled={saving}
             onClick={onClose}
           >
             {t('common.cancel', '取消')}

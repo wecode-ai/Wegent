@@ -50,7 +50,7 @@
     {
       "id": "skills",
       "module": "composer",
-      "text": "Type / in the input box, choose a skill and send your request. AI can follow the skill’s instructions without you repeating each step."
+      "text": "Install standalone skills in More tools → Plugins → Skills. Choose … → Use skill or type / in the composer to select one."
     },
     {
       "id": "center",

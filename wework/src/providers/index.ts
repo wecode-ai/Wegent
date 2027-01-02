@@ -49,6 +49,7 @@ export type {
   RuntimeMarketplacePluginVersion,
   RuntimePluginConnectorAuth,
   RuntimeProviderPluginService,
+  StandaloneSkill,
 } from './pluginContracts'
 
 export type {

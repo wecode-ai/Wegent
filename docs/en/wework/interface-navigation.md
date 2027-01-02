@@ -293,6 +293,8 @@ If the Issue summary above the composer cannot read its task count, use its retr
 | Project menus, members, assignment, archive all chats, archive/restore, boards, execution environments                    | [Project operations](./projects.md#project-controls)                                                                        |
 | File path menus, IDE, terminal, message actions, Diff review, tabs                                                        | [Workbench operations](./workbench.md#workspace-controls)                                                                   |
 
+Open **More tools → Plugins → Skills** to create, import or manage standalone skills. Use **…** to run or toggle a skill and to edit or share a skill you created or imported. Open **My skills** for skills you created or imported, **Enterprise internal** for skills shared by others, or **Wegent** to find and download them. Incompatible and download-restricted skills are hidden by default. Skills requiring setup display their prerequisites. See [Manage standalone skills](./plugins-and-skills.md#standalone-skills).
+
 If an installed personal plugin is missing its account association, open **More tools → Plugins → Personal creations → your plugin → More actions → Resync to current account**. Only the owner of the cloud listing can use this action. See [Sync a personal plugin to the current account](./plugins-and-skills.md#sync-personal-plugin-to-account).
 
 Open **More tools → Plugins** and click the device name next to **Plugin marketplace** to [switch devices or choose Installed plugins, Account sync or App sign-in](./plugins-and-skills.md#device-management). You can also open **Cloud work → select a device → Plugins & sign-in**.

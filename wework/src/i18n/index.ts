@@ -22,6 +22,7 @@ const namespaces = [
   'localRuntime',
   'sites',
   'hooks',
+  'capabilities',
   'modelConnections',
 ]
 

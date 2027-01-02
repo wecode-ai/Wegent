@@ -226,6 +226,12 @@ export type ProjectDevicePluginApi = Pick<
 > & {
   /** Concurrent reads must separate different runtime instances of the same device. */
   getCacheScope(): string | number
+  /** A remote write remains bound to the exact device and skill returned by this read. */
+  readRemoteSkills?(): Promise<{
+    skills: StandaloneSkill[]
+    errors: Array<{ message: string }>
+    setEnabled(skill: StandaloneSkill, enabled: boolean): Promise<void>
+  }>
   /** Live device inventory without marketplace discovery or account rows. */
   readInstalledPlugins(): Promise<{
     items: InstalledPlugin[]
@@ -281,6 +287,24 @@ export interface RuntimePluginConnectorAuth {
   appAuthorizationUrl(app: LocalDeviceApp): string | null
 }
 
+export interface StandaloneSkill {
+  name: string
+  description: string
+  path: string
+  scope: string
+  enabled: boolean
+  pluginId?: string | null
+}
+
+export interface RuntimeSkillInventory {
+  list(
+    projectPath?: string,
+    forceReload?: boolean
+  ): Promise<{ skills: StandaloneSkill[]; errors: Array<{ message: string }> }>
+  setEnabled(path: string, enabled: boolean): Promise<void>
+  readHome(): Promise<string>
+}
+
 export type {
   CustomMcpConfig,
   CustomMcpList,
@@ -290,6 +314,7 @@ export type {
 
 export interface RuntimeProviderPluginService {
   readonly customMcp: CustomMcpService
+  readonly skillInventory: RuntimeSkillInventory
   readonly externalImportSources: readonly ExternalContentImportOption[]
   createLocalPluginApi(): RuntimeLocalPluginApi
   createLocalProjectDevicePluginApi(deviceId?: string): ProjectDevicePluginApi

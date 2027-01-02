@@ -1,3 +1,4 @@
+import { MarketplaceToolbar } from './MarketplaceLayout'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { PluginMarketplaceItem } from '@/types/api'
@@ -126,47 +127,9 @@ export const MarketplaceCatalogView = memo(function MarketplaceCatalogView({
   return (
     <>
       {hasMarketplace && (
-        <div className="plugin-market-body">
-          <div
-            className="plugin-market-toolbar flex flex-col gap-3"
-            data-testid="plugins-market-toolbar"
-          >
-            <div className="min-w-0 flex-1 overflow-x-auto">
-              <SegmentedControl
-                label={t('workbench.plugins_distribution_filter', '插件类型')}
-                value={
-                  marketplaceSourceFilterKey
-                    ? JSON.stringify(['marketplace', marketplaceSourceFilterKey])
-                    : JSON.stringify(['distribution', selectedDistributionTab])
-                }
-                options={[
-                  ...distributionTabs.map(([distribution, label]) => ({
-                    value: JSON.stringify(['distribution', distribution]),
-                    label,
-                    testId: 'plugins-distribution-tab-' + distribution,
-                  })),
-                  ...localMarketplaceTabs.map(marketplace => ({
-                    value: JSON.stringify(['marketplace', marketplace.key]),
-                    label: marketplace.name,
-                    testId: 'plugins-marketplace-tab-' + marketplace.id,
-                  })),
-                ]}
-                onChange={value => {
-                  const distribution = distributionTabs.find(
-                    ([key]) => JSON.stringify(['distribution', key]) === value
-                  )
-                  if (distribution) {
-                    onSelectDistributionTab(distribution[0])
-                    return
-                  }
-                  const marketplace = localMarketplaceTabs.find(
-                    item => JSON.stringify(['marketplace', item.key]) === value
-                  )
-                  if (marketplace) onSelectLocalMarketplaceTab(marketplace)
-                }}
-                className="w-max min-w-full md:w-max"
-              />
-            </div>
+        <MarketplaceToolbar
+          kind="plugins"
+          extra={
             <div
               className="sr-only"
               aria-hidden="true"
@@ -184,18 +147,53 @@ export const MarketplaceCatalogView = memo(function MarketplaceCatalogView({
                   </span>
                 ))}
             </div>
-            <div className="plugin-market-toolbar-search flex w-full shrink-0 items-center gap-2">
-              <MarketplaceSearchInput
-                ref={searchInputRef}
-                initialValue={query}
-                label={t('workbench.plugins_search_plugins', '搜索插件')}
-                placeholder={t('workbench.plugins_marketplace_search', '搜索插件')}
-                clearLabel={t('workbench.plugins_clear_search', '清空搜索')}
-                onQueryChange={onQueryChange}
-              />
-            </div>
-          </div>
-        </div>
+          }
+          search={
+            <MarketplaceSearchInput
+              ref={searchInputRef}
+              initialValue={query}
+              label={t('workbench.plugins_search_plugins', '搜索插件')}
+              placeholder={t('workbench.plugins_marketplace_search', '搜索插件')}
+              clearLabel={t('workbench.plugins_clear_search', '清空搜索')}
+              onQueryChange={onQueryChange}
+            />
+          }
+        >
+          <SegmentedControl
+            label={t('workbench.plugins_distribution_filter', '插件类型')}
+            value={
+              marketplaceSourceFilterKey
+                ? JSON.stringify(['marketplace', marketplaceSourceFilterKey])
+                : JSON.stringify(['distribution', selectedDistributionTab])
+            }
+            options={[
+              ...distributionTabs.map(([distribution, label]) => ({
+                value: JSON.stringify(['distribution', distribution]),
+                label,
+                testId: 'plugins-distribution-tab-' + distribution,
+              })),
+              ...localMarketplaceTabs.map(marketplace => ({
+                value: JSON.stringify(['marketplace', marketplace.key]),
+                label: marketplace.name,
+                testId: 'plugins-marketplace-tab-' + marketplace.id,
+              })),
+            ]}
+            onChange={value => {
+              const distribution = distributionTabs.find(
+                ([key]) => JSON.stringify(['distribution', key]) === value
+              )
+              if (distribution) {
+                onSelectDistributionTab(distribution[0])
+                return
+              }
+              const marketplace = localMarketplaceTabs.find(
+                item => JSON.stringify(['marketplace', item.key]) === value
+              )
+              if (marketplace) onSelectLocalMarketplaceTab(marketplace)
+            }}
+            className="w-max min-w-full md:w-max"
+          />
+        </MarketplaceToolbar>
       )}
 
       <div

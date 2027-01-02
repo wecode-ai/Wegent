@@ -232,7 +232,7 @@ Removal processes each plugin's logout and uninstall in sequence. If logout time
 
 ## Import a personal plugin
 
-On the **Plugins** page, choose **Create → Import plugin** to import a standard ZIP package that follows the `wework-plugins` format. The ZIP root must contain `.codex-plugin/plugin.json`, and any Skills or MCP servers must be included in the same plugin package. Encrypted or password-protected ZIP files are not supported.
+On the **Plugins** page, choose **Create → Import plugin** to import a standard ZIP package that follows the `wework-plugins` format. The ZIP root must contain `.codex-plugin/plugin.json`, and any Skills or MCP servers must be included in the same plugin package. Encrypted or password-protected ZIP files are not supported. To import a standalone skill, choose **Skills → Import local skill**.
 
 If you do not have a package yet, choose **Download example plugin** in the import dialog and use it as the starting point for the manifest, Skills, and MCP configuration. After selecting a ZIP, Wework previews its name, version, and included capabilities. Packages with executable capabilities require an explicit trust confirmation before import and installation. When a package is invalid, the dialog identifies the missing file or unsupported ZIP type.
 
@@ -434,6 +434,21 @@ Every local harness session also receives the `wework_browser` MCP server and it
 The AI uses those controlled tools to open, inspect, and operate the Wework built-in browser
 without launching an external browser. Restored sessions reuse the plugin set recorded when they
 were created, so restarting Wework does not remove their plugin capabilities.
+
+<a id="standalone-skills"></a>
+
+## Manage standalone skills
+
+Open **More tools → Plugins → Skills**. Filter by **All**, **Wegent**, **Enterprise internal** or **My skills**. **My skills** includes local imports. Cards retain the **Imported** or **My skills** label. Skills received under **Enterprise internal** are marked **Shared by others**. Manage bundled skills through their parent plugins.
+
+- **Install and use**. Select **Install** and review the source. Choose **… → Use skill** to start a new conversation with the skill selected. Add instructions and send. Use **…** to inspect the path, enable or disable a skill.
+- **Manage by device**. Use the device menu to switch the **Installed** list. Creating, importing and installing skills still affects this computer. Open **Manage skills** to manage the selected device. Filter by enabled or disabled status or search by name, description or path. Changes apply to new tasks on the selected device. This computer also lists the project selected in the marketplace. Other Wework clients expose only their available skills. Change their settings on the corresponding computer. Refresh the device list or switch devices if a device is offline. Select **Back to skill marketplace** to return to the previous search and filters.
+- **Create and edit**. Choose **Create → Create skill** and enter a name, description and instructions. You can also import a directory, ZIP or Git repository. Review scripts before installing. Personal installation is the default. Select **Choose code directory** in the device menu next to the title, then choose the project scope in the preview to install under `.agents/skills`. **… → Edit skill** preserves the original identifier and accompanying files.
+- **Share**. Choose **… → Share skill** on a created or imported skill. Find people or departments and check the recipients. Targeted plugin permissions cover the name, description and instructions in the preview. Remove sensitive text before sharing. Scripts, attachments and local configuration are excluded. Recipients install from **Enterprise internal**. Share again after editing to update the published version. **Only me** stops future downloads. Local copies remain available.
+- **Download from Wegent**. Sign in to browse available skills or search the marketplace. The list filters out known incompatibilities and likely or confirmed access denials. Open details for setup requirements. **Install → Download and preview** checks access and inspects MCP, Chat Shell Provider and script declarations. Preview does not run scripts. Additional tools or authorization may still be required.
+- **Update and remove**. Use **… → Review and update** to check Wegent versions. Updates stop if local files changed. **Uninstall** or **Delete skill** removes the local directory including edits. Previously shared versions remain available. Change visibility to private first to stop sharing. Creating or editing does not automatically upload skills. Installing, toggling or removing does not change web installations, activation or default bindings.
+
+## Use a skill in a task
 
 Type `$` or `/` in the composer to choose a Skill, or name the Skill in your request. Wework supplies its instructions to AI for that task.
 

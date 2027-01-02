@@ -6,6 +6,7 @@ import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from '
 const MARKETPLACE_SEARCH_DEBOUNCE_MS = 200
 
 export type MarketplaceSearchInputHandle = {
+  getValue(): string
   clear: (options?: { focus?: boolean }) => void
 }
 
@@ -77,7 +78,11 @@ export const MarketplaceSearchInput = forwardRef<
     [commitQuery]
   )
 
-  useImperativeHandle(forwardedRef, () => ({ clear: clearQuery }), [clearQuery])
+  useImperativeHandle(
+    forwardedRef,
+    () => ({ clear: clearQuery, getValue: () => inputRef.current?.value ?? '' }),
+    [clearQuery]
+  )
 
   const attachInput = useCallback(
     (node: HTMLInputElement | null) => {

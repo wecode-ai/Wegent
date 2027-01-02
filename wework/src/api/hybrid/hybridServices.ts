@@ -919,6 +919,11 @@ export function createHybridWorkbenchServices(
         remote.invalidate?.()
       },
       checkSupport: async () => (await resolve()).checkSupport?.(),
+      async readRemoteSkills() {
+        if ((await resolve()) !== remote || !remote.readRemoteSkills)
+          throw new Error('Remote skill inventory unavailable')
+        return remote.readRemoteSkills()
+      },
       readInstalledPlugins: async () => (await resolve()).readInstalledPlugins(),
       setPluginEnabled: async (plugin, enabled) =>
         (await resolve()).setPluginEnabled(plugin, enabled),

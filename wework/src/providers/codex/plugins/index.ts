@@ -36,6 +36,7 @@ import {
   RemotePluginCatalogIdentityChanged,
   RemotePluginCatalogStorageError,
 } from './remoteCatalog'
+import { skillInventory } from './skillInventory'
 
 const EXTERNAL_IMPORT_SOURCES: readonly ExternalContentImportOption[] = [
   { id: 'codex', name: 'Codex', supportsAccountSignIn: true },
@@ -43,6 +44,7 @@ const EXTERNAL_IMPORT_SOURCES: readonly ExternalContentImportOption[] = [
 ]
 
 export const codexPluginService: RuntimeProviderPluginService = {
+  skillInventory,
   customMcp,
   externalImportSources: EXTERNAL_IMPORT_SOURCES,
   createLocalPluginApi: createLocalCodexPluginApi,

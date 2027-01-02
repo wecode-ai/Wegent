@@ -27,6 +27,7 @@ pub use wegent_workspace::native_git;
 pub mod pty;
 pub mod session;
 pub mod session_gateway;
+pub mod skill_install;
 pub mod turn_file_changes_commands;
 pub mod workbench_codex_migration;
 pub mod workbench_lock;

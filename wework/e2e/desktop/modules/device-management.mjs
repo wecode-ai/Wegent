@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { getSingleElementMetrics } from './conversation-layout.mjs'
 import { testId } from './plugin-regression-fixture.mjs'
 import { waitForWorkbenchDebugState } from './workspace-flows.mjs'
 import {
@@ -193,6 +194,10 @@ async function openSyncConfirmation(control, remote) {
   const description = '#device-plugin-sync-confirm-description'
   await control.command('waitFor', description, { text: remote, visible: true })
   await control.command('waitFor', description, { text: '所有受管插件', visible: true })
+  for (const id of ['device-plugin-sync-confirm-cancel-button', 'device-plugin-sync-confirm']) {
+    const button = await getSingleElementMetrics(control, testId(id), id)
+    assert.ok(button.hitTestVisible, id + ' must be clickable inside the device dialog')
+  }
 }
 
 // The last Cloud Work selection is offline. Recover via the marketplace picker,

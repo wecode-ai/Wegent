@@ -1,5 +1,5 @@
 import { usePluginDeviceView } from '@/features/device-management/usePluginDeviceView'
-import { SelectField } from '@wegent/collaboration/controls/SelectField'
+import { ManagementStateFilter, type Filter } from './ManagementStateFilter'
 import { Button } from '@wegent/collaboration/markdown/Button'
 import { useMemo, useState, type ReactNode } from 'react'
 import type { InstalledPluginItem } from '@/components/plugins/PluginManagementRows'
@@ -8,8 +8,6 @@ import { DeviceManagementButton } from '@/features/device-management/DeviceManag
 import { InventoryList, PluginIdentity } from '@/features/device-management/Inventory'
 import { PluginDeviceHeader } from '@/features/device-management/PluginDeviceView'
 import { useTranslation } from '@/hooks/useTranslation'
-
-type Filter = 'all' | 'enabled' | 'disabled' | 'pending' | 'failed'
 
 interface Props {
   installed: InstalledPluginItem[]
@@ -22,16 +20,6 @@ export function PluginManagementInventory({ installed, loading, children }: Prop
   const view = usePluginDeviceView()
   const [filter, setFilter] = useState<Filter>('all')
   const selected = !view.remote && (filter === 'pending' || filter === 'failed') ? 'all' : filter
-  const options: { value: Filter; label: string }[] = [
-    { value: 'all', label: t('workbench.plugin_device_all_states') },
-    { value: 'enabled', label: t('workbench.device_management_enabled') },
-    { value: 'disabled', label: t('workbench.device_management_disabled') },
-  ]
-  if (view.remote)
-    options.push(
-      { value: 'pending', label: t('workbench.plugin_device_sync_needed') },
-      { value: 'failed', label: t('workbench.device_management_receipt_failed') }
-    )
   const groups = useMemo(() => {
     const enabled: InstalledPluginItem[] = []
     const disabled: InstalledPluginItem[] = []
@@ -48,14 +36,13 @@ export function PluginManagementInventory({ installed, loading, children }: Prop
     <div className="space-y-3">
       <PluginDeviceHeader />
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <SelectField<Filter>
-          density="dense"
+        <ManagementStateFilter
           value={selected}
-          options={options}
           onChange={setFilter}
           testId="plugin-management-state-filter"
-          accessibleLabel={t('workbench.plugin_device_filter')}
-        />
+          label={t('workbench.plugin_device_filter')}
+          showSync={view.remote}
+        />{' '}
         <DeviceManagementButton />
       </div>
       {view.remote ? (

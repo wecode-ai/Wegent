@@ -1,6 +1,8 @@
 import { WorkbenchRouteLayout } from '@/components/layout/WorkbenchRouteLayout'
 import { createPluginRouteRuntimeTaskOpener } from './plugin-route-navigation'
 import { PluginManagementWorkspace } from './PluginManagementWorkspace'
+import { lazy, Suspense } from 'react'
+
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import { initializePluginDevelopmentProject } from '@/features/dsh-plugins/pluginDevelopment'
 import { pluginDevelopmentInitialInput } from '@/features/dsh-plugins/pluginDevelopment'
@@ -9,6 +11,8 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { getPreferredStandaloneDeviceId } from '@/lib/device-selection'
 import { openNativeDirectoryPicker } from '@/lib/native-directory-picker'
 import { navigateTo } from '@/lib/navigation'
+
+const SkillManagementWorkspace = lazy(() => import('./capabilities/SkillManagementWorkspace'))
 
 export function PluginManagementPage({
   search = '',
@@ -55,21 +59,31 @@ export function PluginManagementPage({
         onOpenRuntimeTask={handleOpenRuntimeTask}
         showSidebarToggle={false}
       >
-        {({ sidebarCollapsed, topBarLeftActions }) => (
-          <PluginManagementWorkspace
-            initialTab={mcp ? 'mcp' : 'codex'}
-            onCloseMcpShortcut={
-              mcp && params.get('action') === 'add'
-                ? () => onNavigate('/plugins/manage?tab=mcp')
-                : undefined
-            }
-            cloudApiBaseUrl={cloudConnection.apiBaseUrl}
-            cloudToken={cloudConnection.token}
-            sidebarCollapsed={sidebarCollapsed}
-            topBarLeftActions={topBarLeftActions}
-            onCreateWeworkPlugin={handleCreateWeworkPlugin}
-          />
-        )}
+        {({ sidebarCollapsed, topBarLeftActions }) =>
+          params.get('tab') === 'skills' ? (
+            <Suspense fallback={null}>
+              <SkillManagementWorkspace
+                sidebarCollapsed={sidebarCollapsed}
+                topBarLeftActions={topBarLeftActions}
+                onBack={() => onNavigate('/plugins?tab=skills')}
+              />
+            </Suspense>
+          ) : (
+            <PluginManagementWorkspace
+              initialTab={mcp ? 'mcp' : 'codex'}
+              onCloseMcpShortcut={
+                mcp && params.get('action') === 'add'
+                  ? () => onNavigate('/plugins/manage?tab=mcp')
+                  : undefined
+              }
+              cloudApiBaseUrl={cloudConnection.apiBaseUrl}
+              cloudToken={cloudConnection.token}
+              sidebarCollapsed={sidebarCollapsed}
+              topBarLeftActions={topBarLeftActions}
+              onCreateWeworkPlugin={handleCreateWeworkPlugin}
+            />
+          )
+        }
       </WorkbenchRouteLayout>
     </div>
   )
