@@ -40,9 +40,6 @@ export const DESKTOP_STICKY_COMPOSER_LAYER_CLASS = `${DESKTOP_CHAT_CONTENT_WIDTH
 export const DESKTOP_STICKY_COMPOSER_BACKDROP_CLASS =
   'pointer-events-none absolute inset-x-0 bottom-0 h-full bg-gradient-to-t to-transparent'
 export const DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS = 'bottom-4 z-popover bg-background/95 shadow-md'
-// The 46rem desktop transcript reserves at least 3rem on each side. Center
-// the button in the right gutter, next to the text even in a wide pane.
-export const DESKTOP_MESSAGE_LIST_SCROLL_BUTTON_CLASS = `${DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS} left-[min(calc(100%_-_1.5rem),calc(50%_+_24.5rem))]`
 export const RIGHT_PANEL_SHELL_TRANSITION_CLASS =
   'transition-[width] duration-[360ms] ease-[cubic-bezier(0.2,0.72,0.25,1)] motion-reduce:transition-none'
 export const RIGHT_PANEL_FLOW_TRANSITION_CLASS =

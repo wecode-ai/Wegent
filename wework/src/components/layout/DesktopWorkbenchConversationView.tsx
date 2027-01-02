@@ -30,7 +30,7 @@ import { DESKTOP_MESSAGE_LIST_CLASS, DESKTOP_MESSAGE_LIST_WIDTH_CLASS } from './
 import { DesktopEmptyTaskLauncher } from './DesktopEmptyTaskLauncher'
 import { ScrollableMessageArea } from '@/components/chat/ScrollableMessageArea'
 import {
-  DESKTOP_MESSAGE_LIST_SCROLL_BUTTON_CLASS,
+  DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS,
   DESKTOP_STICKY_COMPOSER_BACKDROP_CLASS,
   DESKTOP_STICKY_COMPOSER_FOOTER_CLASS,
   DESKTOP_STICKY_COMPOSER_LAYER_CLASS,
@@ -1063,7 +1063,7 @@ function DesktopWorkbenchConversationSurface({
                     </>
                   )
                 }
-                scrollButtonClassName={DESKTOP_MESSAGE_LIST_SCROLL_BUTTON_CLASS}
+                scrollButtonClassName={DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS}
                 devices={devices}
                 {...messageActions}
                 fileChangesDiffPreviewDisabledSubtaskId={fileChangesDiffPreviewDisabledSubtaskId}

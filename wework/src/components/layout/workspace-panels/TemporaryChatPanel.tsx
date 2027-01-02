@@ -103,10 +103,7 @@ import {
   DESKTOP_ASSISTANT_CONTENT_WIDTH_CLASS,
   DESKTOP_MESSAGE_LIST_CLASS,
 } from '@/components/layout/desktopChatLayout'
-import {
-  DESKTOP_MESSAGE_LIST_SCROLL_BUTTON_CLASS,
-  DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS,
-} from '@/components/layout/desktopWorkbenchMainHelpers'
+import { DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS } from '@/components/layout/desktopWorkbenchMainHelpers'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
 import { TemporaryConnectionApprovals } from '@/components/plugins/TemporaryConnectionApprovals'
 import {
@@ -1518,9 +1515,6 @@ export function TemporaryChatPanel({
   const messageListWidthClass = isAssistantView
     ? DESKTOP_ASSISTANT_CONTENT_WIDTH_CLASS
     : DESKTOP_MESSAGE_LIST_CLASS
-  const scrollButtonClass = isAssistantView
-    ? DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS
-    : DESKTOP_MESSAGE_LIST_SCROLL_BUTTON_CLASS
   const toolbarLeading =
     renderComposerToolbarLeading?.(showStarter) ??
     (!showProjectWorkBar || !projectWork ? conversationToolSelector : undefined)
@@ -1841,7 +1835,7 @@ export function TemporaryChatPanel({
         messageListClassName={`${messageListWidthClass} ${
           hasExpandedComposerOverlay ? 'pb-2' : 'pb-4'
         } pt-5 ${isAssistantView ? 'assistant-chat-transcript' : ''}`}
-        scrollButtonClassName={expanded ? scrollButtonClass : undefined}
+        scrollButtonClassName={expanded ? DESKTOP_SCROLL_TO_BOTTOM_BUTTON_CLASS : undefined}
         renderActivityResult={renderActivityResult}
         renderGapAfterMessage={messageGaps && (message => messageGaps.get(message.id))}
         timelineItem={timelineItem}
