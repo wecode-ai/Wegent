@@ -1448,6 +1448,11 @@
       "text": "In a local task’s model picker, click Add execution tool or, if the list is empty, Add your first execution tool. Connect an installed tool such as Kimi Code to select a model and keep your draft."
     },
     {
+      "id": "runtimeIdentity",
+      "module": "workbench",
+      "text": "In Settings → Runtime, check the ID, device and project defaults before deleting a configuration with a shared name."
+    },
+    {
       "id": "workspaceCodingChat",
       "module": "workbench",
       "text": "In a local workspace, choose + → New coding session in the bottom panel or right workspace to start a chat in your current working directory."

@@ -8,8 +8,13 @@ import { Field, FieldLabel } from '@wegent/collaboration/controls/Field'
 import { TextField as ControlInput } from '@wegent/collaboration/controls/TextField'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { LoaderCircle, Plus } from 'lucide-react'
-import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 
+import { ApiError } from '@/api/http'
+import type { RuntimeProfile } from '@/api/runtimeProfiles'
+import type { DeviceInfo } from '@/types/devices'
+import { ConfirmDialog } from '@/components/common/ConfirmDialog'
+import { getWorkbenchDeviceAliasIndex, readRegisteredDeviceNames } from '@/lib/workbench-device'
 import { MenuSelect } from '@/components/common/MenuSelect'
 import { CloudTodoModal } from '@/features/todo/CloudTodoModal'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
@@ -27,16 +32,18 @@ import {
 interface RuntimeSettingsPageProps {
   runtimeProfileApi?: Pick<
     NonNullable<WorkbenchServices['runtimeProfileApi']>,
-    'list' | 'create' | 'delete' | 'getProjectDefault' | 'setProjectDefault'
+    'list' | 'create' | 'delete' | 'listProjectDefaults' | 'setProjectDefault'
   >
-  deliveryApi?: Pick<NonNullable<WorkbenchServices['deliveryApi']>, 'listCloudProjects'>
   deviceApi?: Pick<NonNullable<WorkbenchServices['deviceApi']>, 'listDevices'>
   modelApi?: Pick<NonNullable<WorkbenchServices['modelApi']>, 'listModels'>
 }
 
+const noProfiles: RuntimeProfile[] = []
+const noDevices: DeviceInfo[] = []
+const noProjects = { projects: [], projectDefaults: {} as Record<string, string> }
+
 function createRuntimeSettingsResources({
   runtimeProfileApi,
-  deliveryApi,
   deviceApi,
   modelApi,
 }: RuntimeSettingsPageProps & {
@@ -45,17 +52,11 @@ function createRuntimeSettingsResources({
   return {
     profiles: createAsyncResource('settings/runtime-profiles', () => runtimeProfileApi.list()),
     projects: createAsyncResource('settings/runtime-project-defaults', async signal => {
-      const response = await (deliveryApi?.listCloudProjects() ?? Promise.resolve({ items: [] }))
-      signal.throwIfAborted()
-      const projects = response.items.filter(project => project.task_provider === 'local')
-      const defaults = await Promise.all(
-        projects.map(project =>
-          runtimeProfileApi
-            .getProjectDefault(project.id)
-            .then(value => [String(project.id), value.runtimeProfileId ?? ''] as const)
-        )
+      const projects = await runtimeProfileApi.listProjectDefaults(signal)
+      const projectDefaults = Object.fromEntries(
+        projects.map(project => [project.id, project.runtimeProfileId ?? ''])
       )
-      return { projects, projectDefaults: Object.fromEntries(defaults) }
+      return { projects, projectDefaults }
     }),
     devices: createAsyncResource(
       'settings/runtime-devices',
@@ -73,7 +74,6 @@ export function RuntimeSettingsPage(props: RuntimeSettingsPageProps) {
   const [source, setSource] = useState({ ...props, revision: 0 })
   if (
     source.runtimeProfileApi !== props.runtimeProfileApi ||
-    source.deliveryApi !== props.deliveryApi ||
     source.deviceApi !== props.deviceApi ||
     source.modelApi !== props.modelApi
   ) {
@@ -103,7 +103,7 @@ function RuntimeSettingsContent(
   }
 ) {
   const { runtimeProfileApi } = props
-  const { t } = useTranslation('common')
+  const { t, i18n } = useTranslation('common')
   const [resources] = useState(() => createRuntimeSettingsResources(props))
   const [creating, setCreating] = useState(false)
   const snapshot = useSyncExternalStore(
@@ -122,10 +122,9 @@ function RuntimeSettingsContent(
     creating ? resources.models.subscribe : subscribeIdleResource,
     creating ? resources.models.getSnapshot : getIdleResourceSnapshot
   )
-  const profiles = snapshot.data ?? []
-  const { projects = [], projectDefaults = {} } = projectSnapshot.data ?? {}
-  const devices = deviceSnapshot.data ?? []
-  const models = modelSnapshot.data ?? []
+  const profiles = snapshot.data ?? noProfiles
+  const { projects, projectDefaults } = projectSnapshot.data ?? noProjects
+  const devices = deviceSnapshot.data ?? noDevices
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const pending = useRef(false)
   const [actionError, setError] = useState<string | null>(null)
@@ -135,7 +134,7 @@ function RuntimeSettingsContent(
   const deviceId = deviceDraft ?? devices[0]?.device_id ?? ''
   const [modelDraft, setModel] = useState<string | null>(null)
 
-  const perform = async (key: string, action: () => Promise<unknown>) => {
+  const perform = useCallback(async (key: string, action: () => Promise<unknown>) => {
     if (pending.current) return
     pending.current = true
     setBusyKey(key)
@@ -148,7 +147,7 @@ function RuntimeSettingsContent(
       pending.current = false
       setBusyKey(null)
     }
-  }
+  }, [])
 
   const selectedDevice = devices.find(device => device.device_id === deviceId)
   const environment =
@@ -156,11 +155,92 @@ function RuntimeSettingsContent(
       ? 'cloud'
       : 'local'
   const modelOptions = useMemo(
-    () => models.filter(candidate => environment === 'local' || candidate.type !== 'runtime'),
-    [models, environment]
+    () =>
+      (modelSnapshot.data ?? []).filter(
+        candidate => environment === 'local' || candidate.type !== 'runtime'
+      ),
+    [modelSnapshot.data, environment]
   )
   const model = modelDraft ?? modelOptions[0]?.name ?? ''
-  const profileOptions = profiles.map(profile => ({ value: profile.id, label: profile.name }))
+  const profileOptions = useMemo(() => {
+    const suffixes = new Map<string, number>()
+    for (const { id } of profiles) {
+      const suffix = id.slice(-6)
+      suffixes.set(suffix, (suffixes.get(suffix) ?? 0) + 1)
+    }
+
+    return profiles.map(({ id, name }) => {
+      const suffix = id.slice(-6)
+      const code = suffixes.get(suffix) === 1 ? suffix : id
+      return { value: id, label: t('workbench.runtime_identity', { name, code }) }
+    })
+  }, [profiles, t])
+
+  const { rows, byId } = useMemo(() => {
+    const aliases = getWorkbenchDeviceAliasIndex(devices)
+    const registeredNames = readRegisteredDeviceNames(devices)
+    const references = new Map<string, string[]>()
+    for (const project of projects) {
+      const id = projectDefaults[project.id]
+      if (!id) continue
+      const names = references.get(id) ?? []
+      names.push(project.name)
+      references.set(id, names)
+    }
+    const date = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium', timeStyle: 'short' })
+    const rows = profiles.map((profile, position) => {
+      const label = profileOptions[position].label
+      const id = profile.executionDeviceId.trim()
+      const index = profile.deviceAmbiguous ? null : aliases.get(id)
+      const device = index == null ? undefined : devices[index]
+      const status = profile.deviceStatus ?? device?.status
+      const liveName = profile.deviceStatus ? profile.deviceName : device?.name?.trim()
+      const known = (!profile.deviceAmbiguous && registeredNames.get(id)) || profile.deviceName
+      const deviceName =
+        liveName ||
+        (known
+          ? t('workbench.runtime_last_device', { name: known })
+          : t('workbench.runtime_device_unavailable'))
+      const state =
+        status === 'online'
+          ? t('workbench.runtime_online')
+          : status === 'offline'
+            ? t('workbench.runtime_offline')
+            : status === 'busy'
+              ? t('workbench.runtime_busy')
+              : null
+      const deviceLabel = [deviceName, state, id].filter(Boolean).join(' · ')
+      const at = profile.lastUsedAt ? Date.parse(profile.lastUsedAt) : NaN
+      const usage =
+        Number.isFinite(at) && at > 1000
+          ? t('workbench.runtime_used', { time: date.format(at) })
+          : t('workbench.runtime_no_usage')
+      const names = references.get(profile.id) ?? []
+      const bindings =
+        projectSnapshot.status === 'ready'
+          ? t('workbench.runtime_defaults', { total: names.length })
+          : projectSnapshot.status === 'error'
+            ? t('workbench.runtime_defaults_unknown')
+            : t('common.loading')
+      const model = profile.model.trim()
+        ? t('workbench.runtime_model', { model: profile.model })
+        : t('workbench.runtime_no_model')
+      return { profile, label, deviceLabel, summary: [model, usage, bindings].join(' · '), names }
+    })
+    return { rows, byId: new Map(rows.map(row => [row.profile.id, row])) }
+  }, [
+    devices,
+    profiles,
+    profileOptions,
+    projects,
+    projectDefaults,
+    projectSnapshot.status,
+    i18n.language,
+    t,
+  ])
+  const [target, setDeleting] = useState<Pick<RuntimeProfile, 'id' | 'version'> | null>(null)
+  const selected = target && byId.get(target.id)
+  const deleting = selected && selected.profile.version === target?.version ? selected : null
 
   const openCreate = () => {
     setError(null)
@@ -185,6 +265,66 @@ function RuntimeSettingsContent(
     })
   }
 
+  const defaultsDisabled = busyKey !== null && !busyKey.startsWith('delete:')
+  const projectSection = useMemo(
+    () =>
+      projects.length > 0 && profiles.length > 0 ? (
+        <section className="mt-8">
+          <h2 className="heading-sm text-text-primary">
+            {t('workbench.runtime_project_defaults_title')}
+          </h2>
+          <p className="mb-3 mt-1 text-sm text-text-secondary">
+            {t('workbench.runtime_project_defaults_description')}
+          </p>
+          <SettingsGroup>
+            {projects.map(project => (
+              <SettingsRow
+                key={project.id}
+                label={project.name}
+                children={
+                  <MenuSelect
+                    testId={`runtime-project-default-${project.id}`}
+                    accessibleLabel={project.name}
+                    value={projectDefaults[String(project.id)] ?? ''}
+                    onChange={profileId => {
+                      void perform(`default:${project.id}`, async () => {
+                        const receipt = await runtimeProfileApi.setProjectDefault(
+                          project.id,
+                          profileId
+                        )
+                        resources.projects.update(
+                          current =>
+                            current && {
+                              ...current,
+                              projectDefaults: {
+                                ...current.projectDefaults,
+                                [String(project.id)]: receipt.runtimeProfileId ?? '',
+                              },
+                            }
+                        )
+                      })
+                    }}
+                    options={profileOptions}
+                    disabled={defaultsDisabled}
+                  />
+                }
+              />
+            ))}
+          </SettingsGroup>
+        </section>
+      ) : null,
+    [
+      defaultsDisabled,
+      projects,
+      profiles.length,
+      projectDefaults,
+      profileOptions,
+      runtimeProfileApi,
+      resources,
+      perform,
+      t,
+    ]
+  )
   const failures = (
     [
       ['profiles', resources.profiles, snapshot],
@@ -242,33 +382,30 @@ function RuntimeSettingsContent(
             {t('workbench.runtime_profiles_empty')}
           </div>
         ) : (
-          profiles.map(profile => (
+          rows.map(row => (
             <SettingsRow
-              key={profile.id}
-              data-testid={`runtime-profile-${profile.id}`}
-              label={profile.name}
-              description={`${profile.model} · ${
-                devices
-                  .find(device => device.device_id === profile.executionDeviceId)
-                  ?.name?.trim() || t('workbench.environment_device_unknown', '未知设备')
-              }`}
+              key={row.profile.id}
+              data-testid={`runtime-profile-${row.profile.id}`}
+              label={row.label}
+              labelClassName="break-words"
+              description={
+                <span className="break-words">
+                  {row.deviceLabel}
+                  <br />
+                  {row.summary}
+                </span>
+              }
               children={
                 <DeleteIconButton
                   type="button"
-                  data-testid={`runtime-profile-delete-${profile.id}`}
+                  data-testid={`runtime-profile-delete-${row.profile.id}`}
                   disabled={busyKey !== null}
                   onClick={() => {
-                    void perform(`delete:${profile.id}`, async () => {
-                      await runtimeProfileApi.delete(profile.id)
-                      if (resources.profiles.hasSubscribers())
-                        await Promise.all([
-                          resources.profiles.reload(),
-                          resources.projects.reload(),
-                        ])
-                    })
+                    setError(null)
+                    setDeleting({ id: row.profile.id, version: row.profile.version })
                   }}
-                  aria-label={t('workbench.runtime_profile_delete')}
-                  pending={busyKey === `delete:${profile.id}`}
+                  aria-label={t('workbench.runtime_delete_target', { target: row.label })}
+                  pending={busyKey === `delete:${row.profile.id}`}
                 />
               }
             />
@@ -276,51 +413,52 @@ function RuntimeSettingsContent(
         )}
       </SettingsGroup>
 
-      {projects.length > 0 && profiles.length > 0 ? (
-        <section className="mt-8">
-          <h2 className="heading-sm text-text-primary">
-            {t('workbench.runtime_project_defaults_title')}
-          </h2>
-          <p className="mb-3 mt-1 text-sm text-text-secondary">
-            {t('workbench.runtime_project_defaults_description')}
-          </p>
-          <SettingsGroup>
-            {projects.map(project => (
-              <SettingsRow
-                key={project.id}
-                label={project.name}
-                children={
-                  <MenuSelect
-                    testId={`runtime-project-default-${project.id}`}
-                    accessibleLabel={project.name}
-                    value={projectDefaults[String(project.id)] ?? ''}
-                    onChange={profileId => {
-                      void perform(`default:${project.id}`, async () => {
-                        const receipt = await runtimeProfileApi.setProjectDefault(
-                          project.id,
-                          profileId
-                        )
-                        resources.projects.update(
-                          current =>
-                            current && {
-                              ...current,
-                              projectDefaults: {
-                                ...current.projectDefaults,
-                                [String(project.id)]: receipt.runtimeProfileId ?? '',
-                              },
-                            }
-                        )
-                      })
-                    }}
-                    options={profileOptions}
-                    disabled={busyKey !== null}
-                  />
+      {deleting && (
+        <ConfirmDialog
+          open
+          destructive
+          title={t('workbench.runtime_delete_question', { target: deleting.label })}
+          description={
+            <span className="break-words">
+              {deleting.deviceLabel}
+              <br />
+              {deleting.summary}
+              <br />
+              {deleting.names.length > 0
+                ? t('workbench.runtime_reassign', { projects: deleting.names.join(', ') })
+                : t('workbench.runtime_delete_impact')}
+            </span>
+          }
+          confirmTestId="runtime-profile-confirm-delete"
+          cancelLabel={t('common.cancel')}
+          confirmLabel={t('workbench.runtime_profile_delete')}
+          pending={busyKey !== null}
+          confirmDisabled={deleting.names.length > 0 || !projectSnapshot.settled}
+          onClose={() => setDeleting(null)}
+          onConfirm={() => {
+            const { id, version } = deleting.profile
+            void perform(`delete:${id}`, async () => {
+              try {
+                await runtimeProfileApi.delete(id, version)
+                if (resources.profiles.hasSubscribers()) await resources.profiles.reload()
+              } catch (cause) {
+                if (cause instanceof ApiError && (cause.status === 409 || cause.status === 404)) {
+                  if (resources.profiles.hasSubscribers()) {
+                    void resources.profiles.reload()
+                    void resources.projects.reload()
+                  }
+                  throw new Error(t('workbench.runtime_delete_conflict'), { cause })
                 }
-              />
-            ))}
-          </SettingsGroup>
-        </section>
-      ) : null}
+                throw cause
+              } finally {
+                setDeleting(null)
+              }
+            })
+          }}
+        />
+      )}
+
+      {projectSection}
 
       {creating ? (
         <CloudTodoModal

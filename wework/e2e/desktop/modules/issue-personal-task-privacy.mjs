@@ -106,4 +106,58 @@ export async function verifyIssuePersonalTaskPrivacy({
   assert.equal((await rpc('runtime.tasks.get', address)).success, true)
   await control.command('click', openTask)
   await control.command('waitFor', `${CONTENT} [data-testid="ai-chat-modal"]`)
+  await verifyPersonalRuntimeReferences(
+    request,
+    path => requestJson(login.access_token, path),
+    projectId
+  )
+}
+
+// Reuse the checkpoint's accounts and registered App. Keep all writes in the
+// isolated project after its last task so defaults cannot affect dispatch.
+async function verifyPersonalRuntimeReferences(request, otherRequest, projectId) {
+  const profiles = '/api/v1/runtime-profiles'
+  const catalog = '/api/v1/runtime-profile-projects'
+  const resources = await request('/api/v1/resources')
+  const app = resources.execution_environments.find(
+    device => device.device_key.startsWith('app-record-') && device.status === 'online'
+  )
+  assert.ok(app, 'Missing registered desktop execution target')
+  const create = () =>
+    request(profiles, {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'Shared name',
+        executionEnvironment: 'local',
+        executionDeviceId: app.device_key,
+        model: 'example',
+      }),
+    })
+  const first = await create()
+  const second = await create()
+  assert.notEqual(first.id, second.id)
+  const listed = await request(profiles)
+  for (const { id } of [first, second]) {
+    const row = listed.find(profile => profile.id === id)
+    assert.equal(row.executionDeviceId, app.device_key)
+    assert.equal(row.deviceStatus, 'online')
+    assert.equal(row.lastUsedAt, null)
+  }
+  await request(`/api/v1/cloud-projects/${projectId}/runtime-default`, {
+    method: 'PUT',
+    body: JSON.stringify({ runtimeProfileId: first.id }),
+  })
+  const readDefault = async read =>
+    (await read(catalog)).find(project => project.id === String(projectId)).runtimeProfileId
+  assert.equal(await readDefault(request), first.id)
+  assert.equal(await readDefault(otherRequest), null)
+  assert.ok(!(await otherRequest(profiles)).some(profile => profile.id === first.id))
+  const remove = (id, version) =>
+    request(`${profiles}/${id}?version=${version}`, { method: 'DELETE' })
+  await assert.rejects(remove(first.id, first.version), /HTTP 409/)
+  await assert.rejects(remove(second.id, second.version + 1), /HTTP 409/)
+  await remove(second.id, second.version)
+  const remaining = await request(profiles)
+  assert.ok(remaining.some(profile => profile.id === first.id))
+  assert.ok(!remaining.some(profile => profile.id === second.id))
 }

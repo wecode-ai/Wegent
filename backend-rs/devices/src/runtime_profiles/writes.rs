@@ -126,7 +126,10 @@ async fn save(
             if let Some(value)=input.get(key){metadata[key]=value.clone();}
         }
         let device=input["execution_device_id"].as_str().or_else(||old.as_ref()?.device_id.as_deref()).unwrap_or_default();
-        wegent_device_identity::runtime_target::validate(tx,user,&environment,device,&metadata).await.map_err(db)?.map_err(invalid)?;
+        let device_name = wegent_device_identity::runtime_target::validate(tx,user,&environment,device,&metadata).await.map_err(db)?.map_err(invalid)?;
+        if device_name.is_some() || old.as_ref().and_then(|row|row.device_id.as_deref()) != Some(device) {
+            metadata["device_name"] = json!(device_name);
+        }
         let name=input["name"].as_str().map(str::trim);
         if old.is_some(){
             tx.execute("UPDATE loop_items SET name=COALESCE(?,name),title=COALESCE(?,title),device_id=?,metadata=?,status=COALESCE(?,status),updated_by_user_id=?,version=version+1,updated_at=NOW() WHERE id=?",
@@ -140,14 +143,23 @@ async fn save(
     },FastApiError::internal).await
 }
 
+#[derive(serde::Deserialize)]
+struct DeleteQuery {
+    version: Option<i64>,
+}
+
 #[brz_http_server::delete("/api/v1/runtime-profiles/:profile_id")]
 async fn delete(
     #[inject(state)] state: &DevicesState,
     profile_id: &str,
+    query: brz_http_server::Query<DeleteQuery>,
     #[auth] user: SessionUser,
 ) -> Result<Response, FastApiError> {
     transaction_outcome::run(&state.mysql,async |tx|{
-        owned(tx,profile_id,user.id).await?;
+        let row = owned(tx,profile_id,user.id).await?;
+        if query.version.is_some_and(|version| version != row.version) {
+            return Err(conflict("Runtime profile changed"));
+        }
         let bound:Option<i64>=tx.fetch_optional(format!("SELECT 1 FROM loop_items WHERE parent_id=? AND resource_type='runtime_binding' AND status='active' AND {LIVE} LIMIT 1"),(profile_id,)).await.map_err(db)?;
         if bound.is_some(){return Err(conflict("Runtime profile is still a project default"));}
         let used:Option<i64>=tx.fetch_optional(format!("SELECT 1 FROM loop_items WHERE created_by_user_id=? AND resource_type='chat_agent' AND metadata->>'$.default_runtime_profile_id'=? AND {LIVE} LIMIT 1"),(user.id,profile_id)).await.map_err(db)?;

@@ -81,11 +81,7 @@ function Example({ empty = false, failed = false, pending = false, loading = fal
           setRelease(null)
           setResult(id)
         },
-        getProjectDefault: async projectId => ({
-          projectId: String(projectId),
-          userId: 1,
-          runtimeProfileId: null,
-        }),
+        listProjectDefaults: async () => [],
         setProjectDefault: async (projectId, runtimeProfileId) => ({
           projectId: String(projectId),
           userId: 1,

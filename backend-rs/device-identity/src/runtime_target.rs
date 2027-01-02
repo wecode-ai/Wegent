@@ -10,7 +10,7 @@ pub async fn validate<Q: MysqlTransaction>(
     environment: &str,
     device_id: &str,
     metadata: &Value,
-) -> MysqlResult<Result<(), String>> {
+) -> MysqlResult<Result<Option<String>, String>> {
     let allowed = match environment {
         "local" => ["local", "app"],
         "cloud" => ["cloud", "remote"],
@@ -34,7 +34,15 @@ pub async fn validate<Q: MysqlTransaction>(
             "Device '{device_id}' is type '{actual}', expected a {environment} device"
         )));
     }
-    Ok(validate_model(metadata))
+    Ok(validate_model(metadata).map(|()| {
+        device
+            .json
+            .pointer("/spec/displayName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    }))
 }
 
 fn validate_model(metadata: &Value) -> Result<(), String> {
