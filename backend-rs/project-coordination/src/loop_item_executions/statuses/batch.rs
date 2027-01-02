@@ -99,6 +99,9 @@ async fn batch_progress<M: Mysql>(
                 item["deliveryId"] = json!(delivery);
             }
         }
+        if view == BatchView::Details && entry["workflow_stage_id"].is_string() {
+            item["workflowStageId"] = entry["workflow_stage_id"].take();
+        }
         if view == BatchView::Details && entry["member_question"].is_object() {
             questions.push(entry["member_question"].take());
         }

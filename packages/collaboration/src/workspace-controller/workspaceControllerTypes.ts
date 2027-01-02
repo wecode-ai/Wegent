@@ -52,6 +52,7 @@ export interface CollaborationWorkspaceControllerState extends IssueReadProjecti
 }
 
 export interface CollaborationWorkspaceControllerMessages {
+  projectUnavailable?: string
   loadFailed: string
   saveFailed: string
   conflict: string
@@ -63,6 +64,7 @@ export interface CollaborationWorkspaceControllerOptions {
   /** Seed a project already authorized and loaded by the parent navigation. */
   initialProject?: CollaborationProject
   onProjectChange?(project: CollaborationProject): void
+  onProjectUnavailable?(projectId: string, message: string): void
   messages: CollaborationWorkspaceControllerMessages
   myWorkEnabled?: boolean
   pollIntervalMs?: number

@@ -17,8 +17,9 @@ use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction};
 use brz_redis::RedisService;
 use chrono::{NaiveDateTime, Utc};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 use wegent_backend_persistence::transaction_view::TransactionView;
+use wegent_project_coordination::loop_item_executions::REVOCATION_NOTE_PREFIX;
 use wegent_project_notifications::IssueImRecipientResolver;
 
 fn failed(e: impl std::fmt::Display) -> FastApiError {
@@ -59,6 +60,16 @@ async fn require(
     Ok(())
 }
 
+#[derive(Default)]
+struct Recovery {
+    repaired: bool,
+    pending: BTreeMap<String, (i64, &'static str)>,
+}
+
+fn reassigned(note: &str) -> bool {
+    note.strip_prefix(REVOCATION_NOTE_PREFIX) == Some("issue_assignment_changed")
+}
+
 #[derive(FromMysqlRow)]
 struct Run {
     id: String,
@@ -78,12 +89,23 @@ struct Run {
 }
 const FIELDS:&str="id,parent_id,cloud_project_id,status,source,description,task_id,task_title,backend_task_id,device_id,created_at,updated_at,completed_at,
 JSON_OBJECT('trigger',metadata->'$.trigger','timezone',metadata->'$.timezone','scheduled_for',metadata->'$.scheduled_for',
-'first_started_at',metadata->'$.first_started_at','feedback_handoff_status',metadata->'$.feedback_handoff_status',
+'retry_execution_floor_id',metadata->'$.retry_execution_floor_id','first_started_at',metadata->'$.first_started_at','feedback_handoff_status',metadata->'$.feedback_handoff_status',
 'event',JSON_OBJECT('type',metadata->'$.event.type','source',metadata->'$.event.source','subject_id',metadata->'$.event.subject_id',
 'created_at',metadata->'$.event.payload.created_at')) AS metadata";
 impl Run {
-    fn view(&self, rule: &Value) -> Value {
+    fn view(&self, rule: &Value, recovery: &Recovery) -> Value {
         let meta = &self.metadata.0;
+        let state = match self.status.as_str() {
+            "cancelled" if self.description.as_deref().is_some_and(reassigned) => {
+                Some("reassigned")
+            }
+            "failed" | "succeeded" | "cancelled" | "skipped" => None,
+            _ => recovery
+                .pending
+                .get(&self.id)
+                .filter(|(id, _)| *id > meta["retry_execution_floor_id"].as_i64().unwrap_or(0))
+                .map(|(_, status)| *status),
+        };
         let event = &meta["event"];
         let task = self.task_id.as_deref().filter(|s| !s.is_empty());
         let observed = event["type"] == "task.created"
@@ -97,15 +119,23 @@ impl Run {
             .filter(|(a, b)| b >= a)
             .map(|(a, b)| (b - a).num_milliseconds());
         let trigger = text(&rule["trigger_type"]);
+        // Project store inserts both timestamps in database time. Queue
+        // transitions subsequently write updated_at and completed_at in UTC.
+        let created_at = store::utc_timestamp(self.created_at).and_utc();
+        let updated_at = if self.updated_at == self.created_at {
+            created_at
+        } else {
+            self.updated_at.and_utc()
+        };
         json!({
             "id":self.id,"automationId":self.parent_id,"projectId":self.cloud_project_id,
             "trigger":text(&meta["trigger"]).or(self.source.as_deref().filter(|s|!s.is_empty())).unwrap_or("scheduled"),
-            "status":self.status,"timezone":text(&meta["timezone"]).or(text(&rule["timezone"])).unwrap_or("Asia/Shanghai"),
-            "scheduledFor":stamp(&meta["scheduled_for"]).unwrap_or(self.created_at).and_utc(),"expiresAt":null,
+            "status":self.status,"executionState":state,"timezone":text(&meta["timezone"]).or(text(&rule["timezone"])).unwrap_or("Asia/Shanghai"),
+            "scheduledFor":stamp(&meta["scheduled_for"]).map(|d| d.and_utc()).unwrap_or(created_at),"expiresAt":null,
             "taskId":task,"taskTitle":self.task_title.as_deref().filter(|s|!s.is_empty()),
             "backendTaskId":self.backend_task_id.filter(|id|*id>0),"deviceId":self.device_id.as_deref().filter(|s|!s.is_empty()),
             "error":self.description.as_deref().filter(|s|self.status=="failed" && !s.is_empty()),
-            "createdAt":self.created_at.and_utc(),"updatedAt":self.updated_at.and_utc(),
+            "createdAt":created_at,"updatedAt":updated_at,
             "completedAt":self.completed_at.filter(|d|d.and_utc().timestamp()>1).map(|d|d.and_utc()),
             "issueCreatedAt":created.map(|v|v.and_utc()),"startedAt":started.map(|v|v.and_utc()),"startLatencyMs":latency,
             "feedbackHandoffStatus":observed.then_some(&meta["feedback_handoff_status"]),"retryable":self.status=="failed",
@@ -117,7 +147,7 @@ impl Run {
 
 async fn read_run(mysql: &MysqlService, rule: &Node, id: &str) -> Result<Value, FastApiError> {
     let row:Run=mysql.fetch_optional(format!("SELECT {FIELDS} FROM loop_items WHERE resource_type='automation_run' AND id=? AND parent_id=? AND cloud_project_id=? AND {LIVE}"),(id,rule.id.as_str(),rule.cloud_project_id.as_str())).await.map_err(failed)?.ok_or_else(missing_run)?;
-    Ok(row.view(&rule.metadata.0))
+    Ok(row.view(&rule.metadata.0, &Recovery::default()))
 }
 
 #[brz_http_server::get("/api/v1/cloud-projects/:project_id/automations/:automation_id/runs")]
@@ -148,13 +178,14 @@ async fn list_runs(
         })
         .map(|r| r.id.as_str())
         .collect::<Vec<_>>();
-    if repair(mysql, redis.as_ref(), issue_im_recipient.as_deref(), &ids).await? {
+    let recovery = repair(mysql, redis.as_ref(), issue_im_recipient.as_deref(), &ids).await?;
+    if recovery.repaired {
         rows = mysql
             .fetch_all(sql, (automation_id, project_id))
             .await
             .map_err(failed)?;
     }
-    Ok(rows.iter().map(|row| row.view(&rule)).collect())
+    Ok(rows.iter().map(|row| row.view(&rule, &recovery)).collect())
 }
 
 async fn lock_rule(
@@ -208,25 +239,40 @@ async fn repair(
     redis: Option<&RedisService>,
     issue_im_recipient: Option<&dyn IssueImRecipientResolver>,
     ids: &[&str],
-) -> Result<bool, FastApiError> {
+) -> Result<Recovery, FastApiError> {
+    let mut recovery = Recovery::default();
     if ids.is_empty() {
-        return Ok(false);
+        return Ok(recovery);
     }
     let placeholders = vec!["?"; ids.len()].join(",");
     let owner = robot::projection::projection_owner();
-    let sql=format!("SELECT e.automation_run_id FROM loop_item_executions e JOIN
+    let sql=format!("SELECT e.automation_run_id, e.id, e.status, e.sync_state, COALESCE(e.execution_note,'') FROM loop_item_executions e JOIN
       (SELECT MAX(id) AS last_id FROM loop_item_executions WHERE automation_run_id IN ({placeholders}) AND {owner}
-       GROUP BY automation_run_id) latest ON latest.last_id=e.id WHERE e.status IN ('completed','failed','cancelled')");
-    let rows: Vec<(String,)> = mysql
+       GROUP BY automation_run_id) latest ON latest.last_id=e.id WHERE e.status IN ('completed','failed','cancelled','cancel_requested') OR e.sync_state='stale'");
+    let rows: Vec<(String, i64, String, String, String)> = mysql
         .fetch_all(sql, ids.iter().map(|s| s.to_string()).collect::<Vec<_>>())
         .await
         .map_err(failed)?;
-    Ok(
-        robot::projection::repair_terminal(mysql, redis, issue_im_recipient, rows)
+    let mut terminal = Vec::new();
+    for (run, id, status, sync, note) in rows {
+        let pending = match status.as_str() {
+            "completed" | "failed" | "cancelled" => {
+                terminal.push((run,));
+                continue;
+            }
+            "cancel_requested" if reassigned(&note) => "reassigning",
+            "cancel_requested" => "stopping",
+            _ if sync == "stale" => "unconfirmed",
+            _ => continue,
+        };
+        recovery.pending.insert(run, (id, pending));
+    }
+    recovery.repaired =
+        robot::projection::repair_terminal(mysql, redis, issue_im_recipient, terminal)
             .await
             .map_err(failed)?
-            > 0,
-    )
+            > 0;
+    Ok(recovery)
 }
 
 async fn authorized_run(
@@ -250,7 +296,9 @@ async fn authorized_run(
     ) {
         false
     } else {
-        repair(mysql, redis, issue_im_recipient, &[id]).await?
+        repair(mysql, redis, issue_im_recipient, &[id])
+            .await?
+            .repaired
     };
     Ok((rule, repaired))
 }

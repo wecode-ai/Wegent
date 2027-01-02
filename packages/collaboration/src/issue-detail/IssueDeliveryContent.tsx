@@ -1,5 +1,6 @@
 import { deliveryMessages } from './deliveryMessages'
 import { File } from 'lucide-react'
+import { Button as ControlButton } from '../markdown/Button'
 import type { CollaborationTranslate } from '../i18n'
 import type { SharedIssueDetailDeliveryDetail } from './createSharedIssueDetailPort'
 import { IssueActivityMarkdown } from './IssueActivityMarkdown'
@@ -7,9 +8,11 @@ import { IssueActivityMarkdown } from './IssueActivityMarkdown'
 export function IssueDeliveryContent({
   delivery,
   translate,
+  onPreview,
 }: {
   delivery: SharedIssueDetailDeliveryDetail
   translate: CollaborationTranslate
+  onPreview?(asset: SharedIssueDetailDeliveryDetail['assets'][number]): void
 }) {
   const messages = deliveryMessages(delivery.chat)
 
@@ -51,11 +54,22 @@ export function IssueDeliveryContent({
           </h3>
           <div className="mt-2 divide-y divide-border overflow-hidden rounded-lg border border-border">
             {delivery.assets.map(asset => (
-              <div key={asset.id} className="flex h-10 items-center gap-2 px-3 text-sm">
+              <ControlButton
+                key={asset.id}
+                type="button"
+                variant="unstyled"
+                className="flex h-10 w-full items-center gap-2 px-3 text-left text-sm enabled:hover:bg-muted"
+                data-testid={`todo-detail-delivery-asset-${asset.id}`}
+                aria-label={translate('todo.preview_delivery_file', '预览交付文件 {{path}}', {
+                  path: asset.relative_path,
+                })}
+                disabled={!onPreview}
+                onClick={() => onPreview?.(asset)}
+              >
                 <File className="h-4 w-4 text-text-muted" />
                 <span className="min-w-0 flex-1 truncate">{asset.relative_path}</span>
                 <span className="text-text-muted">{asset.size_bytes} B</span>
-              </div>
+              </ControlButton>
             ))}
           </div>
         </section>

@@ -119,6 +119,7 @@ export interface ProjectBoardStatePort {
   getColumnSort(columnKey: string): ProjectBoardSort
   quickCreateStatus: string | null
   scrollRef: React.RefObject<HTMLDivElement | null>
+  columnId?(key: string): string
   selectGroupBy(groupBy: ProjectBoardGroupBy): void
   selectColumnSort(columnKey: string, sortBy: ProjectBoardSort): void
   setExternalGroupFilter(value: string): void
@@ -171,6 +172,7 @@ export interface ProjectBoardBodyProps<TItem> extends ProjectBoardTransferEvents
   isExternalBoard: boolean
   isMyTasksBoard: boolean
   layerCount: number
+  hiddenByColumn?: number
   localProjectFilter?: {
     activeId: string
     allLabel: string
@@ -254,6 +256,7 @@ export function ProjectBoardBody<TItem>({
   isExternalBoard,
   isMyTasksBoard,
   layerCount,
+  hiddenByColumn = 0,
   localProjectFilter,
   onBreadcrumbSelect,
   onSaveGlobalGroupBy,
@@ -287,7 +290,7 @@ export function ProjectBoardBody<TItem>({
   )
   const groupFilterLabel = state.groupFilter
     ? (selectedGroupColumn?.label ?? state.groupFilter)
-    : translate('todo.board_all_groups', undefined, {
+    : customView ? translate('todo.board_all_columns') : translate('todo.board_all_groups', undefined, {
         group:
           groupFields.find((field) => field.id === state.groupBy)?.name ??
           translate('todo.board_group_items'),
@@ -566,6 +569,30 @@ export function ProjectBoardBody<TItem>({
         </div>
       )}
       {viewNotice}
+      {customView && !parentRows && state.groupFilter && hiddenByColumn > 0 && (
+        <div
+          role="status"
+          data-testid="project-column-filter-notice"
+          className="mx-6 mb-3 flex flex-wrap items-center gap-2 text-sm text-text-secondary"
+        >
+          <span>
+            {translate('todo.board_column_hidden', undefined, {
+              column: groupFilterLabel,
+              count: hiddenByColumn,
+            })}
+          </span>
+          <ControlButton
+            type="button"
+            size="sm"
+            variant="link"
+            className="px-1"
+            data-testid="project-clear-column-filter"
+            onClick={() => state.setGroupFilter('')}
+          >
+            {translate('todo.board_clear_column')}
+          </ControlButton>
+        </div>
+      )}
       <nav
         data-testid="cloud-todo-board-breadcrumb"
         aria-label="任务层级"
@@ -653,6 +680,7 @@ export function ProjectBoardBody<TItem>({
               {...parentRows}
               currentParentId={currentParentId}
               columns={columns}
+              columnId={state.columnId}
               onDragStart={onDragStart}
               onDragCancel={onDragCancel}
               onDrop={onDrop}
@@ -673,6 +701,7 @@ export function ProjectBoardBody<TItem>({
           ) : (
             <KanbanBoard
               columns={columns}
+              columnId={state.columnId}
               activeDragItemId={activeDragItemId}
               onDragStart={onDragStart}
               onDragCancel={onDragCancel}

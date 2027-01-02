@@ -9,6 +9,11 @@ import type {
   CollaborationView,
 } from "./types";
 
+export function isCollaborationResourceUnavailable(cause: unknown): boolean {
+  const status = cause && typeof cause === 'object' && 'status' in cause ? cause.status : null
+  return status === 403 || status === 404
+}
+
 type ProjectRoleSource = Pick<
   CollaborationProject,
   "access_role" | "project_store"

@@ -6,7 +6,7 @@ import { useState } from 'react'
 import { createPortal } from 'react-dom'
 import { InteractionTime } from './InteractionTime'
 import { RuntimeInteractionReply } from './RuntimeInteractionReply'
-import { canReplyToInteraction } from './runtimeInteractions'
+import { canReplyToInteraction, hasMultipleQuestions } from './runtimeInteractions'
 import { useRuntimeInteractions } from './RuntimeInteractionsContext'
 
 export function RuntimeInteractionNotice() {
@@ -26,7 +26,7 @@ function InteractionNotice() {
       data-testid="runtime-interaction-notice"
       data-embedded-browser-occlusion
       aria-label={t('interactions.needs_reply')}
-      className="fixed right-4 top-24 z-popover w-96 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-background p-4 text-text-primary shadow-lg"
+      className="fixed right-4 top-24 z-popover max-h-[calc(100dvh-7rem)] overflow-y-auto w-96 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-background p-4 text-text-primary shadow-lg"
     >
       <span className="sr-only" role="status">
         {item.task.task.title}: {item.question}
@@ -43,7 +43,9 @@ function InteractionNotice() {
         >
           <span className="block truncate text-sm text-text-secondary">{item.task.task.title}</span>
           <InteractionTime timestamp={item.createdAt} testId="interaction-notice-time" />
-          <span className="mt-2 block text-base font-medium">{item.question}</span>
+          {(!expanded || !hasMultipleQuestions(item)) && (
+            <span className="mt-2 block text-base font-medium">{item.question}</span>
+          )}
         </ControlButton>
         <ControlButton
           variant="unstyled"

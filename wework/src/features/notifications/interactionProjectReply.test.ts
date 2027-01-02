@@ -1,3 +1,6 @@
+import { createInteractionDelivery } from './interactionDelivery'
+import { issueHumanInteraction } from './issueHumanInteractions'
+import { interactionReplyTarget } from './runtimeInteractions'
 import { getI18n } from 'react-i18next'
 import { createElement } from 'react'
 import { fireEvent, render, waitFor } from '@testing-library/react'
@@ -91,6 +94,70 @@ it.each(['local', 'backend'] as const)(
     )
   }
 )
+
+it('posts all answers together on the assigned Issue thread and keeps the request identity', async () => {
+  const h = setup()
+  const item = issueHumanInteraction(
+    {
+      id: 'request',
+      item_id: 'choice',
+      project_id: 'project',
+      issue_id: 'issue',
+      root_comment_id: 'root',
+      runtime_device_id: 'device',
+      runtime_task_id: 'review',
+      recipient_user_id: 7,
+      recipient_name: 'Reviewer',
+      question: 'Review',
+      questions: [
+        { id: 'what', question: 'What?' },
+        { id: 'when', question: 'When?' },
+      ],
+      status: 'pending',
+      blocks_progress: true,
+      version: 1,
+      created_at: '',
+      updated_at: '',
+    },
+    'backend'
+  )
+  expect(interactionReplyTarget(item)).toBe('shared')
+  const request = item.sharedRequest!
+  expect(
+    interactionReplyTarget({ ...item, sharedRequest: { ...request, can_reply: false } })
+  ).toBeNull()
+  expect(
+    interactionReplyTarget({ ...item, sharedRequest: { ...request, delivery_error: 'uncertain' } })
+  ).toBeNull()
+  await createInteractionDelivery()({
+    item,
+    answer: 'Review\nToday',
+    source: {
+      services: h.services,
+      items: [],
+      userId: 7,
+      unreadTaskKeys: new Set(),
+      markRuntimeTaskRead: vi.fn(),
+    },
+    options: {
+      response: {
+        itemId: 'choice',
+        answers: { when: { answers: ['Today'] }, what: { answers: ['Review'] } },
+      },
+    },
+    t: getI18n().t,
+    active: () => true,
+    inbox: () => [],
+  })
+  expect(h.send).toHaveBeenCalledWith(
+    expect.objectContaining({
+      replyToMessageId: 'root',
+      text: 'What?\nReview\n\nWhen?\nToday',
+    })
+  )
+  expect(h.execute).toHaveBeenCalledWith(expect.objectContaining({ humanRequestId: 'request' }))
+  expect(h.bareSend).not.toHaveBeenCalled()
+})
 
 it('leaves the question unanswered if Issue attachment import fails', async () => {
   const h = setup('local')

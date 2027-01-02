@@ -79,6 +79,7 @@ export const executionEnvironmentMessages: Record<
     'todo.execution_environment_offline': '离线',
     'todo.execution_environment_provisioning': '准备中',
     'todo.execution_environment_error': '异常',
+    'todo.execution_environment_authorization_revoked': '设备授权已失效，请检查分组共享和设备状态',
     'todo.execution_environment_preparing': '正在准备项目目录',
     'todo.execution_environment_initialization_error': '项目准备失败',
     'todo.execution_environment_repositories': '代码仓库',
@@ -236,6 +237,8 @@ export const executionEnvironmentMessages: Record<
     'todo.execution_environment_offline': 'Offline',
     'todo.execution_environment_provisioning': 'Preparing',
     'todo.execution_environment_error': 'Error',
+    'todo.execution_environment_authorization_revoked':
+      'Device authorization is no longer valid. Check group sharing and device status.',
     'todo.execution_environment_preparing': 'Preparing project directory',
     'todo.execution_environment_initialization_error': 'Project preparation failed',
     'todo.execution_environment_repositories': 'Code repositories',

@@ -581,9 +581,15 @@
   },
   {
     "name": "create_delivery",
-    "description": "Tool: create_delivery\n\nCreate a Delivery draft, optionally snapshotting selected Issue chat messages.\n\nArgs:\n    markdown (string, optional) [default: ]\n    chat (object, optional)\n    chat_selection (object, optional)\n    space_id (string, optional) [default: ]\n    item_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
+    "description": "Tool: create_delivery\n\nCreate a Delivery draft, optionally snapshotting selected Issue chat messages.\n\nArgs:\n    title (string, optional, up to 255 characters) [default: ]\n    markdown (string, optional) [default: ]\n    chat (object, optional)\n    chat_selection (object, optional)\n    space_id (string, optional) [default: ]\n    item_id (string, optional) [default: ]\n\nReturns:\n    JSON string with the following structure:",
     "inputSchema": {
       "properties": {
+        "title": {
+          "default": "",
+          "maxLength": 255,
+          "title": "Title",
+          "type": "string"
+        },
         "markdown": {
           "default": "",
           "title": "Markdown",

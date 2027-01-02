@@ -1,6 +1,7 @@
 import { issueFixture } from './test/issueFixture'
 import { ProjectSettingsNavigation } from './project-manage/ProjectSettingsShell'
 import { CollaborationSidebarControlContext } from './platform/CollaborationSidebarControl'
+import { ProjectNavigationUpdates } from './projectNavigationUpdates'
 import { renderToStaticMarkup } from 'react-dom/server'
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 //
@@ -28,8 +29,11 @@ vi.mock('react', async importOriginal => {
     ...actual,
     useCallback: <T extends (...args: never[]) => unknown>(callback: T) => callback,
     useEffect: vi.fn(),
+    useId: () => 'test-board',
     useContext: <T,>(context: React.Context<T>) =>
-      context === ProjectSettingsNavigation || context === CollaborationSidebarControlContext
+      context === ProjectSettingsNavigation ||
+      context === CollaborationSidebarControlContext ||
+      context === ProjectNavigationUpdates
         ? null
         : actual.useContext(context),
     useSyncExternalStore: <T,>(

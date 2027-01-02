@@ -361,9 +361,11 @@ pub fn registered(
 }
 
 pub(super) fn execution_target_id(route_id: &str, payload: &RegisterPayload) -> String {
-    // A remote registration can receive a distinct route when another Runtime
-    // already owns its reported id. Never authorize work through that alias.
-    if matches!(payload.device_type, DeviceType::App | DeviceType::Remote) {
+    // A self-registered cloud or remote Runtime can receive a distinct route
+    // when its reported ID is occupied. Never pull through the occupied alias.
+    if matches!(payload.device_type, DeviceType::App | DeviceType::Remote)
+        || (payload.device_type == DeviceType::Cloud && route_id != payload.device_id)
+    {
         route_id.to_owned()
     } else {
         payload

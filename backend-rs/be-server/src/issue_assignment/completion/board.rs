@@ -343,6 +343,7 @@ impl BoardAssignment {
 
     fn input(&self, version: i64) -> AssignmentInput {
         AssignmentInput {
+            resume_dispatch_id: None,
             version,
             assignee_type: self.assignee.kind,
             assignee_id: self.assignee.id.clone(),

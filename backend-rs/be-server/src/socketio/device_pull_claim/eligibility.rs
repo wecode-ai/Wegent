@@ -27,7 +27,8 @@ pub(crate) async fn eligibility(
     project_reads: &authority::ProjectReads,
     source: CandidateSource,
 ) -> anyhow::Result<Eligibility> {
-    let selection = execution.selection();
+    let intent = execution.intent();
+    let selection = wegent_project_coordination::project_execution::runtime_selection(&intent);
     if selection["assignment_request"].is_object() {
         return Ok(Eligibility::Blocked("assignment_pending"));
     }
@@ -49,7 +50,7 @@ pub(crate) async fn eligibility(
         return Ok(Eligibility::Blocked("authorization"));
     };
     let blocker = if selection["runner_routing"].is_object() {
-        routing_blocker(lookup, execution, owner_user_id, runner, source, &selection).await?
+        routing_blocker(lookup, execution, owner_user_id, runner, source, &intent).await?
     } else {
         let matches = matches_issue_device_affinity(
             lookup.mysql,
@@ -78,8 +79,9 @@ async fn routing_blocker(
     owner_user_id: i64,
     runner: &DeviceKindRow,
     source: CandidateSource,
-    selection: &serde_json::Value,
+    intent: &serde_json::Value,
 ) -> anyhow::Result<Option<&'static str>> {
+    let selection = wegent_project_coordination::project_execution::runtime_selection(intent);
     if !runner_recovery::session_matches_on(&mut lookup.mysql, execution, runner.id).await? {
         return Ok(Some("session"));
     }
@@ -91,11 +93,15 @@ async fn routing_blocker(
             Err(error) if robot_authority::infrastructure(&error) => return Err(error),
             Err(_) => return Ok(Some("binding_unavailable")),
         };
-        if let Some(bound) = bound
+        let Ok(binding) = runner_recovery::execution_binding(execution, intent, bound.as_deref())
+        else {
+            return Ok(Some("assignment_runner_changed"));
+        };
+        if let Some(bound) = binding
             && bound != runner.id.to_string()
             && !runner_recovery::original_session(execution)
-            && !runner_recovery::permits_on(&mut lookup.mysql, execution, &bound).await?
-            && !runner_failover::permits_on(lookup.redis, &mut lookup.mysql, execution, &bound)
+            && !runner_recovery::permits_on(&mut lookup.mysql, execution, bound).await?
+            && !runner_failover::permits_on(lookup.redis, &mut lookup.mysql, execution, bound)
                 .await?
         {
             return Ok(Some("issue_binding"));

@@ -1,3 +1,4 @@
+import type { DeliveryFileSource } from './createSharedIssueDetailPort'
 import type { MarkdownOutputKind } from '../markdown/MarkdownServices'
 import { type CommentIssueActions, type IssueCommentBoardContext } from './issueCommentActions'
 import { type ReactNode, type RefCallback } from 'react'
@@ -68,7 +69,11 @@ export interface SharedIssueDetailExtensions {
   dueDateFromSource?(value: string | null): string
   dueDateToSource?(value: string, context: DueDateSourceContext): string
   isExecutionActive?(item: SharedEditorIssue): boolean
-  openAttachment?(attachment: AttachmentRow, attachments?: AttachmentRow[]): void | Promise<void>
+  openAttachment?(
+    attachment: AttachmentRow,
+    attachments?: AttachmentRow[],
+    delivery?: DeliveryFileSource
+  ): void | Promise<void>
   renderDescriptionEditor?(context: {
     testId?: string
     value: string

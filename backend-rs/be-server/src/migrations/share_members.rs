@@ -267,3 +267,90 @@ async fn check_group_writes(base: &str, app: &crate::state::AppState) -> Result<
     }
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL"]
+async fn workspace_removal_rejects_legacy_device_grants_in_only_its_own_projects() -> Result<()> {
+    super::isolated(verify_personal_device_grants).await
+}
+
+async fn verify_personal_device_grants(mysql: &brz_mysql::MysqlService) -> Result<()> {
+    super::seed_collaboration(mysql).await?;
+    mysql
+        .execute(
+            "UPDATE users SET git_info=JSON_OBJECT(),created_at=NOW(),updated_at=NOW() WHERE id=7",
+            (),
+        )
+        .await?;
+    mysql
+        .execute(
+            "INSERT INTO kinds(id,user_id,kind,name,namespace,json,is_active) VALUES
+              (31,8,'Device','personal','default','{}',1),
+              (32,8,'Device','runner','default','{\"spec\":{\"workspaceOwnerId\":\"2001\"}}',1),
+              (33,7,'Device','owner','default','{}',1),
+              (34,8,'Device','shared','default','{}',1)",
+            (),
+        )
+        .await?;
+    mysql.execute(
+            "INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,role,status,requested_at,created_at,updated_at) VALUES
+             ('Workspace',2001,'user','8','Developer','approved',NOW(),NOW(),NOW()),
+             ('Device',31,'project','1001','Developer','approved',NOW(),NOW(),NOW()),
+             ('Device',31,'project','1002','Developer','approved',NOW(),NOW(),NOW()),
+             ('Device',32,'project','1001','Developer','approved',NOW(),NOW(),NOW()),
+             ('Device',33,'project','1001','Developer','approved',NOW(),NOW(),NOW()),
+             ('Device',34,'workspace','2001','Developer','approved',NOW(),NOW(),NOW()),
+             ('Device',34,'workspace','2002','Developer','approved',NOW(),NOW(),NOW())", (),
+        ).await?;
+    let app = crate::app_test_support::app(mysql.clone());
+    let routes = crate::startup::routes::build(&app).await?;
+    let auth = crate::auth::AppAuthenticator::new(app.authentication_services());
+    let server =
+        crate::http_server::Server::bind_with_authenticator("127.0.0.1:0".parse()?, routes, auth)
+            .await?;
+    let base = format!("http://{}/api/v1", server.local_addr()?);
+    let url = format!("{base}/workspaces/2001/members/8");
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let serving = tokio::spawn(server.serve_until(async {
+        let _ = stopped.await;
+    }));
+    let token = wegent_identity::access_token::subject_access_token(&app.auth, "qa-owner").unwrap();
+    let client = crate::app_test_support::auth_http_client_builder().build()?;
+    let response = client.delete(url)?.bearer_auth(&token).send().await?;
+    assert_eq!(response.status().as_u16(), 204);
+    drop(response);
+    let grants: Vec<(i64,String,String)> = mysql.fetch_all(
+            "SELECT resource_id,entity_id,status FROM resource_members WHERE resource_type='Device' ORDER BY resource_id,entity_id", ()
+        ).await?;
+    assert_eq!(
+        grants,
+        vec![
+            (31, "1001".into(), "rejected".into()),
+            (31, "1002".into(), "approved".into()),
+            (32, "1001".into(), "approved".into()),
+            (33, "1001".into(), "approved".into()),
+            (34, "2001".into(), "rejected".into()),
+            (34, "2002".into(), "approved".into()),
+        ]
+    );
+    let grant = format!("{base}/cloud-projects/1001/execution-environments");
+    let authorize = async || -> Result<u16> {
+        Ok(client
+            .post(&grant)?
+            .bearer_auth(&token)
+            .json(&serde_json::json!({"device_id":31}))
+            .send()
+            .await?
+            .status()
+            .as_u16())
+    };
+    assert_eq!(authorize().await?, 403);
+    mysql.execute("INSERT INTO resource_members(resource_type,resource_id,entity_type,entity_id,role,status,requested_at,created_at,updated_at)
+            VALUES('Device',31,'workspace','2001','Developer','approved',NOW(),NOW(),NOW())", ()).await?;
+    assert_eq!(authorize().await?, 201);
+    assert_eq!(authorize().await?, 409);
+    drop(client);
+    let _ = stop.send(());
+    serving.await??;
+    Ok(())
+}

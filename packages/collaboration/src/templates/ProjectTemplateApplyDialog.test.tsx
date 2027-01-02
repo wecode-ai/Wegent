@@ -427,7 +427,11 @@ it('loads only the chosen project and persists groups, routing and board after c
     'project',
     expect.objectContaining({ boardViews: expect.any(Object) })
   )
-  expect(applied).toHaveBeenCalledWith(project)
+  expect(applied).toHaveBeenCalledWith(project, {
+    groups: [expect.objectContaining({ id: 'group' })],
+    routingEnabled: undefined,
+    roles: 0,
+  })
 })
 
 it('rejects revoked management access before loading candidates or changing project resources', async () => {

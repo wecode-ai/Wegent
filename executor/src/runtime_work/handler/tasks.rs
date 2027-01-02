@@ -4853,7 +4853,7 @@ impl RuntimeWorkRpcHandler {
                     return Ok(self.cancel_task_response(
                         local_task_id,
                         link,
-                        (!terminals_stopped).then_some(true),
+                        Some(!terminals_stopped),
                     ));
                 }
             }

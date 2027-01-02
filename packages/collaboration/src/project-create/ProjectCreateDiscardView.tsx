@@ -2,13 +2,15 @@ import { Button as ControlButton } from '../markdown/Button'
 import { ProjectCreateConfigurationView } from './ProjectCreateConfigurationView'
 import type { ProjectCreateLabels } from './types'
 
+export type DiscardTarget = 'project' | 'group' | { workspace: string; label: string }
+
 export function ProjectCreateDiscardView({
   target,
   labels,
   onKeepEditing,
   onDiscard,
 }: {
-  target: 'project' | 'group'
+  target: DiscardTarget
   labels: ProjectCreateLabels
   onKeepEditing(): void
   onDiscard(): void
@@ -26,12 +28,16 @@ export function ProjectCreateDiscardView({
           data-testid="collaboration-project-create-discard-confirm"
           onClick={onDiscard}
         >
-          {labels.discardDraft}
+          {typeof target === 'object' ? labels.switchWorkspaceConfirm : labels.discardDraft}
         </ControlButton>
       }
     >
       <p className="collaboration-project-create-discard-description">
-        {target === 'project' ? labels.discardProjectDescription : labels.discardGroupDescription}
+        {typeof target === 'object'
+          ? labels.switchWorkspaceDescription
+          : target === 'project'
+            ? labels.discardProjectDescription
+            : labels.discardGroupDescription}
       </p>
     </ProjectCreateConfigurationView>
   )

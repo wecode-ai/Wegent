@@ -3,7 +3,7 @@
 //! Serialize a dispatch stop and the final handoff to its next manager turn.
 use super::*;
 use crate::runtime_work::store::collaboration_rounds::KEY;
-use crate::runtime_work::store::ReplyState;
+use crate::runtime_work::store::{ReplyState, CONFIRMED_MANAGER_STOP};
 
 impl RuntimeWorkRpcHandler {
     pub(super) async fn cancel_cloud_manager(
@@ -40,6 +40,21 @@ impl RuntimeWorkRpcHandler {
                 .cancel_manager_reply(&task, execution_id, payload, deadline)
                 .await;
         }
+        // A lost confirmation can be replayed after unrelated work starts in this session.
+        // Retiring a round alone is insufficient: provider cleanup may still be pending.
+        if let Some((runtime, mut response)) = self
+            .store
+            .read_task(&task, |link| {
+                (link.runtime_handle[CONFIRMED_MANAGER_STOP] == execution_id
+                    && retired_manager(link, payload))
+                .then(|| (link.runtime.clone(), task_action_success(link)))
+            })
+            .flatten()
+        {
+            self.publish_manager_stop(&task, &runtime, execution_id);
+            response["cleanupPending"] = json!(false);
+            return Ok(response);
+        }
         let link = self.retire_manager_round(&task, payload)?;
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         let mut response = self
@@ -58,13 +73,9 @@ impl RuntimeWorkRpcHandler {
             response["cleanupPending"] = json!(true);
             return Ok(response);
         }
-        if response["cleanupPending"] == false && !terminal(&link) {
-            self.settle_stopped_manager(&task, payload)?;
-        }
-        let stopped = self.store.read_task(&task, |link| {
-            retired_manager(link, payload) && terminal(link)
-        });
-        if stopped == Some(true) && tokio::time::Instant::now() < deadline {
+        let stopped = response["cleanupPending"] == false
+            && self.settle_stopped_manager(&task, payload, Some(execution_id))?;
+        if stopped && tokio::time::Instant::now() < deadline {
             self.publish_manager_stop(&task, &link.runtime, execution_id);
         } else {
             response["cleanupPending"] = json!(true);
@@ -74,24 +85,39 @@ impl RuntimeWorkRpcHandler {
 
     // Restart and queue removal can leave a manager without a terminal provider
     // turn. Persist the verified stop while the send gate still excludes a restart.
-    fn settle_stopped_manager(&self, task: &str, payload: &Value) -> Result<(), AppIpcError> {
+    fn settle_stopped_manager(
+        &self,
+        task: &str,
+        payload: &Value,
+        confirmed_execution: Option<i64>,
+    ) -> Result<bool, AppIpcError> {
         self.store
             .try_settle_task_when(
                 task,
                 |link| {
                     retired_manager(link, payload)
-                        && matches!(link.runtime.as_str(), "codex" | "acp" | "claude_code")
-                        && matches!(link.status.as_str(), "interrupted" | "queued" | "active")
-                        && idle(link)
+                        && ((confirmed_execution.is_some() && terminal(link))
+                            || (matches!(link.runtime.as_str(), "codex" | "acp" | "claude_code")
+                                && matches!(
+                                    link.status.as_str(),
+                                    "interrupted" | "queued" | "active"
+                                )
+                                && idle(link)))
                 },
                 |link| {
-                    super::execution_control::apply_shell_terminal_state(link, "cancelled");
+                    if !terminal(link) {
+                        super::execution_control::apply_shell_terminal_state(link, "cancelled");
+                    }
+                    // A reply has its own receipt. Only the parent stop confirms the dispatch.
+                    if let Some(execution_id) = confirmed_execution {
+                        link.runtime_handle[CONFIRMED_MANAGER_STOP] = json!(execution_id);
+                    }
                     (false, None)
                 },
                 || (),
             )
-            .map_err(|_| AppIpcError::storage_error("Cannot persist stopped manager"))?;
-        Ok(())
+            .map(|saved| saved.is_some())
+            .map_err(|_| AppIpcError::storage_error("Cannot persist stopped manager"))
     }
 
     async fn stop_manager_preparation(
@@ -136,6 +162,7 @@ impl RuntimeWorkRpcHandler {
                     handle["collaborationDispatchStopped"] = handle["origin"]["dispatchId"].clone();
                     if let Some(object) = handle.as_object_mut() {
                         object.remove(KEY);
+                        object.remove(CONFIRMED_MANAGER_STOP);
                     }
                 },
             )
@@ -402,7 +429,7 @@ impl RuntimeWorkRpcHandler {
                     .contains_key(task)
             {
                 self.retire_manager_round(task, payload)?;
-                self.settle_stopped_manager(task, payload)?;
+                self.settle_stopped_manager(task, payload, None)?;
             }
             reply.write(self, Some((&subtask, ReplyState::Stopped)))?;
         }

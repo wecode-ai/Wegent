@@ -96,6 +96,28 @@ pub(super) async fn patch_body(
         .await
         .map_err(assignment_write_error)?
         .is_some();
+    let resume = body
+        .as_object_mut()
+        .and_then(|fields| fields.remove("resume_dispatch_id"));
+    let resume_dispatch_id = if let Some(value) = resume {
+        if !matches!(caller, Caller::Session) || external_project {
+            return Err(HttpError::insufficient_permission().into_fastapi());
+        }
+        if body["assignee_group_id"].is_null() || direct_assignment(body.clone()).is_err() {
+            return Err(fields::reject(
+                "A continuation requires the current group assignment",
+            ));
+        }
+        Some(
+            value
+                .as_str()
+                .filter(|v| !v.is_empty() && v.len() <= 255)
+                .ok_or_else(|| fields::reject("Invalid collaboration dispatch"))?
+                .to_owned(),
+        )
+    } else {
+        None
+    };
     let mut preloaded = None;
     let no_target = [
         "assignee_group_id",
@@ -201,7 +223,7 @@ pub(super) async fn patch_body(
         }
         preloaded = Some(Box::new(initial));
     }
-    let (input, external_edit) = if external_project
+    let (mut input, external_edit) = if external_project
         && (body.get("position").is_some() || direct_assignment(body.clone()).is_err())
     {
         let mut target = body.clone();
@@ -222,6 +244,7 @@ pub(super) async fn patch_body(
     } else {
         (direct_assignment(body)?, None)
     };
+    input.resume_dispatch_id = resume_dispatch_id;
     // Keep the assignment transaction off the stack when the request
     // context wraps and polls this multi-branch handler.
     let write = Box::pin(assign(

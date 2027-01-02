@@ -393,6 +393,14 @@ pub(super) async fn coordination_view(
             && crate::project_authority::integer(&group["leader"]["id"])
                 == Some(i64::from(viewer.id));
         let mut view = coordination_header(&root.0, dispatch, can_coordinate);
+        if viewer.execute
+            && !waiting
+            && !assignments.is_empty()
+            && crate::project_group_access::resumable_batch(&root.0, &status, viewer.item_status)
+                .is_some()
+        {
+            view["canResume"] = json!(true);
+        }
         view["waitingForMembers"] = json!(waiting);
         view["assignments"] = Value::Array(assignments);
         if status == "active"

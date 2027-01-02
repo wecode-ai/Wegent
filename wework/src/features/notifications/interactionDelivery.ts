@@ -1,7 +1,9 @@
+import { issueAnswerBody } from '@wegent/collaboration'
 import { dequal } from 'dequal'
 import type { TFunction } from 'i18next'
 import {
   isAsyncRequestUserInputPayload,
+  isImplementationPlanRequestUserInput,
   requestUserInputResponseAttachments,
   requestUserInputResponseKey,
   requestUserInputResponseText,
@@ -14,6 +16,7 @@ import type { RuntimeInteractionsValue } from './RuntimeInteractionsContext'
 import {
   canReplyToInteraction,
   canRetryOwnerReply,
+  hasMultipleQuestions,
   interactionResponse,
   interactionReplyTarget,
   readRuntimeInteractions,
@@ -59,7 +62,7 @@ async function revalidate({ item, source, t, inbox, active, options }: Delivery)
     !live ||
     !dequal(live.project, item.project) ||
     !dequal(live.standInOwner, item.standInOwner) ||
-    live.payload.questions?.[0]?.id !== item.payload.questions?.[0]?.id
+    !dequal(live.payload.questions, item.payload.questions)
   )
     throw new Error(t('interactions.expired'))
   if (live.answered) return live
@@ -74,13 +77,32 @@ async function revalidate({ item, source, t, inbox, active, options }: Delivery)
   return live
 }
 
-async function deliverShared({ item, answer, options, source, t }: Delivery) {
+function deliveryText({ item, options, t, answer }: Delivery) {
+  if (!hasMultipleQuestions(item) || isImplementationPlanRequestUserInput(item.payload))
+    return answer
+  const questions = item.payload.questions!
+  const answers = questions.map(({ id }) => {
+    const entry = options?.response?.answers[id!]
+    const text = entry?.answers.join('\n').trim()
+    if (text) return text
+    if (entry?.attachments?.length) return entry.attachments.map(file => file.filename).join(', ')
+    throw new Error(t('interactions.incomplete_answers'))
+  })
+  if (!item.sharedRequest && !item.project?.rootCommentId) return answer
+  return issueAnswerBody(
+    questions.map(q => ({ question: q.question?.trim() || q.id! })),
+    answers
+  )
+}
+
+async function deliverShared(delivery: Delivery, message: string) {
+  const { item, options, source, t } = delivery
   if (options?.send) {
     if (!(await options.send())) throw new Error(t('interactions.failed'))
   } else {
     await replyToInteractionProject(
       item,
-      answer,
+      message,
       options?.clientMessageId ?? crypto.randomUUID(),
       source.services!,
       t('interactions.failed'),
@@ -93,9 +115,10 @@ async function deliverShared({ item, answer, options, source, t }: Delivery) {
 export function createInteractionDelivery() {
   const clientIds = new Map<string, { answer: string; id: string }>()
   return async (delivery: Delivery): Promise<DeliveryResult> => {
-    const { item, answer, options, source, active, t } = delivery
+    const { item, options, source, active, t } = delivery
+    const answer = deliveryText(delivery)
     if (item.sharedRequest) {
-      await deliverShared(delivery)
+      await deliverShared(delivery, answer)
       return 'sent'
     }
     const live = await revalidate(delivery)
@@ -129,7 +152,7 @@ export function createInteractionDelivery() {
       options?.clientMessageId ??
       (previousClient?.answer === answer ? previousClient.id : crypto.randomUUID())
     clientIds.set(item.id, { answer, id })
-    const message = requestUserInputResponseText(response)
+    const message = projectReply ? answer : requestUserInputResponseText(response)
     const attachments = requestUserInputResponseAttachments(response)
     if (options?.send) {
       if (!(await options.send())) throw new Error(t('interactions.failed'))

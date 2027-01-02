@@ -13,6 +13,7 @@
 
 use crate::config::AuthConfig;
 use crate::permissions::ResourceLookup;
+use anyhow::Context;
 use brz_mysql::MysqlService;
 use std::collections::HashMap;
 use wegent_project_notifications::IssueImRecipientResolver;
@@ -154,6 +155,12 @@ pub(super) async fn prepare_candidate(
     if let Some(fields) = intent.as_object_mut() {
         fields.remove("model_coordinator");
     }
+    if command.owner_user_id != execution.assigner_user_id
+        && wegent_project_coordination::project_execution::runtime_selection(&intent)["runner_routing"].is_object() {
+        intent["shared_task_claim"] = json!(execution.version.checked_add(1).context("Invalid execution version")?);
+    } else if let Some(fields) = intent.as_object_mut() {
+        fields.remove("shared_task_claim");
+    }
     if command.device_model_auth {
         if let Some(device) = coordinator {
             intent["model_coordinator"] = json!(device);
@@ -267,7 +274,8 @@ pub(super) async fn reserve(
         let Some(QueueExecutionRow { execution: row, execution_scope }) = row.filter(|row| row.execution.version == candidate.version && row.execution.status == "queued") else {
             return Ok(Some("stale_execution"));
         };
-        let selection = row.selection();
+        let intent = row.intent();
+        let selection = wegent_project_coordination::project_execution::runtime_selection(&intent);
         if selection["assignment_request"].is_object() {
             return Ok(Some("assignment_pending"));
         }
@@ -297,12 +305,13 @@ pub(super) async fn reserve(
             return Ok(Some("session"));
         }
         let runner_id = runner.id.to_string();
-        let binding = match runner_recovery::issue_binding(&issue.metadata.0) {
+        let parent = match runner_recovery::issue_binding(&issue.metadata.0) {
             Ok(binding) => binding,
             Err(_) => return Ok(Some("binding_unavailable")),
         };
-        if let Some(bound) = binding.as_ref()
-            && bound != &runner_id
+        let Ok(binding) = runner_recovery::execution_binding(&row, &intent, parent.as_deref()) else { return Ok(Some("assignment_runner_changed")); };
+        if let Some(bound) = binding
+            && bound != runner_id
             && !runner_recovery::original_session(&row)
             && !runner_recovery::permits_on(&mut query, &row, bound).await.map_err(claim_error)?
             && !runner_failover::permits_on(lookup.redis, &mut query, &row, bound).await.map_err(claim_error)?
@@ -311,7 +320,7 @@ pub(super) async fn reserve(
         }
         if selection["runner_routing"].is_object() {
             let automatic = row.automatic();
-            for (agent, snapshot) in model::runner_routes(&row.agent_id, &selection) {
+            for (agent, snapshot) in model::runner_routes(&row.agent_id, selection) {
                 if !routing::runner_matches_snapshot_on(
                     &mut query, &row.cloud_project_id, agent, snapshot,
                     row.assigner_user_id, automatic, (command.owner_user_id, &runner),
@@ -364,7 +373,7 @@ pub(super) async fn reserve(
             || row.team_id > 0
             || selection["executor_kind"] == "collaboration_group_dispatch";
         if agent_work && !runner_recovery::original_session(&row)
-            && binding.as_ref() != Some(&runner_id)
+            && binding != Some(runner_id.as_str())
         {
             tx.execute(
                 "UPDATE loop_items SET metadata=JSON_SET(
@@ -512,14 +521,23 @@ async fn bind_runtime(
     Ok(())
 }
 
-pub(super) fn redelivery_preparation(row: &model::Execution) -> Option<ClaimPreparation> {
+pub(super) fn redelivery_preparation(
+    row: &model::Execution,
+    renewed_claim: Option<i64>,
+) -> Option<ClaimPreparation> {
     if row.runtime_task_id.is_empty() {
         return None;
+    }
+    // On first publication the locked execution predates the manager's lease update.
+    // Duplicate publications and ordinary redeliveries retain the persisted claim.
+    let mut intent = row.intent();
+    if let Some(claim) = renewed_claim {
+        intent["shared_task_claim"] = json!(claim);
     }
     Some(ClaimPreparation {
         runtime_task_id: row.runtime_task_id.clone(),
         runtime_turn_id: format!("{}-execution-{}", row.runtime_task_id, row.id),
-        intent: row.intent(),
+        intent,
         profile: None,
         runner: None,
     })

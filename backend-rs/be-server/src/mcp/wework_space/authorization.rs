@@ -18,6 +18,7 @@ pub(super) struct Identity {
     #[serde(default)]
     pub manager_comment_event: bool,
     pub device_manager_execution_id: Option<i64>,
+    pub shared_task: Option<crate::background_jobs::project::runtime_rpc::SharedTask>,
     dispatch_id: Option<String>,
     dispatch_role: Option<String>,
     manager_agent_id: Option<String>,

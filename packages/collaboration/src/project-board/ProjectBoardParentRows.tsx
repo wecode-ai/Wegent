@@ -34,6 +34,7 @@ export function ProjectBoardParentRows<T>({
   onOpenParent,
   onEnterParent,
   columns,
+  columnId,
   onDragStart,
   onDragCancel,
   onDrop,
@@ -48,6 +49,7 @@ export function ProjectBoardParentRows<T>({
   Pick<
     KanbanBoardProps<ProjectBoardColumn, T>,
     | 'columns'
+    | 'columnId'
     | 'onDragStart'
     | 'onDragCancel'
     | 'onDrop'
@@ -81,7 +83,10 @@ export function ProjectBoardParentRows<T>({
               const emptyState = items.length === 0 ? getColumnEmptyState(column, items) : undefined
               return (
                 <>
-                  <div className="group flex items-center gap-2 px-3 text-sm font-medium">
+                  <div
+                    id={columnId?.(column.key)}
+                    className="group flex items-center gap-2 px-3 text-sm font-medium"
+                  >
                     <span className={`h-2 w-2 rounded-full ${column.dotClass}`} />
                     {column.label}
                     <span className="ml-auto text-xs text-text-muted">

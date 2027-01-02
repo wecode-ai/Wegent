@@ -468,6 +468,9 @@ export function createDesktopScenario({ captureScreenshot, uiTimeoutMs, workbenc
       await fillTemplateRoleBindings(control, 3)
       await capture(control, '08-import-bindings')
       await applyBindings(control)
+      await wait(control, 'project-template-applied', '已导入「调研分析」')
+      await wait(control, 'project-template-applied', '已有事项请手动指派')
+      await wait(control, 'project-template-open-automation', '查看自动处理')
       const verifyTree = async (leader, assistant) => {
         await click(control, 'collaboration-project-settings-members')
         await control.command('waitFor', root, {

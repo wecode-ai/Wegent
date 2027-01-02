@@ -178,6 +178,9 @@ pub(in crate::socketio) async fn update(
     Ok(matched == 1)
 }
 
+// Completing planning precedes consumption of the result by the native model.
+// Only an open turn can finish its own handoff or final decision. The private
+// root holds the issue identity in metadata, unlike a public planning activity.
 pub(super) async fn finishing(
     tx: &mut MysqlTransactionService,
     run: &DeviceExecution,
@@ -191,11 +194,34 @@ pub(super) async fn finishing(
         .as_str()
         .context("Missing dispatch")?;
     let id = groups::coordination_key("issue_coordination", &[&run.project, &run.issue, dispatch]);
-    let receipt:Option<(i64,)> = tx.fetch_optional(
-        format!("SELECT id FROM project_chat_messages WHERE message_id=? AND message_type='coordination'
-          AND status='completed' AND BINARY metadata->>'$.final_decision.manager_runtime_task_id'=? AND {}
-          AND EXISTS (SELECT 1 FROM loop_item_executions WHERE id=? AND cloud_project_id=? AND loop_item_id=?
-            AND executor_owner_user_id=? AND BINARY runtime_device_id=? AND status='completed')",store::LIVE),
-        (id,turn.task.as_str(),root,run.project.as_str(),run.issue.as_str(),run.owner,run.device.as_str())).await?;
+    let activity = run
+        .resume
+        .as_ref()
+        .map(|activity| activity.message.as_str());
+    let receipt: Option<(i64,)> = tx.fetch_optional(
+        format!("SELECT c.id FROM project_chat_messages c
+            WHERE c.message_id=? AND c.message_type='coordination' AND {}
+            AND EXISTS (SELECT 1 FROM loop_item_executions e
+                WHERE e.id=? AND e.cloud_project_id=? AND e.loop_item_id=?
+                AND e.executor_owner_user_id=? AND BINARY e.runtime_device_id=?
+                AND ((c.status='completed' AND e.status='completed'
+                    AND BINARY c.metadata->>'$.final_decision.manager_runtime_task_id'=?)
+                OR (c.status='active' AND e.status IN ('claimed','running')
+                    AND c.project_id='' AND c.task_id=''
+                    AND c.metadata->>'$.project_id'=e.cloud_project_id
+                    AND c.metadata->>'$.issue_id'=e.loop_item_id
+                    AND BINARY c.metadata->>'$.last_manager_run'=?
+                    AND JSON_TYPE(c.metadata->'$.last_batch')='STRING'
+                    AND EXISTS (SELECT 1 FROM project_chat_messages a
+                        WHERE a.message_id=? AND a.project_id=e.cloud_project_id AND a.task_id=e.loop_item_id
+                        AND a.sender_type='agent' AND a.agent_id=e.agent_id AND a.status='completed'
+                        AND {} AND BINARY a.runtime_task_id=?
+                        AND a.metadata->>'$.activity_type'='manager_execution'
+                        AND a.metadata->>'$.run_status'='succeeded' AND BINARY a.metadata->>'$.dispatch_id'=?
+                        AND BINARY a.metadata->>'$.runtime_turn_id'=c.metadata->>'$.last_manager_turn'))))",
+            store::LIVE, store::LIVE),
+        (id, root, run.project.as_str(), run.issue.as_str(), run.owner, run.device.as_str(),
+            turn.task.as_str(), turn.task.as_str(), activity, turn.task.as_str(), dispatch),
+    ).await?;
     Ok(receipt.is_some())
 }

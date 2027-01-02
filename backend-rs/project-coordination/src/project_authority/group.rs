@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, ensure};
-use brz_mysql::{FromMysqlRow, Json, MysqlRow, MysqlService};
+use brz_mysql::{FromMysqlRow, Json, MysqlExecutor, MysqlRow};
 use serde_json::Value;
 
 use super::{
@@ -24,7 +24,7 @@ struct Definition {
 }
 
 pub(crate) async fn authorized_teams(
-    mysql: &MysqlService,
+    mysql: &mut impl MysqlExecutor,
     project: &str,
     workspace: i64,
     bindings: BTreeMap<i64, Vec<&Node>>,
@@ -55,7 +55,7 @@ pub(crate) async fn authorized_teams(
 }
 
 async fn definitions(
-    mysql: &MysqlService,
+    mysql: &mut impl MysqlExecutor,
     project: &str,
     workspace: i64,
     ids: impl ExactSizeIterator<Item = i64>,
@@ -119,7 +119,7 @@ fn grant(row: &MysqlRow, status: &str, role: &str) -> Result<Option<Grant>> {
 // A different, older binding in this project may prove the owner's grant.
 // Only ungranted pre-v3 Teams need this lookup, never a revoked Team.
 async fn check_legacy_owners(
-    mysql: &MysqlService,
+    mysql: &mut impl MysqlExecutor,
     project: &str,
     teams: &BTreeMap<i64, KindRow>,
     mut pending: BTreeSet<i64>,

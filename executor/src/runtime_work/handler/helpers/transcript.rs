@@ -73,9 +73,12 @@ fn finalize_cached_transcript(
     }
     response["threadId"] = json!(link.thread_id);
     response["supersededTurnIds"] = json!(superseded);
-    // An admitted platform input is complete, but its answer is still running.
+    // A stored user message is complete before the runtime has answered it.
     // A terminal assistant message owns the turn status as soon as it exists.
-    if running && link.has_platform_history() && response["hasMoreAfter"] == false {
+    if running
+        && response["hasMoreAfter"] == false
+        && (link.runtime == "claude_code" || link.has_platform_history())
+    {
         let opening = response["messages"]
             .as_array()
             .and_then(|messages| messages.last())

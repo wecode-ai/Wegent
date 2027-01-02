@@ -1340,7 +1340,7 @@
     {
       "id": "openPendingPreview",
       "module": "workbench",
-      "text": "Select Pending in the sidebar to reply, comment or confirm completion directly in the card. Open full context in a temporary tab, then select Back or finish the last item to return to your previous page."
+      "text": "Select Pending in the sidebar to answer multiple questions from a task and submit them together in the card. Open full context in a temporary tab, then select Back or finish the last item to return to your previous page."
     },
     {
       "id": "openAnotherSmartAppTab",
@@ -1456,6 +1456,16 @@
       "id": "multipleChoiceAnswers",
       "module": "questions",
       "text": "On an AI question card, checkboxes let you choose more than one answer. Select the options you want, then click Submit."
+    },
+    {
+      "id": "templateRoutingReceipt",
+      "module": "collab",
+      "text": "After importing a template with a routing rule under Project settings → Configuration sharing, choose View automatic processing to check activation. Assign existing issues from Assignee in issue details."
+    },
+    {
+      "id": "resumeIssueGroup",
+      "module": "collab",
+      "text": "If an issue shows Resume collaboration after a group stops, review the previous round. Once external operations have stopped, choose Confirm and resume to hand work back to the lead."
     }
   ]
 }

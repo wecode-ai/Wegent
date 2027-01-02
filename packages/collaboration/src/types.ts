@@ -138,7 +138,8 @@ export interface IssueCoordination {
   pendingReply?: IssuePendingReply
   pendingMemberReplies?: IssuePendingReply[]
   waitingForMembers?: boolean;
-  assignments?: { assignmentId: string; assigneeId: string; assigneeType: "human" | "agent"; status: string }[];
+  canResume?: boolean;
+  assignments?: { workflowStageId?: string; assignmentId: string; assigneeId: string; assigneeType: "human" | "agent"; status: string }[];
   dispatchId: string;
   roundId: string;
   canCoordinate: boolean;

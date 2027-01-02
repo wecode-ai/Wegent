@@ -17,6 +17,14 @@ mod manifest;
 use manifest::{StageError, StagedManifest};
 mod snapshots;
 
+fn valid_delivery_input(body: &Value) -> bool {
+    body.is_object()
+        && ["title", "markdown"]
+            .iter()
+            .all(|k| body.get(*k).is_none_or(Value::is_string))
+        && arg(body, "title").chars().nth(255).is_none()
+}
+
 pub(super) struct Board<'a> {
     pub mysql: &'a MysqlService,
     pub user: i32,
@@ -255,6 +263,9 @@ impl Board<'_> {
         let mut written = Vec::new();
         let mut removed = Vec::new();
         let chat = if name == "create_delivery" {
+            if !valid_delivery_input(args) {
+                return Err("Invalid delivery");
+            }
             self.select_chat(args).await?
         } else {
             None
@@ -327,7 +338,7 @@ impl Board<'_> {
             let binding:Binding=tx.fetch_optional(BINDING,(self.item,self.user,task)).await?.ok_or_else(||denied(UNBOUND))?;
             if name=="create_delivery"{
                 if issue.status=="completed"{return Err(denied("TODO is already completed"))}
-                let view=self.create(tx,Some(&binding),args,chat.as_ref(),&new_id).await?;
+                let view=self.create(tx,Some(&binding),args,chat.as_ref(),&new_id,None).await?;
                 return Ok((view,None))
             }
             let draft=self.draft(tx,id,&binding).await?;
@@ -430,14 +441,18 @@ impl Board<'_> {
         args: &Value,
         chat: Option<&Value>,
         id: &str,
+        shared: Option<&crate::background_jobs::project::runtime_rpc::SharedTask>,
     ) -> MysqlResult<Value> {
         let prefix = self.prefix(id);
         let markdown = format!("{prefix}/markdown.md");
         let chat_key = format!("{prefix}/chat.json");
         let md = arg(args, "markdown");
-        let meta = json!({"has_notes":!md.trim().is_empty(),"message_count":delivery_update::message_count(chat)});
+        let mut meta = json!({"has_notes":!md.trim().is_empty(),"message_count":delivery_update::message_count(chat)});
+        if let Some(task) = shared {
+            meta["shared_task"] = json!({"id": task.id, "claim":task.claim});
+        }
         let snapshot = binding.map(|binding| {
-        let mut snapshot = json!({"taskId":binding.task_id,"deviceId":binding.device_id,"userId":self.user,"backendTaskId":self.task});
+        let mut snapshot = json!({"taskId":binding.task_id,"deviceId":binding.device_id,"userId":shared.map_or(i64::from(self.user), |task|task.owner),"backendTaskId":self.task});
         let labels = metadata(&binding.metadata);
         for (source, dest) in [
             ("human_assignment_id", "humanAssignmentId"),

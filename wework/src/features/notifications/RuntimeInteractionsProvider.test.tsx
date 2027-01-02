@@ -1,5 +1,6 @@
 // Register provider mocks before importing modules that consume them.
 import { context, harness, openStandInQuestion, view } from './runtimeInteractionsProvider.fixtures'
+import { setComposerValue } from '@/test/composer'
 import { ApiError } from '@/api/http'
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
@@ -63,6 +64,39 @@ describe('unified human response', () => {
     } finally {
       stop()
     }
+  })
+
+  it('sends every answer from the pending preview in one structured response', async () => {
+    harness.desktop = true
+    view(
+      {
+        ...interactionQuestion,
+        questions: [...interactionQuestion.questions!, { id: 'timing', question: 'When?' }],
+      },
+      undefined,
+      true
+    )
+    fireEvent.click(await screen.findByTestId('interaction-list-item'))
+    fireEvent.click(await screen.findByTestId('request-user-input-option-compatibility-1'))
+    fireEvent.click(screen.getByTestId('request-user-input-submit-button'))
+    expect(await screen.findByText('interactions.incomplete_answers')).toBeInTheDocument()
+    setComposerValue(screen.getByTestId('request-user-input-custom-timing'), 'now')
+    expect(harness.send).not.toHaveBeenCalled()
+    harness.transcript.mockResolvedValueOnce(
+      interactionTranscript({
+        ...interactionQuestion,
+        questions: [...interactionQuestion.questions!, { id: 'timing', question: 'Where?' }],
+      })
+    )
+    fireEvent.click(screen.getByTestId('request-user-input-submit-button'))
+    expect(await screen.findByText('interactions.expired')).toBeInTheDocument()
+    expect(harness.send).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId('request-user-input-submit-button'))
+    await waitFor(() => expect(harness.send).toHaveBeenCalledTimes(1))
+    expect(harness.send.mock.calls[0][0].requestUserInputResponse.answers).toEqual({
+      compatibility: { answers: ['replace'] },
+      timing: { answers: ['now'] },
+    })
   })
 
   it('previews the clicked row and opens a linked tab only on full context', async ({
@@ -927,6 +961,22 @@ describe('unified human response', () => {
     })
     expect(harness.send).toHaveBeenCalledWith(
       expect.objectContaining({ conversationContext: 'private_discussion' })
+    )
+  })
+
+  it('keeps local owner replies private without a cloud session and rejects a changed owner', async () => {
+    const { item, transcript, origin } = await openStandInQuestion(undefined, true)
+    harness.transcript.mockResolvedValueOnce({ ...transcript, origin: { ...origin, userId: 8 } })
+    await act(async () => {
+      expect(await context!.respond(item, 'keep')).toBe(false)
+      expect(harness.send).not.toHaveBeenCalled()
+      expect(await context!.respond(item, 'keep')).toBe(true)
+    })
+    expect(harness.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationContext: 'private_discussion',
+        address: interactionTask.address,
+      })
     )
   })
 

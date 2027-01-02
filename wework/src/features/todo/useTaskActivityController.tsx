@@ -774,10 +774,9 @@ export function useTaskActivityController({
     [discussionTimeline, executionTimeline]
   )
   const isFiltered = discussionFilter !== 'all' || Boolean(discussionAuthor || thread)
-  const newestFirst = separateHistory && !thread
   const discussionEntries = useMemo(
-    () => withExecutions(filteredComments, isFiltered, newestFirst),
-    [filteredComments, withExecutions, isFiltered, newestFirst]
+    () => withExecutions(filteredComments, isFiltered),
+    [filteredComments, withExecutions, isFiltered]
   )
   const firstUnread = discussionGroups?.firstUnread(effectiveReadSequence)
   const discussion = {
@@ -1375,6 +1374,7 @@ export function useTaskActivityController({
     sending,
     services,
     setExecutionDetail,
+    anchorActivityMessageIds,
     expandActivity: thread
       ? navigation.expandThread
       : () => setExpandedActivityScope(activityScope),

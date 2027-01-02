@@ -32,6 +32,7 @@ import { localizeStandardStatusName } from '../i18n'
 import { taskDeviceLabel } from './taskBindingPresentation'
 import { cn, columnDotClasses, memberNameById } from './issueEditorSupport'
 import { compareIssueTimestamps, formatIssueTimestamp } from './issueTimestamp'
+import { IssueResumeAction } from './IssueResumeAction'
 import { IssueCoordinationActions } from './IssueCoordinationActions'
 import { IssueDetailDescriptionSection } from './IssueDetailDescriptionSection'
 import { IssueTitleField, TodoAttachmentSection } from './IssueEditorControls'
@@ -153,7 +154,13 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
         refresh={async () => editProps.onUpdated(await editorPort.issues.get(item.id))}
       />
     )
-  const saveErrorNotice = Boolean(saveError || fieldSaves.error) && (
+  const saveNotice = !saveError && !fieldSaves.error ? (
+    fieldSaves.assignmentCancelled && (
+      <p role="status" className="mt-2 text-xs text-text-secondary" data-testid="issue-assignment-cancelled">
+        {t('todo.assignment_cancelled')}
+      </p>
+    )
+  ) : (
     <p
       role="alert"
       data-testid="cloud-todo-save-error"
@@ -563,7 +570,20 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
             {t('todo.issue_readonly', '此事项为只读')}
           </p>
         ) : null}
-        {workspacePanel && saveErrorNotice}
+        {workspacePanel && saveNotice}
+        {item?.status === 'in_review' &&
+          item.execution_state === 'succeeded' &&
+          item.assignee_agent_id &&
+          !item.current_delivery_id &&
+          !deliveries.length && (
+            <p
+              role="status"
+              data-testid="issue-review-no-delivery"
+              className="py-1 text-sm text-text-secondary"
+            >
+              {t('todo.review_no_delivery')}
+            </p>
+          )}
         {model.notice && (
           <p role="status" className="truncate py-1 text-sm text-text-secondary">
             {model.notice}
@@ -578,6 +598,21 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
                 .join(t('todo.round_recipient_separator')),
             })}
           </p>
+        )}
+        {editProps && editable && item?.coordination?.canResume && item.assignee_group_id && (
+          <IssueResumeAction
+            key={JSON.stringify([item.id, item.coordination.dispatchId, item.coordination.roundId])}
+            round={item.coordination}
+            t={t}
+            onResume={async dispatchId => {
+              const updated = await editorPort.issues.update(item.id, {
+                version: item.version,
+                assignee_group_id: item.assignee_group_id,
+                resume_dispatch_id: dispatchId,
+              })
+              editProps.onUpdated(updated)
+            }}
+          />
         )}
         {workspacePanel ? (
           <IssueDetailWorkSummary model={model} coordination={coordinationPanel} />
@@ -646,7 +681,7 @@ export function IssueDetailDocumentView({ model }: { model: IssueDetailViewModel
             translate={t}
           />
         ) : null}
-        {!workspacePanel && saveErrorNotice}
+        {!workspacePanel && saveNotice}
         {workspacePanel &&
         item &&
         (visibleAttachments.length > 0 ||

@@ -458,6 +458,7 @@ fn legacy_agents_statement(project_id: &str, agent_id: &str) -> String {
     )
 }
 
+// A legacy installation can have a single grant. A refusal at either scope overrides it.
 fn legacy_device_grant_statement(workspace_id: i64, project_id: &str, device_id: i64) -> String {
     format!(
         "SELECT 1 \nFROM resource_members \n\
@@ -467,8 +468,10 @@ fn legacy_device_grant_statement(workspace_id: i64, project_id: &str, device_id:
          AND resource_members.entity_id = '{workspace_id}') \
          OR (resource_members.entity_type = 'project' \
          AND resource_members.entity_id = '{project_id}')) \
-         AND resource_members.status = 'approved' \
-         AND resource_members.`role` IN ('Owner', 'Maintainer', 'Developer') \n LIMIT 1"
+         GROUP BY resource_members.resource_id \
+         HAVING MIN(CASE WHEN resource_members.status = 'approved' \
+         AND resource_members.`role` IN ('Owner', 'Maintainer', 'Developer') \
+         THEN 1 ELSE 0 END) = 1"
     )
 }
 

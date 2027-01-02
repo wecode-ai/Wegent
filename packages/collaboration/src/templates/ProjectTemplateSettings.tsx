@@ -25,6 +25,7 @@ export function ProjectTemplateSettings({
   locale,
   currentUserId,
   canManage,
+  onOpenAutomation,
   onChange,
 }: {
   api: SharedWorkspaceApi
@@ -33,6 +34,7 @@ export function ProjectTemplateSettings({
   locale: CollaborationLocale
   currentUserId?: number
   canManage: boolean
+  onOpenAutomation?(): void
   onChange?(project: CollaborationProject): void
 }) {
   const store = useCollaborationTemplateStore()
@@ -59,6 +61,7 @@ export function ProjectTemplateSettings({
     [api, projectId, projectStore]
   )
   const state = useSyncExternalStore(resource.subscribe, resource.getSnapshot, resource.getSnapshot)
+  const [receipt, setReceipt] = useState<{ summary: string; routing?: string }>()
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<{ error: unknown } | null>(null)
   const [choosing, setChoosing] = useState(false)
@@ -68,6 +71,7 @@ export function ProjectTemplateSettings({
   const [selectionScope, setSelectionScope] = useState(resource)
   if (selectionScope !== resource) {
     setSelectionScope(resource)
+    setReceipt(undefined)
     setBusy(false)
     setFailure(null)
     setChoosing(false)
@@ -106,6 +110,33 @@ export function ProjectTemplateSettings({
       description={m.configurationHint}
       testId="project-template-settings"
     >
+      {receipt && (
+        <section
+          role="status"
+          data-testid="project-template-applied"
+          className="my-3 space-y-1 rounded-lg bg-muted px-4 py-3 text-sm"
+        >
+          <p className="font-medium">{receipt.summary}</p>
+          {receipt.routing && (
+            <>
+              <p>{receipt.routing}</p>
+              <p>{m.newIssuesOnly}</p>
+              {onOpenAutomation && (
+                <ControlButton
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  className="px-0"
+                  data-testid="project-template-open-automation"
+                  onClick={onOpenAutomation}
+                >
+                  {m.openAutomation}
+                </ControlButton>
+              )}
+            </>
+          )}
+        </section>
+      )}
       {error && (
         <p role="alert">
           {error}{' '}
@@ -131,7 +162,10 @@ export function ProjectTemplateSettings({
             type="button"
             data-testid="project-template-import"
             disabled={loading || !!error}
-            onClick={() => setChoosing(true)}
+            onClick={() => {
+              setReceipt(undefined)
+              setChoosing(true)
+            }}
           >
             {m.chooseTemplate}
           </ControlButton>
@@ -226,7 +260,21 @@ export function ProjectTemplateSettings({
             setSelected(null)
             void reload()
           }}
-          onApplied={latest => {
+          onApplied={(latest, result) => {
+            const request = selected.spec.resources.collaboration.project.taskAssignment
+            setReceipt({
+              summary: m.appliedSummary
+                .replace('{groups}', String(result.groups.length))
+                .replace('{roles}', String(result.roles))
+                .replace('{name}', () => selected.spec.displayName),
+              routing: !request
+                ? undefined
+                : result.routingEnabled
+                  ? m.routingEnabled
+                  : request.enabled
+                    ? m.routingNeedsSetup
+                    : m.routingDisabled,
+            })
             setSelected(null)
             void reload()
             onChange?.(latest)

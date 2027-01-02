@@ -3,7 +3,7 @@ import { useIssueCommentDraft } from '@/features/todo/useIssueCommentDraft'
 import type { TaskReplyCard } from '@wegent/collaboration/execution/taskCardReply'
 import { useNotificationEntity } from './NotificationEntityContext'
 import { PendingQueueContext, useRuntimeInteractions } from './RuntimeInteractionsContext'
-import { canQuickReply, canReplyToInteraction } from './runtimeInteractions'
+import { canReplyWithText, canReplyToInteraction } from './runtimeInteractions'
 import type { RuntimePaneQueuedMessage } from '@wegent/chat-core/conversation-queue'
 import type { TaskCardDispatchResult } from '@wegent/collaboration/execution/taskCardReply'
 
@@ -34,7 +34,7 @@ export function useNotificationCommentReply<T extends TaskReplyCard>({
       : null
   const item = scope && queue?.pendingById.get(scope.id)
   const rootId =
-    item && (item.cached || canQuickReply(item.payload)) ? scope?.rootCommentId : undefined
+    item && (item.cached || canReplyWithText(item.payload)) ? scope?.rootCommentId : undefined
   const card = useMemo(
     () => (rootId ? cards.find(card => card.root.messageId === rootId) : undefined),
     [cards, rootId]

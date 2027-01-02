@@ -94,7 +94,7 @@ function isEligibleProgressItem(
   const { root } = activity.card
   if (pinnedMessageIds.has(root.messageId)) return false
   const replies = activity.card.displayReplies ?? activity.card.replies
-  if (replies.length > 0) return false
+  if (replies.length > 0 || activity.card.executions?.length) return false
   let eligible = progressEligibility.get(root)
   if (eligible === undefined) {
     eligible = isEligibleProgressMessage(root)

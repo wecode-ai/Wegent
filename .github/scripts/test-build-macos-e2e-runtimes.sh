@@ -59,4 +59,12 @@ test "$(wc -l < "$FAKE_CARGO_LOG" | tr -d ' ')" -eq 2
 )
 
 test "$(wc -l < "$FAKE_CARGO_LOG" | tr -d ' ')" -eq 2
+# An executable bit alone must not let a truncated runtime reach the cache.
+: > "$EXECUTOR_DESTINATION"
+for mode in executor backend-rs both; do
+  if "$script_dir/build-macos-e2e-runtimes.sh" "$EXECUTOR_DESTINATION" "$backend_destination" "$mode"; then
+    echo "Accepted an empty Executor in $mode mode" >&2
+    exit 1
+  fi
+done
 echo "macOS E2E runtime build tests passed"

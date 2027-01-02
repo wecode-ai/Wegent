@@ -3,7 +3,7 @@
 
 use super::*;
 
-const DEVICE_CANDIDATES_SQL: &str = "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, kinds.json AS kinds_json \nFROM kinds \nWHERE (kinds.id IN (273190, 2561863) OR kinds.id = 930784 AND kinds.user_id = 2) AND kinds.kind = 'Device' AND kinds.namespace = 'default' AND kinds.is_active IS true AND kinds.id = 930784";
+const DEVICE_CANDIDATES_SQL: &str = "SELECT kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, kinds.name AS kinds_name, kinds.json AS kinds_json \nFROM kinds \nWHERE (kinds.id IN (273190, 2561863) OR kinds.id = 930784 AND kinds.user_id = 2) AND kinds.kind = 'Device' AND kinds.namespace = 'default' AND kinds.is_active IS true AND kinds.id = 930784";
 
 #[tokio::test]
 async fn personal_snapshot_candidates_recheck_current_owner_without_sharing() {
@@ -207,6 +207,7 @@ async fn resolve_sends_the_device_candidate_statement_to_mysql() {
         assert!(sql == DEVICE_CANDIDATES_SQL || sql == pool, "{sql}");
         let row = vec![
             ("kinds_id", Col::I64(if sql == pool {273190} else {930784})),
+            ("kinds_name", Col::Text("runner".into())),
             ("kinds_user_id", Col::I64(2)),
             (
                 "kinds_json",
@@ -288,9 +289,39 @@ async fn resolve_sends_the_device_candidate_statement_to_mysql() {
     .err()
     .expect("a device account requires a fixed environment");
     assert_eq!(
-        error.downcast_ref::<DeferredChoice>().unwrap().devices,
+        error
+            .downcast_ref::<DeferredChoice>()
+            .unwrap()
+            .devices
+            .iter()
+            .map(|d| d.id)
+            .collect::<Vec<_>>(),
         vec![273190]
     );
+    let fixed = json!({"runtime":"claude_code","execution_policy":policy,
+        "model_policy":{"mode":"user_select"}});
+    let missing = resolve(
+        state.resource_lookup(),
+        &fixed,
+        "",
+        "1",
+        &issue,
+        2,
+        &json!({}),
+        false,
+        None,
+        false,
+    )
+    .await
+    .err()
+    .expect("fixed device without a matching default must prompt for a model");
+    let choice = missing.downcast_ref::<DeferredChoice>().unwrap();
+    assert_eq!(
+        choice.devices.iter().map(|d| d.id).collect::<Vec<_>>(),
+        vec![930784]
+    );
+    assert_eq!(choice.execution_policy, policy);
+    assert_eq!(choice.model_policy["mode"], "user_select");
     issue.metadata.0["runner_binding_conflict"] = json!(true);
     let (route, ids) = resolve(
         state.resource_lookup(),
@@ -366,7 +397,10 @@ async fn resolve_sends_the_device_candidate_statement_to_mysql() {
     let choice = error.downcast_ref::<DeferredChoice>().unwrap();
     assert_eq!(choice.detail().0, "ISSUE_RUNNER_CONFLICT");
     assert_eq!(choice.recovery_from.as_deref(), Some("273190"));
-    assert_eq!(choice.devices, vec![930784]);
+    assert_eq!(
+        choice.devices.iter().map(|d| d.id).collect::<Vec<_>>(),
+        vec![930784]
+    );
     let confirmed = json!({"recovery_from_environment_id":"273190"});
     let (route, _) = resolve(
         state.resource_lookup(),

@@ -15,6 +15,11 @@ export const projectCreateLabels: Record<
     name: "名称",
     namePlaceholder: "例如：Wegent V4",
     nameTooLong: "名称最多 {max} 个字符，当前为 {count} 个。",
+    switchWorkspaceTitle: '切换到「{name}」？',
+    switchWorkspaceDescription: '名称和说明会保留。当前模板、模型选择、协作者、分工和设备选择会清除。请在新分组中重新选择。',
+    switchWorkspaceConfirm: '清除配置并切换',
+    configurationSummary: '{template} · {groups} 个分工小组 · {rules} 条模板规则',
+    noTemplate: '未选择模板',
     discardProjectTitle: "放弃项目草稿？",
     discardProjectDescription:
       "已填写的项目名称、说明、协作者和配置将丢失，项目尚未创建。",
@@ -154,6 +159,11 @@ export const projectCreateLabels: Record<
   },
   en: {
     locale: "en",
+    switchWorkspaceTitle: 'Switch to “{name}”?',
+    switchWorkspaceDescription: 'Your name and description will be kept. Choose the template, models, collaborators, groups and devices again in the new workspace.',
+    switchWorkspaceConfirm: 'Clear choices and switch',
+    configurationSummary: '{template} · Groups {groups} · Template rules {rules}',
+    noTemplate: 'No template selected',
     title: "New project",
     name: "Name",
     namePlaceholder: "For example: Wegent V4",

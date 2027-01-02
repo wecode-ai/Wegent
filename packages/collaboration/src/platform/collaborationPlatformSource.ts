@@ -79,6 +79,9 @@ export function createCollaborationPlatformSource(
   // under the platform's existing refresh and account-scope policy.
   const rootReads = createRequestCache()
   const projectIndex = createNavigationProjectIndex()
+  // Embedded boards publish edits to their own host. Keep the latest metadata
+  // only for the lifetime of its existing, authorized directory entry.
+  const edits = new WeakMap<CollaborationProject, CollaborationProject>()
   let state: CollaborationPlatformState = {
     workspaces: [],
     workspace: null,
@@ -150,7 +153,7 @@ export function createCollaborationPlatformSource(
       }
     )
   }
-  const load = async (force = false, sameRoute = false) => {
+  const load = async (force = false, sameRoute = false, unavailableMessage?: string) => {
     if (!listeners.size || !observation) return
     const { location, loadFailedMessage } = observation
     const revision = ++loadRevision
@@ -221,9 +224,10 @@ export function createCollaborationPlatformSource(
       if (cachedRoot && !refreshCloudProjects) return
     }
     let workspaceId = location.workspaceId
-    let requestedProject = location.projectId
-      ? projectDirectory.byId(navigation.cache.projects).get(location.projectId)
-      : undefined
+    let requestedProject =
+      location.projectId && !unavailableMessage
+        ? projectDirectory.byId(navigation.cache.projects).get(location.projectId)
+        : undefined
     let requestedProjectAuthorized = false
     if (!workspaceId && location.projectId) {
       try {
@@ -647,6 +651,19 @@ export function createCollaborationPlatformSource(
       }))
       const targetProjectLoaded =
         !location.projectId || projectDirectory.byId(navigationProjects).has(location.projectId)
+      if (unavailableMessage && !targetProjectLoaded) {
+        // The route may still point to an independently invited Issue. Let it
+        // resolve using its own grant without seeding it with the former board.
+        setState(current => ({
+          ...current,
+          workspaces,
+          workspace: null,
+          workspaceNavigationContext: null,
+          loading: false,
+          error: location.issueId ? null : unavailableMessage,
+        }))
+        return
+      }
       if (
         (!location.projectId && navigationCollections.successfulLoads === 0) ||
         (!complete && !targetProjectLoaded)
@@ -852,6 +869,27 @@ export function createCollaborationPlatformSource(
   })
   const commands = {
     reload: () => load(true),
+    projectForBoard(id: string, projects: CollaborationProject[]) {
+      const seed = projectDirectory.byId(projects).get(id)
+      return seed ? (edits.get(seed) ?? seed) : undefined
+    },
+    rememberProject(project: CollaborationProject) {
+      if (!listeners.size || observation?.location.projectId !== project.id) return
+      const seed = projectDirectory.byId(state.projects).get(project.id)
+      if (
+        seed &&
+        seed.project_store === project.project_store &&
+        (seed.current_user_id == null ||
+          project.current_user_id == null ||
+          seed.current_user_id === project.current_user_id) &&
+        project.version >= (edits.get(seed) ?? seed).version
+      )
+        edits.set(seed, project)
+    },
+    projectUnavailable(projectId: string, message: string) {
+      if (observation?.location.projectId !== projectId || !listeners.size) return
+      void load(true, false, message)
+    },
     retryMarket: () => refreshMarket(),
     async retryProjects(location: CollaborationDomain) {
       await projectRetries.get(location)?.()

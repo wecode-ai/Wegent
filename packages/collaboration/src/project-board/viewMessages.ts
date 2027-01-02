@@ -4,6 +4,11 @@
 
 export const boardViewMessages = {
   'zh-CN': {
+    'todo.board_personal_hidden': '「待我处理」筛选已隐藏 {{count}} 条事项',
+    'todo.board_clear_personal': '清除「待我处理」',
+    'todo.board_all_columns': '全部列',
+    'todo.board_column_hidden': '当前只看「{{column}}」，已隐藏其他列的 {{count}} 条事项',
+    'todo.board_clear_column': '清除列筛选',
     'todo.board_base_migration_failed': '基础看板设置保存失败，仍可继续查看看板。',
     'todo.board_base_migration_retry': '重试保存',
     'todo.board_view_builtin': '基础看板',
@@ -62,6 +67,11 @@ export const boardViewMessages = {
     'todo.board_drop_success': '已更新「{{title}}」：{{action}}',
   },
   en: {
+    'todo.board_personal_hidden': 'The Needs my input filter hides {{count}} issues',
+    'todo.board_clear_personal': 'Clear Needs my input',
+    'todo.board_all_columns': 'All columns',
+    'todo.board_column_hidden': 'Only showing “{{column}}”. {{count}} issues in other columns are hidden.',
+    'todo.board_clear_column': 'Clear column filter',
     'todo.board_base_migration_failed':
       'Base board settings could not be saved. You can still use the board.',
     'todo.board_base_migration_retry': 'Retry saving',

@@ -177,6 +177,11 @@ export interface ProjectCreateLabels {
   name: string;
   namePlaceholder: string;
   nameTooLong: string;
+  switchWorkspaceTitle: string
+  switchWorkspaceDescription: string
+  switchWorkspaceConfirm: string
+  configurationSummary: string
+  noTemplate: string
   discardProjectTitle: string;
   discardProjectDescription: string;
   discardGroupTitle: string;
@@ -314,7 +319,7 @@ export interface ProjectCreateDialogProps {
   workspaceSelection?: {
     label: string;
     value: string;
-    options: Array<{ value: string; label: string }>;
+    options: ReadonlyMap<string, string>
     onChange(value: string): void;
   };
   workspaceContext?: {

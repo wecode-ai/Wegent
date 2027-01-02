@@ -561,6 +561,28 @@ mod bounded_claude_tests {
     use crate::runtime_work::store::ShellTurnRevision;
 
     #[test]
+    fn active_claude_input_is_not_a_completed_turn() {
+        let link = RuntimeTaskLink::new_pending_with_runtime(
+            "opening".into(),
+            "/tmp/claude".into(),
+            "Claude".into(),
+            "claude_code",
+        );
+        let page =
+            |messages| cached_transcript_response(&link, vec![], messages, true, None, None, None);
+        let input = json!({"id":"input","turnId":"current","role":"user","status":"done"});
+        let waiting = page(vec![input.clone()]);
+        assert_eq!(waiting["messages"][0]["status"], "done");
+        assert_eq!(waiting["turns"][0]["status"], "running");
+        assert_eq!(waiting["turns"][0]["runtimeStatus"], "running");
+
+        let reply = json!({"id":"output","turnId":"current","role":"assistant","status":"done"});
+        let answered = page(vec![input, reply]);
+        assert_eq!(answered["turns"][0]["status"], "done");
+        assert_eq!(answered["turns"][0]["runtimeStatus"], "done");
+    }
+
+    #[test]
     fn handoff_pages_keep_live_approvals_and_restart_errors_on_the_tail() {
         use wegent_claude_harness::permission::ToolApproval;
         crate::test_env::run_with_executor_home(async {

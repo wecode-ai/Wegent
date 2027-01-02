@@ -306,7 +306,7 @@ function ScopedProjectCollaborationGroups({
               project
             )
             await reloadAfterMutation()
-            return created
+            return created.groups
           },
           searchUsers: async () => [],
           addMember: async () => {

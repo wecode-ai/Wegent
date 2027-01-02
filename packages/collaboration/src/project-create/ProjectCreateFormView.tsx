@@ -47,7 +47,8 @@ type Controller = ReturnType<typeof useProjectCreateController>
 interface ProjectCreateFormViewProps {
   groupModelPickerOpen: boolean
   templateConfiguration: { title: string; onBack: () => void } | null
-  discardTarget: 'project' | 'group' | null
+  discardTarget: import('./ProjectCreateDiscardView').DiscardTarget | null
+  requestWorkspaceChange(value: string): void
   commands: Controller['commands']
   nameLabelId: string
   labels: ProjectCreateLabels
@@ -105,6 +106,7 @@ export function ProjectCreateFormView({
   groupModelPickerOpen,
   templateConfiguration,
   discardTarget,
+  requestWorkspaceChange,
   commands,
   nameLabelId,
   labels,
@@ -199,25 +201,14 @@ export function ProjectCreateFormView({
               disabled={state.saving || Boolean(state.createdProject) || groupGenerating}
               onValueChange={selectedValue => {
                 if (selectedValue === null) return
-                setAddedPeople([])
-                commands.setMemberUserIds([])
-                commands.setAgentResourceIds([])
-                commands.setExecutionEnvironmentDeviceIds(null)
-                commands.setTemplateGroupDrafts([])
-                commands.setCollaborationGroupDraft(null)
-                commands.setTemplateDocument(null)
-                commands.setTemplatePending(false)
-                commands.clearError()
-                setCollaboratorPickerOpen(false)
-                setGroupEditorDraft(null)
-                props.workspaceSelection?.onChange(selectedValue)
+                requestWorkspaceChange(selectedValue)
               }}
             >
               <SelectTrigger data-testid="collaboration-project-workspace-select" />
               <SelectContent>
-                {props.workspaceSelection.options.map(option => (
-                  <SelectItem key={option.value} value={String(option.value)}>
-                    {option.label}
+                {Array.from(props.workspaceSelection.options, ([value, label]) => (
+                  <SelectItem key={value} value={value}>
+                    {label}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -324,7 +315,7 @@ export function ProjectCreateFormView({
             key={props.workspaceSelection?.value}
             setup={{ ...resourceSetup, members: people }}
             locale={labels.locale}
-            initialTemplate={props.initialTemplate}
+            initialTemplate={state.templateDocument}
             configurationHost={{
               target: configurationTarget,
               navigation: templateNavigation,
@@ -715,6 +706,22 @@ export function ProjectCreateFormView({
           {state.error && (
             <p className="collaboration-project-create-error" role="alert">
               {state.error}
+            </p>
+          )}
+          {!state.createdProject && (props.workspaceSelection || state.templateDocument) && (
+            <p className="collaboration-project-create-hint" data-testid="project-create-summary">
+              {labels.configurationSummary
+                .replace('{groups}', String(state.collaborationGroupDrafts.length))
+                .replace(
+                  '{rules}',
+                  state.templateDocument?.spec.resources.collaboration.project.taskAssignment
+                    ? '1'
+                    : '0'
+                )
+                .replace(
+                  '{template}',
+                  () => state.templateDocument?.spec.displayName || labels.noTemplate
+                )}
             </p>
           )}
           <div className="collaboration-project-create-footer-actions">

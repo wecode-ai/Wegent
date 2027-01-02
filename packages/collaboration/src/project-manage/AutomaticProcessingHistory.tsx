@@ -194,6 +194,21 @@ function HistoryDialog({
   )
 }
 
+function historyStatus(run: WorkspaceAutomationRun, translate: CollaborationTranslate) {
+  switch (run.executionState) {
+    case 'reassigned':
+      return translate('todo.automatic_processing_reassigned', '已被新分工替代')
+    case 'reassigning':
+      return translate('todo.automatic_processing_reassigning', '分工已更换，等待设备确认停止')
+    case 'stopping':
+      return translate('todo.automatic_processing_stopping', '等待设备确认停止')
+    case 'unconfirmed':
+      return translate('todo.automatic_processing_unconfirmed', '设备暂未确认执行状态')
+    default:
+      return taskExecutionStatusLabel(run.status, translate)
+  }
+}
+
 function RunRow({
   run,
   local,
@@ -222,7 +237,7 @@ function RunRow({
         {issue && <p className="break-words font-medium text-text-primary">{issue}</p>}
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className={`collaboration-run-status ${status ?? 'unknown'}`}>
-            {taskExecutionStatusLabel(run.status, translate)}
+            {historyStatus(run, translate)}
           </span>
           {run.createdAt && <time>{formatIssueFullTimestamp(run.createdAt)}</time>}
         </div>

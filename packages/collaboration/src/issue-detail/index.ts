@@ -62,7 +62,7 @@ export * from './RuntimeExecutionConversation'
 export * from './runtimeExecutionTarget'
 export * from './IssueTaskConversationPanel'
 
-export { issueTaskSummaryForMessage } from './issueTaskSummary'
+export { issueTaskBinding, issueTaskSummaryForMessage } from './issueTaskSummary'
 
 export { issueCommentBody } from './useIssueCommentAttachments'
 
@@ -76,5 +76,5 @@ export { AvatarMark } from './IssueEditorControls'
 
 export { issueDiscussionCards, isIssueExecutionRecord } from './issueDiscussionCards'
 
-export { IssueQuestions, type IssueQuestion } from './IssueQuestions'
+export { issueAnswerBody, IssueQuestions, type IssueQuestion } from './IssueQuestions'
 export * from './useIssueDiscussionNavigation'

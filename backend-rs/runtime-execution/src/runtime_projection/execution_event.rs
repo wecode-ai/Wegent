@@ -34,6 +34,36 @@ pub(crate) async fn record_member_result(
     .await
 }
 
+// Tool-first runtimes may have no response.created before the first work.
+pub(super) fn starts_dispatch(
+    message: &Message,
+    data: Option<&serde_json::Map<String, Value>>,
+) -> bool {
+    message.status == "pending"
+        && super::activity_preview::is_dispatch(&message.metadata.0)
+        && data
+            .and_then(|data| data.get("block"))
+            .is_some_and(is_output_block)
+}
+
+fn is_output_block(block: &Value) -> bool {
+    match block["type"].as_str() {
+        Some("tool") => {
+            block["id"].as_str().is_some_and(|id| !id.is_empty())
+                && block["tool_name"].as_str().is_some_and(|name| {
+                    !matches!(name, "" | "runtime_reconnecting" | "context_compaction")
+                })
+        }
+        Some("text") => {
+            block["process_kind"] == "assistant_message"
+                && block["content"]
+                    .as_str()
+                    .is_some_and(|s| !s.trim().is_empty())
+        }
+        _ => false,
+    }
+}
+
 fn first_runtime_output(
     intent: &mut Value,
     id: i64,
@@ -58,24 +88,7 @@ fn first_runtime_output(
     let meaningful = match event {
         "response.output_text.delta" | "response.refusal.delta" => text("delta"),
         "response.output_text.done" => text("text") || text("value") || text("output_text"),
-        "response.block.created" => {
-            let block = data.get("block")?;
-            match block["type"].as_str() {
-                Some("tool") => {
-                    block["id"].as_str().is_some_and(|id| !id.is_empty())
-                        && block["tool_name"].as_str().is_some_and(|name| {
-                            !matches!(name, "" | "runtime_reconnecting" | "context_compaction")
-                        })
-                }
-                Some("text") => {
-                    block["process_kind"] == "assistant_message"
-                        && block["content"]
-                            .as_str()
-                            .is_some_and(|s| !s.trim().is_empty())
-                }
-                _ => false,
-            }
-        }
+        "response.block.created" => data.get("block").is_some_and(is_output_block),
         _ => false,
     };
     if !meaningful {

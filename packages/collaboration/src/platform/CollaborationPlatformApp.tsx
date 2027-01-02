@@ -10,15 +10,21 @@ import { useInvitedIssueRoute } from './useInvitedIssueRoute'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { IssueHomeLauncher } from './PlatformIssueHomeLauncher'
 import { RootTeamEditor } from './PlatformRootTeamEditor'
-import { WorkspaceProjectPicker } from './PlatformWorkspaceViews'
 import { renderPlatformWorkspaceContent } from './PlatformWorkspaceContent'
-import { renderPlatformProjectCreateDialog } from './PlatformProjectCreateDialog'
-import { PageHeader, EmptyState, FirstWorkStarter, WorkItemsPage } from './PlatformWorkspaceViews'
+import { PlatformProjectCreateDialog } from './PlatformProjectCreateDialog'
+import {
+  PageHeader,
+  EmptyState,
+  FirstWorkStarter,
+  WorkItemsPage,
+  WorkspaceProjectPicker,
+} from './PlatformWorkspaceViews'
 import { createWorkspaceAgentConfigurationApi } from './platformWorkspaceAgentApi'
 import { useIssueHomeProjects, usePlatformCreationState } from './usePlatformCreationState'
 import { createPlatformIssueCreationState } from './platformIssueCreationState'
 import { CollaborationTemplateContext } from '../templates/context'
 import { ProjectTemplates } from './ProjectTemplates'
+import { ProjectNavigationUpdates } from '../projectNavigationUpdates'
 import { projectDirectory } from '../projectDirectory'
 import { CollaborationCollapsedSidebarControl } from './CollaborationSidebarControl'
 import { useDeviceCatalog } from './useDeviceCatalog'
@@ -213,7 +219,7 @@ function CollaborationPlatformAppContent({
       issueCreation.getSnapshot
     )
   const selectedProject = host.location.projectId
-    ? projectDirectory.byId(state.projects).get(host.location.projectId)
+    ? commands.projectForBoard(host.location.projectId, state.projects)
     : undefined
   const invitedIssueRoute = useInvitedIssueRoute({
     api: scopedApi,
@@ -221,7 +227,7 @@ function CollaborationPlatformAppContent({
     issueId: host.location.issueId,
     projectReady: Boolean(selectedProject),
     enabled: Boolean(renderProject),
-    failureLabel: messages.loadFailed,
+    failureLabel: collaborationMessages[locale].issueUnavailable,
   })
   const invitedRouteMatches = invitedIssueRoute.invited
   const workspaceAgentConfigurationApi = useMemo(
@@ -335,7 +341,10 @@ function CollaborationPlatformAppContent({
         return
       }
       if (!creation.isAccountCurrent()) return
-      await commands.reload()
+      await Promise.all([
+        commands.reload(),
+        kind === 'devices' && isDevicePage && deviceCatalog.refreshCloud(),
+      ])
       if (!creation.isAccountCurrent()) return
       host.notify?.(messages.bindingsSaved, 'success')
     } catch (error) {
@@ -425,7 +434,6 @@ function CollaborationPlatformAppContent({
           issueArchiveEnabled
           normalizePastedFiles={normalizePastedFiles}
           locale={locale}
-          onProjectChange={commands.registerProject}
           showProjectBack={false}
           host={{
             renderProjectHeaderAction: project => (
@@ -478,6 +486,11 @@ function CollaborationPlatformAppContent({
           onCreateTask={onCreateTask}
         />
       )
+    content = (
+      <ProjectNavigationUpdates.Provider value={commands}>
+        {content}
+      </ProjectNavigationUpdates.Provider>
+    )
     if (
       selectedProject?.project_store === 'backend' &&
       host.renderProjectWorkbench &&
@@ -577,6 +590,7 @@ function CollaborationPlatformAppContent({
       ) : rootView === 'agents' || rootView === 'teams' || rootView === 'devices' ? (
         <ResourceCatalogPage
           api={api}
+          navigationApis={navigationApis}
           onNavigate={host.navigate}
           domain={collaborationDomain}
           cloudAccess={host.cloudAccess}
@@ -930,30 +944,30 @@ function CollaborationPlatformAppContent({
           onSelect={creation.selectPickerWorkspace}
         />
       ) : null}
-      {renderPlatformProjectCreateDialog({
-        api,
-        creation,
-        commands,
-        state,
-        host,
-        locale,
-        messages,
-        projectDialogOpen,
-        projectDialogOpener,
-        projectTemplate: projectTemplate?.document ?? null,
-        projectCreateLocation,
-        projectWorkspaceId,
-        defaultProjectWorkspace,
-        projectWorkspace,
-        projectWorkspaceOwnerLabel,
-        projectWorkspaceMembers,
-        selectedProjectResourceAgents,
-        defaultProjectAgentResourceIds,
-        projectWorkspaceGroups,
-        projectCreationResources,
-        projectEnvironmentLoading,
-        projectEnvironmentError,
-      })}
+      <PlatformProjectCreateDialog
+        api={api}
+        creation={creation}
+        commands={commands}
+        state={state}
+        host={host}
+        locale={locale}
+        messages={messages}
+        projectDialogOpen={projectDialogOpen}
+        projectDialogOpener={projectDialogOpener}
+        projectTemplate={projectTemplate?.document ?? null}
+        projectCreateLocation={projectCreateLocation}
+        projectWorkspaceId={projectWorkspaceId}
+        defaultProjectWorkspace={defaultProjectWorkspace}
+        projectWorkspace={projectWorkspace}
+        projectWorkspaceOwnerLabel={projectWorkspaceOwnerLabel}
+        projectWorkspaceMembers={projectWorkspaceMembers}
+        selectedProjectResourceAgents={selectedProjectResourceAgents}
+        defaultProjectAgentResourceIds={defaultProjectAgentResourceIds}
+        projectWorkspaceGroups={projectWorkspaceGroups}
+        projectCreationResources={projectCreationResources}
+        projectEnvironmentLoading={projectEnvironmentLoading}
+        projectEnvironmentError={projectEnvironmentError}
+      />
       {rootDeviceCreator && host.renderDeviceCreator
         ? host.renderDeviceCreator({
             source: rootDeviceCreator.source,

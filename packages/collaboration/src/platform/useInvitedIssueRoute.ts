@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import type { SharedWorkspaceApi } from '../ports/SharedWorkspaceApi'
+import { isCollaborationResourceUnavailable } from '../permissions'
 
 interface Observation {
   enabled: boolean
@@ -41,7 +42,10 @@ function createInvitedIssueRoute(
       if (listeners.size && request === revision)
         publish({
           invited: false,
-          error: cause instanceof Error ? cause.message : current.failureLabel,
+          error:
+            cause instanceof Error && !isCollaborationResourceUnavailable(cause)
+              ? cause.message
+              : current.failureLabel,
         })
     }
   }

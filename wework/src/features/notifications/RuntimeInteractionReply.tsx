@@ -1,3 +1,4 @@
+import { PendingAnswer } from './PendingAnswer'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { RequestUserInputOption } from '@wegent/chat-core/runtime'
@@ -10,6 +11,7 @@ import {
   canReplyToInteraction,
   interactionOriginalScheme,
   type RuntimeInteraction,
+  hasMultipleQuestions,
 } from './runtimeInteractions'
 import { useRuntimeInteractions, type RuntimeInteractionsValue } from './RuntimeInteractionsContext'
 import { openWeworkScheme } from './schemeEvents'
@@ -45,6 +47,7 @@ export function RuntimeInteractionReply({
         <ArrowUpRight className="h-4 w-4" aria-hidden="true" />
       </Button>
     )
+  if (hasMultipleQuestions(item)) return <PendingAnswer item={item} />
   const showInput = !options.length || custom || Boolean(draft)
   const otherAnswer = !showInput && (question?.is_other || question?.isOther) && (
     <Button

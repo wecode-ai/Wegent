@@ -50,6 +50,7 @@ export interface RecordedTaskToolCall {
 }
 
 export interface ToolScenarioStep {
+  waitForRelease?: string
   preamble?: import('./mock-responses-phase').PhaseChangingMessage
   toolCalls?: Array<{
     toolName: string
@@ -307,7 +308,9 @@ export async function configureHeldStreamResponse(
 
 export async function waitForHeldStreamResponse(
   request: APIRequestContext,
-  matchText: string
+  matchText: string,
+  timeout = 60_000,
+  label = matchText
 ): Promise<void> {
   await expect
     .poll(
@@ -322,7 +325,7 @@ export async function waitForHeldStreamResponse(
         }>
         return rules.find(rule => rule.matchText === matchText)?.pendingResponses ?? 0
       },
-      { timeout: 60_000, message: `Held model response did not arrive: ${matchText}` }
+      { timeout, message: `Held model response did not arrive: ${label}` }
     )
     .toBeGreaterThan(0)
 }

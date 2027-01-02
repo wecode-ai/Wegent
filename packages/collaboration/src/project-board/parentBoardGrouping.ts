@@ -68,7 +68,7 @@ export function indexBoardHierarchy<T extends BoardNode>(items: readonly T[]) {
     }
     return visible.filter(item => isBoardRoot(item.parent_id, parents))
   }
-  return { layer, direct }
+  return { layer, direct, size: items.length }
 }
 
 /** Group direct children without deriving progress from repeated tag projections. */

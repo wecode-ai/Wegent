@@ -1,6 +1,9 @@
 import { issueAgentChoices } from '../platform/issueAgentChoices'
 import { useMemo, useState, type SetStateAction } from 'react'
-import { runnerEnvironmentError } from '../execution-environment/runnerEnvironmentError'
+import {
+  isRunnerSelectionCancelled,
+  runnerEnvironmentError,
+} from '../execution-environment/runnerEnvironmentError'
 import type { CollaborationTranslate } from '../i18n'
 import { canAssignCollaborationIssue } from '../permissions'
 import type { CollaborationProject } from '../types'
@@ -240,7 +243,12 @@ export function useIssueAssigneeController({
       const conflict =
         isIssueVersionConflict(error) ||
         (error && typeof error === 'object' && 'status' in error && error.status === 409)
-      if (!collections.isActive(owner) || error instanceof IssueAssigneeSaveError) throw error
+      if (
+        !collections.isActive(owner) ||
+        error instanceof IssueAssigneeSaveError ||
+        isRunnerSelectionCancelled(error)
+      )
+        throw error
       if (!conflict) {
         const inactive = inactiveRecipientError(error, t)
         if (inactive) throw inactive
@@ -268,7 +276,11 @@ export function useIssueAssigneeController({
         updated = await persistAssignee(source, next, notifyAssignee)
       } catch (error) {
         const latest = fieldSaves.getSource() ?? item
-        if (runnerEnvironmentError(error, t) && latest?.id === source.id)
+        if (
+          collections.isActive(owner) &&
+          latest?.id === source.id &&
+          (isRunnerSelectionCancelled(error) || runnerEnvironmentError(error, t))
+        )
           setIssueDraftField('assigneeTarget', current =>
             current === next ? issueAssigneeTarget(latest) : current
           )

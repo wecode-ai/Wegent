@@ -77,6 +77,7 @@ impl RuntimeWorkRpcHandler {
                     );
                 }
             }
+            self.ensure_current_round(command)?;
             self.delay_round_retry(command, Stage::Continuation, &mut failures)
                 .await;
         }
@@ -109,7 +110,6 @@ impl RuntimeWorkRpcHandler {
             "loop_item_id": command.item_id,
             "dispatch_id": command.dispatch_id,
             "round_id": command.round_id,
-            "runtime_device_id": self.device_id,
             "runtime_task_id": task_id,
         });
         let connection = self
@@ -136,7 +136,7 @@ impl RuntimeWorkRpcHandler {
                 return Err("Manager connection changed".into());
             }
             match self
-                .report_cloud_collaboration_activity(command, &payload)
+                .report_cloud_collaboration_activity(command, &mut payload)
                 .await
             {
                 Ok(response) => {
@@ -221,13 +221,11 @@ impl RuntimeWorkRpcHandler {
                 .map_err(|_| "Device connection unavailable")?
                 .clone()
                 .filter(|c| c.backend == connection.backend_url);
-            if let Some(relay) = relay {
+            if let Some((relay, Ok(device))) = relay.map(|relay| (relay, self.cloud_device_id())) {
                 let budget =
                     crate::workbench_control::read_budget::ReadBudget::new(Duration::from_secs(30));
                 let reader = crate::runtime_work::reader::RuntimeReader::on_device(relay, budget);
-                let result = reader
-                    .manager_profiles(&self.device_id, params.clone())
-                    .await;
+                let result = reader.manager_profiles(&device, params.clone()).await;
                 current()?;
                 match result {
                     Ok(profiles) => return Ok(profiles),

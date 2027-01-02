@@ -14,6 +14,7 @@ import { milestoneMessages } from './milestones/messages'
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { useProjectNavigationUpdates } from './projectNavigationUpdates'
 import { projectStatuses } from './board'
 import { useCollaborationTemplateStore } from './templates/context'
 import { bulkIssueStatus } from './platform/bulkIssueStatus'
@@ -85,7 +86,7 @@ export function CollaborationApp({
     api,
     location: host.location,
     initialProject,
-    onProjectChange,
+    ...useProjectNavigationUpdates(onProjectChange),
     messages,
     myWorkEnabled: host.capabilities.myWork === true,
     loadDefaultIssueCollections: !renderIssueDetail,

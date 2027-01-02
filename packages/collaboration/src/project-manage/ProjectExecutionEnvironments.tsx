@@ -44,7 +44,7 @@ import {
   repositoryShortNameFromUrl,
 } from './environmentConfiguration'
 import { environmentAuthorizationError } from './environmentAuthorization'
-import { useExecutionEnvironmentList } from '../execution-environment/useExecutionEnvironmentList'
+import { useEnvironmentSettingsLists } from '../execution-environment/useExecutionEnvironmentList'
 import { compareExecutionEnvironments } from '../execution-environment/compareExecutionEnvironments'
 import { ensureWorkspaceEnvironmentSharing } from '../execution-environment/ensureWorkspaceEnvironmentSharing'
 import { GitAccountConfigurationButton } from '../controls/GitAccountConfiguration'
@@ -166,32 +166,23 @@ function ExecutionEnvironmentEditor({
   // The local device list is supplied by the desktop. It supports preparing
   // a project on a device, but has no per-project device grants.
   const canAssignDevices = canManage && (workspace?.location ?? api.projects?.location) !== 'local'
-  const assigned = useExecutionEnvironmentList(
-    api,
-    isWorkspaceScope ? 'workspace' : 'project',
-    scopeId
-  )
-  const shared = useExecutionEnvironmentList(
-    api,
-    'workspace',
-    project?.workspace_id ?? '',
-    !isWorkspaceScope && api.projects.location !== 'local' && Boolean(project?.workspace_id)
-  )
-  // Cloud grants require registered cloud IDs; local placeholder IDs are only valid locally.
-  const localScope = workspace?.location === 'local' || project?.project_store === 'local'
-  const requireWorkspaceSharing = !isWorkspaceScope && !localScope && Boolean(project?.workspace_id)
   const environmentAddInFlight = useRef(false)
-  const personal = useExecutionEnvironmentList(
-    api,
-    localScope ? 'device-local' : 'device-cloud',
-    '',
-    pickerOpen && canAssignDevices
-  )
+  const { assigned, shared, personal, requireWorkspaceSharing } = useEnvironmentSettingsLists(api, {
+    id: scopeId,
+    workspace: isWorkspaceScope,
+    parentId: project?.workspace_id ?? undefined,
+    local: workspace
+      ? workspace.location === 'local'
+      : project.project_store === 'local' || api.projects.location === 'local',
+    showPersonal: pickerOpen && canAssignDevices,
+  })
   const assignedItems = assigned.items ?? NO_ENVIRONMENTS
-  const workspaceItems = shared.items ?? NO_ENVIRONMENTS
+  const verifiedWorkspaceItems =
+    (pickerOpen && shared.refreshing) || shared.error ? undefined : shared.items
+  const workspaceItems = verifiedWorkspaceItems ?? NO_ENVIRONMENTS
   const personalItems = personal.items ?? NO_ENVIRONMENTS
   const loading = assigned.loading
-  const pickerLoading = personal.loading || shared.loading
+  const pickerLoading = personal.loading || shared.loading || shared.refreshing
   const pickerError = personal.error || shared.error
   const initialConfig = workspace?.execution_environment ?? project?.execution_environment
   const [workspacePolicy, setWorkspacePolicy] = useState<'git_worktree' | 'project'>(
@@ -653,7 +644,7 @@ function ExecutionEnvironmentEditor({
       !canManage ||
       saving ||
       environmentAddInFlight.current ||
-      (requireWorkspaceSharing && shared.items === undefined)
+      (requireWorkspaceSharing && verifiedWorkspaceItems === undefined)
     )
       return
     environmentAddInFlight.current = true
@@ -832,7 +823,7 @@ function ExecutionEnvironmentEditor({
               assignedItems,
               visibleAssignedItems,
               candidates,
-              workspaceDeviceIds: shared.items ? workspaceDeviceIds : undefined,
+              workspaceDeviceIds: verifiedWorkspaceItems ? workspaceDeviceIds : undefined,
               deviceStates,
               initializingDeviceId,
               configurationDirty,
@@ -854,7 +845,13 @@ function ExecutionEnvironmentEditor({
               if (!isWorkspaceScope && project?.workspace_id) void shared.refresh()
             }}
             onStatusFilterChange={setStatusFilter}
-            onTogglePicker={() => setPickerOpen(current => !current)}
+            onTogglePicker={() => {
+              // Other workspace members can share devices while this page is open.
+              if (!pickerOpen && requireWorkspaceSharing && shared.items && !shared.error) {
+                void shared.refresh()
+              }
+              setPickerOpen(current => !current)
+            }}
           />
           {environmentError ? (
             <div className="mt-3 space-y-2">

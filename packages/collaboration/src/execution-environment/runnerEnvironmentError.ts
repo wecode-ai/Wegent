@@ -4,6 +4,10 @@
 
 import type { CollaborationTranslate } from '../i18n'
 
+export function isRunnerSelectionCancelled(error: unknown) {
+  return error instanceof Error && error.name === 'RunnerSelectionCancelled'
+}
+
 interface EnvironmentIdentity {
   id: string
   name?: string | null

@@ -1,4 +1,9 @@
 import { useState } from 'react'
+import { downloadName } from '../files/preview'
+import type {
+  DeliveryFileSource,
+  SharedIssueDetailDeliveryAsset,
+} from './createSharedIssueDetailPort'
 import type { AttachmentRow, TodoEditorProps } from './issueEditorSupport'
 import type { useIssueDetailCollections } from './useIssueDetailCollections'
 import type { useIssuePendingFiles } from './issuePendingFiles'
@@ -117,13 +122,19 @@ export function useIssueDetailAttachmentActions({
     }
   }
 
-  async function openAttachment(attachment: AttachmentRow, attachments: AttachmentRow[]) {
+  async function openAttachment(
+    attachment: AttachmentRow,
+    attachments: AttachmentRow[],
+    delivery?: DeliveryFileSource
+  ) {
     if (downloadingAttachmentId) return
     setDownloadingAttachmentId(attachment.id)
     setAttachmentError(null)
     try {
       if (extensions?.openAttachment) {
-        await extensions.openAttachment(attachment, attachments)
+        await extensions.openAttachment(attachment, attachments, delivery)
+      } else if (delivery) {
+        await delivery.download()
       } else {
         await editorPort.attachments.download(attachment.id, attachment.display_name)
       }
@@ -136,6 +147,14 @@ export function useIssueDetailAttachmentActions({
     } finally {
       setDownloadingAttachmentId(null)
     }
+  }
+
+  const openFile = editorPort.deliveries.openFile
+  function openDeliveryFile(asset: SharedIssueDetailDeliveryAsset) {
+    if (!openFile) return
+    const filename = downloadName(asset.display_name || asset.relative_path)
+    const row = { ...asset, display_name: filename, removable: false }
+    void openAttachment(row, [row], openFile(asset.id, filename))
   }
 
   async function downloadAttachment(attachment: AttachmentRow) {
@@ -182,6 +201,7 @@ export function useIssueDetailAttachmentActions({
     addAttachments,
     pasteAttachments,
     openAttachment,
+    openDeliveryFile: openFile ? openDeliveryFile : undefined,
     downloadAttachment,
     removeAttachment,
   }

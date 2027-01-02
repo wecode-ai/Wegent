@@ -41,7 +41,10 @@ export function ProjectTemplateApplyDialog({
   locale: CollaborationLocale
   currentUserId?: number
   onClose(): void
-  onApplied(project: CollaborationProject): void
+  onApplied(
+    project: CollaborationProject,
+    result: Awaited<ReturnType<typeof applyProjectTemplate>>
+  ): void
 }) {
   const m = templateMessages[locale]
   const resource = useMemo(
@@ -134,7 +137,7 @@ export function ProjectTemplateApplyDialog({
           : undefined
       }
       onApply={async (drafts, configured, resolveRouting) => {
-        await applyProjectTemplate(
+        const result = await applyProjectTemplate(
           api,
           projectId,
           configured,
@@ -146,7 +149,7 @@ export function ProjectTemplateApplyDialog({
         )
         try {
           const latest = await api.projects.get(projectId)
-          if (resource.hasSubscribers()) onApplied(latest)
+          if (resource.hasSubscribers()) onApplied(latest, result)
         } catch (cause) {
           throw new PartialTemplateApplyError(m.partial, { cause })
         }
