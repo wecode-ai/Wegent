@@ -1115,7 +1115,7 @@
     {
       "id": "standalone",
       "module": "composer",
-      "text": "For a one-off task like organizing notes, leave the project unset when starting a task. AI will use a separate workspace."
+      "text": "For a new task, click the project name above the composer and choose Standalone task (no project). When the button shows Standalone task, you can ask a question in a separate workspace."
     },
     {
       "id": "linkTask",

@@ -177,6 +177,7 @@ export interface ProjectChatControls {
 }
 
 export interface ProjectWorkControls {
+  standaloneTaskScope?: ProjectWorkBarProps['standaloneTaskScope']
   projectSelectorLabel?: string
   projectMenuLabels?: ProjectWorkBarProps['menuLabels']
   projects: ProjectWithTasks[]

@@ -76,6 +76,7 @@ export interface ProjectWorkBarProps {
   className?: string
   buttonClassName?: string
   menuClassName?: string
+  standaloneTaskScope?: 'standalone' | 'workspace' | 'loading'
   emptyLabel?: string
   selectorLabel?: string
   menuLabels?: Partial<
@@ -116,6 +117,7 @@ export function ProjectWorkBar({
   className,
   buttonClassName,
   menuClassName,
+  standaloneTaskScope,
   emptyLabel,
   selectorLabel,
   menuLabels,
@@ -270,7 +272,18 @@ export function ProjectWorkBar({
         : sortedProjects,
     [normalizedProjectQuery, projectSearchText, sortedProjects]
   )
+  const standaloneSelected = standaloneTaskScope === 'standalone' && currentProjectId == null
+  const scopeLabel =
+    standaloneTaskScope === 'workspace'
+      ? t('workbench.specified_folder', '指定目录')
+      : standaloneTaskScope === 'loading'
+        ? t('workbench.choose_task_scope', '选择项目或独立任务')
+        : standaloneSelected
+          ? t('workbench.standalone_task', '独立任务')
+          : undefined
+  const EmptyProjectIcon = standaloneSelected ? FolderX : FolderPlus
   const projectWorkTriggerLabel =
+    scopeLabel ??
     emptyLabel ??
     selectorLabel ??
     (isMobile
@@ -409,6 +422,25 @@ export function ProjectWorkBar({
 
   const renderTrigger = (button: ReactElement) =>
     isMobile ? button : <PopoverTrigger render={button} />
+  const clearOption = open && showClearButton && (
+    <ControlButton
+      variant="ghost"
+      size="sm"
+      type="button"
+      data-testid="no-project-option"
+      aria-pressed={standaloneTaskScope ? standaloneSelected : undefined}
+      onClick={handleClearProject}
+      className={PROJECT_MENU_ACTION_BUTTON_CLASS}
+    >
+      <FolderX aria-hidden="true" className="h-4 w-4 shrink-0" />
+      <span className="min-w-0 flex-1 truncate">
+        {standaloneTaskScope
+          ? t('workbench.standalone_task_option', '独立任务（不使用项目）')
+          : (menuLabels?.clear ?? t('workbench.no_project', '不使用项目'))}
+      </span>
+      {standaloneSelected && <Check aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />}
+    </ControlButton>
+  )
   const menuContent = open && (
     <>
       {isMobile &&
@@ -442,14 +474,17 @@ export function ProjectWorkBar({
             className="w-full pl-9"
           />
         </label>
+        {standaloneTaskScope && clearOption}
         {availableProjects.length === 0 ? (
           <div data-testid="project-empty-state" className="px-4 py-3 text-sm leading-[18px]">
             <div className="text-text-secondary">
               {menuLabels?.empty ?? t('workbench.no_projects', '暂无项目')}
             </div>
             <div className="mt-1 text-xs leading-4 text-text-secondary">
-              {menuLabels?.emptyHint ??
-                t('workbench.no_projects_action', '请添加本地项目或远程项目后重试。')}
+              {standaloneTaskScope
+                ? t('workbench.standalone_task_hint', '无需添加项目即可开始独立任务。')
+                : (menuLabels?.emptyHint ??
+                  t('workbench.no_projects_action', '请添加本地项目或远程项目后重试。'))}
             </div>
           </div>
         ) : filteredProjects.length === 0 ? (
@@ -713,23 +748,7 @@ export function ProjectWorkBar({
             </div>
           )}
           {renderCreateSection?.(closeMenu)}
-          {showClearButton ? (
-            <div>
-              <ControlButton
-                variant="ghost"
-                size="sm"
-                type="button"
-                data-testid="no-project-option"
-                onClick={handleClearProject}
-                className={PROJECT_MENU_ACTION_BUTTON_CLASS}
-              >
-                <FolderX aria-hidden="true" className="h-4 w-4 shrink-0" />
-                <span className="min-w-0 flex-1 truncate">
-                  {menuLabels?.clear ?? t('workbench.no_project', '不使用项目')}
-                </span>
-              </ControlButton>
-            </div>
-          ) : null}
+          {!standaloneTaskScope && clearOption}
         </div>
       </div>
     </>
@@ -839,7 +858,7 @@ export function ProjectWorkBar({
                       </>
                     ) : (
                       <>
-                        <FolderPlus className="h-5 w-5" />
+                        <EmptyProjectIcon className="h-5 w-5" aria-hidden="true" />
                         <span className="min-w-0 truncate">{projectWorkTriggerLabel}</span>
                       </>
                     )}
@@ -934,7 +953,7 @@ export function ProjectWorkBar({
                     aria-expanded={open}
                     aria-label={projectWorkTriggerAriaLabel}
                   >
-                    <FolderPlus className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    <EmptyProjectIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
                     <span className="min-w-0 truncate">{projectWorkTriggerLabel}</span>
                     <ChevronDown
                       className={cn(
