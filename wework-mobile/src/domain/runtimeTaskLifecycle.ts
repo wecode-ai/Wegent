@@ -5,7 +5,11 @@ import {
 } from '../../../packages/chat-core/src/conversation-queue'
 import { RuntimeTaskSnapshotIndex } from '../../../wework/src/features/workbench/runtimeTaskLifecycle/RuntimeTaskSnapshotIndex'
 import { isPhoneLocalDeviceId } from './phoneDeviceId'
-import { hasCompleteInventory, listedTaskStatuses } from './runtimeWorkAdapter'
+import {
+  hasCompleteInventory,
+  listedTaskStatuses,
+  type ListedTaskVisitor,
+} from './runtimeWorkAdapter'
 import type { ReminderCategory, ReminderGoal } from './taskReminder'
 import type {
   RuntimeDeviceWorkspace,
@@ -75,6 +79,7 @@ interface WorkCursor {
 
 type ListedObserver = {
   listed: (taskId: string) => boolean
+  complete: () => void
   accept: (task: RuntimeTaskSummary) => void
   retain: (candidates: ReadonlySet<string>) => void
 }
@@ -87,7 +92,7 @@ export interface WorkRead {
   version: number
   candidates: Set<string>
   observers: ListedObserver[]
-  onListed?: (taskId: string) => void
+  onListed?: ListedTaskVisitor
 }
 
 type RunningListener = (
@@ -224,6 +229,18 @@ export class RuntimeTaskLifecycleProjection {
       const observer = listen(deviceId)
       if (observer) observers.push(observer)
     }
+    const onListed: ListedTaskVisitor = taskId => {
+      if (observers.length) {
+        // One task can be listed in multiple workspaces.
+        if (candidates.has(taskId)) return
+        for (const observer of observers) if (observer.listed(taskId)) candidates.add(taskId)
+      }
+      if (tracked.has(taskId) || goals?.has(taskId)) candidates.add(taskId)
+    }
+    if (observers.length)
+      onListed.complete = () => {
+        for (const observer of observers) observer.complete()
+      }
     return {
       deviceId,
       version: ++this.clock,
@@ -231,18 +248,7 @@ export class RuntimeTaskLifecycleProjection {
       confirmations: new Map(),
       candidates,
       observers,
-      onListed:
-        tracked.size || goals?.size || observers.length
-          ? taskId => {
-              if (observers.length) {
-                // One task can be listed in multiple workspaces.
-                if (candidates.has(taskId)) return
-                for (const observer of observers)
-                  if (observer.listed(taskId)) candidates.add(taskId)
-              }
-              if (tracked.has(taskId) || goals?.has(taskId)) candidates.add(taskId)
-            }
-          : undefined,
+      onListed: tracked.size || goals?.size || observers.length ? onListed : undefined,
     }
   }
 
@@ -270,6 +276,12 @@ export class RuntimeTaskLifecycleProjection {
       for (const observer of read.observers) observer.retain(read.candidates)
     const turns = this.devices.get(read.deviceId)?.turns
     if (!turns?.listed.size || !running) return
+    // A single observed goal must not scan unrelated notification candidates.
+    if (turns.listed.size <= read.candidates.size) {
+      for (const id of turns.listed.keys())
+        if (!read.candidates.has(id) || !running.has(id)) turns.listed.delete(id)
+      return
+    }
     // Only carry matches collected during decoding. A missing terminal
     // must not retain goals after the task disappears from the inventory.
     const next: ListedGoals = new Map()

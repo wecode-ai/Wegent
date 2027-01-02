@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { adaptRuntimeWorkListResponse } from './runtimeWorkAdapter'
+import { TaskReminderReceipts } from './taskReminder'
 import type { RuntimeTaskAddress, RuntimeWorkListResponse } from '@/types/runtime'
 import {
   isRunningRuntimeEvent,
@@ -226,6 +227,46 @@ describe('RuntimeTaskLifecycleProjection', () => {
     lifecycle.finishSend(send)
     read(false)()
     expect(lifecycle.isRunning(key, undefined, address)).toBe(false)
+  })
+
+  it('retires only missing receipts from the accepted list across overlapping decodes', () => {
+    const { deviceId } = address
+    const lifecycle = new RuntimeTaskLifecycleProjection()
+    const receipts = new TaskReminderReceipts(id => lifecycle.receiptChanged(deviceId, id))
+    lifecycle.subscribeListed(() => receipts.observeList(() => expect.unreachable()))
+    const pending = (key: string, subtaskId = 'first') =>
+      receipts.receive(key, { kind: 'question', id: 'input', subtaskId })!.valid
+    const decode = (keys: string[]) => {
+      const read = lifecycle.workVersion(deviceId)
+      const tasks = keys.map(taskId => ({ taskId, running: true }))
+      const work = adaptRuntimeWorkListResponse(
+        {
+          coverage: { authorized_index_complete: true },
+          workspaces: [{ workspacePath: '/work', tasks }],
+        },
+        deviceId,
+        undefined,
+        read.onListed
+      )
+      return () => {
+        lifecycle.recordWork(work, read)
+        lifecycle.syncHiddenWork(work, read)
+      }
+    }
+    const live = ['a', 'b', 'c', 'd'].map(key => pending(key))
+    const publish = decode(['d', 'b', 'b', 'c'])
+    decode(['a', 'c', 'd'])
+    expect(live.map(valid => valid())).toEqual([true, true, true, true])
+    publish()
+    expect(live.map(valid => valid())).toEqual([false, true, true, true])
+
+    live[0] = pending('a')
+    const older = decode(['b', 'a'])
+    live[2] = pending('c', 'next')
+    older()
+    expect(live.map(valid => valid())).toEqual([true, true, true, false])
+    decode(['c'])()
+    expect(live.map(valid => valid())).toEqual([false, false, true, false])
   })
 
   it('orders a stop against an older list, a new turn and a later transcript', () => {

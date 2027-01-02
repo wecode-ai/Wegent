@@ -38,10 +38,13 @@ afterEach(async () => {
   vi.clearAllMocks()
   clearMobileTaskOutcomes()
 })
-it('reports asynchronous archived deletion failure even without an active conversation', async () => {
+
+async function mountLifecycle(onCommandExit?: () => void) {
   let listener!: Parameters<RuntimeStream['subscribeLifecycle']>[0]
+  const lifecycle = new RuntimeTaskLifecycleProjection()
   const reloadTranscript = vi.fn()
   const commitDeviceWork = vi.fn()
+  const publishTaskLifecycle = vi.fn()
   const stream = {
     subscribeLifecycle: vi.fn(callback => {
       listener = callback
@@ -51,12 +54,13 @@ it('reports asynchronous archived deletion failure even without an active conver
   function Harness() {
     useRuntimeLifecycleEvents({
       stream,
-      lifecycle: new RuntimeTaskLifecycleProjection(),
+      lifecycle,
       currentAddressRef: { current: null },
       workByDeviceRef: { current: {} },
       setCurrentAddress: vi.fn(),
       commitDeviceWork,
-      publishTaskLifecycle: vi.fn(),
+      publishTaskLifecycle,
+      onCommandExit,
       reloadTranscript,
     })
     return null
@@ -64,6 +68,11 @@ it('reports asynchronous archived deletion failure even without an active conver
   await act(() => {
     renderer = create(<Harness />)
   })
+  return { listener, lifecycle, reloadTranscript, commitDeviceWork, publishTaskLifecycle }
+}
+
+it('reports asynchronous archived deletion failure even without an active conversation', async () => {
+  const { listener, reloadTranscript, commitDeviceWork } = await mountLifecycle()
   listener(
     { deviceId: 'app-record-11', taskId: 'archived-task' },
     {
@@ -92,33 +101,8 @@ it('reports asynchronous archived deletion failure even without an active conver
 })
 
 it('stops a background task and clears its old outcome before the next run', async () => {
-  let listener!: Parameters<RuntimeStream['subscribeLifecycle']>[0]
-  const lifecycle = new RuntimeTaskLifecycleProjection()
   const onCommandExit = vi.fn()
-  const publishTaskLifecycle = vi.fn()
-  const stream = {
-    subscribeLifecycle: vi.fn(callback => {
-      listener = callback
-      return () => {}
-    }),
-  } as unknown as RuntimeStream
-  function Harness() {
-    useRuntimeLifecycleEvents({
-      stream,
-      lifecycle,
-      currentAddressRef: { current: null },
-      workByDeviceRef: { current: {} },
-      setCurrentAddress: vi.fn(),
-      commitDeviceWork: vi.fn(),
-      publishTaskLifecycle,
-      onCommandExit,
-      reloadTranscript: vi.fn(),
-    })
-    return null
-  }
-  await act(() => {
-    renderer = create(<Harness />)
-  })
+  const { listener, lifecycle, publishTaskLifecycle } = await mountLifecycle(onCommandExit)
   const address = {
     deviceId: 'app-record-11',
     taskId: 'background-task',
@@ -144,30 +128,7 @@ it('stops a background task and clears its old outcome before the next run', asy
 })
 
 it('keeps an outcome that arrives while a send is already projected as running', async () => {
-  let listener!: Parameters<RuntimeStream['subscribeLifecycle']>[0]
-  const lifecycle = new RuntimeTaskLifecycleProjection()
-  const stream = {
-    subscribeLifecycle: vi.fn(callback => {
-      listener = callback
-      return () => {}
-    }),
-  } as unknown as RuntimeStream
-  function Harness() {
-    useRuntimeLifecycleEvents({
-      stream,
-      lifecycle,
-      currentAddressRef: { current: null },
-      workByDeviceRef: { current: {} },
-      setCurrentAddress: vi.fn(),
-      commitDeviceWork: vi.fn(),
-      publishTaskLifecycle: vi.fn(),
-      reloadTranscript: vi.fn(),
-    })
-    return null
-  }
-  await act(() => {
-    renderer = create(<Harness />)
-  })
+  const { listener, lifecycle } = await mountLifecycle()
   const address = { deviceId: 'app-record-11', taskId: 'fast-task', runtime: 'codex' as const }
   lifecycle.sendRequested(address)
   recordMobileTaskOutcome(address, 'runtime.task.failed')
@@ -939,6 +900,41 @@ describe('task notifications through live runtime events', () => {
     expect(native.schedule).toHaveBeenCalledTimes(3)
     expect(native.schedule.mock.lastCall![0].content.title).toBe('任务需要你回复')
   })
+
+  it.each(['phone', 'remote', 'desktop'] as const)(
+    'keeps delivered and answered questions silent across %s preference changes',
+    async source => {
+      const { emit, ask, setPreference, pendingSignals, holdPreference } =
+        await mountNotifications()
+      const address = source === 'phone' ? phone : remote
+      const request = (id: number) => ask(id, undefined, address)
+      await act(async () => {
+        emit(address, 'response.created')
+        pendingSignals.answered(address, { requestId: 0, interactionScope: 'turn', answers: {} })
+      })
+      for (const id of [1, 2]) {
+        await act(async () => request(id))
+        expect(native.schedule).toHaveBeenCalledTimes(id)
+        const resume = source === 'remote' ? holdPreference() : undefined
+        if (resume) await act(async () => request(id + 2))
+        expect(await setPreference(source, false)).toBe(false)
+        await act(async () => request(id + 4))
+        expect(await setPreference(source, true)).toBe(true)
+        await act(async () => {
+          resume?.()
+          request(id)
+          request(0)
+          request(id + 4)
+        })
+        expect(native.schedule).toHaveBeenCalledTimes(id)
+      }
+      await act(async () => {
+        emit(address, 'response.created', {}, 'next')
+        emit(address, 'response.block.created', question, 'next')
+      })
+      expect(native.schedule).toHaveBeenCalledTimes(3)
+    }
+  )
 
   it('invalidates pending preference checks on writes and account changes', async () => {
     const { emit, get, put, switchTo, state, holdPreference } = await mountNotifications()

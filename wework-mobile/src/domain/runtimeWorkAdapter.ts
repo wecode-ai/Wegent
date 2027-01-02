@@ -21,11 +21,13 @@ export function listedTaskStatuses(work: RuntimeWorkListResponse) {
   return runningIndexes.get(work)
 }
 
+export type ListedTaskVisitor = ((taskId: string) => void) & { complete?: () => void }
+
 export function adaptRuntimeWorkListResponse(
   response: unknown,
   deviceId: string,
   deviceName = 'Cloud Executor',
-  onListed?: (taskId: string) => void
+  onListed?: ListedTaskVisitor
 ): RuntimeWorkListResponse {
   const running = new Map<string, RuntimeTaskSummary>()
   const work = normalizeWork(response, deviceId, deviceName, (id, task) => {
@@ -34,8 +36,13 @@ export function adaptRuntimeWorkListResponse(
   })
   // The executor can successfully return a partial catalog, even an empty one.
   const raw = recordValue(response)
-  if (Array.isArray(raw.workspaces) && recordValue(raw.coverage).authorized_index_complete === true)
+  if (
+    Array.isArray(raw.workspaces) &&
+    recordValue(raw.coverage).authorized_index_complete === true
+  ) {
+    onListed?.complete?.()
     completeInventories.add(work)
+  }
   runningIndexes.set(work, running)
   return work
 }

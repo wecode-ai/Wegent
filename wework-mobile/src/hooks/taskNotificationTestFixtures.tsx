@@ -248,14 +248,24 @@ export async function mountNotifications(remoteEnabled = true) {
       emit(address, 'response.created')
       emit(address, 'response.completed')
     },
-    ask(requestId: number, expiresAtUnixMs?: number) {
-      emit(remote, 'response.block.created', {
+    ask(requestId: number, expiresAtUnixMs?: number, address = remote) {
+      emit(address, 'response.block.created', {
         block: {
           ...question.block,
           id: `request-user-input-${requestId}`,
           render_payload: { ...question.block.render_payload, requestId, expiresAtUnixMs },
         },
       })
+    },
+    async setPreference(source: 'phone' | 'remote' | 'desktop', enabled: boolean) {
+      const target = source === 'phone' ? 'phone' : 'remote'
+      if (source === 'desktop') {
+        get.mockResolvedValue({ tasks: { system: enabled } })
+        await act(async () => {
+          await state.settings.remote!.refresh()
+        })
+      } else await act(async () => state.settings[target]!.save(enabled))
+      return state.settings[target]!.enabled
     },
     update(
       requestId: number,

@@ -9,6 +9,7 @@ type Owner = {
   scope: string
   transport?: ReturnType<RuntimeApi['collaborationTransport']>
   devices: Map<string, TaskReminderReceipts>
+  deliveryEpoch: number
   state: State
   request?: AbortController
   reading?: Promise<PreferenceResult>
@@ -20,7 +21,7 @@ function invalidate(owner: Owner) {
   owner.reading = undefined
   owner.request?.abort()
   owner.request = undefined
-  owner.devices.clear()
+  owner.deliveryEpoch++
 }
 
 export function useTaskNotificationPreference(
@@ -34,6 +35,7 @@ export function useTaskNotificationPreference(
       scope: notificationScope(api ? 'backend' : 'phone', identity),
       transport: api?.collaborationTransport(),
       devices: new Map(),
+      deliveryEpoch: 0,
       state: {},
     }
   }, [identity, api])
@@ -45,7 +47,10 @@ export function useTaskNotificationPreference(
     setDelivery(undefined)
     return () => {
       current.current = undefined
-      if (owner) invalidate(owner)
+      if (owner) {
+        invalidate(owner)
+        owner.devices.clear()
+      }
     }
   }, [owner])
 
@@ -59,8 +64,8 @@ export function useTaskNotificationPreference(
       const last = owner.state
       if (last.enabled === next.enabled && !last.busy && !next.busy && last.error === next.error)
         return
-      // A failed GET closes delivery without forgetting previously answered or delivered questions.
-      if (next.enabled === false) owner.devices.clear()
+      // A desktop opt-out also cancels pending delivery, not the turn's question history.
+      if (enabled === undefined && next.enabled === false) owner.deliveryEpoch++
       owner.state = next
       setSnapshot({ owner, state: next })
     }

@@ -301,25 +301,98 @@ type Delivery = {
   failed?: () => void
 }
 
-// Rebuild from the smaller side. Dropping an entire inventory never walks old receipts.
-function retained<T>(receipts: Map<string, T>, candidates: ReadonlySet<string>) {
-  if (receipts.size <= candidates.size) {
-    for (const key of receipts.keys()) if (!candidates.has(key)) receipts.delete(key)
-    return receipts
+type Slot<T> = { key: string; value: T; index: number }
+
+// The decoder visits the full inventory once. Partition existing slots in place
+// so publishing a small change only visits the missing keys.
+class ReceiptIndex<T extends { version: number }> {
+  private byKey = new Map<string, Slot<T>>()
+  private slots: Slot<T>[] = []
+
+  get size() {
+    return this.slots.length
   }
-  const next = new Map<string, T>()
-  for (const key of candidates) {
-    const receipt = receipts.get(key)
-    if (receipt) next.set(key, receipt)
+
+  get(key: string) {
+    return this.byKey.get(key)?.value
   }
-  return next
+
+  set(key: string, value: T) {
+    const existing = this.byKey.get(key)
+    if (existing) {
+      existing.value = value
+      return
+    }
+    const slot = { key, value, index: this.size }
+    this.slots.push(slot)
+    this.byKey.set(key, slot)
+  }
+
+  delete(key: string) {
+    const slot = this.byKey.get(key)
+    if (!slot) return
+    this.byKey.delete(key)
+    const last = this.slots.pop()!
+    if (last !== slot) {
+      last.index = slot.index
+      this.slots[last.index] = last
+    }
+  }
+
+  observe(version: number) {
+    let matched = 0
+    let missing: Slot<T>[] | undefined
+    return {
+      listed: (key: string) => {
+        const slot = this.byKey.get(key)
+        if (!slot) return false
+        if (slot.index < matched) return true
+        const next = this.slots[matched++]
+        if (slot !== next) {
+          this.slots[slot.index] = next
+          this.slots[next.index] = slot
+          const index = slot.index
+          slot.index = next.index
+          next.index = index
+        }
+        return true
+      },
+      complete: () => {
+        // Another list may decode before this one is accepted. Capture the
+        // difference now, but never remove anything on a discarded read.
+        if (this.size - matched <= matched) missing = this.slots.slice(matched)
+      },
+      retain: (candidates: ReadonlySet<string>) => {
+        if (missing) {
+          for (const { key } of missing) {
+            const value = this.get(key)
+            if (value && value.version <= version && !candidates.has(key)) this.delete(key)
+          }
+          return
+        }
+        // For large removals prefer the survivors, including live changes
+        // recorded by the work cursor while the request was pending.
+        if (candidates.size < this.size) {
+          const next = new ReceiptIndex<T>()
+          for (const key of candidates) {
+            const value = this.get(key)
+            if (value) next.set(key, value)
+          }
+          this.byKey = next.byKey
+          this.slots = next.slots
+          return
+        }
+        for (const key of this.byKey.keys()) if (!candidates.has(key)) this.delete(key)
+      },
+    }
+  }
 }
 
 // Per account and device. Retain live questions and results only through delivery.
 export class TaskReminderReceipts {
   private version = 0
-  private questions = new Map<string, QuestionTurn>()
-  private results = new Map<string, PendingResult>()
+  private readonly questions = new ReceiptIndex<QuestionTurn>()
+  private readonly results = new ReceiptIndex<PendingResult>()
 
   constructor(private readonly changed: (key: string) => void) {}
 
@@ -330,21 +403,22 @@ export class TaskReminderReceipts {
 
   // Match only receipts that predate the read, including when a task ID is reused.
   observeList(deliver: (taskId: string, kind: ResultKind, subtaskId?: string) => void) {
-    const count = this.questions.size + this.results.size
-    if (!count) return
+    if (!this.questions.size && !this.results.size) return
     const version = this.version
-    let matches = 0
+    const questions = this.questions.observe(version)
+    const results = this.results.observe(version)
     return {
       listed: (key: string) => {
-        if (!this.results.has(key) && !this.questions.has(key)) return false
-        matches++
-        return true
+        const question = questions.listed(key)
+        return results.listed(key) || question
+      },
+      complete: () => {
+        questions.complete()
+        results.complete()
       },
       retain: (candidates: ReadonlySet<string>) => {
-        // The decoder already accounted for every key in an unchanged inventory.
-        if (version === this.version && matches === count) return
-        this.questions = retained(this.questions, candidates)
-        this.results = retained(this.results, candidates)
+        questions.retain(candidates)
+        results.retain(candidates)
       },
       accept: (task: RuntimeTaskSummary) => {
         const key = task.taskId

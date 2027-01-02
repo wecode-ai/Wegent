@@ -115,7 +115,7 @@ export function useTaskNotifications(options: Options) {
       if (!reminder && !answered && event !== 'terminal') return
       const { deviceId, taskId } = address
       const setting = preference(deviceId)
-      if (!setting || (!setting.enabled && !setting.owner.transport)) return
+      if (!setting) return
       const { owner } = setting
       let receipts = owner.devices.get(deviceId)
       if (reminder?.kind === 'cancelled') return receipts?.cancel(taskId, reminder.subtaskId)
@@ -134,14 +134,20 @@ export function useTaskNotifications(options: Options) {
         return receipts.answered(taskId, reminder.id, !idleAnswer, reminder.subtaskId)
       const delivery = receipts.receive(taskId, reminder)
       if (!delivery) return
+      // Keep lifecycle and deduplication current even while this phone is muted.
+      if (!owner.transport && !owner.state.enabled) return delivery.finish()
       const epoch = foreground.current
-      const relevant = () =>
+      const { deliveryEpoch } = owner
+      const currentDelivery = () =>
         active &&
+        preference(deviceId)?.owner === owner &&
+        owner.devices.get(deviceId) === receipts &&
+        owner.deliveryEpoch === deliveryEpoch
+      const relevant = () =>
+        currentDelivery() &&
         epoch === foreground.current &&
         delivery.valid() &&
         AppState.currentState === 'background' &&
-        preference(deviceId)?.owner === owner &&
-        owner.devices.get(deviceId) === receipts &&
         !owner.state.busy &&
         runtimeDeviceIndex(current.current.runtime.devices).onlineById.has(deviceId)
       const eligible = () =>
@@ -152,7 +158,7 @@ export function useTaskNotifications(options: Options) {
         if (owner.transport) {
           const result = await setting.refresh()
           // Only a failed read leaves an unsent question eligible for a later replay.
-          if (result === 'failed') return delivery.failed?.()
+          if (result === 'failed' && currentDelivery()) return delivery.failed?.()
           if (result !== 'enabled' || !relevant()) return
         }
         if (!currentPermission.current) await check(false)
@@ -165,10 +171,11 @@ export function useTaskNotifications(options: Options) {
       }
       void deliver()
         .catch(cause => {
-          delivery.failed?.()
           recordMobileDiagnosticFailure('[TaskNotifications] Delivery failed', cause)
-          if (active && owner.devices.get(deviceId) === receipts)
+          if (currentDelivery()) {
+            delivery.failed?.()
             setting.reportDeliveryFailure(cause)
+          }
         })
         .finally(delivery.finish)
     })
