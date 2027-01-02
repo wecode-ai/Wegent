@@ -58,7 +58,10 @@ impl Output {
 // CreateProcess takes a path. Resolve it from the authorized directory handle
 // so a redirected junction cannot select another directory after validation.
 #[cfg(windows)]
-fn directory_path(dir: &cap_std::fs::Dir) -> io::Result<std::path::PathBuf> {
+fn directory_path(
+    dir: &cap_std::fs::Dir,
+    program: &std::ffi::OsStr,
+) -> io::Result<std::path::PathBuf> {
     use std::os::windows::{ffi::OsStringExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
 
@@ -73,7 +76,24 @@ fn directory_path(dir: &cap_std::fs::Dir) -> io::Result<std::path::PathBuf> {
     if len >= path.len() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    Ok(std::ffi::OsString::from_wide(&path[..len]).into())
+    let resolved = std::path::PathBuf::from(std::ffi::OsString::from_wide(&path[..len]));
+    // The shared normalizer uses lossy conversion. Never change the selected directory.
+    resolved.to_str().ok_or(io::ErrorKind::InvalidData)?;
+    let cwd = wegent_filesystem::path_compat::strip_windows_verbatim_prefix(&resolved);
+    if !cwd.is_absolute() || std::fs::canonicalize(&cwd)? != resolved {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    // cmd silently falls back to the Windows directory for UNC working directories.
+    let program = std::path::Path::new(program);
+    if cwd.as_os_str().as_encoded_bytes().starts_with(br"\\")
+        && (wegent_subprocess::is_batch_file(program)
+            || program.file_name().is_some_and(|name| {
+                name.eq_ignore_ascii_case("cmd") || name.eq_ignore_ascii_case("cmd.exe")
+            }))
+    {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    Ok(cwd)
 }
 
 impl Terminal {
@@ -100,7 +120,7 @@ impl Terminal {
             }
         }
         #[cfg(windows)]
-        cmd.current_dir(directory_path(&dir)?);
+        cmd.current_dir(directory_path(&dir, cmd.as_std().get_program())?);
         cmd.args(args)
             .env_clear()
             .stdin(Stdio::null())

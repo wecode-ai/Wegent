@@ -4,6 +4,37 @@
 
 use super::*;
 
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_terminal_uses_authorized_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("task workspace");
+    std::fs::create_dir(&cwd).unwrap();
+    std::fs::write(cwd.join("marker.txt"), "authorized").unwrap();
+    let mut host = Host::new(temp.path(), &[]).await.unwrap();
+    let action = Action::Create {
+        command: "cmd.exe".into(),
+        args: Some(vec![
+            "/d".into(),
+            "/c".into(),
+            "type".into(),
+            "marker.txt".into(),
+        ]),
+        cwd: Some(cwd),
+        env: None,
+        output_byte_limit: None,
+    };
+    let (_guard, work) = host.start(1, action).unwrap();
+    work.await.unwrap();
+    let terminal = host.terminal("1").unwrap();
+    let status = tokio::time::timeout(std::time::Duration::from_secs(5), terminal.wait())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(status, json!({"exitCode":0}));
+    assert_eq!(terminal.snapshot()["output"], "authorized");
+}
+
 #[tokio::test]
 async fn approval_preview_does_not_truncate_the_write() {
     let dir = tempfile::tempdir().unwrap();

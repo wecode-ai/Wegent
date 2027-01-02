@@ -3389,6 +3389,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
+ "wegent-filesystem",
  "wegent-subprocess",
  "windows-sys 0.61.2",
 ]

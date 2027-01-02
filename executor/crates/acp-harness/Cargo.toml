@@ -21,4 +21,5 @@ tempfile = "3.23"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+wegent-filesystem = { path = "../../../shared/rust/filesystem" }
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
