@@ -62,7 +62,7 @@ export * from './RuntimeExecutionConversation'
 export * from './runtimeExecutionTarget'
 export * from './IssueTaskConversationPanel'
 
-export { issueTaskSummaryForMessage } from './issueTaskSummary'
+export { issueTaskBinding, issueTaskSummaryForMessage } from './issueTaskSummary'
 
 export { issueCommentBody } from './useIssueCommentAttachments'
 

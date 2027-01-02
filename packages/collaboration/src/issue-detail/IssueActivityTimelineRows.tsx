@@ -242,17 +242,6 @@ export function IssueActivityTimelineRows({
               </div>
             )
           case 'comment':
-            if (activity.card.executionParentId) {
-              return (
-                <div
-                  key={activity.card.root.messageId}
-                  className="ms-4 min-w-0 border-s border-border ps-3 md:ms-8"
-                  data-execution-parent={activity.card.executionParentId}
-                >
-                  {renderComment(activity.card, activity.at)}
-                </div>
-              )
-            }
             return (
               <Fragment key={activity.card.root.messageId}>
                 {!newestFirst && renderUnreadDivider?.(activity.card)}

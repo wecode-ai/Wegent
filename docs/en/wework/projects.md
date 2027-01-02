@@ -287,13 +287,17 @@ In a wide window, drag the right sidebar divider to resize the panel or double-c
 
 The **Assistant tasks** entry above the chat shows pending items from the visible Issue list and running counts from known collaboration tasks. Counts appear only for known work; unread task sources are not treated as zero. Opening it uses the existing work list without additional background polling.
 
+<a id="issue-discussion-runs"></a>
+
 On desktop, open **Issue details → Discussion** to see the newest comments and replies first. Use **By author**, **@Me** or **Unread** to filter messages. For messages longer than four lines, choose **Show full text** to read the rest.
 
 - Select the one-line quote in a reply to jump to the original comment or human assignment. If you start in **Unread**, the reply stays in the list when you return. Deleting the original removes the quote and keeps the reply.
 - Select **View conversation** to read the exchange from oldest to newest. Returning to the list restores your filters and moves keyboard focus back to the **View conversation** button on the original comment. In either view, **Reply** uses the same composer at the bottom.
 - If you haven't selected a reply target, sending posts a separate comment. Once saved, the discussion list scrolls to the new comment. If your filters would hide it, use the back button beside the comment to restore them. If sending fails, your view and draft stay in place.
 
-Each linked run shows its status below the related comment or reply. With permission, select **View execution** to open the task or reply in the discussion. Automatic assignments and execution records without a message do not count toward the discussion total. You can reply directly to human assignments. Open **My tasks** for linked work and **History** for Issue changes.
+Each linked run appears on its own line below the comment or reply text. Select the status of the run you want to inspect. If you can open the task, hovering over the status shows **View execution**. Runs without a linked comment or reply appear as separate entries in the discussion list.
+
+Automatic assignments and execution records without a message do not count toward the discussion total. You can reply directly to human assignments. Open **My tasks** for linked work and **History** for Issue changes.
 
 In the desktop Issue details, properties, linked tasks, discussion, and history have separate sections. When a linked task is waiting for command approval, open its native approval card within the Issue to review the command and choose whether to allow it. DingTalk AI Table Issues read their fields from the source table. Select a member field and enter the DingTalk user and organization IDs. Choose **Add member** for a multiple-member field or **Select member** for a single-member field, then choose **Save** to write back to the table.
 
