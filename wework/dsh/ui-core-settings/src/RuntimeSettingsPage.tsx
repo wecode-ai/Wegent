@@ -50,7 +50,9 @@ function createRuntimeSettingsResources({
   runtimeProfileApi: NonNullable<RuntimeSettingsPageProps['runtimeProfileApi']>
 }) {
   return {
-    profiles: createAsyncResource('settings/runtime-profiles', () => runtimeProfileApi.list()),
+    profiles: createAsyncResource('settings/runtime-profiles', signal =>
+      runtimeProfileApi.list(signal)
+    ),
     projects: createAsyncResource('settings/runtime-project-defaults', async signal => {
       const projects = await runtimeProfileApi.listProjectDefaults(signal)
       const projectDefaults = Object.fromEntries(
@@ -123,7 +125,8 @@ function RuntimeSettingsContent(
     creating ? resources.models.getSnapshot : getIdleResourceSnapshot
   )
   const profiles = snapshot.data ?? noProfiles
-  const { projects, projectDefaults } = projectSnapshot.data ?? noProjects
+  const { projects, projectDefaults } =
+    projectSnapshot.status === 'error' ? noProjects : (projectSnapshot.data ?? noProjects)
   const devices = deviceSnapshot.data ?? noDevices
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const pending = useRef(false)
@@ -402,6 +405,10 @@ function RuntimeSettingsContent(
                   disabled={busyKey !== null}
                   onClick={() => {
                     setError(null)
+                    // Another window may have reassigned a cached default.
+                    if (row.names.length > 0 && projectSnapshot.status === 'ready') {
+                      void resources.projects.reload()
+                    }
                     setDeleting({ id: row.profile.id, version: row.profile.version })
                   }}
                   aria-label={t('workbench.runtime_delete_target', { target: row.label })}
@@ -424,7 +431,7 @@ function RuntimeSettingsContent(
               <br />
               {deleting.summary}
               <br />
-              {deleting.names.length > 0
+              {projectSnapshot.status === 'ready' && deleting.names.length > 0
                 ? t('workbench.runtime_reassign', { projects: deleting.names.join(', ') })
                 : t('workbench.runtime_delete_impact')}
             </span>
@@ -440,7 +447,12 @@ function RuntimeSettingsContent(
             void perform(`delete:${id}`, async () => {
               try {
                 await runtimeProfileApi.delete(id, version)
-                if (resources.profiles.hasSubscribers()) await resources.profiles.reload()
+                if (resources.profiles.hasSubscribers()) {
+                  resources.profiles.update(current =>
+                    current?.filter(profile => profile.id !== id)
+                  )
+                  void resources.profiles.reload()
+                }
               } catch (cause) {
                 if (cause instanceof ApiError && (cause.status === 409 || cause.status === 404)) {
                   if (resources.profiles.hasSubscribers()) {

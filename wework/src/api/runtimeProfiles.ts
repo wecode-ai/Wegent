@@ -41,8 +41,8 @@ export function runtimeProfileIsRunnable(profile: RuntimeProfile): boolean {
 
 export function createRuntimeProfileApi(client: HttpClient) {
   return {
-    list() {
-      return client.get<RuntimeProfile[]>('/v1/runtime-profiles')
+    list(signal?: AbortSignal) {
+      return client.get<RuntimeProfile[]>('/v1/runtime-profiles', { cache: 'no-store', signal })
     },
     create(input: RuntimeProfileInput) {
       return client.post<RuntimeProfile>('/v1/runtime-profiles', input)
