@@ -268,7 +268,7 @@ pub(super) async fn submit(
     let id = digest(&(actor.id, &message.message_id))?;
     let request = digest(&(&route, &content, &message.context_id))?;
     let k = key(actor.id, &id);
-    let conflict = || FastApiError::detail(StatusCode::CONFLICT, "A2A request or context conflict");
+    let conflict = || FastApiError::conflict("A2A request or context conflict");
     if let Some(previous) = load::<Receipt>(state.redis.as_ref(), &k).await? {
         if previous.digest != request {
             return Err(conflict());
@@ -285,7 +285,7 @@ pub(super) async fn submit(
     }
     let permit = CAPACITY
         .try_acquire()
-        .map_err(|_| FastApiError::detail(StatusCode::TOO_MANY_REQUESTS, "A2A capacity reached"))?;
+        .map_err(|_| FastApiError::too_many_requests("A2A capacity reached"))?;
     let recipients = registry::resolve(
         state.resource_lookup(),
         &state.auth,

@@ -42,7 +42,7 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn switch_codex_account(&self, payload: Value) -> Result<Value, AppIpcError> {
         let account_id = string_field(&payload, "accountId")
             .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| AppIpcError::new("invalid_request", "accountId is required"))?;
+            .ok_or_else(|| AppIpcError::invalid_request("accountId is required"))?;
         let _restart_guard = codex_app_server_restart_gate().write().await;
         self.codex_app_server
             .mutate_auth_if_idle(|| activate_account(account_id.trim()))
@@ -57,7 +57,7 @@ impl RuntimeWorkRpcHandler {
         commit: wegent_execution_contracts::ipc::SocketCommit,
     ) -> Result<Value, AppIpcError> {
         let credentials: Value = serde_json::from_str(auth)
-            .map_err(|_| AppIpcError::new("invalid_request", "Invalid Codex credentials"))?;
+            .map_err(|_| AppIpcError::invalid_request("Invalid Codex credentials"))?;
         if !["/OPENAI_API_KEY", "/tokens/access_token"]
             .iter()
             .any(|key| {
@@ -67,20 +67,14 @@ impl RuntimeWorkRpcHandler {
                     .is_some_and(|value| !value.trim().is_empty())
             })
         {
-            return Err(AppIpcError::new(
-                "invalid_request",
-                "Missing Codex credentials",
-            ));
+            return Err(AppIpcError::invalid_request("Missing Codex credentials"));
         }
         if self.current_codex_turn_count() > 0 {
             return Ok(json!({"status":"busy"}));
         }
         let _guard = codex_app_server_restart_gate().write().await;
         if !commit(&mut || {}) {
-            return Err(AppIpcError::new(
-                "permission_denied",
-                "Device connection changed",
-            ));
+            return Err(AppIpcError::permission_denied("Device connection changed"));
         }
         let result = self
             .codex_app_server

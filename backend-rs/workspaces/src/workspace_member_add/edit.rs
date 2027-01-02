@@ -41,9 +41,7 @@ async fn edit(
     let owner:i32=tx.fetch_optional("SELECT user_id FROM kinds WHERE id=? AND kind='CollaborationWorkspace' AND is_active=1 FOR UPDATE",(workspace,)).await.map_err(internal_error)?.ok_or_else(crate::workspace_members::workspace_not_found)?;
     crate::workspace_members::check_locked_role(tx,workspace,owner,caller,"Maintainer").await?;
     if owner == target {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            if role.is_some() {
+        return Err(FastApiError::conflict(if role.is_some() {
                 "Workspace owner is immutable"
             } else {
                 "Workspace owner cannot be removed"
@@ -53,7 +51,7 @@ async fn edit(
         let mut member:WorkspaceMemberBody=tx.fetch_optional("SELECT m.id,u.id AS user_id,u.user_name,u.email,m.`role` FROM resource_members m
             JOIN users u ON u.id=? WHERE m.resource_type='Workspace' AND m.resource_id=? AND m.entity_type='user'
             AND m.entity_id=? AND m.status='approved' FOR UPDATE",(target,workspace,target.to_string())).await.map_err(internal_error)?
-            .ok_or_else(||FastApiError::detail(StatusCode::NOT_FOUND,"Workspace member not found"))?;
+            .ok_or_else(||FastApiError::not_found("Workspace member not found"))?;
         match role {
             Some(next)=>{
                 tx.execute("UPDATE resource_members SET `role`=?,updated_at=NOW() WHERE id=?",(next.stored(),member.id)).await.map_err(internal_error)?;

@@ -5,7 +5,6 @@
 //! Query parameters and FastAPI-compatible validation for the admin
 //! plugin-publication list.
 
-use brz_http_server::StatusCode;
 use chrono::{NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 
@@ -74,8 +73,7 @@ impl ListQuery {
         if let (Some(after), Some(before)) = (submitted_after, submitted_before)
             && after > before
         {
-            return Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
+            return Err(FastApiError::unprocessable_entity(
                 "submittedAfter must be earlier than or equal to submittedBefore",
             ));
         }

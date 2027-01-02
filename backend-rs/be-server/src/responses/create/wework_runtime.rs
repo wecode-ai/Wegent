@@ -13,6 +13,7 @@ use brz_redis::RedisService;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
+use wegent_protocol::JsonFields;
 
 use super::models::ModelSelection;
 use super::models::{base_cloud_model_config, cloud_model_config};
@@ -391,12 +392,11 @@ pub(super) async fn find_conversation(
     .await
     .map_err(|error| {
         tracing::error!(?error, "wework runtime task lookup failed");
-        FastApiError::detail(StatusCode::BAD_GATEWAY, error.to_string())
+        FastApiError::bad_gateway(error.to_string())
     })?;
     if result.get("success") != Some(&Value::Bool(true)) {
         let code = result
-            .get("code")
-            .and_then(Value::as_str)
+            .get_str("code")
             .unwrap_or("runtime_task_lookup_failed");
         let status = if code == "task_not_found" {
             StatusCode::NOT_FOUND
@@ -406,24 +406,16 @@ pub(super) async fn find_conversation(
         return Err(FastApiError::detail(
             status,
             result
-                .get("error")
-                .and_then(Value::as_str)
+                .get_str("error")
                 .unwrap_or("Task lookup failed")
                 .to_string(),
         ));
     }
-    let task: RuntimeTaskSummary = serde_json::from_value(
-        result.get("task").cloned().unwrap_or(Value::Null),
-    )
-    .map_err(|_| {
-        FastApiError::detail(
-            StatusCode::BAD_GATEWAY,
-            "Runtime returned invalid task metadata",
-        )
-    })?;
+    let task: RuntimeTaskSummary =
+        serde_json::from_value(result.get("task").cloned().unwrap_or(Value::Null))
+            .map_err(|_| FastApiError::bad_gateway("Runtime returned invalid task metadata"))?;
     if task.task_id != task_id {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_GATEWAY,
+        return Err(FastApiError::bad_gateway(
             "Runtime returned a different task identity",
         ));
     }
@@ -505,16 +497,14 @@ pub(super) async fn send_message(
     .await
     .map_err(|error| {
         tracing::error!(?error, "wework runtime send failed");
-        FastApiError::detail(StatusCode::BAD_GATEWAY, error.to_string())
+        FastApiError::bad_gateway(error.to_string())
     })?;
     if result.get("success") == Some(&Value::Bool(false))
         || result.get("accepted") == Some(&Value::Bool(false))
     {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             result
-                .get("error")
-                .and_then(Value::as_str)
+                .get_str("error")
                 .unwrap_or("Runtime rejected the task")
                 .to_string(),
         ));
@@ -668,10 +658,7 @@ pub(super) async fn ensure_owned_device(
     if routed.is_some() {
         return Ok(());
     }
-    Err(FastApiError::detail(
-        StatusCode::NOT_FOUND,
-        "Device not found or access denied",
-    ))
+    Err(FastApiError::not_found("Device not found or access denied"))
 }
 
 /// `native.ensure_device_online`: the owned device route plus its online entry.

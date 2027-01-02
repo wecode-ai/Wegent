@@ -93,16 +93,36 @@ macro_rules! invitation_scope {
     };
 }
 
-pub const INVITATION_SQL: &str = invitation_scope!(
-    "SELECT issue.id",
-    "loop_items issue",
-    "?",
-    "issue.id = ?",
-    "((issue.assignee_user_id = ? AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(project.metadata, '$.task_provider')), 'local') = 'local') OR EXISTS (SELECT 1 FROM loop_items invitation \
-         WHERE invitation.resource_type = 'collaborator' AND invitation.loop_item_id = issue.id \
-         AND invitation.user_id = ? AND (invitation.source='manual' OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(project.metadata, '$.task_provider')), 'local') = 'local')))",
-    " LIMIT 1"
-);
+macro_rules! point_invitation {
+    ($identity:literal) => {
+        invitation_scope!(
+            "SELECT issue.id",
+            "loop_items issue",
+            "?",
+            $identity,
+            "((issue.assignee_user_id = ? AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(project.metadata, '$.task_provider')), 'local') = 'local') OR EXISTS (SELECT 1 FROM loop_items invitation \
+                 WHERE invitation.resource_type = 'collaborator' AND invitation.loop_item_id = issue.id \
+                 AND invitation.user_id = ? AND (invitation.source='manual' OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(project.metadata, '$.task_provider')), 'local') = 'local')))",
+            " LIMIT 1"
+        )
+    };
+}
+
+pub const INVITATION_SQL: &str = point_invitation!("issue.id = ?");
+
+/// A lagging reader must not grant access through the Issue's previous project.
+pub async fn permits_read_in_project<M: Mysql>(
+    mysql: &M,
+    item_id: &str,
+    project_id: &str,
+    user_id: i32,
+) -> MysqlResult<bool> {
+    const SQL: &str = point_invitation!("issue.id = ? AND project.id = ?");
+    let row: Option<Invitation> = mysql
+        .fetch_optional(SQL, (user_id, item_id, project_id, user_id, user_id))
+        .await?;
+    Ok(row.is_some())
+}
 
 /// Include invitations before applying page order and limit. Project membership
 /// is not implied by a manual invitation to one Issue.

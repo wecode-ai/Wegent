@@ -3,7 +3,7 @@
 
 //! Compile native Team work from an authorized Team and a transient Task.
 //! Never persist the transient ids or look up a same-named Team under another owner.
-use super::{FastApiError, Intent, ModelSelection, RequestServices, StatusCode, Value, json};
+use super::{FastApiError, Intent, ModelSelection, RequestServices, Value, json};
 use crate::config::AuthConfig;
 use crate::permissions::ResourceLookup;
 use crate::responses::create::{
@@ -13,10 +13,7 @@ use crate::responses::create::{
 use wegent_execution_knowledge::{knowledge::AclContextSource, team_shared_for_use};
 
 fn inaccessible() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "Wegent Team is not accessible or active",
-    )
+    FastApiError::unprocessable_entity("Wegent Team is not accessible or active")
 }
 
 fn task_document(
@@ -141,14 +138,11 @@ pub(super) async fn build(
     crate::background_jobs::project::agents::readiness(state.resource_lookup(), &team, owner, None)
         .await
         .map_err(|error| {
-            FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                if shared {
-                    "Wegent Team is not runnable".to_owned()
-                } else {
-                    format!("Wegent Team is not runnable: {error}")
-                },
-            )
+            FastApiError::unprocessable_entity(if shared {
+                "Wegent Team is not runnable".to_owned()
+            } else {
+                format!("Wegent Team is not runnable: {error}")
+            })
         })?;
     let model = model?;
     let directory = state

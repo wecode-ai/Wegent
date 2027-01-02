@@ -5,6 +5,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use wegent_protocol::JsonFields;
 
 use crate::mcp_response::{error_response, result_response, McpResponse};
 use serde::Deserialize;
@@ -135,7 +136,7 @@ async fn run_with_io(
                 continue;
             }
         };
-        if request.get("method").and_then(Value::as_str) == Some("notifications/cancelled") {
+        if request.get_str("method") == Some("notifications/cancelled") {
             if let Some(id) = request.get("id") {
                 write_response(
                     &mut output,
@@ -213,10 +214,7 @@ async fn handle_request(
     request: &Value,
 ) -> Option<McpResponse> {
     let id = request.get("id").cloned();
-    let method = request
-        .get("method")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let method = request.get_str("method").unwrap_or_default();
     match method {
         "notifications/initialized" => None,
         "initialize" => id.map(|id| {
@@ -252,7 +250,10 @@ async fn handle_request(
             } else {
                 bridge_request(
                     client,
-                    json!({ "action": "callTool", "name": name, "arguments": arguments }),
+                    json!({
+                        "action": "callTool", "name": name, "arguments": arguments,
+                        "approvalScope": script_state.approval_scope,
+                    }),
                 )
                 .await
             };
@@ -293,10 +294,9 @@ async fn bridge_request_with_record(
         ));
     }
     let body: Value = response.json().await.map_err(|error| error.to_string())?;
-    if body.get("ok").and_then(Value::as_bool) != Some(true) {
+    if body.get_bool("ok") != Some(true) {
         return Err(body
-            .get("error")
-            .and_then(Value::as_str)
+            .get_str("error")
             .unwrap_or("Computer use tool failed")
             .to_owned());
     }
@@ -308,7 +308,7 @@ async fn bridge_request_with_record(
 fn describe_tools(mut catalog: Value) -> Value {
     if let Some(tools) = catalog.as_array_mut() {
         for tool in tools {
-            let description = match tool.get("name").and_then(Value::as_str) {
+            let description = match tool.get_str("name") {
                 Some("run_steps") => "Use list_windows to choose pid and window_id. Batch known actions with fresh element_token values or window coordinates. Use delivery_mode:background. Stops at the first failure. Set observe:{} for one final accessibility diff, or observe:{include_screenshot:true} for an image. Use run_script to look up controls or branch between actions.",
                 Some("run_script") => {
                     if let Some(properties) = tool.pointer_mut("/inputSchema/properties").and_then(Value::as_object_mut) {
@@ -333,12 +333,11 @@ fn describe_tools(mut catalog: Value) -> Value {
 
 fn mcp_tool_result(result: Value) -> Value {
     let structured_content = result
-        .get("structuredJson")
-        .and_then(Value::as_str)
+        .get_str("structuredJson")
         .and_then(|value| serde_json::from_str::<Value>(value).ok())
         .filter(|value| !value.is_null());
     let mut content = Vec::new();
-    if let Some(text) = result.get("text").and_then(Value::as_str) {
+    if let Some(text) = result.get_str("text") {
         let duplicates_structure = structured_content.as_ref().is_some_and(|structured| {
             serde_json::from_str::<Value>(text).is_ok_and(|text_json| &text_json == structured)
         });
@@ -346,12 +345,11 @@ fn mcp_tool_result(result: Value) -> Value {
             content.push(json!({ "type": "text", "text": text }));
         }
     }
-    if let Some(images) = result.get("images").and_then(Value::as_array) {
+    if let Some(images) = result.get_array("images") {
         for image in images {
-            if let (Some(data), Some(mime_type)) = (
-                image.get("dataBase64").and_then(Value::as_str),
-                image.get("mimeType").and_then(Value::as_str),
-            ) {
+            if let (Some(data), Some(mime_type)) =
+                (image.get_str("dataBase64"), image.get_str("mimeType"))
+            {
                 content.push(json!({ "type": "image", "data": data, "mimeType": mime_type }));
             }
         }
@@ -361,7 +359,7 @@ fn mcp_tool_result(result: Value) -> Value {
     }
     let mut response = json!({
         "content": content,
-        "isError": result.get("isError").and_then(Value::as_bool).unwrap_or(false)
+        "isError": result.get_bool("isError").unwrap_or(false)
     });
     if let Some(structured_content) = structured_content {
         response["structuredContent"] = structured_content;

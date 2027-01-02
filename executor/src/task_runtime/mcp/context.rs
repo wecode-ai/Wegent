@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use wegent_protocol::JsonFields;
 
 impl SpaceMcpRequestContext {
     // The transport is shared by concurrent tasks. Resolve against this task's
@@ -30,7 +31,7 @@ pub(crate) fn is_independent_issue_origin(origin: &Value) -> bool {
 pub(super) fn space_context_grant(
     request: &ExecutionRequest,
 ) -> Result<Option<SpaceContextGrant>, String> {
-    let origin = request.extra.get("origin").and_then(Value::as_object);
+    let origin = request.extra.get_object("origin");
     let origin_value = |camel: &str, snake: &str| {
         origin.and_then(|value| value.get(camel).or_else(|| value.get(snake)))
     };
@@ -58,18 +59,14 @@ pub(super) fn space_context_grant(
             .and_then(|value| value.get("userId"))
             .and_then(Value::as_i64)
             .is_some()
-        && origin.is_some_and(|value| {
-            value.get("type").and_then(Value::as_str) == Some("issue_dispatch")
-        });
+        && origin.is_some_and(|value| value.get_str("type") == Some("issue_dispatch"));
     let stand_in_conversation = stand_in_issue
         && origin.and_then(|value| value.get("publicConversation")) == Some(&Value::Bool(true));
     let dispatched = has_role
         || (!human_assignment
             && !stand_in_conversation
             && (dispatch_id.is_some()
-                || origin.is_some_and(|value| {
-                    value.get("type").and_then(Value::as_str) == Some("issue_dispatch")
-                })));
+                || origin.is_some_and(|value| value.get_str("type") == Some("issue_dispatch"))));
     if dispatched && role.is_none() {
         return Err("Issue dispatch requires a valid manager or executor role".to_owned());
     }
@@ -95,12 +92,10 @@ pub(super) fn space_context_grant(
             && origin.and_then(|value| value.get("publicConversation"))
                 == Some(&Value::Bool(false))
             && origin.is_some_and(|value| {
-                matches!(
-                    value.get("trigger").and_then(Value::as_str),
-                    Some("comment" | "mention")
-                ) && value.get("triggerCommentId").and_then(id_value).is_some()
+                matches!(value.get_str("trigger"), Some("comment" | "mention"))
+                    && value.get("triggerCommentId").and_then(id_value).is_some()
                     && matches!(
-                        value.get("feedbackScope").and_then(Value::as_str),
+                        value.get_str("feedbackScope"),
                         Some("independent_all" | "independent_mention" | "independent_following")
                     )
             })
@@ -144,8 +139,7 @@ pub(super) fn space_context_grant(
                 // Connection deliveries have a separate operation ID for deduplication.
                 let turn = request
                     .extra
-                    .get("manager_event_turn")
-                    .and_then(Value::as_str)
+                    .get_str("manager_event_turn")
                     .unwrap_or(&request.subtask_id);
                 (!turn.is_empty()).then(|| turn.to_owned())
             }),

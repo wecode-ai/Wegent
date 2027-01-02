@@ -12,16 +12,8 @@ import { UsersRound, Loader2, TagsIcon } from 'lucide-react'
 import { PencilIcon, TrashIcon } from '@heroicons/react/24/outline'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { adminApis, AdminPublicTeam } from '@/apis/admin'
 import UnifiedAddButton from '@/components/common/UnifiedAddButton'
 import PublicTeamEditDialog from './PublicTeamEditDialog'
@@ -264,23 +256,18 @@ const PublicTeamList: React.FC = () => {
       />
 
       {/* Delete Confirmation Dialog */}
-      <AlertDialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('public_teams.confirm.delete_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('public_teams.confirm.delete_message', { name: selectedTeam?.name })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
-            <AlertDialogAction onClick={handleDeleteTeam} className="bg-error hover:bg-error/90">
-              {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              {t('common.delete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmationDialog
+        open={isDeleteDialogOpen}
+        onOpenChange={setIsDeleteDialogOpen}
+        title={t('public_teams.confirm.delete_title')}
+        description={t('public_teams.confirm.delete_message', { name: selectedTeam?.name })}
+      >
+        <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
+        <AlertDialogAction onClick={handleDeleteTeam} className="bg-error hover:bg-error/90">
+          {saving && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+          {t('common.delete')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
     </div>
   )
 }

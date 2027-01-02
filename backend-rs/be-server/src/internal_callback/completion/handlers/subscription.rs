@@ -340,8 +340,6 @@ mod tests {
     use super::*;
     use crate::internal_callback::completion::Tables;
 
-    use brz_redis::{EncodeRedisArg, EncodeRedisArgs, FromRedisBulk, RedisResult, RedisValues};
-
     /// Cancelled and failed runs release their container like completed ones;
     /// on a node with 2 to 4 slots, two cancelled runs left none free.
     #[test]
@@ -373,61 +371,7 @@ mod tests {
     struct NoRedis;
 
     impl Redis for NoRedis {
-        async fn get<K, R>(&self, _key: K) -> RedisResult<Option<R>>
-        where
-            K: EncodeRedisArg + Send,
-            R: FromRedisBulk + Send,
-        {
-            unreachable!("runtime cleanup issues no Redis read")
-        }
-
-        async fn set<K, V>(&self, _key: K, _value: V) -> RedisResult<()>
-        where
-            K: EncodeRedisArg + Send,
-            V: EncodeRedisArg + Send,
-        {
-            unreachable!("runtime cleanup issues no Redis write")
-        }
-
-        async fn mget<K, R>(&self, _keys: K) -> RedisResult<Vec<Option<R>>>
-        where
-            K: EncodeRedisArgs + Send,
-            R: FromRedisBulk + Send,
-        {
-            unreachable!("runtime cleanup issues no Redis read")
-        }
-
-        async fn del_many<K>(&self, _keys: K) -> RedisResult<i64>
-        where
-            K: EncodeRedisArgs + Send,
-        {
-            unreachable!("runtime cleanup issues no Redis write")
-        }
-
-        async fn pfcount<K>(&self, _keys: K) -> RedisResult<i64>
-        where
-            K: EncodeRedisArgs + Send,
-        {
-            unreachable!("runtime cleanup issues no Redis read")
-        }
-
-        async fn hget<K, F, R>(&self, _key: K, _field: F) -> RedisResult<Option<R>>
-        where
-            K: EncodeRedisArg + Send,
-            F: EncodeRedisArg + Send,
-            R: FromRedisBulk + Send,
-        {
-            unreachable!("runtime cleanup issues no Redis read")
-        }
-
-        async fn hmget<K, F, R>(&self, _key: K, _fields: F) -> RedisResult<RedisValues<R>>
-        where
-            K: EncodeRedisArg + Send,
-            F: EncodeRedisArgs + Send,
-            R: FromRedisBulk + Send,
-        {
-            unreachable!("runtime cleanup issues no Redis read")
-        }
+        wegent_backend_test_support::redis_stubs!(reject "runtime cleanup must not access Redis");
     }
 
     fn tables() -> Tables {
@@ -769,6 +713,13 @@ mod tests {
     }
 
     impl brz_mysql::Mysql for TransactionCapture {
+        wegent_backend_test_support::mysql_read_stubs! {
+            shared;
+            fetch_optional => panic!("the handler reads inside the transaction"),
+            fetch_one => panic!("the handler reads inside the transaction"),
+            fetch_all => panic!("the handler reads inside the transaction"),
+        }
+
         type Transaction = CapturedTransaction;
 
         fn with_route<R: brz_mysql::MysqlRouting + 'static>(
@@ -794,24 +745,6 @@ mod tests {
             panic!("the executor updates must run inside the transaction")
         }
 
-        async fn fetch_optional<S, A, T>(&self, _: S, _: A) -> brz_mysql::MysqlResult<Option<T>>
-        where
-            S: AsRef<str> + Send,
-            A: brz_mysql::MysqlArgs + Send,
-            T: brz_mysql::FromMysqlRow + Send,
-        {
-            panic!("the handler reads inside the transaction")
-        }
-
-        async fn fetch_one<S, A, T>(&self, _: S, _: A) -> brz_mysql::MysqlResult<T>
-        where
-            S: AsRef<str> + Send,
-            A: brz_mysql::MysqlArgs + Send,
-            T: brz_mysql::FromMysqlRow + Send,
-        {
-            panic!("the handler reads inside the transaction")
-        }
-
         fn fetch<'service, S, A, T>(
             &'service self,
             _: S,
@@ -823,15 +756,6 @@ mod tests {
             T: brz_mysql::FromMysqlRow + Send + 'service,
         {
             futures_util::stream::once(async { panic!("the handler reads inside the transaction") })
-        }
-
-        async fn fetch_all<S, A, T>(&self, _: S, _: A) -> brz_mysql::MysqlResult<Vec<T>>
-        where
-            S: AsRef<str> + Send,
-            A: brz_mysql::MysqlArgs + Send,
-            T: brz_mysql::FromMysqlRow + Send,
-        {
-            panic!("the handler reads inside the transaction")
         }
 
         async fn with_transaction<T, F>(&self, operation: F) -> brz_mysql::MysqlResult<T>

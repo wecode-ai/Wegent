@@ -4,16 +4,8 @@
 
 'use client'
 
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { useTranslation } from '@/hooks/useTranslation'
 import { Loader2 } from 'lucide-react'
 
@@ -35,35 +27,32 @@ const OutboundTokenDeleteDialog: React.FC<OutboundTokenDeleteDialogProps> = ({
   const { t } = useTranslation('admin')
 
   return (
-    <AlertDialog open={!!deleteTarget} onOpenChange={onOpenChange}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{t('outbound_tokens.common.delete_confirm_title')}</AlertDialogTitle>
-          <AlertDialogDescription>
-            {deleteTarget?.type === 'issuer'
-              ? t('outbound_tokens.issuers.delete_confirm_message', {
-                  name: deleteTarget.issuer.name,
-                })
-              : t('outbound_tokens.signing_keys.delete_confirm_message', {
-                  name: deleteTarget?.key.name,
-                })}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel disabled={isDeleting}>{t('common:actions.cancel')}</AlertDialogCancel>
-          <AlertDialogAction
-            onClick={event => {
-              event.preventDefault()
-              onConfirm()
-            }}
-            disabled={isDeleting}
-          >
-            {isDeleting && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
-            {t('common:actions.delete')}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <ConfirmationDialog
+      open={!!deleteTarget}
+      onOpenChange={onOpenChange}
+      title={t('outbound_tokens.common.delete_confirm_title')}
+      description={
+        deleteTarget?.type === 'issuer'
+          ? t('outbound_tokens.issuers.delete_confirm_message', {
+              name: deleteTarget.issuer.name,
+            })
+          : t('outbound_tokens.signing_keys.delete_confirm_message', {
+              name: deleteTarget?.key.name,
+            })
+      }
+    >
+      <AlertDialogCancel disabled={isDeleting}>{t('common:actions.cancel')}</AlertDialogCancel>
+      <AlertDialogAction
+        onClick={event => {
+          event.preventDefault()
+          onConfirm()
+        }}
+        disabled={isDeleting}
+      >
+        {isDeleting && <Loader2 className="w-4 h-4 mr-2 animate-spin" />}
+        {t('common:actions.delete')}
+      </AlertDialogAction>
+    </ConfirmationDialog>
   )
 }
 

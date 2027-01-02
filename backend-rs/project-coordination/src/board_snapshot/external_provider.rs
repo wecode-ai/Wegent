@@ -479,19 +479,14 @@ pub enum RequestError {
 impl RequestError {
     /// The source's `_request` exception mapping.
     pub fn into_fastapi(self) -> crate::http_compat::FastApiError {
-        use brz_http_server::StatusCode;
         match self {
-            Self::NotFound => {
-                crate::http_compat::FastApiError::detail(StatusCode::NOT_FOUND, "TODO not found")
+            Self::NotFound => crate::http_compat::FastApiError::not_found("TODO not found"),
+            Self::Failed(error) => crate::http_compat::FastApiError::bad_gateway(format!(
+                "{PROVIDER_REQUEST_FAILED_PREFIX}{error}"
+            )),
+            Self::InvalidJson => {
+                crate::http_compat::FastApiError::internal_server_error("Internal server error")
             }
-            Self::Failed(error) => crate::http_compat::FastApiError::detail(
-                StatusCode::BAD_GATEWAY,
-                format!("{PROVIDER_REQUEST_FAILED_PREFIX}{error}"),
-            ),
-            Self::InvalidJson => crate::http_compat::FastApiError::detail(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Internal server error",
-            ),
         }
     }
 }
@@ -519,9 +514,7 @@ pub async fn create_issue(
     description: &str,
     labels: &[String],
 ) -> Result<serde_json::Value, crate::http_compat::FastApiError> {
-    let conflict = |reason| {
-        crate::http_compat::FastApiError::detail(brz_http_server::StatusCode::CONFLICT, reason)
-    };
+    let conflict = |reason| crate::http_compat::FastApiError::conflict(reason);
     let (config, token) = resolve_provider_config(jwt_key, project).map_err(conflict)?;
     let repository = provider_repository(&config).map_err(conflict)?;
     let provider = project.task_provider();
@@ -673,9 +666,7 @@ pub async fn set_issue_closed(
     number: i64,
     closed: bool,
 ) -> Result<serde_json::Value, crate::http_compat::FastApiError> {
-    let conflict = |reason| {
-        crate::http_compat::FastApiError::detail(brz_http_server::StatusCode::CONFLICT, reason)
-    };
+    let conflict = |reason| crate::http_compat::FastApiError::conflict(reason);
     let (config, token) = resolve_provider_config(jwt_key, project).map_err(conflict)?;
     let repository = provider_repository(&config).map_err(conflict)?;
     let provider = project.task_provider();

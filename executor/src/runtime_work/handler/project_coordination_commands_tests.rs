@@ -211,9 +211,7 @@ async fn cloud_command_protocol_keeps_actor_device_and_structured_error_boundari
             ),
         )
         .with_state(submitted.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+    let (url, server) = crate::test_http::serve_http(app).await;
     let registered = Arc::new(Mutex::new(Some("app-record-42".to_owned())));
     let mut handler = RuntimeWorkRpcHandler::new("actual-host", "/bin/false")
         .with_backend_device_route(registered.clone());
@@ -345,9 +343,7 @@ async fn missing_cloud_project_version_never_becomes_a_valid_null_revision() {
             "/api/v1/cloud-projects/1001",
             get(|| async { Json(json!({"id":"1001","name":"Project"})) }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+    let (url, server) = crate::test_http::serve_http(app).await;
     let mut handler = RuntimeWorkRpcHandler::new("runner-a", "/bin/false");
     handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {
         backend_url: url,

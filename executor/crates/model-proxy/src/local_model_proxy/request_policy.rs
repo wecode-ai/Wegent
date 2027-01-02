@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::HashSet;
+use wegent_protocol::JsonFields;
 
 use axum::http::StatusCode;
 use serde::Deserialize;
@@ -59,28 +60,22 @@ pub(super) struct PreparedRequest {
 /// Validate forced choices instead of silently changing the requested tool.
 pub(super) fn retain_function_tools(request: &mut Value) -> Result<(), HttpError> {
     if let Some(tools) = request.get_mut("tools").and_then(Value::as_array_mut) {
-        tools.retain(|tool| tool.get("type").and_then(Value::as_str) == Some("function"));
+        tools.retain(|tool| tool.get_str("type") == Some("function"));
     }
     let choice = &request["tool_choice"];
-    let valid_choice = match choice.get("type").and_then(Value::as_str) {
+    let valid_choice = match choice.get_str("type") {
         Some("function") => true,
-        Some("allowed_tools") => {
-            choice
-                .get("tools")
-                .and_then(Value::as_array)
-                .is_some_and(|tools| {
-                    !tools.is_empty()
-                        && tools.iter().all(|tool| {
-                            tool.get("type").and_then(Value::as_str) == Some("function")
-                        })
-                })
-        }
+        Some("allowed_tools") => choice.get_array("tools").is_some_and(|tools| {
+            !tools.is_empty()
+                && tools
+                    .iter()
+                    .all(|tool| tool.get_str("type") == Some("function"))
+        }),
         Some(_) => false,
         None => {
             choice.as_str() != Some("required")
                 || request
-                    .get("tools")
-                    .and_then(Value::as_array)
+                    .get_array("tools")
                     .is_some_and(|tools| !tools.is_empty())
         }
     };
@@ -103,16 +98,15 @@ pub(super) fn strip_incompatible_responses_history_ids(request: &mut Value) -> b
     };
     let mut changed = false;
     for item in items.iter_mut().filter_map(Value::as_object_mut) {
-        let Some(id) = item.get("id").and_then(Value::as_str) else {
+        let Some(id) = item.get_str("id") else {
             continue;
         };
-        let incompatible = match item.get("type").and_then(Value::as_str) {
+        let incompatible = match item.get_str("type") {
             Some("custom_tool_call") => id.starts_with("fc_") || id.starts_with("tsc_"),
             Some("function_call") => id.starts_with("ctc_") || id.starts_with("tsc_"),
             Some("tool_search_call") => id.starts_with("fc_") || id.starts_with("ctc_"),
             Some("message") => {
-                id.starts_with(LEGACY_EVENT_PREFIX)
-                    && item.get("role").and_then(Value::as_str) == Some("user")
+                id.starts_with(LEGACY_EVENT_PREFIX) && item.get_str("role") == Some("user")
             }
             _ => false,
         };

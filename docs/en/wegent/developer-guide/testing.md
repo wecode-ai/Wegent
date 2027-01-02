@@ -524,10 +524,16 @@ runs may restore the default-branch cache, but they do not save another copy:
   OpenCode, Claude Code, and Kimi Code share the integrity-locked npm install
   defined by `.github/claude-code-cli/package-lock.json`.
 - Rust unit tests, the Windows check, release and snapshot binaries, and the
-  macOS memory gate use sccache. The `main` warmup runs the same Electron
-  desktop build on `macos-14`; non-`main` jobs access the shared compiler cache
+  macOS memory gate use sccache. The `main` warmup builds the ARM64 desktop app on
+  `macos-15`. Release and snapshot jobs compile x64 on demand. Jobs outside
+  `main` access the shared compiler cache
   in read-only mode. If sccache installation is temporarily unavailable, jobs
   emit a warning and compile without the cache instead of failing.
+- On macOS, `main` saves the Executor and backend Cargo targets after the native
+  build succeeds and before packaging Electron. Each write includes the run ID
+  and attempt so an interrupted upload cannot block the next write. A matching
+  dependency digest avoids another upload. Cargo revalidates targets from
+  other digests. Final binaries still require an exact source digest match.
 - Wework Desktop Core E2E retains its `main`-owned Cargo target cache because
   several desktop jobs must reuse the same complete binary output.
 - Platform E2E, Release, and Snapshot Docker BuildKit caches live in

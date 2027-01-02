@@ -99,8 +99,7 @@ async fn import_contexts(
             .map_err(HttpError::internal)?
             .ok_or_else(|| FastApiError::not_found("Attachment context not found"))?;
         if context.context_type != "attachment" || context.status != "ready" {
-            return Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
+            return Err(FastApiError::unprocessable_entity(
                 "Attachment context is not ready",
             ));
         }
@@ -109,14 +108,10 @@ async fn import_contexts(
                 .await
                 .map_err(|_| FastApiError::internal())?
                 .ok_or_else(|| {
-                    FastApiError::detail(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "Attachment content is unavailable",
-                    )
+                    FastApiError::unprocessable_entity("Attachment content is unavailable")
                 })?;
         if bytes.len() > max {
-            return Err(FastApiError::detail(
-                StatusCode::PAYLOAD_TOO_LARGE,
+            return Err(FastApiError::payload_too_large(
                 "TODO attachment is too large",
             ));
         }
@@ -151,7 +146,7 @@ async fn import_contexts(
         }
         if pending.is_empty(){return Ok(Completion::Rollback(existing));}
         for (p,_,key) in &pending {
-            delivery_storage::write_attachment(&http,key,&p.bytes,&p.mime).await.map_err(|_|FastApiError::detail(StatusCode::SERVICE_UNAVAILABLE,"Delivery object storage is unavailable"))?;
+            delivery_storage::write_attachment(&http,key,&p.bytes,&p.mime).await.map_err(|_|FastApiError::service_unavailable("Delivery object storage is unavailable"))?;
             written.push(key.clone());
         }
         let schema=LoopNodeSchema::load(tx).await.map_err(HttpError::internal)?;

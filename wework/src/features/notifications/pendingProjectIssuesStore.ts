@@ -163,13 +163,24 @@ export function createPendingProjectIssuesStore({
       })
     )
   }
+  const pending = new Map<Store, ReturnType<typeof setTimeout>>()
+  function scheduleRefresh(store: Store) {
+    if (!listeners.size) return
+    clearTimeout(pending.get(store))
+    pending.set(
+      store,
+      setTimeout(() => {
+        pending.delete(store)
+        void refresh(store)
+      }, 200)
+    )
+  }
   const connect = () => {
     const generation = ++epoch
     void refresh()
     const releases: (() => void)[] = []
     const stopMyWork = local?.subscribeMyWorkChanges?.(() => void refresh('local'))
     if (stopMyWork) releases.push(stopMyWork)
-    const pending = new Map<Store, ReturnType<typeof setTimeout>>()
     for (const [store, client] of [
       ['local', localClient],
       ['backend', cloudClient],
@@ -179,14 +190,7 @@ export function createPendingProjectIssuesStore({
       const key = `live:${store}`
       const onChange = () => {
         if (generation !== epoch || !listeners.size) return
-        clearTimeout(pending.get(store))
-        pending.set(
-          store,
-          setTimeout(() => {
-            pending.delete(store)
-            void refresh(store)
-          }, 200)
-        )
+        scheduleRefresh(store)
       }
       const start = async () => {
         failedSubscriptions.delete(store)
@@ -215,6 +219,7 @@ export function createPendingProjectIssuesStore({
   }
   return {
     getSnapshot: () => snapshot,
+    scheduleRefresh,
     refresh(onlyStore?: Store) {
       // A list refresh cannot restore a listener removed by a failed connection.
       for (const [store, start] of [...failedSubscriptions]) {

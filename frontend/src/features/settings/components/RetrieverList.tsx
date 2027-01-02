@@ -31,16 +31,8 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import RetrieverEditDialog from './RetrieverEditDialog'
 import { resourceLibraryApi } from '@/apis/resourceLibrary'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { retrieverApis, UnifiedRetriever } from '@/apis/retrievers'
 import type { BaseRole } from '@/types/base-role'
 import type { Group } from '@/types/group'
@@ -73,7 +65,6 @@ interface RetrieverListProps {
   scope?: 'personal' | 'group' | 'all'
   groupName?: string
   groupRoleMap?: Map<string, BaseRole>
-  onEditResource?: (namespace: string) => void
   sourceControls?: ReactNode
   sortControls?: ReactNode
   sourceFilter?: ManagedResourceSourceFilter
@@ -101,7 +92,6 @@ const RetrieverList: React.FC<RetrieverListProps> = ({
   scope = 'personal',
   groupName,
   groupRoleMap,
-  onEditResource,
   sourceControls,
   sortControls,
   sourceFilter = 'all',
@@ -325,11 +315,6 @@ const RetrieverList: React.FC<RetrieverListProps> = ({
 
   const handleEdit = (retriever: UnifiedRetriever) => {
     if (retriever.isReference) return
-
-    // Notify parent to update group selector if editing a group resource
-    if (onEditResource && retriever.namespace && retriever.namespace !== 'default') {
-      onEditResource(retriever.namespace)
-    }
 
     setEditingRetriever(retriever)
     setDialogOpen(true)
@@ -686,80 +671,68 @@ const RetrieverList: React.FC<RetrieverListProps> = ({
       />
 
       {/* Delete Confirmation Dialog */}
-      <AlertDialog
+      <ConfirmationDialog
         open={!!deleteConfirmRetriever && referencedKnowledgeBaseNames.length === 0}
         onOpenChange={open => {
           if (!open && !isDeleting) {
             setDeleteConfirmRetriever(null)
           }
         }}
+        title={t(
+          deleteConfirmRetriever?.isReference
+            ? 'common:actions.unbind_confirm_title'
+            : 'common:retrievers.delete_confirm_title'
+        )}
+        description={t(
+          deleteConfirmRetriever?.isReference
+            ? 'common:actions.unbind_confirm_message'
+            : 'common:retrievers.delete_confirm_message',
+          { name: deleteConfirmRetriever?.name }
+        )}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
+        <AlertDialogCancel disabled={isDeleting}>{t('common:actions.cancel')}</AlertDialogCancel>
+        <AlertDialogAction
+          onClick={handleDelete}
+          disabled={isDeleting}
+          className="bg-error hover:bg-error/90"
+        >
+          {isDeleting ? (
+            <div className="flex items-center">
+              <svg
+                className="animate-spin -ml-1 mr-2 h-4 w-4"
+                xmlns="http://www.w3.org/2000/svg"
+                fill="none"
+                viewBox="0 0 24 24"
+              >
+                <circle
+                  className="opacity-25"
+                  cx="12"
+                  cy="12"
+                  r="10"
+                  stroke="currentColor"
+                  strokeWidth="4"
+                ></circle>
+                <path
+                  className="opacity-75"
+                  fill="currentColor"
+                  d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+                ></path>
+              </svg>
               {t(
                 deleteConfirmRetriever?.isReference
-                  ? 'common:actions.unbind_confirm_title'
-                  : 'common:retrievers.delete_confirm_title'
+                  ? 'common:actions.unbinding'
+                  : 'common:actions.deleting'
               )}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t(
-                deleteConfirmRetriever?.isReference
-                  ? 'common:actions.unbind_confirm_message'
-                  : 'common:retrievers.delete_confirm_message',
-                { name: deleteConfirmRetriever?.name }
-              )}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={isDeleting}>
-              {t('common:actions.cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleDelete}
-              disabled={isDeleting}
-              className="bg-error hover:bg-error/90"
-            >
-              {isDeleting ? (
-                <div className="flex items-center">
-                  <svg
-                    className="animate-spin -ml-1 mr-2 h-4 w-4"
-                    xmlns="http://www.w3.org/2000/svg"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                  >
-                    <circle
-                      className="opacity-25"
-                      cx="12"
-                      cy="12"
-                      r="10"
-                      stroke="currentColor"
-                      strokeWidth="4"
-                    ></circle>
-                    <path
-                      className="opacity-75"
-                      fill="currentColor"
-                      d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
-                    ></path>
-                  </svg>
-                  {t(
-                    deleteConfirmRetriever?.isReference
-                      ? 'common:actions.unbinding'
-                      : 'common:actions.deleting'
-                  )}
-                </div>
-              ) : (
-                t(
-                  deleteConfirmRetriever?.isReference
-                    ? 'common:actions.unbind'
-                    : 'common:actions.delete'
-                )
-              )}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+            </div>
+          ) : (
+            t(
+              deleteConfirmRetriever?.isReference
+                ? 'common:actions.unbind'
+                : 'common:actions.delete'
+            )
+          )}
+        </AlertDialogAction>
+      </ConfirmationDialog>
     </>
   )
 }

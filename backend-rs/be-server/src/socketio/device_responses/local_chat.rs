@@ -6,6 +6,7 @@
 
 use brz_redis::RedisService;
 use serde_json::{Map, Value, json};
+use wegent_protocol::JsonFields;
 
 /// `LocalTaskResponsesHandler.emit_execution_event`.
 pub(super) async fn emit_local_execution_event(
@@ -52,8 +53,7 @@ pub(super) fn local_chat_frame(
                 Value::String(
                     event
                         .data
-                        .get("shell_type")
-                        .and_then(Value::as_str)
+                        .get_str("shell_type")
                         .filter(|value| !value.is_empty())
                         .unwrap_or("Codex")
                         .to_string(),
@@ -183,11 +183,11 @@ fn local_tool_block(event: &crate::internal_callback::event::ExecutionEvent) -> 
         event.tool_use_id.as_deref().unwrap_or_default(),
         event.tool_name.as_deref().unwrap_or_default(),
         event.tool_input.as_ref(),
-        event.data.get("display_name").and_then(Value::as_str),
-        event.data.get("tool_protocol").and_then(Value::as_str),
-        event.data.get("server_label").and_then(Value::as_str),
+        event.data.get_str("display_name"),
+        event.data.get_str("tool_protocol"),
+        event.data.get_str("server_label"),
     );
-    if event.data.get("argument_status").and_then(Value::as_str) == Some("streaming") {
+    if event.data.get_str("argument_status") == Some("streaming") {
         block.insert(
             "status".into(),
             Value::String("generating_arguments".into()),
@@ -219,10 +219,7 @@ pub(super) fn local_tool_update_payload(
             payload.insert("status".into(), json!("pending"));
         }
         "tool_result" => {
-            let failed = matches!(
-                event.data.get("status").and_then(Value::as_str),
-                Some("error" | "failed")
-            );
+            let failed = matches!(event.data.get_str("status"), Some("error" | "failed"));
             payload.insert(
                 "status".into(),
                 json!(if failed { "error" } else { "done" }),

@@ -26,5 +26,6 @@ wegent-python-compat.workspace = true
 wegent-runtime-work.workspace = true
 
 [dev-dependencies]
+wegent-backend-test-support.workspace = true
 futures-util = { workspace = true, features = ["std"] }
 tokio = { workspace = true, features = ["macros", "rt"] }

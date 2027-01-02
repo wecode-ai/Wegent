@@ -650,6 +650,7 @@ mod tests {
     }
 
     impl Redis for ScriptCapture {
+        wegent_backend_test_support::redis_stubs!(get, set, mget, del_many, pfcount, hget);
         async fn command<R>(&self, command: Cmd) -> RedisResult<R>
         where
             R: FromRedisValue + Send,
@@ -688,53 +689,6 @@ mod tests {
             arguments.encode_args(&mut command)?;
             self.record(&command);
             R::from_redis_value(&RedisValue::Int(1))
-        }
-
-        async fn get<K, R>(&self, _key: K) -> RedisResult<Option<R>>
-        where
-            K: EncodeRedisArg + Send,
-            R: FromRedisBulk + Send,
-        {
-            Ok(None)
-        }
-
-        async fn set<K, V>(&self, _key: K, _value: V) -> RedisResult<()>
-        where
-            K: EncodeRedisArg + Send,
-            V: EncodeRedisArg + Send,
-        {
-            Ok(())
-        }
-
-        async fn mget<K, R>(&self, _keys: K) -> RedisResult<Vec<Option<R>>>
-        where
-            K: EncodeRedisArgs + Send,
-            R: FromRedisBulk + Send,
-        {
-            Ok(Vec::new())
-        }
-
-        async fn del_many<K>(&self, _keys: K) -> RedisResult<i64>
-        where
-            K: EncodeRedisArgs + Send,
-        {
-            Ok(0)
-        }
-
-        async fn pfcount<K>(&self, _keys: K) -> RedisResult<i64>
-        where
-            K: EncodeRedisArgs + Send,
-        {
-            Ok(0)
-        }
-
-        async fn hget<K, F, R>(&self, _key: K, _field: F) -> RedisResult<Option<R>>
-        where
-            K: EncodeRedisArg + Send,
-            F: EncodeRedisArg + Send,
-            R: FromRedisBulk + Send,
-        {
-            Ok(None)
         }
 
         async fn hmget<K, F, R>(&self, _key: K, _fields: F) -> RedisResult<RedisValues<R>>

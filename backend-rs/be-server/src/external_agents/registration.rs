@@ -45,7 +45,7 @@ async fn create(
     let (_, role) = authorized_project(mysql, project_id, actor)
         .await
         .map_err(database)?
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Cloud project not found"))?;
+        .ok_or_else(|| FastApiError::not_found("Cloud project not found"))?;
     if !members::has_permission(role, "Maintainer") {
         return Err(FastApiError::forbidden(
             "Project administration is required",
@@ -122,7 +122,7 @@ async fn connection(
     let (_, role) = authorized_project(mysql, project_id, user.0.id)
         .await
         .map_err(database)?
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Cloud project not found"))?;
+        .ok_or_else(|| FastApiError::not_found("Cloud project not found"))?;
     if !members::has_permission(role, "Maintainer") {
         return Err(FastApiError::forbidden(
             "Project administration is required",
@@ -142,7 +142,7 @@ async fn connection(
         .await
         .map_err(database)?;
     let connected = recent
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Worker not found"))?
+        .ok_or_else(|| FastApiError::not_found("Worker not found"))?
         .0
         != 0;
     Ok(json!({"connected":connected}))

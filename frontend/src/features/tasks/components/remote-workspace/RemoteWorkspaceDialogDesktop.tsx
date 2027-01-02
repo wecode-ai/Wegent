@@ -8,16 +8,8 @@ import { Download, Maximize2, Minimize2, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { type RemoteWorkspaceTreeEntry } from '@/apis/remoteWorkspace'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
@@ -524,27 +516,22 @@ export function RemoteWorkspaceDialogDesktop({
         </div>
       </footer>
 
-      <AlertDialog open={isDownloadConfirmOpen} onOpenChange={setIsDownloadConfirmOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('remote_workspace.download_confirm.title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('remote_workspace.download_confirm.description', {
-                count: downloadableSelectedCount,
-              })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('remote_workspace.actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              className="border-primary bg-primary text-white hover:bg-primary/90"
-              onClick={handleConfirmDownloadSelectedEntries}
-            >
-              {t('remote_workspace.actions.download')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmationDialog
+        open={isDownloadConfirmOpen}
+        onOpenChange={setIsDownloadConfirmOpen}
+        title={t('remote_workspace.download_confirm.title')}
+        description={t('remote_workspace.download_confirm.description', {
+          count: downloadableSelectedCount,
+        })}
+      >
+        <AlertDialogCancel>{t('remote_workspace.actions.cancel')}</AlertDialogCancel>
+        <AlertDialogAction
+          className="border-primary bg-primary text-white hover:bg-primary/90"
+          onClick={handleConfirmDownloadSelectedEntries}
+        >
+          {t('remote_workspace.actions.download')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
 
       {isPreviewDialogOpen && previewEntry && (
         <div

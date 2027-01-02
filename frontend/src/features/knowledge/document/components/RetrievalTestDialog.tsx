@@ -6,25 +6,15 @@
 
 import { useState, useCallback, useEffect, useMemo } from 'react'
 import { Search, FileText, Target, ChevronDown, ChevronUp, Settings2 } from 'lucide-react'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { Badge } from '@/components/ui/badge'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Label } from '@/components/ui/label'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -289,15 +279,17 @@ export function RetrievalTestDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="max-w-4xl max-h-[85vh] flex flex-col">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
+      <DialogPanel
+        className="max-w-4xl max-h-[85vh] flex flex-col"
+        heading={
+          <>
             <Target className="w-5 h-5 text-primary" />
             {t('knowledge:document.retrievalTest.title')}
-          </DialogTitle>
-          <DialogDescription>{t('knowledge:document.retrievalTest.description')}</DialogDescription>
-        </DialogHeader>
-
+          </>
+        }
+        headingClassName="flex items-center gap-2"
+        description={t('knowledge:document.retrievalTest.description')}
+      >
         <div className="flex-1 flex gap-4 min-h-0 overflow-hidden">
           {/* Left side - Query input */}
           <div className="flex-1 flex flex-col min-w-0">
@@ -350,23 +342,19 @@ export function RetrievalTestDialog({
                         <Label className="text-xs text-text-secondary">
                           {t('knowledge:document.retrieval.retrievalMode')}
                         </Label>
-                        <Select
+                        <SelectField
                           value={testConfig.retrieval_mode}
                           onValueChange={(value: RetrievalMethodType) =>
                             setTestConfig(prev => ({ ...prev, retrieval_mode: value }))
                           }
+                          className="h-9 text-sm"
                         >
-                          <SelectTrigger className="h-9 text-sm">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {supportedMethods.map(method => (
-                              <SelectItem key={method} value={method}>
-                                {getRetrievalModeText(method)}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
+                          {supportedMethods.map(method => (
+                            <SelectItem key={method} value={method}>
+                              {getRetrievalModeText(method)}
+                            </SelectItem>
+                          ))}
+                        </SelectField>
                       </div>
 
                       {/* Score Threshold */}
@@ -617,7 +605,7 @@ export function RetrievalTestDialog({
             </div>
           </div>
         </div>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

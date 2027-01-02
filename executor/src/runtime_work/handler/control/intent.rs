@@ -274,8 +274,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(resolved);
         }
         if cursor.is_some() {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "Model search cursors require the ACP runtime",
             ));
         }
@@ -524,7 +523,7 @@ fn is_online(value: &Value) -> bool {
 }
 
 fn invalid_response(message: &str) -> AppIpcError {
-    AppIpcError::new("invalid_response", message)
+    AppIpcError::invalid_response(message)
 }
 
 fn project_page(catalog: Value, args: &Value) -> Result<Value, AppIpcError> {
@@ -564,7 +563,7 @@ fn project_page(catalog: Value, args: &Value) -> Result<Value, AppIpcError> {
             .decode(cursor)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .ok_or_else(|| AppIpcError::new("bad_request", "Invalid project cursor"))?;
+            .ok_or_else(|| AppIpcError::bad_request("Invalid project cursor"))?;
         items.retain(|item| {
             *item
                 > (

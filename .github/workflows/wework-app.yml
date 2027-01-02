@@ -289,9 +289,29 @@ jobs:
         with:
           ref: ${{ needs.prepare-release.outputs.release_sha }}
 
+      - name: Resolve native Rust toolchain
+        id: rust
+        shell: bash
+        env:
+          CARGO_TARGET: ${{ matrix.cargo_target }}
+        run: |
+          set -euo pipefail
+          version="$(cat .github/ci/rust-toolchain)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          # Native runners may already have the pinned compiler under the stable alias.
+          if compiler="$(rustc -vV)" &&
+             grep -Fxq "release: $version" <<< "$compiler" &&
+             grep -Fxq "host: $CARGO_TARGET" <<< "$compiler"; then
+            echo "$compiler"
+          else
+            echo "install=$version" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up Rust
+        if: steps.rust.outputs.install != ''
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8
         with:
+          toolchain: ${{ steps.rust.outputs.install }}
           targets: ${{ matrix.cargo_target }}
 
       - name: Set up compiler cache
@@ -974,9 +994,38 @@ jobs:
             "$notes" \
             "${{ needs.prepare-release.outputs.release_sha }}"
 
+      - name: Check release workflow revisions
+        id: release-scope
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          bash .github/scripts/check-release-tag-revision.sh "$RELEASE_TAG"
+          if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
+            exit 0
+          fi
+          git fetch --no-tags origin "refs/heads/$DEFAULT_BRANCH"
+          changes="$(git diff --name-only HEAD FETCH_HEAD -- .github/workflows)"
+          [[ -n "$changes" ]] || exit 0
+          # Never grant workflow access to a release from an unmerged branch.
+          [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]
+          git merge-base --is-ancestor HEAD FETCH_HEAD
+          echo "historical=true" >> "$GITHUB_OUTPUT"
+
+      - name: Authorize historical release tag
+        if: steps.release-scope.outputs.historical == 'true'
+        id: historical-tag-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID || secrets.RELEASE_APP_ID || vars.RELEASE_APP_CLIENT_ID || secrets.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
       - name: Create or update draft release
         env:
-          GH_TOKEN: ${{ steps.release-app-token.outputs.token }}
+          GH_TOKEN: ${{ steps.historical-tag-token.outputs.token || steps.release-app-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_SHA: ${{ needs.prepare-release.outputs.release_sha }}
           RELEASE_TAG: ${{ needs.prepare-release.outputs.release_tag }}
@@ -1046,7 +1095,7 @@ jobs:
 
       - name: Publish version release
         env:
-          GH_TOKEN: ${{ steps.release-app-token.outputs.token }}
+          GH_TOKEN: ${{ steps.historical-tag-token.outputs.token || steps.release-app-token.outputs.token }}
           PRERELEASE: ${{ needs.prepare-release.outputs.prerelease }}
           RELEASE_TAG: ${{ needs.prepare-release.outputs.release_tag }}
         run: |

@@ -112,42 +112,34 @@ fn cleanup_summary_response(results: Vec<Value>, deleted: bool) -> Value {
     let target_count = results
         .iter()
         .map(|result| {
-            result
-                .get("targetCount")
-                .and_then(Value::as_u64)
+            result.get_u64("targetCount")
                 .unwrap_or(0)
         })
         .sum::<u64>();
     let cleanable_count = results
         .iter()
         .map(|result| {
-            result
-                .get("cleanableCount")
-                .and_then(Value::as_u64)
+            result.get_u64("cleanableCount")
                 .unwrap_or(0)
         })
         .sum::<u64>();
     let skipped_count = results
         .iter()
         .map(|result| {
-            result
-                .get("skippedCount")
-                .and_then(Value::as_u64)
+            result.get_u64("skippedCount")
                 .unwrap_or(0)
         })
         .sum::<u64>();
     let error_count = results
         .iter()
         .map(|result| {
-            result
-                .get("errorCount")
-                .and_then(Value::as_u64)
+            result.get_u64("errorCount")
                 .unwrap_or(0)
         })
         .sum::<u64>();
     let total_bytes = results
         .iter()
-        .map(|result| result.get("bytes").and_then(Value::as_u64).unwrap_or(0))
+        .map(|result| result.get_u64("bytes").unwrap_or(0))
         .sum::<u64>();
 
     json!({

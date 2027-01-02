@@ -126,8 +126,7 @@ impl RuntimeWorkRpcHandler {
                 .as_deref()
                 != Some(target)
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Conversation does not match the source session strategy",
             ));
         }
@@ -162,9 +161,7 @@ impl RuntimeWorkRpcHandler {
             });
             if let Some(link) = self.local_task_link(&id) {
                 if link.status == "archived" {
-                    return Err(AppIpcError::new(
-                        "bad_request",
-                        format!("Work \"{}\" from \"{}\" is archived. Restore it from recent activities before continuing.", link.title, event["source"]["name"].as_str().unwrap_or("this source")),
+                    return Err(AppIpcError::bad_request(format!("Work \"{}\" from \"{}\" is archived. Restore it from recent activities before continuing.", link.title, event["source"]["name"].as_str().unwrap_or("this source")),
                     ));
                 }
                 self.validate_followup_role(store, user, role, &link)

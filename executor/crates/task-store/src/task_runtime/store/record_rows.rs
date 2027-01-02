@@ -1,6 +1,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
+use wegent_protocol::JsonFields;
 
 pub(super) fn project_agent_runtime(metadata: &Value) -> &str {
     metadata["runtime"].as_str().unwrap_or("codex")
@@ -33,30 +34,20 @@ pub(super) fn map_chat_agent(row: LoopItem) -> ChatAgent {
         namespace: text("namespace", "default"),
         name,
         runtime: project_agent_runtime(&metadata).to_owned(),
-        model: metadata
-            .get("model")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
-        model_type: metadata
-            .get("model_type")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
+        model: metadata.get_str("model").map(ToOwned::to_owned),
+        model_type: metadata.get_str("model_type").map(ToOwned::to_owned),
         model_namespace: text("model_namespace", "default"),
         allowed_models: metadata
-            .get("allowed_models")
-            .and_then(Value::as_array)
+            .get_array("allowed_models")
             .cloned()
             .unwrap_or_else(|| {
                 metadata
-                    .get("model")
-                    .and_then(Value::as_str)
+                    .get_str("model")
                     .map(|model| {
                         vec![json!({
                             "name": model,
                             "type": metadata.get("model_type"),
-                            "namespace": metadata
-                                .get("model_namespace")
-                                .and_then(Value::as_str)
+                            "namespace": metadata.get_str("model_namespace")
                                 .unwrap_or("default"),
                         })]
                     })
@@ -65,21 +56,17 @@ pub(super) fn map_chat_agent(row: LoopItem) -> ChatAgent {
         capability_description: text("capability_description", ""),
         category: text("category", "other"),
         capability_mode: metadata
-            .get("capability_mode")
-            .and_then(Value::as_str)
+            .get_str("capability_mode")
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| {
                 let has_manual_capabilities = metadata
-                    .get("plugins")
-                    .and_then(Value::as_array)
+                    .get_array("plugins")
                     .is_some_and(|items| !items.is_empty())
                     || metadata
-                        .get("additional_skills")
-                        .and_then(Value::as_array)
+                        .get_array("additional_skills")
                         .is_some_and(|items| !items.is_empty())
                     || metadata
-                        .get("mcp_servers")
-                        .and_then(Value::as_object)
+                        .get_object("mcp_servers")
                         .is_some_and(|items| !items.is_empty());
                 if has_manual_capabilities {
                     "manual".to_owned()
@@ -93,24 +80,17 @@ pub(super) fn map_chat_agent(row: LoopItem) -> ChatAgent {
         execution_environment: text("execution_environment", "local"),
         execution_mode: text("execution_mode", "auto"),
         execution_device_id: metadata
-            .get("execution_device_id")
-            .and_then(Value::as_str)
+            .get_str("execution_device_id")
             .map(ToOwned::to_owned),
         max_concurrent_executions: metadata
-            .get("max_concurrent_executions")
-            .and_then(Value::as_u64)
+            .get_u64("max_concurrent_executions")
             .filter(|value| (1..=20).contains(value))
             .unwrap_or(1),
         workspace_policy: text("workspace_policy", "project"),
-        local_project_id: metadata.get("local_project_id").and_then(Value::as_i64),
-        plugins: metadata
-            .get("plugins")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default(),
+        local_project_id: metadata.get_i64("local_project_id"),
+        plugins: metadata.get_array("plugins").cloned().unwrap_or_default(),
         additional_skills: metadata
-            .get("additional_skills")
-            .and_then(Value::as_array)
+            .get_array("additional_skills")
             .cloned()
             .unwrap_or_default(),
         mcp_servers: metadata
@@ -261,7 +241,7 @@ pub(super) fn map_comment(row: &Row<'_>) -> rusqlite::Result<LocalComment> {
             .is_some_and(|value| !value.is_null());
     let assistant_publication = metadata
         .get("assistant_publication")
-        .filter(|value| value.get("verified").and_then(Value::as_bool) == Some(true));
+        .filter(|value| value.get_bool("verified") == Some(true));
     let published_by = assistant_publication
         .and_then(|value| value.get("published_by"))
         .and_then(Value::as_str);
@@ -516,27 +496,19 @@ pub(super) fn map_execution(row: &Row<'_>) -> rusqlite::Result<LocalExecution> {
             .as_str()
             .unwrap_or_default()
             .to_owned(),
-        agent_model: agent_metadata
-            .get("model")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
-        agent_local_project_id: agent_metadata
-            .get("local_project_id")
-            .and_then(Value::as_i64),
+        agent_model: agent_metadata.get_str("model").map(ToOwned::to_owned),
+        agent_local_project_id: agent_metadata.get_i64("local_project_id"),
         agent_max_concurrent_executions: agent_metadata
-            .get("max_concurrent_executions")
-            .and_then(Value::as_u64)
+            .get_u64("max_concurrent_executions")
             .filter(|value| (1..=20).contains(value))
             .unwrap_or(1),
         agent_plugins: agent_metadata
-            .get("plugins")
-            .and_then(Value::as_array)
+            .get_array("plugins")
             .cloned()
             .unwrap_or_default(),
         agent_runtime: project_agent_runtime(&agent_metadata).to_owned(),
         agent_additional_skills: agent_metadata
-            .get("additional_skills")
-            .and_then(Value::as_array)
+            .get_array("additional_skills")
             .cloned()
             .unwrap_or_default(),
         agent_bots: agent_metadata["bot"].clone(),
@@ -562,8 +534,7 @@ pub(super) fn execution_agent_name(
 
 pub(super) fn chat_agent_display_name(metadata: &Value) -> Option<&str> {
     metadata
-        .get("display_name")
-        .and_then(Value::as_str)
+        .get_str("display_name")
         .map(str::trim)
         .filter(|value| !value.is_empty())
 }

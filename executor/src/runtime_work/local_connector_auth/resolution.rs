@@ -34,14 +34,13 @@ fn request_identity(payload: &Value) -> Result<(String, Option<String>), AppIpcE
     let plugin_key = string_field(payload, "pluginKey")
         .or_else(|| string_field(payload, "plugin_key"))
         .filter(|key| native_cache_segment(key))
-        .ok_or_else(|| AppIpcError::new("bad_request", "Invalid or missing pluginKey"))?;
+        .ok_or_else(|| AppIpcError::bad_request("Invalid or missing pluginKey"))?;
     let marketplace = string_field(payload, "marketplaceId");
     if marketplace
         .as_ref()
         .is_some_and(|id| !native_cache_segment(id))
     {
-        return Err(AppIpcError::new(
-            "bad_request",
+        return Err(AppIpcError::bad_request(
             "Invalid plugin marketplace identity",
         ));
     }

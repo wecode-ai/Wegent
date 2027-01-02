@@ -87,7 +87,7 @@ async fn owned_execution(
     execution_id: i64,
     user_id: i32,
 ) -> Result<ExecutionRow, FastApiError> {
-    state.mysql.fetch_optional(format!("SELECT {EXECUTION_COLUMNS} FROM background_executions WHERE background_executions.id = {execution_id} AND background_executions.user_id = {user_id} LIMIT 1"),()).await.map_err(internal_error)?.ok_or_else(||FastApiError::detail(StatusCode::NOT_FOUND,"Execution not found"))
+    state.mysql.fetch_optional(format!("SELECT {EXECUTION_COLUMNS} FROM background_executions WHERE background_executions.id = {execution_id} AND background_executions.user_id = {user_id} LIMIT 1"),()).await.map_err(internal_error)?.ok_or_else(||FastApiError::not_found("Execution not found"))
 }
 
 #[brz_http_server::delete("/api/subscriptions/executions/:execution_id")]
@@ -102,13 +102,10 @@ async fn delete_execution(
         row.status.as_str(),
         "COMPLETED" | "COMPLETED_SILENT" | "FAILED" | "CANCELLED"
     ) {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!(
-                "Cannot delete execution in {} state. Please cancel it first.",
-                row.status
-            ),
-        ));
+        return Err(FastApiError::bad_request(format!(
+            "Cannot delete execution in {} state. Please cancel it first.",
+            row.status
+        )));
     }
     state.mysql.with_transaction(async |tx|{
  tx.execute(format!("DELETE FROM background_executions WHERE background_executions.id = {execution_id}"),()).await?;

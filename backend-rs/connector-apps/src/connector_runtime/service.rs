@@ -7,7 +7,6 @@
 //! Ports `ConnectorRuntimeService.list_tools` and the pieces of
 //! `_connected_apps`, `_upstream_tools`, `_tool_from_upstream`, `_server_config`
 //! and `_risk_hints` it exercises.
-use brz_http_server::StatusCode;
 use brz_mysql::Mysql;
 use serde_json::{Map, Value, json};
 
@@ -147,10 +146,7 @@ where
             {
                 Ok(upstream) => upstream,
                 Err(mcp::McpError::Busy) if scoped => {
-                    return Err(FastApiError::detail(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "MCP discovery busy",
-                    ));
+                    return Err(FastApiError::service_unavailable("MCP discovery busy"));
                 }
                 Err(error) => {
                     tracing::warn!(connector=%app.slug,%error,"skipping unavailable connector");
@@ -233,10 +229,7 @@ where
     M: Mysql,
 {
     let Some((app_slug, upstream_name)) = wegent_protocol::connector::split_tool(name) else {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Invalid connector tool name",
-        ));
+        return Err(FastApiError::bad_request("Invalid connector tool name"));
     };
     let app_row = db::find_connector_app_by_slug(mysql, &app_slug)
         .await
@@ -291,8 +284,7 @@ pub(crate) fn http_definition(
 ) -> Result<http_tools::HttpTool, FastApiError> {
     let definition = http_tools::definition(app, upstream_name).map_err(|error| {
         tracing::error!(connector = %app.slug, %error, "connector HTTP tool configuration is invalid");
-        FastApiError::detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        FastApiError::internal_server_error(
             "Connector HTTP tool configuration is invalid",
         )
     })?;
@@ -327,32 +319,24 @@ pub(crate) async fn call_http_tool(
             }
             Ok(tool_call_response(call))
         }
-        Err(HttpToolError::Busy) => Err(FastApiError::detail(
-            StatusCode::TOO_MANY_REQUESTS,
+        Err(HttpToolError::Busy) => Err(FastApiError::too_many_requests(
             HttpToolError::Busy.to_string(),
         )),
-        Err(HttpToolError::InvalidArguments(message)) => Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            message,
-        )),
-        Err(HttpToolError::InvalidSchema) => Err(FastApiError::detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        Err(HttpToolError::InvalidArguments(message)) => {
+            Err(FastApiError::unprocessable_entity(message))
+        }
+        Err(HttpToolError::InvalidSchema) => Err(FastApiError::internal_server_error(
             "Connector HTTP tool schema is invalid",
         )),
-        Err(HttpToolError::InvalidConfiguration) => Err(FastApiError::detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        Err(HttpToolError::InvalidConfiguration) => Err(FastApiError::internal_server_error(
             "Connector HTTP tool configuration is invalid",
         )),
-        Err(HttpToolError::Upstream(message)) => {
-            Err(FastApiError::detail(StatusCode::BAD_GATEWAY, message))
-        }
+        Err(HttpToolError::Upstream(message)) => Err(FastApiError::bad_gateway(message)),
         Err(HttpToolError::Unauthorized(message)) => {
             Err(
                 authorization_failure(mysql, app, user, attempted_access, &message)
                     .await
-                    .unwrap_or_else(|| {
-                        FastApiError::detail(StatusCode::BAD_GATEWAY, tool_failure_detail(&message))
-                    }),
+                    .unwrap_or_else(|| FastApiError::bad_gateway(tool_failure_detail(&message))),
             )
         }
     }
@@ -398,14 +382,12 @@ async fn call_mcp_tool<M: Mysql>(
         )
         .await
         .map_err(|error| match error {
-            mcp::McpError::Busy => {
-                FastApiError::detail(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
-            }
+            mcp::McpError::Busy => FastApiError::service_unavailable(error.to_string()),
             mcp::McpError::Unauthorized(_) => FastApiError::unauthorized(format!(
                 "Connector '{}' requires authorization",
                 app.slug
             )),
-            _ => FastApiError::detail(StatusCode::BAD_GATEWAY, "Connector discovery failed"),
+            _ => FastApiError::bad_gateway("Connector discovery failed"),
         })?;
         let tool = tools
             .iter()
@@ -607,15 +589,13 @@ where
     M: Mysql,
 {
     if matches!(error, mcp::McpError::Busy) {
-        return FastApiError::detail(StatusCode::SERVICE_UNAVAILABLE, error.to_string());
+        return FastApiError::service_unavailable(error.to_string());
     }
     tracing::error!(connector = %app.slug, %error, "connector tool call failed");
     let message = error.to_string();
     authorization_failure(mysql, app, user, attempted_access, &message)
         .await
-        .unwrap_or_else(|| {
-            FastApiError::detail(StatusCode::BAD_GATEWAY, tool_failure_detail(&message))
-        })
+        .unwrap_or_else(|| FastApiError::bad_gateway(tool_failure_detail(&message)))
 }
 
 /// `_mark_expired_on_auth_error`: a rejected credential expires exactly the
@@ -676,14 +656,12 @@ fn session_error(slug: &str, error: SessionError) -> FastApiError {
         SessionError::AuthorizationRequired => {
             FastApiError::unauthorized(format!("Connector '{slug}' requires authorization"))
         }
-        SessionError::Crypto => FastApiError::detail(
-            StatusCode::SERVICE_UNAVAILABLE,
-            format!("Connector '{slug}' credential cannot be decrypted"),
-        ),
-        SessionError::Provider(_) => FastApiError::detail(
-            StatusCode::SERVICE_UNAVAILABLE,
-            format!("Connector '{slug}' token refresh is unavailable"),
-        ),
+        SessionError::Crypto => FastApiError::service_unavailable(format!(
+            "Connector '{slug}' credential cannot be decrypted"
+        )),
+        SessionError::Provider(_) => FastApiError::service_unavailable(format!(
+            "Connector '{slug}' token refresh is unavailable"
+        )),
         SessionError::Database(error) => database_error(error),
     }
 }

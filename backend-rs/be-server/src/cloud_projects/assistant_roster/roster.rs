@@ -1,5 +1,4 @@
 use crate::user_reader::UserByIdReader;
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
 use serde::Deserialize;
@@ -80,8 +79,7 @@ fn validate_input(input: &RosterUpsert) -> Result<(), FastApiError> {
         )
         || !valid_endpoint_identity(&input.endpoint_ref, input.user_id, input.role_id.trim())
     {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Invalid project assistant roster entry",
         ));
     }
@@ -117,9 +115,8 @@ async fn upsert_project_assistant_roster(
     #[auth] user: SessionUser,
     body: Value,
 ) -> Result<ProjectAssistantRosterEntry, FastApiError> {
-    let mut input: RosterUpsert = serde_json::from_value(body).map_err(|_| {
-        FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid roster body")
-    })?;
+    let mut input: RosterUpsert = serde_json::from_value(body)
+        .map_err(|_| FastApiError::unprocessable_entity("Invalid roster body"))?;
     input.role_id = input.role_id.trim().to_string();
     input.endpoint_ref = input.endpoint_ref.trim().to_string();
     input.display_name = input.display_name.trim().to_string();
@@ -227,10 +224,7 @@ async fn upsert_project_assistant_roster(
         endpoint_ref: input.endpoint_ref.trim().to_string(),
         endpoint_kind: endpoint_kind(&input.endpoint_ref)
             .ok_or_else(|| {
-                FastApiError::detail(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "Invalid project assistant roster entry",
-                )
+                FastApiError::unprocessable_entity("Invalid project assistant roster entry")
             })?
             .into(),
         display_name: input.display_name.trim().to_string(),

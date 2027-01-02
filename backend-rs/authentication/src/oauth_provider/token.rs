@@ -22,12 +22,7 @@ async fn form(content_type: &str, body: &[u8], required: &str) -> Result<Form> {
             .map(|(k, v)| (k.into_owned(), v.into_owned()))
             .collect()
     } else if mime.eq_ignore_ascii_case("multipart/form-data") {
-        let malformed = || {
-            FastApiError::detail(
-                StatusCode::BAD_REQUEST,
-                "There was an error parsing the body",
-            )
-        };
+        let malformed = || FastApiError::bad_request("There was an error parsing the body");
         let data: brz_http_server::Multipart =
             brz_http_server::__private::multipart(body, Some(content_type.as_bytes()))
                 .await

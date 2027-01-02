@@ -10,7 +10,6 @@ use super::super::{
     internal_error,
 };
 use crate::http_compat::FastApiError;
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, MysqlTransaction};
 use serde_json::{Value, json};
@@ -20,12 +19,7 @@ pub(in crate::collaboration_agent_access) fn positive_id(value: &str) -> Result<
         .parse::<i64>()
         .ok()
         .filter(|id| *id > 0 && id.to_string() == value)
-        .ok_or_else(|| {
-            FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Invalid group directory ID",
-            )
-        })
+        .ok_or_else(|| FastApiError::unprocessable_entity("Invalid group directory ID"))
 }
 
 #[derive(FromMysqlRow)]

@@ -80,10 +80,10 @@ impl RuntimeWorkRpcHandler {
     pub(super) fn stand_in_assignment_tasks(&self, payload: Value) -> Result<Value, AppIpcError> {
         let user = payload["userId"]
             .as_i64()
-            .ok_or_else(|| AppIpcError::new("bad_request", "userId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("userId is required"))?;
         let assignments = payload["assignments"]
             .as_array()
-            .ok_or_else(|| AppIpcError::new("bad_request", "assignments is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("assignments is required"))?;
         let mut links: Vec<RuntimeTaskLink> = self
             .store
             .stand_in_assignment_task_summaries(user, assignments)
@@ -137,14 +137,14 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let project = string_field(&payload, "projectId")
             .filter(|id| !id.is_empty())
-            .ok_or_else(|| AppIpcError::new("bad_request", "projectId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("projectId is required"))?;
         let user_id = payload["userId"]
             .as_i64()
-            .ok_or_else(|| AppIpcError::new("bad_request", "userId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("userId is required"))?;
         let project_store = payload["projectStore"]
             .as_str()
             .filter(|value| matches!(*value, "local" | "cloud"))
-            .ok_or_else(|| AppIpcError::new("bad_request", "projectStore is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("projectStore is required"))?;
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         if !save {
             let mut settings = store
@@ -200,16 +200,16 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) async fn run_stand_in(&self, payload: Value) -> Result<Value, AppIpcError> {
         let project = string_field(&payload, "projectId")
-            .ok_or_else(|| AppIpcError::new("bad_request", "projectId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("projectId is required"))?;
         let issue_id = string_field(&payload, "issueId")
-            .ok_or_else(|| AppIpcError::new("bad_request", "issueId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("issueId is required"))?;
         let user = payload["userId"]
             .as_i64()
-            .ok_or_else(|| AppIpcError::new("bad_request", "userId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("userId is required"))?;
         let local = match payload["projectStore"].as_str() {
             Some("local") => true,
             Some("cloud") => false,
-            _ => return Err(AppIpcError::new("bad_request", "projectStore is required")),
+            _ => return Err(AppIpcError::bad_request("projectStore is required")),
         };
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         let kind = if local { "local" } else { "cloud" };
@@ -262,8 +262,7 @@ impl RuntimeWorkRpcHandler {
             .await?
         };
         if issue["cloud_project_id"] != project {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Issue does not belong to this project",
             ));
         }
@@ -361,7 +360,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let user_id = payload["userId"]
             .as_i64()
-            .ok_or_else(|| AppIpcError::new("bad_request", "userId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("userId is required"))?;
         let include_disabled = payload["includeDisabled"] == true;
         let rows = self
             .personal_stand_in_projects(user_id, include_disabled)
@@ -1029,7 +1028,7 @@ impl RuntimeWorkRpcHandler {
     pub(super) fn load_stand_in_team(&self, config: &Value) -> Result<Value, AppIpcError> {
         let user = config["userId"]
             .as_i64()
-            .ok_or_else(|| AppIpcError::new("bad_request", "Stand-in owner is missing"))?;
+            .ok_or_else(|| AppIpcError::bad_request("Stand-in owner is missing"))?;
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         let reference = config["teamRef"].as_str().ok_or_else(|| {
             AppIpcError::new(
@@ -1093,7 +1092,7 @@ impl RuntimeWorkRpcHandler {
         let config = if let Some(name) = config["taskModelName"].as_str() {
             let user = config["userId"]
                 .as_i64()
-                .ok_or_else(|| AppIpcError::new("bad_request", "Stand-in owner is missing"))?;
+                .ok_or_else(|| AppIpcError::bad_request("Stand-in owner is missing"))?;
             resolved_config = config.clone();
             resolved_config["model"] = super::dispatch::boxed_rpc(|| {
                 self.resolve_assistant_task_model(
@@ -1279,7 +1278,7 @@ impl RuntimeWorkRpcHandler {
             payload["modelSelection"] = json!({"modelName":payload["modelId"],"modelType":payload["modelType"],"options":payload["modelOptions"]});
         }
         let mut request = execution_request(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "Invalid stand-in execution request"))?;
+            .ok_or_else(|| AppIpcError::bad_request("Invalid stand-in execution request"))?;
         super::creation::apply_creation_options(&mut request, &payload)?;
         payload["executionRequest"] = json!(request);
         payload["executionRequest"]["team_ref"] = agent["id"].clone();

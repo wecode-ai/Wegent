@@ -84,7 +84,7 @@ async function readQuestions(
       if (retryAt.size >= MAX_MISSING_ISSUES) retryAt.delete(retryAt.keys().next().value!)
       retryAt.set(key, nextRead)
     }
-    logInteractionLoadFailure('transcript', error, item.task.address)
+    logInteractionLoadFailure('issue-access', error, item.task.address)
     return null
   }
 }
@@ -120,7 +120,7 @@ export function createIssueQuestionEnricher(
     if (!listed) {
       const identity = issueQuestionIdentity(question)
       if (identity && issueQuestionIdentities(inbox()).has(identity)) return null
-      return { ...question, replyUnavailable: true }
+      return { ...question, replyUnavailable: true, replyLookupFailed: true }
     }
     const itemId = question.payload.itemId ?? question.payload.item_id
     const shared = listed.byRequest.get(JSON.stringify([question.task.address.taskId, itemId]))

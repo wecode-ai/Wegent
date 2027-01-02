@@ -33,7 +33,6 @@
 use std::collections::{HashMap, HashSet};
 use wegent_python_compat::py_set_order::SetOrder;
 
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction, MysqlTransactionService};
 use serde_json::{Map, Value, json};
 use wegent_access::workspace_visibility::readable_workspace_ids_sql;
@@ -178,7 +177,7 @@ pub struct RunnerCatalogQuery {
 
 /// FastAPI's unhandled-exception response.
 fn internal_error() -> FastApiError {
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 /// A dependency failure logged before the source's generic 500 mapping.
@@ -188,7 +187,7 @@ fn dependency_error(error: brz_mysql::MysqlError) -> FastApiError {
 }
 
 fn catalog_failure() -> FastApiError {
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 /// `db.query(Kind).filter_by(user_id=..., namespace="default", kind="Device",
@@ -528,10 +527,7 @@ async fn runner_catalog_rows(
         {
             Some(ids) => Some(ids),
             None => {
-                return Err(FastApiError::detail(
-                    StatusCode::NOT_FOUND,
-                    "Cloud project not found",
-                ));
+                return Err(FastApiError::not_found("Cloud project not found"));
             }
         },
         None => None,
@@ -577,10 +573,7 @@ async fn runner_catalog_rows(
     if let Some(filter) = device_id {
         devices.retain(|device| device.id.to_string() == filter || route(device) == filter);
         if devices.is_empty() {
-            return Err(FastApiError::detail(
-                brz_http_server::StatusCode::NOT_FOUND,
-                "Execution environment not found",
-            ));
+            return Err(FastApiError::not_found("Execution environment not found"));
         }
     }
     let statuses = execution_environment_statuses(presence, &devices).await;

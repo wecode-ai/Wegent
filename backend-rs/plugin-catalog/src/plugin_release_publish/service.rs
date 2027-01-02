@@ -11,7 +11,6 @@
 //! and records the publication workflow outcome. A failure persists the
 //! failure binding and leaves the previously latest release active.
 
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
 use chrono::NaiveDateTime;
 use serde_json::{Value, json};
@@ -63,8 +62,7 @@ pub(crate) async fn publish_enterprise_release(
     artifact::validate_release_idempotency_key(idempotency_key, &release_envelope)?;
     let actual_sha256 = wegent_storage::s3_signing::hex_sha256(&package);
     if actual_sha256 != metadata.artifact.sha256 {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Artifact SHA256 mismatch",
         ));
     }
@@ -347,8 +345,7 @@ fn reuse_idempotency(
     artifact_sha256: &str,
 ) -> Result<(i64, Option<PluginReleasePublishResponse>), FastApiError> {
     if binding.request_sha256 != request_sha256 || binding.artifact_sha256 != artifact_sha256 {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Idempotency-Key is already bound to another release request",
         ));
     }
@@ -364,8 +361,7 @@ fn reuse_idempotency(
                 })?;
             Ok((binding.id, Some(response)))
         }
-        "processing" => Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        "processing" => Err(FastApiError::conflict(
             "Release with this Idempotency-Key is still processing",
         )),
         _ => Ok((binding.id, None)),
@@ -424,27 +420,19 @@ async fn authorize_release_provenance<T: MysqlTransaction>(
         let request =
             request.ok_or_else(|| FastApiError::not_found("Publication request not found"))?;
         if matches!(request.aggregate_status.as_str(), "withdrawn" | "closed") {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
+            return Err(FastApiError::conflict(
                 "Withdrawn publication requests cannot be released",
             ));
         }
         if metadata.revision != Some(request.current_revision) {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
-                "Publication revision is stale",
-            ));
+            return Err(FastApiError::conflict("Publication revision is stale"));
         }
         let revision = current_revision(transaction, &request).await?;
         let revision = revision.ok_or_else(|| {
-            FastApiError::detail(
-                StatusCode::CONFLICT,
-                "Published version does not match the accepted revision",
-            )
+            FastApiError::conflict("Published version does not match the accepted revision")
         })?;
         if revision.requested_version != metadata.plugin.version {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
+            return Err(FastApiError::conflict(
                 "Published version does not match the accepted revision",
             ));
         }
@@ -452,8 +440,7 @@ async fn authorize_release_provenance<T: MysqlTransaction>(
             || revision.merge_request_iid == 0
             || revision.source_branch.is_empty()
         {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
+            return Err(FastApiError::conflict(
                 "Publication revision has no controlled GitLab merge request",
             ));
         }
@@ -464,8 +451,7 @@ async fn authorize_release_provenance<T: MysqlTransaction>(
                 "publishing" | "publish_failed" | "published"
             )
         {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
+            return Err(FastApiError::conflict(
                 "Publication request has not reached code review",
             ));
         }
@@ -506,8 +492,7 @@ async fn authorize_release_provenance<T: MysqlTransaction>(
         .await
         .map_err(database_error)?;
     if active.is_some() {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "This slug has an active controlled publication request; requestId and revision are required",
         ));
     }
@@ -545,12 +530,8 @@ async fn verify_provenance(
     })
     .await
     .map_err(|failure| match failure {
-        ProvenanceFailure::Verification(message) => {
-            FastApiError::detail(StatusCode::CONFLICT, message)
-        }
-        ProvenanceFailure::GitLab(message) => {
-            FastApiError::detail(StatusCode::BAD_GATEWAY, message)
-        }
+        ProvenanceFailure::Verification(message) => FastApiError::conflict(message),
+        ProvenanceFailure::GitLab(message) => FastApiError::bad_gateway(message),
         ProvenanceFailure::Unexpected(message) => {
             tracing::error!(%message, "plugin release provenance response was invalid");
             FastApiError::unhandled()
@@ -667,15 +648,13 @@ fn validate_materialized_risk_contract(
         "testNotes": revision.test_notes,
     });
     if risk != expected_risk {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Published risk declaration does not match the accepted revision",
         ));
     }
     let (actual_tree_sha256, _) = artifact::release_source_tree(package, false)?;
     if actual_tree_sha256 != revision.source_tree_sha256 {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Published source tree does not match the accepted revision",
         ));
     }
@@ -686,8 +665,7 @@ fn validate_materialized_risk_contract(
         "sourceTreeSha256": revision.source_tree_sha256,
     });
     if marker != expected_marker {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Published artifact is not linked to the accepted snapshot",
         ));
     }
@@ -698,22 +676,15 @@ fn validate_materialized_risk_contract(
 fn read_json_member(package: &[u8], filename: &str) -> Result<Value, FastApiError> {
     let bytes = artifact::read_plugin_root_member(package, filename)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| {
-        FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid materialized publication metadata",
-        )
+        FastApiError::unprocessable_entity("Invalid materialized publication metadata")
     })?;
     let value: Value = serde_json::from_str(text).map_err(|_| {
-        FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid materialized publication metadata",
-        )
+        FastApiError::unprocessable_entity("Invalid materialized publication metadata")
     })?;
     if !value.is_object() {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!("{filename} must contain a JSON object"),
-        ));
+        return Err(FastApiError::unprocessable_entity(format!(
+            "{filename} must contain a JSON object"
+        )));
     }
     Ok(value)
 }

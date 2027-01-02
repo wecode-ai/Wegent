@@ -456,10 +456,10 @@ pub(crate) trait ControlService: Send + Sync {
 fn device_service(context: &ControlContext) -> Result<Arc<dyn ControlService>, AppIpcError> {
     services()
         .lock()
-        .map_err(|_| AppIpcError::new("unavailable", "Control service unavailable"))?
+        .map_err(|_| AppIpcError::unavailable("Control service unavailable"))?
         .get(&context.device_id)
         .cloned()
-        .ok_or_else(|| AppIpcError::new("unavailable", "The owning Runtime is unavailable"))
+        .ok_or_else(|| AppIpcError::unavailable("The owning Runtime is unavailable"))
 }
 
 pub(crate) async fn personal_account_connection(
@@ -518,7 +518,7 @@ pub(crate) fn conversation_id(device: &str, task: &str) -> String {
 }
 
 pub(crate) fn conversation_address(id: &str) -> Result<(String, String), AppIpcError> {
-    let invalid = || AppIpcError::new("bad_request", "A valid Wework conversation_id is required");
+    let invalid = || AppIpcError::bad_request("A valid Wework conversation_id is required");
     let bytes = URL_SAFE_NO_PAD
         .decode(id.strip_prefix("conv_").ok_or_else(invalid)?)
         .map_err(|_| invalid())?;
@@ -535,16 +535,14 @@ pub(crate) async fn call(context: &ControlContext, name: &str, mut arguments: Va
     let result = async {
         if context.allows_personal_control() {
             if !context.matches_request() {
-                return Err(AppIpcError::new(
-                    "permission_denied",
+                return Err(AppIpcError::permission_denied(
                     "Personal Wework control is unavailable to delegated runs",
                 ));
             }
         } else if !is_scoped_connection_event_operation(name)
             || !context.matches_connection_events_request()
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Personal Wework control is unavailable to delegated runs",
             ));
         }

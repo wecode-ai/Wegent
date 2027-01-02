@@ -44,8 +44,7 @@ async fn patch_personal(
                 || !(1..=128).contains(&e.value.chars().count())
         })
     {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Invalid skill binding exceptions",
         ));
     }

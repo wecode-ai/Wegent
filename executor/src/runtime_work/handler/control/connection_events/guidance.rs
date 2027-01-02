@@ -52,7 +52,7 @@ impl RuntimeWorkRpcHandler {
         presentation["sessionThreadId"] = json!(thread);
         self.store
             .upsert_user_message_presentation(task, presentation, |_| {})
-            .ok_or_else(|| AppIpcError::new("storage_error", "Cannot save event guidance"))?;
+            .ok_or_else(|| AppIpcError::storage_error("Cannot save event guidance"))?;
         let facts = prompt_text(&request.prompt);
         let mut guidance_context = ExecutionRequest::default();
         self.append_connection_event_context(task, &thread, &mut guidance_context)

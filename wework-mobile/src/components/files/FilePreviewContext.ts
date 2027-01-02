@@ -6,7 +6,35 @@ import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
 import type { MobileFileRequest } from '@/types/files'
 import type { MobileWorkspaceChanges, WorkspaceGitSelection } from '@/types/workspaceGit'
 
-export interface MobileFilePreviewActions {
+export interface AttachmentGallery {
+  images: readonly Attachment[]
+  index: number
+  onSelect: (index: number) => void
+}
+
+export interface ImageNavigation {
+  index: number
+  count: number
+  onStep: (delta: -1 | 1) => void
+  onDisplayChange: (displayed: boolean) => void
+}
+
+export interface AttachmentPreviewActions {
+  openAttachment: (attachment: Attachment, gallery?: AttachmentGallery) => void
+  isAttachmentPreviewable?: (attachment: Attachment) => boolean
+  cachedAttachmentUri?: (attachment: Attachment) => string | null
+  subscribeAttachmentCache?: (attachment: Attachment, listener: () => void) => () => void
+  acquireCachedAttachment?: (attachment: Attachment) => MobileFileLease | null
+  acquireAttachmentImage?: (attachment: Attachment, signal: AbortSignal) => Promise<MobileFileLease>
+  invalidateAttachmentCache?: (attachment: Attachment, uri: string) => void
+}
+
+export interface MobileFilePreviewActions extends AttachmentPreviewActions {
+  forGallery?: (
+    row: { id: string },
+    grouped: boolean,
+    previous?: { id: string }
+  ) => AttachmentPreviewActions | undefined
   target: MobileWorkspaceFileTarget | null
   attachmentScopeKey?: string
   isCurrentFileDevice: (deviceId: string) => boolean
@@ -22,13 +50,6 @@ export interface MobileFilePreviewActions {
   openVisualization: (location: MobileVisualizationLocation) => void
   openLink: (href: string) => void
   openWorkspaceFile: (path: string, lineStart?: number, lineEnd?: number) => void
-  openAttachment: (attachment: Attachment) => void
-  isAttachmentPreviewable?: (attachment: Attachment) => boolean
-  cachedAttachmentUri?: (attachment: Attachment) => string | null
-  subscribeAttachmentCache?: (attachment: Attachment, listener: () => void) => () => void
-  acquireCachedAttachment?: (attachment: Attachment) => MobileFileLease | null
-  acquireAttachmentImage?: (attachment: Attachment, signal: AbortSignal) => Promise<MobileFileLease>
-  invalidateAttachmentCache?: (attachment: Attachment, uri: string) => void
   openChanges: (summary: TurnFileChangesSummary, path?: string) => void
 }
 

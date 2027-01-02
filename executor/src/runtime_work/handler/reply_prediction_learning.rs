@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use wegent_local_task_store::store::reply_prediction_learning::{
     ReplyPredictionLearningStateToken, DEFAULT_LEARNING_INTERVAL_HOURS,
 };
+use wegent_protocol::JsonFields;
 
 const PENDING_PREDICTION_CAPACITY: usize = 200;
 const PENDING_PREDICTION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
@@ -264,9 +265,7 @@ fn copy_tail_from_completed_messages(
         // When the latest assistant message had its oversized text removed by
         // pinned-message compaction, use its saved tail instead of falling back
         // to an older assistant message earlier in `completedTranscriptMessages`.
-        if compacted_message_id.is_some()
-            && message.get("id").and_then(Value::as_str) == compacted_message_id
-        {
+        if compacted_message_id.is_some() && message.get_str("id") == compacted_message_id {
             if let Some(tail) = recorded_tail {
                 return Some(truncate_tail_chars(tail, RAW_ASSISTANT_TAIL_WINDOW_CHARS));
             }
@@ -387,7 +386,7 @@ impl RuntimeWorkRpcHandler {
     fn open_learning_store(&self) -> Result<LocalTaskStore, AppIpcError> {
         self.issue_store_pool
             .open(self.task_store_path.as_ref())
-            .map_err(|e| AppIpcError::new("storage_error", e.to_string()))
+            .map_err(|e| AppIpcError::storage_error(e.to_string()))
     }
 
     pub(super) async fn run_learning_store_blocking<T, F>(&self, op: F) -> Result<T, AppIpcError>
@@ -401,7 +400,7 @@ impl RuntimeWorkRpcHandler {
             op(&store)
         })
         .await
-        .map_err(|e| AppIpcError::new("internal_error", e.to_string()))?
+        .map_err(|e| AppIpcError::internal_error(e.to_string()))?
     }
 
     fn update_learning_cache_from_report(&self, report: &Value, reset_backoff: bool) {
@@ -422,7 +421,7 @@ impl RuntimeWorkRpcHandler {
             .run_learning_store_blocking(|store| {
                 store
                     .reply_prediction_learning_cache_snapshot()
-                    .map_err(|e| AppIpcError::new("storage_error", e.to_string()))
+                    .map_err(|e| AppIpcError::storage_error(e.to_string()))
             })
             .await;
         if let Ok((settings, profile)) = loaded {
@@ -502,9 +501,8 @@ impl RuntimeWorkRpcHandler {
             return None;
         }
         let raw = payload
-            .get("message")
-            .and_then(Value::as_str)
-            .or_else(|| payload.get("prompt").and_then(Value::as_str))
+            .get_str("message")
+            .or_else(|| payload.get_str("prompt"))
             .or_else(|| {
                 payload
                     .pointer("/executionRequest/prompt")
@@ -513,7 +511,7 @@ impl RuntimeWorkRpcHandler {
         let Some(actual_text) = raw.and_then(extract_user_message_text) else {
             return Some(PendingFollowupAction::InvalidateOnly);
         };
-        let accepted_hint = payload.get("predictionAccepted").and_then(Value::as_bool);
+        let accepted_hint = payload.get_bool("predictionAccepted");
         Some(PendingFollowupAction::Sample {
             actual_text,
             accepted_hint,
@@ -616,13 +614,13 @@ impl RuntimeWorkRpcHandler {
                         newest_sample_at.as_deref(),
                         expected_state,
                     )
-                    .map_err(|e| AppIpcError::new("storage_error", e.to_string()))?;
+                    .map_err(|e| AppIpcError::storage_error(e.to_string()))?;
                 if committed.is_none() {
                     return Ok(None);
                 }
                 let snapshot = store
                     .reply_prediction_learning_cache_snapshot()
-                    .map_err(|e| AppIpcError::new("storage_error", e.to_string()))?;
+                    .map_err(|e| AppIpcError::storage_error(e.to_string()))?;
                 Ok(Some(snapshot))
             })
             .await?;
@@ -651,13 +649,13 @@ impl RuntimeWorkRpcHandler {
                         &message,
                         expected_state,
                     )
-                    .map_err(|e| AppIpcError::new("storage_error", e.to_string()))?;
+                    .map_err(|e| AppIpcError::storage_error(e.to_string()))?;
                 if !recorded {
                     return Ok(None);
                 }
                 let snapshot = store
                     .reply_prediction_learning_cache_snapshot()
-                    .map_err(|e| AppIpcError::new("storage_error", e.to_string()))?;
+                    .map_err(|e| AppIpcError::storage_error(e.to_string()))?;
                 Ok(Some(snapshot))
             })
             .await;
@@ -673,7 +671,7 @@ impl RuntimeWorkRpcHandler {
             .run_learning_store_blocking(|store| {
                 store
                     .reply_prediction_learning_report()
-                    .map_err(|e| AppIpcError::new("storage_error", e.to_string()))
+                    .map_err(|e| AppIpcError::storage_error(e.to_string()))
             })
             .await?;
         self.update_learning_cache_from_report(&report, false);
@@ -684,12 +682,12 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: Value,
     ) -> Result<Value, AppIpcError> {
-        let disabling = payload.get("enabled").and_then(Value::as_bool) == Some(false);
+        let disabling = payload.get_bool("enabled") == Some(false);
         let report = self
             .run_learning_store_blocking(move |store| {
                 store
                     .save_reply_prediction_learning_and_report(&payload)
-                    .map_err(|e| AppIpcError::new("bad_request", e.to_string()))
+                    .map_err(|e| AppIpcError::bad_request(e.to_string()))
             })
             .await?;
         self.update_learning_cache_from_report(&report, true);
@@ -708,7 +706,7 @@ impl RuntimeWorkRpcHandler {
             .run_learning_store_blocking(|store| {
                 store
                     .undo_reply_prediction_style_and_report()
-                    .map_err(|e| AppIpcError::new("bad_request", e.to_string()))
+                    .map_err(|e| AppIpcError::bad_request(e.to_string()))
             })
             .await?;
         self.update_learning_cache_from_report(&report, false);
@@ -719,19 +717,13 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: Value,
     ) -> Result<Value, AppIpcError> {
-        let clear_samples = payload
-            .get("clearSamples")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        let clear_profile = payload
-            .get("clearProfile")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let clear_samples = payload.get_bool("clearSamples").unwrap_or(true);
+        let clear_profile = payload.get_bool("clearProfile").unwrap_or(false);
         let report = self
             .run_learning_store_blocking(move |store| {
                 store
                     .clear_reply_prediction_learning_and_report(clear_samples, clear_profile)
-                    .map_err(|e| AppIpcError::new("storage_error", e.to_string()))
+                    .map_err(|e| AppIpcError::storage_error(e.to_string()))
             })
             .await?;
         self.update_learning_cache_from_report(&report, true);
@@ -753,7 +745,7 @@ impl RuntimeWorkRpcHandler {
             .run_learning_store_blocking(|store| {
                 store
                     .reply_prediction_learning_report()
-                    .map_err(|e| AppIpcError::new("storage_error", e.to_string()))
+                    .map_err(|e| AppIpcError::storage_error(e.to_string()))
             })
             .await?;
         self.update_learning_cache_from_report(&report, true);
@@ -813,7 +805,7 @@ impl RuntimeWorkRpcHandler {
             .run_learning_store_blocking(move |store| {
                 store
                     .reply_prediction_learning_due_counts(watermark.as_deref())
-                    .map_err(|e| AppIpcError::new("storage_error", e.to_string()))
+                    .map_err(|e| AppIpcError::storage_error(e.to_string()))
             })
             .await;
         let Ok((new_samples, new_feedback)) = counts else {

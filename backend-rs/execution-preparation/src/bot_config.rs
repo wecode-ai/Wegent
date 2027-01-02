@@ -13,6 +13,7 @@
 //! `system_prompt` from `get_bot_system_prompt`, and `mcp_servers`/`skills`/
 //! `skill_refs`/`plugins` from the merged ghost capabilities.
 use serde_json::{Map, Value};
+use wegent_protocol::JsonFields;
 
 /// `_build_bot_config`'s resolved inputs for one team member.
 pub struct BotConfigInput<'a> {
@@ -119,11 +120,7 @@ pub fn team_members(team_json: &Value) -> Vec<TeamMember> {
                     Some(TeamMember {
                         bot_namespace: bot.get("namespace")?.as_str()?.to_string(),
                         bot_name: bot.get("name")?.as_str()?.to_string(),
-                        role: member
-                            .get("role")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string(),
+                        role: member.get_str("role").unwrap_or_default().to_string(),
                     })
                 })
                 .collect()
@@ -147,7 +144,7 @@ pub fn build_workspace(repository: &Value, branch: &str, path: Option<&str>) -> 
         "repository": {
             "gitUrl": text("gitUrl"),
             "gitRepo": text("gitRepo"),
-            "gitRepoId": repository.get("gitRepoId").and_then(Value::as_i64).unwrap_or(0),
+            "gitRepoId": repository.get_i64("gitRepoId").unwrap_or(0),
             "gitDomain": text("gitDomain"),
             "branchName": text("branchName"),
         },
@@ -170,18 +167,14 @@ pub fn git_fields(repository: &Value) -> (String, String, Option<String>, i64, S
     };
     let git_url = text("gitUrl");
     let configured_domain = repository
-        .get("gitDomain")
-        .and_then(Value::as_str)
+        .get_str("gitDomain")
         .filter(|value| !value.is_empty())
         .map(str::to_string);
     (
         text("gitRepo"),
         git_url.clone(),
         configured_domain.or_else(|| extract_git_domain(&git_url)),
-        repository
-            .get("gitRepoId")
-            .and_then(Value::as_i64)
-            .unwrap_or(0),
+        repository.get_i64("gitRepoId").unwrap_or(0),
         text("branchName"),
     )
 }

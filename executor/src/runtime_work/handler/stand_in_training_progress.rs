@@ -22,10 +22,7 @@ pub(super) struct TrainingPreflight {
 }
 
 fn denied() -> AppIpcError {
-    AppIpcError::new(
-        "permission_denied",
-        "Training evidence is not available for this review",
-    )
+    AppIpcError::permission_denied("Training evidence is not available for this review")
 }
 
 fn source_id(binding: &Value) -> String {
@@ -635,7 +632,7 @@ impl RuntimeWorkRpcHandler {
             .collect();
         let limit = args["limit"].as_u64().unwrap_or(50) as usize;
         if !(1..=50).contains(&limit) {
-            return Err(AppIpcError::new("bad_request", "limit must be 1-50"));
+            return Err(AppIpcError::bad_request("limit must be 1-50"));
         }
         let mut candidates = Vec::new();
         for (id, binding) in grants.range(continuation.unwrap_or("").to_owned()..) {

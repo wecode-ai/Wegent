@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use serde_json::Value;
+use wegent_protocol::JsonFields;
 
 use super::diagnostics::json_string_field;
 use super::{codex_error_message, extract_text, message_params, CodexResponseValueOrigin};
@@ -110,7 +111,7 @@ impl CodexRunState {
     }
 
     pub(super) fn handle_message(&mut self, message: &Value) -> Option<ExecutionOutcome> {
-        match message.get("method").and_then(Value::as_str) {
+        match message.get_str("method") {
             Some("thread/started") => {
                 if self.root_thread_id.is_none() {
                     if let Some(thread_id) = stream_thread_id(message_params(message)) {
@@ -233,7 +234,7 @@ impl CodexRunState {
         if params.get("phase").is_some() || params.get("channel").is_some() {
             self.agent_message_phases.observe_item(params);
         }
-        if let Some(delta) = params.get("delta").and_then(Value::as_str) {
+        if let Some(delta) = params.get_str("delta") {
             self.begin_pending_message(codex_item_id(params), true);
             self.pending_unphased_completion = false;
             self.pending_text.push_str(delta);
@@ -245,8 +246,7 @@ impl CodexRunState {
         let phase = self.agent_message_phases.phase_for_item(params);
         let item = params.get("item").unwrap_or(params);
         let item_type = item
-            .get("type")
-            .and_then(Value::as_str)
+            .get_str("type")
             .unwrap_or("")
             .replace('_', "")
             .to_ascii_lowercase();
@@ -264,11 +264,7 @@ impl CodexRunState {
             self.pending_message_saw_delta = false;
             return;
         }
-        if item
-            .get("role")
-            .and_then(Value::as_str)
-            .is_some_and(|role| role != "assistant")
-        {
+        if item.get_str("role").is_some_and(|role| role != "assistant") {
             return;
         }
         if let Some(text) = extract_text(item) {

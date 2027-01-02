@@ -56,8 +56,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<AssistantShareSnapshot, AppIpcError> {
         let connection = self.require_runtime_connection()?;
         if self.connected_runtime_user(&connection).await? != user {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Share recipient must match the connected account",
             ));
         }
@@ -93,9 +92,7 @@ impl RuntimeWorkRpcHandler {
                 origin["type"] == "stand_in_identity"
                     && request.extra.get("user_id").and_then(Value::as_i64) == Some(*user)
             })
-            .ok_or_else(|| {
-                AppIpcError::new("permission_denied", "Invalid shared conversation owner")
-            })?;
+            .ok_or_else(|| AppIpcError::permission_denied("Invalid shared conversation owner"))?;
         let snapshot = self.shared_conversation_snapshot(user, &reference).await?;
         request.system_prompt = shared_conversation_instructions(&snapshot)?;
         Ok(())

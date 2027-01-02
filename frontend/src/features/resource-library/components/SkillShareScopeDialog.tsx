@@ -10,14 +10,8 @@ import { toast } from 'sonner'
 import { resourceLibraryApi } from '@/apis/resourceLibrary'
 import type { UnifiedSkill } from '@/apis/skills'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { Group } from '@/types/group'
 import { CapabilityScopeSelector, type CapabilityPublishTarget } from './CapabilityScopeSelector'
@@ -130,15 +124,12 @@ export function SkillShareScopeDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
+      <DialogPanel
         className="max-h-[85vh] overflow-y-auto sm:max-w-[680px]"
         data-testid="skill-share-scope-dialog"
+        heading={t('publication.edit_share_scope')}
+        description={t('publication.edit_share_scope_description')}
       >
-        <DialogHeader>
-          <DialogTitle>{t('publication.edit_share_scope')}</DialogTitle>
-          <DialogDescription>{t('publication.edit_share_scope_description')}</DialogDescription>
-        </DialogHeader>
-
         {loading ? (
           <div className="py-10 text-center text-sm text-text-muted">
             {t('messages.publication_loading')}
@@ -189,7 +180,7 @@ export function SkillShareScopeDialog({
             {t('actions.save')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

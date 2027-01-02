@@ -1,6 +1,6 @@
 //! Account-owned grants are separate from editable preferences and public resource kinds.
 use crate::{auth::SessionUser, http_compat::FastApiError, user_profile::ManagedPlugin};
-use brz_http_server::{Query, StatusCode};
+use brz_http_server::Query;
 use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction};
 use serde::{Deserialize, Serialize};
@@ -184,8 +184,7 @@ impl Grants {
                 .ok_or_else(FastApiError::internal)?;
             size = size.saturating_add(release.bytes).saturating_add(28);
             if size > 990028 {
-                return Err(FastApiError::detail(
-                    StatusCode::UNPROCESSABLE_ENTITY,
+                return Err(FastApiError::unprocessable_entity(
                     "Combined plugins exceed desktop response budget",
                 ));
             }
@@ -229,9 +228,8 @@ async fn save(
     body: Value,
 ) -> Result<Value, FastApiError> {
     crate::admin_users::require_admin(&user.role)?;
-    let change: Change = serde_json::from_value(body).map_err(|_| {
-        FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid plugin grants")
-    })?;
+    let change: Change = serde_json::from_value(body)
+        .map_err(|_| FastApiError::unprocessable_entity("Invalid plugin grants"))?;
     let available = if change.defaults.is_empty() {
         None
     } else {
@@ -283,10 +281,7 @@ async fn save(
         .map_err(unavailable)?;
     match written {
         None => Err(FastApiError::not_found("User not found")),
-        Some(false) => Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            "Reload plugin grants before saving",
-        )),
+        Some(false) => Err(FastApiError::conflict("Reload plugin grants before saving")),
         Some(true) => Ok(serde_json::json!({"revision":revision+1})),
     }
 }

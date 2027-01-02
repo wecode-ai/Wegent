@@ -79,8 +79,7 @@ pub(in crate::runtime_work::handler) struct Batch {
 impl Batch {
     pub(in crate::runtime_work::handler) fn validate(&self) -> Result<(), AppIpcError> {
         let invalid = || {
-            AppIpcError::new(
-                "bad_request",
+            AppIpcError::bad_request(
                 "A message group requires unique IDs and content for every item",
             )
         };

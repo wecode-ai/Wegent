@@ -344,9 +344,7 @@ async fn rejected_cloud_creation_preserves_the_issue_reservation() {
                 async { axum::http::StatusCode::NO_CONTENT }
             }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
+    let (url, server) = crate::test_http::serve_http(router).await;
     let runtime_root = tempfile::tempdir().unwrap();
     let handler = RuntimeWorkRpcHandler {
         store: RuntimeWorkStore::new(runtime_root.path().join("runtime-index.json")),

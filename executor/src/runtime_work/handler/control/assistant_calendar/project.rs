@@ -15,8 +15,7 @@ fn check_project(details: &Value, user: i64, project: &str) -> Result<(), AppIpc
             Some("Developer" | "Maintainer" | "Owner")
         )
     {
-        return Err(AppIpcError::new(
-            "permission_denied",
+        return Err(AppIpcError::permission_denied(
             "Choose an active backend project with native Issues and Developer access for the current account",
         ));
     }

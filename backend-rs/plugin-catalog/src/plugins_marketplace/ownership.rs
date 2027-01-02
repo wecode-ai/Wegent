@@ -57,10 +57,7 @@ fn owner_response(plugin: Option<OwnedPlugin>) -> Result<PluginOwnerResponse, Fa
 }
 
 fn not_found() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::NOT_FOUND,
-        "Owned plugin not found",
-    )
+    FastApiError::not_found("Owned plugin not found")
 }
 
 #[cfg(test)]

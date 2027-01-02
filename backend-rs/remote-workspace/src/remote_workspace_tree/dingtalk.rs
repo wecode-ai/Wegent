@@ -41,10 +41,7 @@ async fn send_remote_workspace_file_to_dingtalk(
         .send(&state.http, filename, &content.0)
         .await
         .map_err(|reason| {
-            FastApiError::detail(
-                StatusCode::BAD_GATEWAY,
-                format!("Failed to send file via DingTalk robot: {reason}"),
-            )
+            FastApiError::bad_gateway(format!("Failed to send file via DingTalk robot: {reason}"))
         })?;
     Ok(json!({"message":"File sent via DingTalk","filename":filename}))
 }
@@ -99,8 +96,7 @@ async fn resolve_binding(mysql: &impl Mysql, user: i32) -> Result<Sender, FastAp
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| {
-                    FastApiError::detail(
-                        StatusCode::INTERNAL_SERVER_ERROR,
+                    FastApiError::internal_server_error(
                         "DingTalk channel is missing client_id or client_secret configuration",
                     )
                 })

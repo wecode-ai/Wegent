@@ -15,24 +15,10 @@ import { CpuChipIcon } from '@heroicons/react/24/outline'
 import { Loader2, Search, X } from 'lucide-react'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import {
   adminApis,
   AdminPublicModel,
@@ -610,11 +596,11 @@ const PublicModelList: React.FC = () => {
 
       {/* Create Model Dialog */}
       <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
-        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>{t('admin:public_models.create_model')}</DialogTitle>
-            <DialogDescription>{t('admin:public_models.description')}</DialogDescription>
-          </DialogHeader>
+        <DialogPanel
+          className="max-w-2xl max-h-[90vh] overflow-y-auto"
+          heading={t('admin:public_models.create_model')}
+          description={t('admin:public_models.description')}
+        >
           <div className="space-y-4 py-4">
             <div className="space-y-2">
               <Label htmlFor="name">{t('admin:public_models.form.name')} *</Label>
@@ -745,15 +731,15 @@ const PublicModelList: React.FC = () => {
               {t('admin:common.create')}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       {/* Edit Model Dialog */}
       <Dialog open={isEditDialogOpen} onOpenChange={setIsEditDialogOpen}>
-        <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>{t('admin:public_models.edit_model')}</DialogTitle>
-          </DialogHeader>
+        <DialogPanel
+          className="max-w-2xl max-h-[90vh] overflow-y-auto"
+          heading={t('admin:public_models.edit_model')}
+        >
           <div className="space-y-4 py-4">
             <div className="space-y-2">
               <Label htmlFor="edit-name">{t('admin:public_models.form.name')}</Label>
@@ -918,32 +904,27 @@ const PublicModelList: React.FC = () => {
               {t('admin:common.save')}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       {/* Delete Confirmation Dialog */}
-      <AlertDialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('admin:public_models.confirm.delete_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('admin:public_models.confirm.delete_message', { name: selectedModel?.name })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel data-testid="cancel-delete-public-model">
-              {t('admin:common.cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleDeleteModel}
-              className="bg-error hover:bg-error/90"
-              data-testid="confirm-delete-public-model"
-            >
-              {t('admin:common.delete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmationDialog
+        open={isDeleteDialogOpen}
+        onOpenChange={setIsDeleteDialogOpen}
+        title={t('admin:public_models.confirm.delete_title')}
+        description={t('admin:public_models.confirm.delete_message', { name: selectedModel?.name })}
+      >
+        <AlertDialogCancel data-testid="cancel-delete-public-model">
+          {t('admin:common.cancel')}
+        </AlertDialogCancel>
+        <AlertDialogAction
+          onClick={handleDeleteModel}
+          className="bg-error hover:bg-error/90"
+          data-testid="confirm-delete-public-model"
+        >
+          {t('admin:common.delete')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
     </div>
   )
 }

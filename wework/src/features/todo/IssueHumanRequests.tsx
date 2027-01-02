@@ -5,6 +5,7 @@ import { issueHumanInteraction } from '@/features/notifications/issueHumanIntera
 import { IssueWaitingTime } from '@/features/notifications/IssueWaitingTime'
 import { useRuntimeInteractions } from '@/features/notifications/RuntimeInteractionsContext'
 import type { WorkbenchServices } from '@/features/workbench/workbenchServices'
+import { coordinationQuestions, coordinationTargets } from './coordinationQuestions'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
   createAsyncResource,
@@ -15,7 +16,6 @@ import type { CollaborationMember, IssueHumanRequest } from '@wegent/collaborati
 import type { ProjectChatMessage } from '@/api/backend/projectChatSocket'
 import {
   IssueQuestions,
-  coordinationQuestion,
   type IssueCoordination,
   type IssueQuestion,
   issueHumanAssignees,
@@ -117,33 +117,15 @@ export function IssueHumanRequests({
           ),
         ]
       : members
-  const teamQuestions = useMemo(() => {
-    const pending = [coordination?.pendingReply, ...(coordination?.pendingMemberReplies ?? [])]
-    const result: IssueQuestion[] = []
-    if (!pending.some(Boolean)) return result
-    for (const item of pending) {
-      if (!item) continue
-      const recipient = item.recipients.find(user => String(user.id) === String(handlingUserId))
-      const message = threadMessageById.get(item.questionId)
-      if (!recipient || !message?.content) continue
-      const question = coordinationQuestion(item, message.content)
-      result.push({
-        coordination: true,
-        id: 'coordination-' + item.questionId,
-        source_message_id: item.questionId,
-        root_comment_id: item.threadId,
-        question: question.question || message.content,
-        questions: [{ ...question, header: message.sender.name }],
-        recipient_user_id: recipient.id,
-        can_reply: true,
-        blocks_progress: true,
-        created_at: item.waitingSince,
-        status: 'pending',
-        version: 1,
-      })
-    }
-    return result
-  }, [coordination, threadMessageById, handlingUserId])
+  const discussionViewer =
+    store === 'local'
+      ? (services.localParticipationIdentity?.viewerUserIds ?? handlingUserId)
+      : handlingUserId
+  const teamQuestions = useMemo(
+    () =>
+      coordinationQuestions(coordinationTargets(coordination, discussionViewer), threadMessageById),
+    [coordination, threadMessageById, discussionViewer]
+  )
   const active = useMemo(() => {
     const rows: IssueQuestion[] = [...teamQuestions]
     for (const item of requests ?? []) {

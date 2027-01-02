@@ -38,7 +38,7 @@ pub(super) struct Target {
 }
 
 fn invalid(reason: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, reason)
+    FastApiError::unprocessable_entity(reason)
 }
 
 fn dependency(error: anyhow::Error) -> MysqlError {

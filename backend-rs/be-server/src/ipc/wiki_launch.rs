@@ -3,7 +3,7 @@
 
 //! Bind a scheduled coding session to a caller's already committed reservation.
 //! The caller chooses the title, prompt, repository, visibility and model.
-use super::{Deserialize, Serialize, StatusCode};
+use super::{Deserialize, Serialize};
 use crate::http_compat::FastApiError;
 use crate::responses::create::{publish_inserted_assistant_subtask_metrics, session};
 use crate::responses::dispatch::DispatchResources;
@@ -43,8 +43,7 @@ async fn reserved_session(
     #[inject(dispatch)] state: &Arc<DispatchResources>,
     input: ReservedSession,
 ) -> Result<Launched, FastApiError> {
-    let unavailable =
-        || FastApiError::detail(StatusCode::FORBIDDEN, "Execution resource unavailable");
+    let unavailable = || FastApiError::forbidden("Execution resource unavailable");
     let owner_user_id = i32::try_from(input.user_id).map_err(|_| unavailable())?;
     if input.task_id <= 0
         || input.user_id <= 0
@@ -52,10 +51,7 @@ async fn reserved_session(
         || !matches!(input.namespace.as_str(), "default" | "system")
         || input.git_url.trim().is_empty()
     {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Invalid reserved task",
-        ));
+        return Err(FastApiError::bad_request("Invalid reserved task"));
     }
     let team = resolution::team_by_id(&state.requests.mysql, input.team_id)
         .await

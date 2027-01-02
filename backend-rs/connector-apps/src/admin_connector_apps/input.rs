@@ -6,7 +6,6 @@
 
 use std::collections::BTreeSet;
 
-use brz_http_server::StatusCode;
 use serde_json::{Map, Value, json};
 use wegent_http_compat::validation::{
     Field, Issue, Rule::*, defaulted, issues, optional, required,
@@ -276,8 +275,7 @@ fn parse(bytes: &[u8], create: bool) -> Result<Value, FastApiError> {
         })]));
     }
     if create && body["slug"].as_str().is_some_and(crate::profiles::reserved) {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Connector slug reserved for managed profiles",
         ));
     }
@@ -381,7 +379,7 @@ pub(super) fn validate_configuration(spec: &Value, create: bool) -> Result<(), F
         if create {
             invalid(create_message)
         } else {
-            FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, patch_message)
+            FastApiError::unprocessable_entity(patch_message)
         }
     };
     if spec["visibility"] == "roles" && spec["allowedRoles"].as_array().is_none_or(Vec::is_empty) {
@@ -432,6 +430,7 @@ pub(super) fn validate_configuration(spec: &Value, create: bool) -> Result<(), F
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[test]
     fn ordinary_apps_keep_legacy_loading_modes() {

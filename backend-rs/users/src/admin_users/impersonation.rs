@@ -2,7 +2,7 @@
 
 //! Account picker and one-hop, non-refreshable session exchange.
 
-use brz_http_server::{HttpResponse, Query, StatusCode};
+use brz_http_server::{HttpResponse, Query};
 use brz_mysql::{FromMysqlRow, MysqlService};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -168,7 +168,7 @@ async fn bot_targets(
 }
 
 pub(super) fn invalid_cursor() -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid account search or cursor")
+    FastApiError::bad_request("Invalid account search or cursor")
 }
 
 pub(super) fn database_error(error: brz_mysql::MysqlError) -> FastApiError {

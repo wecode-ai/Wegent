@@ -29,3 +29,40 @@ pub fn temp_path(prefix: &str, extension: &str) -> PathBuf {
         std::process::id(),
     ))
 }
+
+use tokio::sync::{Mutex, MutexGuard};
+use wegent_executor_test_support::ScalarEnv;
+
+/// Field drop order restores the process environment before removing its
+/// directories and handing the lock to the next runtime test.
+pub struct RuntimeEnv {
+    pub variables: Vec<ScalarEnv>,
+    pub root: tempfile::TempDir,
+    _lock: MutexGuard<'static, ()>,
+}
+
+impl RuntimeEnv {
+    pub async fn isolated() -> Self {
+        static LOCK: Mutex<()> = Mutex::const_new(());
+        let lock = LOCK.lock().await;
+        let root = tempfile::tempdir().unwrap();
+        let mut env = Self {
+            variables: Vec::new(),
+            root,
+            _lock: lock,
+        };
+        env.variables
+            .push(ScalarEnv::set("WEGENT_EXECUTOR_HOME", env.executor_home()));
+        env.variables
+            .push(ScalarEnv::set("CODEX_HOME", env.codex_home()));
+        env
+    }
+
+    pub fn executor_home(&self) -> PathBuf {
+        self.root.path().join("executor")
+    }
+
+    pub fn codex_home(&self) -> PathBuf {
+        self.root.path().join("codex")
+    }
+}

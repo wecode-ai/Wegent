@@ -18,7 +18,6 @@ use chrono::NaiveDateTime;
 use serde::Deserialize;
 use serde_json::Value;
 
-use brz_http_server::StatusCode;
 use brz_json::OpaqueJson;
 use brz_mysql::{FromMysqlRow, Json, MysqlRow};
 
@@ -744,16 +743,16 @@ fn missing_token() -> FastApiError {
 }
 
 fn bad_request(detail: &'static str) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, detail)
+    FastApiError::bad_request(detail)
 }
 
 fn not_found(detail: &'static str) -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, detail)
+    FastApiError::not_found(detail)
 }
 
 fn internal(error: impl std::fmt::Display) -> FastApiError {
     tracing::error!(%error, "[task_share] database error");
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 #[cfg(test)]

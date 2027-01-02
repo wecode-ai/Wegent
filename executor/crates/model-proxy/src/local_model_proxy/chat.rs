@@ -12,6 +12,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     pin::Pin,
 };
+use wegent_protocol::JsonFields;
 
 use axum::body::Bytes;
 use futures_util::{Stream, StreamExt};
@@ -200,11 +201,11 @@ struct ResponsesToolCallState {
 
 impl ResponsesToolState {
     fn bridged_identity(&self, item: &Value) -> Option<ToolIdentity> {
-        if item.get("type").and_then(Value::as_str) != Some("function_call") {
+        if item.get_str("type") != Some("function_call") {
             return None;
         }
-        let name = item.get("name").and_then(Value::as_str)?;
-        let identity = if let Some(namespace) = item.get("namespace").and_then(Value::as_str) {
+        let name = item.get_str("name")?;
+        let identity = if let Some(namespace) = item.get_str("namespace") {
             self.context
                 .identity(self.context.wire_name(Some(namespace), name)?)?
         } else {
@@ -309,13 +310,13 @@ impl<S> ChatStreamState<S> {
     }
 
     fn handle_chunk(&mut self, chunk: &Value) {
-        if let Some(id) = chunk.get("id").and_then(Value::as_str) {
+        if let Some(id) = chunk.get_str("id") {
             self.response_id = format!("resp_{}", id.trim_start_matches("chatcmpl-"));
         }
-        if let Some(model) = chunk.get("model").and_then(Value::as_str) {
+        if let Some(model) = chunk.get_str("model") {
             self.model = model.to_owned();
         }
-        if let Some(created) = chunk.get("created").and_then(Value::as_u64) {
+        if let Some(created) = chunk.get_u64("created") {
             self.created_at = created;
         }
         if let Some(usage) = chunk.get("usage").filter(|value| !value.is_null()) {
@@ -323,21 +324,16 @@ impl<S> ChatStreamState<S> {
         }
         self.ensure_started();
 
-        let Some(choice) = chunk
-            .get("choices")
-            .and_then(Value::as_array)
-            .and_then(|choices| {
-                choices
-                    .iter()
-                    .find(|choice| choice.get("index").and_then(Value::as_u64).unwrap_or(0) == 0)
-            })
-        else {
+        let Some(choice) = chunk.get_array("choices").and_then(|choices| {
+            choices
+                .iter()
+                .find(|choice| choice.get_u64("index").unwrap_or(0) == 0)
+        }) else {
             return;
         };
         self.saw_choice = true;
         let delta_nonempty = choice
-            .get("delta")
-            .and_then(Value::as_object)
+            .get_object("delta")
             .is_some_and(|value| !value.is_empty());
         let (payload, is_snapshot) = if delta_nonempty {
             (choice.get("delta"), false)
@@ -363,7 +359,7 @@ impl<S> ChatStreamState<S> {
                 };
                 self.push_text(&delta);
             }
-            if let Some(calls) = payload.get("tool_calls").and_then(Value::as_array) {
+            if let Some(calls) = payload.get_array("tool_calls") {
                 for (position, call) in calls.iter().enumerate() {
                     self.push_call(call, position, is_snapshot);
                 }
@@ -380,7 +376,7 @@ impl<S> ChatStreamState<S> {
             }
         }
         if self.finish_reason.is_none() {
-            if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
+            if let Some(reason) = choice.get_str("finish_reason") {
                 self.finish_reason = Some(reason.to_owned());
             }
         }
@@ -447,16 +443,12 @@ impl<S> ChatStreamState<S> {
 
     fn push_call(&mut self, call: &Value, fallback_index: usize, is_snapshot: bool) {
         let index = call
-            .get("index")
-            .and_then(Value::as_u64)
+            .get_u64("index")
             .map(|value| value as usize)
             .unwrap_or(fallback_index);
-        let id = call.get("id").and_then(Value::as_str).unwrap_or_default();
+        let id = call.get_str("id").unwrap_or_default();
         let function = call.get("function").unwrap_or(&Value::Null);
-        let name = function
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let name = function.get_str("name").unwrap_or_default();
         let arguments = match function.get("arguments") {
             Some(Value::String(value)) => value.clone(),
             Some(value) if !value.is_null() => {
@@ -555,10 +547,7 @@ impl<S> ChatStreamState<S> {
                     ("matched_tool", matched_tool.to_string()),
                     (
                         "namespace",
-                        item.get("namespace")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned(),
+                        item.get_str("namespace").unwrap_or_default().to_owned(),
                     ),
                     ("custom_tool", custom.to_string()),
                     ("tool_search", tool_search.to_string()),

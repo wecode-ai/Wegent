@@ -188,8 +188,7 @@ impl RuntimeWorkRpcHandler {
             || compiled["taskId"] != intent["taskId"]
             || (!new_session && compiled["workspacePath"] != intent["workspacePath"])
         {
-            return Err(AppIpcError::new(
-                "invalid_response",
+            return Err(AppIpcError::invalid_response(
                 "Materialization returned a different local conversation identity",
             ));
         }

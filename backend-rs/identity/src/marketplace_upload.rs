@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::http_compat::FastApiError;
-use brz_http_server::StatusCode;
 
 fn db_error<T>(_: T) -> FastApiError {
     FastApiError::unhandled()
@@ -171,7 +170,7 @@ fn verify_ticket<T: serde::de::DeserializeOwned>(
     {
         return Ok(ticket.user_id);
     }
-    Err(FastApiError::detail(StatusCode::FORBIDDEN, error))
+    Err(FastApiError::forbidden(error))
 }
 
 pub fn verify(market: Marketplace, token: &str, id: i64) -> Result<i64, FastApiError> {
@@ -202,6 +201,7 @@ pub fn verify_publication(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
     #[tokio::test]
     async fn issued_ticket_is_scoped_to_one_submission() {
         let (url, expires) = issue_upload(Marketplace::Plugin, 7, 42).await.unwrap();

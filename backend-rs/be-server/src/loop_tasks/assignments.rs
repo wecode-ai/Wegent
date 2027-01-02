@@ -9,7 +9,6 @@
 //! assignment events and their receipts. External Issues keep the provider's
 //! detail permission check.
 use crate::config::AuthConfig;
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 use brz_redis::RedisService;
 use serde::Serialize;
@@ -156,9 +155,8 @@ async fn assignment_response(
 /// `database_datetime_as_utc`: reinterpret the configured database-session
 /// datetime convention and serialize an aware UTC datetime, as Python does.
 fn datetime_value(value: Option<chrono::NaiveDateTime>) -> Result<String, FastApiError> {
-    super::item_response::utc_datetime_string(value).ok_or_else(|| {
-        FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
-    })
+    super::item_response::utc_datetime_string(value)
+        .ok_or_else(|| FastApiError::internal_server_error("Internal server error"))
 }
 
 #[cfg(test)]

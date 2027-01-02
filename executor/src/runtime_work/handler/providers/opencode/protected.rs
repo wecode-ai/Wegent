@@ -184,8 +184,7 @@ pub(in crate::runtime_work::handler) fn save_model_binding(
     previous_grant: Option<&RuntimeTaskLink>,
 ) -> Result<(), AppIpcError> {
     if payload.get(CLOUD_MODEL_KEY).is_some() && initial_permissions.is_none() {
-        return Err(AppIpcError::new(
-            "permission_denied",
+        return Err(AppIpcError::permission_denied(
             "A cloud model binding must come from the owner’s OpenCode role configuration",
         ));
     }

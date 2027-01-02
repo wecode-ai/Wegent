@@ -57,9 +57,7 @@ pub(crate) async fn send_inquiry(
     let user = source["inquiryOwner"]
         .as_i64()
         .filter(|user| *user > 0)
-        .ok_or_else(|| {
-            AppIpcError::new("permission_denied", "DingTalk inquiry owner is missing")
-        })?;
+        .ok_or_else(|| AppIpcError::permission_denied("DingTalk inquiry owner is missing"))?;
     run_inquiry_cli(user, profile, &args).await
 }
 
@@ -185,8 +183,7 @@ fn reply_arguments(
 
 fn validate_reply_text(text: &str) -> Result<(), AppIpcError> {
     if text.trim().is_empty() || text.len() > 20000 {
-        return Err(AppIpcError::new(
-            "bad_request",
+        return Err(AppIpcError::bad_request(
             "Reply text is required and must fit the message size limit",
         ));
     }

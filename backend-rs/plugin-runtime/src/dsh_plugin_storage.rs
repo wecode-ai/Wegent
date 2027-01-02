@@ -357,11 +357,11 @@ fn query_missing(field: &str) -> FastApiError {
 }
 
 fn bad_request(message: &str) -> FastApiError {
-    FastApiError::detail(brz_http_server::StatusCode::BAD_REQUEST, message)
+    FastApiError::bad_request(message)
 }
 
 fn conflict(message: &str) -> FastApiError {
-    FastApiError::detail(brz_http_server::StatusCode::CONFLICT, message)
+    FastApiError::conflict(message)
 }
 
 fn malformed_document() -> FastApiError {

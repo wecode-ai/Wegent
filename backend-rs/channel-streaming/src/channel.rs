@@ -461,46 +461,7 @@ mod tests {
     }
 
     impl Redis for QueueRedis {
-        async fn mget<K, R>(&self, _keys: K) -> RedisResult<Vec<Option<R>>>
-        where
-            K: brz_redis::EncodeRedisArgs + Send,
-            R: FromRedisBulk + Send,
-        {
-            Ok(Vec::new())
-        }
-
-        async fn pfcount<K>(&self, _keys: K) -> RedisResult<i64>
-        where
-            K: brz_redis::EncodeRedisArgs + Send,
-        {
-            Ok(0)
-        }
-
-        async fn hget<K, F, R>(&self, _key: K, _field: F) -> RedisResult<Option<R>>
-        where
-            K: EncodeRedisArg + Send,
-            F: EncodeRedisArg + Send,
-            R: FromRedisBulk + Send,
-        {
-            Ok(None)
-        }
-
-        async fn hmget<K, F, R>(
-            &self,
-            _key: K,
-            _fields: F,
-        ) -> RedisResult<brz_redis::RedisValues<R>>
-        where
-            K: EncodeRedisArg + Send,
-            F: brz_redis::EncodeRedisArgs + Send,
-            R: FromRedisBulk + Send,
-        {
-            Err(brz_redis::RedisError::new(
-                brz_redis::ErrorKind::ClientError,
-                "stub does not serve HMGET",
-            ))
-        }
-
+        wegent_backend_test_support::redis_stubs!(mget, pfcount, hget, hmget, set, del_many);
         async fn get<K, R>(&self, key: K) -> RedisResult<Option<R>>
         where
             K: EncodeRedisArg + Send,
@@ -527,21 +488,6 @@ mod tests {
                     R::from_redis_bulk(RedisBytes::from(value.as_bytes().to_vec())).map(Some)
                 }
             }
-        }
-
-        async fn set<K, V>(&self, _key: K, _value: V) -> RedisResult<()>
-        where
-            K: EncodeRedisArg + Send,
-            V: EncodeRedisArg + Send,
-        {
-            Ok(())
-        }
-
-        async fn del_many<K>(&self, _keys: K) -> RedisResult<i64>
-        where
-            K: brz_redis::EncodeRedisArgs + Send,
-        {
-            Ok(0)
         }
     }
 

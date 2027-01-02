@@ -274,16 +274,12 @@ async fn loop_item_page(
     // `_require_external(project)`: 409 when the project is not github/gitlab.
     let task_provider = project.task_provider();
     if !matches!(task_provider.as_str(), "github" | "gitlab") {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::CONFLICT,
-            "Project is not external",
-        ));
+        return Err(FastApiError::conflict("Project is not external"));
     }
 
     // `item_status not in EXTERNAL_BOARD_STATUSES`: 422.
     if !EXTERNAL_BOARD_STATUSES.contains(&item_status.as_str()) {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Unsupported board status",
         ));
     }
@@ -387,12 +383,7 @@ async fn load_page_project_access<M: brz_mysql::Mysql>(
         .require_cloud_project_role(project_number, user_id)
         .await
         .map_err(internal_error)?
-        .ok_or_else(|| {
-            FastApiError::detail(
-                brz_http_server::StatusCode::NOT_FOUND,
-                "Cloud project not found",
-            )
-        })?;
+        .ok_or_else(|| FastApiError::not_found("Cloud project not found"))?;
     let entity = repository
         .project_entity(project_number)
         .await
@@ -419,29 +410,14 @@ fn decode_page_cursor(cursor: Option<&str>) -> Result<u32, FastApiError> {
             let padded = format!("{}{}", cursor, "=".repeat((4 - cursor.len() % 4) % 4));
             base64::engine::general_purpose::URL_SAFE.decode(padded.as_bytes())
         })
-        .map_err(|_| {
-            FastApiError::detail(
-                brz_http_server::StatusCode::UNPROCESSABLE_ENTITY,
-                "Invalid page cursor",
-            )
-        })?;
-    let page_str = String::from_utf8(decoded).map_err(|_| {
-        FastApiError::detail(
-            brz_http_server::StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid page cursor",
-        )
-    })?;
-    let page: u32 = page_str.parse().map_err(|_| {
-        FastApiError::detail(
-            brz_http_server::StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid page cursor",
-        )
-    })?;
+        .map_err(|_| FastApiError::unprocessable_entity("Invalid page cursor"))?;
+    let page_str = String::from_utf8(decoded)
+        .map_err(|_| FastApiError::unprocessable_entity("Invalid page cursor"))?;
+    let page: u32 = page_str
+        .parse()
+        .map_err(|_| FastApiError::unprocessable_entity("Invalid page cursor"))?;
     if !(1..=100).contains(&page) {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid page cursor",
-        ));
+        return Err(FastApiError::unprocessable_entity("Invalid page cursor"));
     }
     Ok(page)
 }
@@ -474,10 +450,7 @@ pub async fn list_external_items(
     )
     .await
     .map_err(|error| {
-        FastApiError::detail(
-            brz_http_server::StatusCode::BAD_GATEWAY,
-            format!("{PROVIDER_REQUEST_FAILED_PREFIX}{error}"),
-        )
+        FastApiError::bad_gateway(format!("{PROVIDER_REQUEST_FAILED_PREFIX}{error}"))
     })?;
 
     let assignee_label = match assignee_type {
@@ -726,10 +699,7 @@ fn parent_id_matches(project: &ProjectRow, issue: &PageIssue, parent_id: Option<
 
 fn internal_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "loop-item-pages dependency failure");
-    FastApiError::detail(
-        brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
-        "Internal server error",
-    )
+    FastApiError::internal_server_error("Internal server error")
 }
 
 #[cfg(test)]

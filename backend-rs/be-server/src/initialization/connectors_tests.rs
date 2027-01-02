@@ -105,6 +105,12 @@ struct SeedTransaction {
 }
 
 impl MysqlTransaction for SeedTransaction {
+    wegent_backend_test_support::mysql_read_stubs! {
+        transaction;
+        fetch_one => panic!("unexpected fetch_one"),
+        fetch => futures_util::stream::once(async { panic!("unexpected streaming query") }),
+    }
+
     async fn execute<S, A>(&mut self, sql: S, args: A) -> MysqlResult<MysqlExecution>
     where
         S: AsRef<str> + Send,
@@ -160,28 +166,6 @@ impl MysqlTransaction for SeedTransaction {
                 .contains("user_id=0 AND kind='ConnectorApp' AND namespace='system'")
         );
         Ok(Vec::new())
-    }
-
-    async fn fetch_one<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<T>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        panic!("unexpected fetch_one")
-    }
-
-    fn fetch<'a, S, A, T>(
-        &'a mut self,
-        _: S,
-        _: A,
-    ) -> impl futures_util::Stream<Item = MysqlResult<T>> + Send + 'a
-    where
-        S: AsRef<str> + Send + 'a,
-        A: MysqlArgs + Send + 'a,
-        T: FromMysqlRow + Send + 'a,
-    {
-        futures_util::stream::once(async { panic!("unexpected streaming query") })
     }
 }
 

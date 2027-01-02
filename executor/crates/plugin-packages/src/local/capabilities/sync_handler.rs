@@ -1,5 +1,6 @@
 //! Capability synchronization orchestration.
 use super::*;
+use wegent_protocol::JsonFields;
 
 impl CapabilitySyncHandler<NoopPackageProvider> {
     pub fn new(
@@ -119,9 +120,9 @@ where
         let _activation = crate::services::capability_activation::activate().await;
         let queued_ms = started.elapsed().as_millis();
         let _publication_lock = self.store.lock_shared_manifest()?;
-        let plugins_only = payload.get("scope").and_then(Value::as_str) == Some("plugins");
+        let plugins_only = payload.get_str("scope") == Some("plugins");
         if plugins_only
-            && (payload.get("plugins").and_then(Value::as_array).is_none()
+            && (payload.get_array("plugins").is_none()
                 || payload.get("skills").is_some()
                 || payload.get("mcps").is_some())
         {
@@ -130,10 +131,7 @@ where
                     .to_owned(),
             ));
         }
-        let mode = payload
-            .get("mode")
-            .and_then(Value::as_str)
-            .unwrap_or("merge");
+        let mode = payload.get_str("mode").unwrap_or("merge");
         let skill_specs = value_array(payload.get("skills"))
             .into_iter()
             .map(|value| SkillSyncSpec::from_value(&value))
@@ -236,7 +234,7 @@ where
         let success = skill_results
             .iter()
             .chain(plugin_results.iter())
-            .all(|result| result.get("status").and_then(Value::as_str) != Some("failed"));
+            .all(|result| result.get_str("status") != Some("failed"));
         drop(_binding);
         let changes = activation
             .finish_with_skill_reload(self.skill_reloader.as_ref())
@@ -468,8 +466,7 @@ where
             .unwrap_or_default()
             .into_iter()
             .filter(|(name, skill)| {
-                !desired.contains(name)
-                    && skill.get("managed").and_then(Value::as_bool) != Some(false)
+                !desired.contains(name) && skill.get_bool("managed") != Some(false)
             })
             .collect::<Vec<_>>();
         for (name, skill) in stale {
@@ -495,13 +492,10 @@ where
             .into_iter()
             .filter(|(key, plugin)| {
                 !desired.contains(key)
-                    && plugin.get("managed").and_then(Value::as_bool) != Some(false)
+                    && plugin.get_bool("managed") != Some(false)
                     && (!cloud_only
-                        || (plugin.get("managed").and_then(Value::as_bool) == Some(true)
-                            && plugin
-                                .get("installed_plugin_id")
-                                .and_then(Value::as_i64)
-                                .is_some()
+                        || (plugin.get_bool("managed") == Some(true)
+                            && plugin.get_i64("installed_plugin_id").is_some()
                             && RECONCILABLE_PLUGIN_MARKETPLACES.contains(
                                 &PluginSyncSpec::from_manifest_entry(key, plugin)
                                     .marketplace

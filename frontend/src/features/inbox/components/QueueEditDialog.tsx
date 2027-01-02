@@ -11,13 +11,8 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Switch } from '@/components/ui/switch'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import {
   Select,
   SelectContent,
@@ -395,11 +390,7 @@ export function QueueEditDialog({ queue, open, onOpenChange }: QueueEditDialogPr
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-md">
-        <DialogHeader>
-          <DialogTitle>{isEditing ? t('queues.edit') : t('queues.create')}</DialogTitle>
-        </DialogHeader>
-
+      <DialogPanel className="max-w-md" heading={isEditing ? t('queues.edit') : t('queues.create')}>
         <div className="space-y-4 py-4">
           {/* Name (only for create) */}
           {!isEditing && (
@@ -580,7 +571,7 @@ export function QueueEditDialog({ queue, open, onOpenChange }: QueueEditDialogPr
             {loading ? t('common:actions.loading') : t('common:actions.save')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

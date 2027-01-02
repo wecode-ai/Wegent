@@ -123,10 +123,7 @@ fn confirmed(reply: Option<&SyncResult>, id: i64) -> Result<&SyncResult, FastApi
             Some(format!("Plugin {name} failed{location}: {error}"))
         })
         .unwrap_or_else(|| format!("InstalledPlugin was not acknowledged by the device: {id}"));
-    Err(FastApiError::detail(
-        brz_http_server::StatusCode::BAD_GATEWAY,
-        detail,
-    ))
+    Err(FastApiError::bad_gateway(detail))
 }
 
 fn receipt_response(result: &SyncResult, receipt: MysqlResult<()>) -> Result<Value, FastApiError> {

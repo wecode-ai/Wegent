@@ -42,10 +42,7 @@ impl RuntimeWorkRpcHandler {
                 return Ok(json!({"iterations":0,"history":[],"latest":null,"revision":null}));
             }
             let device = device.ok_or_else(|| {
-                AppIpcError::new(
-                    "permission_denied",
-                    "Learning report belongs to another executor",
-                )
+                AppIpcError::permission_denied("Learning report belongs to another executor")
             })?;
             let mut report = store
                 .ghost_learning_report(user, &device, role)
@@ -85,7 +82,7 @@ impl RuntimeWorkRpcHandler {
         };
         let user = current.task_request["standInOwner"]["userId"]
             .as_i64()
-            .ok_or_else(|| AppIpcError::new("permission_denied", "Missing memory review owner"))?;
+            .ok_or_else(|| AppIpcError::permission_denied("Missing memory review owner"))?;
         let local_work = || {
             self.memory_review_has_pending_sources(
                 user,
@@ -170,12 +167,8 @@ impl RuntimeWorkRpcHandler {
         identity: &StandInMcpIdentity,
         args: &Value,
     ) -> Result<Value, AppIpcError> {
-        let denied = || {
-            AppIpcError::new(
-                "permission_denied",
-                "Memory review evidence is no longer authorized",
-            )
-        };
+        let denied =
+            || AppIpcError::permission_denied("Memory review evidence is no longer authorized");
         if !identity.memory_review || identity.review || identity.readonly_worker {
             return Err(denied());
         }
@@ -190,8 +183,7 @@ impl RuntimeWorkRpcHandler {
         let message_id = super::stand_in_tasks::required(args, "messageId")?;
         let excerpt = super::stand_in_tasks::required(args, "excerpt")?;
         if excerpt.len() > 2000 {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "Evidence excerpt exceeds 2000 bytes",
             ));
         }
@@ -226,12 +218,7 @@ impl RuntimeWorkRpcHandler {
         args: &Value,
         evidence: Value,
     ) -> Result<Value, AppIpcError> {
-        let denied = || {
-            AppIpcError::new(
-                "permission_denied",
-                "Memory evidence is no longer authorized",
-            )
-        };
+        let denied = || AppIpcError::permission_denied("Memory evidence is no longer authorized");
         let task_id = super::stand_in_tasks::required(args, "taskId")?;
         let actor = self.local_task_link(&identity.task_id).ok_or_else(denied)?;
         self.scheduled_review_run_end(&actor, identity.user, true)?;

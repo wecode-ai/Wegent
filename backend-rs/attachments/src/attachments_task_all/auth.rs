@@ -114,10 +114,7 @@ impl brz_http_server::Authenticator<AuthenticatedUser> for crate::auth::AppAuthe
                 challenge: ATTACHMENTS_INVALID_API_KEY,
             } => crate::http_compat::FastApiError::unauthorized("Invalid or expired API key"),
             brz_http_server::AuthFailure::Internal | brz_http_server::AuthFailure::Unavailable => {
-                crate::http_compat::FastApiError::detail(
-                    brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
-                    "Internal Server Error",
-                )
+                crate::http_compat::FastApiError::internal_server_error("Internal Server Error")
             }
             _ => crate::http_compat::FastApiError::unauthorized("Could not validate credentials"),
         }

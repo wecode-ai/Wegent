@@ -7,10 +7,7 @@ use super::*;
 #[tokio::test]
 async fn named_project_inside_codex_directory_survives_list_refresh_and_restart() {
     let _lock = env_lock().await;
-    let executor_home = temp_path("named-project-executor", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let codex_home = temp_path("named-project-codex", "dir");
-    let _codex_home = EnvGuard::set("CODEX_HOME", &codex_home);
+    let executor_home = _lock.executor_home();
     let project_root = executor_home.join("Documents/Codex/2026-10-16/repo");
     fs::create_dir_all(&project_root).unwrap();
     let log_path = temp_path("named-project-calls", "jsonl");

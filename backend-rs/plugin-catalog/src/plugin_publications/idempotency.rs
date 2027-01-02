@@ -8,7 +8,6 @@ use crate::{
     plugin_release_publish::artifact::write_canonical,
     transaction_outcome::{self, Completion},
 };
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlError, MysqlTransaction};
 use serde_json::{Value, json};
 
@@ -44,8 +43,7 @@ pub(super) fn key(header: Option<&str>) -> Result<&str, FastApiError> {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"._:-".contains(&c))
     {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Invalid Idempotency-Key",
         ));
     }
@@ -74,15 +72,13 @@ fn database_error(error: MysqlError) -> FastApiError {
 impl Binding {
     fn reuse(self, resource: &str, digest: &str) -> Result<Claim, FastApiError> {
         if self.resource_key != resource || self.request_sha256 != digest {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
+            return Err(FastApiError::conflict(
                 "Idempotency-Key is already bound to another request",
             ));
         }
         match self.status.as_str() {
             "completed" => Ok(Claim::Replay(self.response_json.0)),
-            "processing" => Err(FastApiError::detail(
-                StatusCode::CONFLICT,
+            "processing" => Err(FastApiError::conflict(
                 "A request with this Idempotency-Key is still processing",
             )),
             _ => Ok(Claim::Run(self.id)),
@@ -174,8 +170,7 @@ pub(super) async fn execute<M: Mysql, F: Future<Output = Result<Value, FastApiEr
         .map_err(database_error);
     let value = result?;
     if update?.rows_affected == 0 {
-        return Err(FastApiError::detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        return Err(FastApiError::internal_server_error(
             "Publication idempotency binding was lost",
         ));
     }
@@ -185,6 +180,7 @@ pub(super) async fn execute<M: Mysql, F: Future<Output = Result<Value, FastApiEr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[test]
     fn reuses_legacy_complete_binding() {

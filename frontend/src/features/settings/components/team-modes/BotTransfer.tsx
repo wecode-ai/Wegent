@@ -10,13 +10,8 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { Tag } from '@/components/ui/tag'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { RiMagicLine } from 'react-icons/ri'
 import { Edit, Plus, Copy } from 'lucide-react'
 import { Bot, type PipelineContextPassing } from '@/types/api'
@@ -365,34 +360,26 @@ export default function BotTransfer({
                   onClick={e => e.stopPropagation()}
                 >
                   {showContextControl ? (
-                    <Select
+                    <SelectField
                       value={contextPassingMap?.[botId] ?? 'none'}
                       onValueChange={value =>
                         handleContextPassingChange(botId, value as PipelineContextPassing)
                       }
+                      className="h-8 w-full rounded-md bg-base px-2 text-xs"
+                      aria-label={`${t('common:team.context_passing_label')} ${item.title}`}
+                      data-testid={`context-passing-select-${item.key}`}
                     >
-                      <SelectTrigger
-                        className="h-8 w-full rounded-md bg-base px-2 text-xs"
-                        aria-label={`${t('common:team.context_passing_label')} ${item.title}`}
-                        data-testid={`context-passing-select-${item.key}`}
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="none">
-                          {t('common:team.context_passing_none')}
-                        </SelectItem>
-                        <SelectItem value="original_user">
-                          {t('common:team.context_passing_original_user')}
-                        </SelectItem>
-                        <SelectItem value="previous_bot">
-                          {t('common:team.context_passing_previous_bot')}
-                        </SelectItem>
-                        <SelectItem value="original_and_previous">
-                          {t('common:team.context_passing_original_and_previous')}
-                        </SelectItem>
-                      </SelectContent>
-                    </Select>
+                      <SelectItem value="none">{t('common:team.context_passing_none')}</SelectItem>
+                      <SelectItem value="original_user">
+                        {t('common:team.context_passing_original_user')}
+                      </SelectItem>
+                      <SelectItem value="previous_bot">
+                        {t('common:team.context_passing_previous_bot')}
+                      </SelectItem>
+                      <SelectItem value="original_and_previous">
+                        {t('common:team.context_passing_original_and_previous')}
+                      </SelectItem>
+                    </SelectField>
                   ) : (
                     <span
                       className="inline-flex h-8 w-full items-center rounded-md border border-border bg-surface px-2 text-xs text-text-muted"

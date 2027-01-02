@@ -23,10 +23,7 @@ impl RuntimeWorkRpcHandler {
         args: Value,
     ) -> Result<Value, AppIpcError> {
         if identity.device != self.device_id || identity.work.is_none() {
-            return Err(AppIpcError::new(
-                "permission_denied",
-                "Source work is required",
-            ));
+            return Err(AppIpcError::permission_denied("Source work is required"));
         }
         let mut bound = self.bound_git_work_args(identity, args).await?;
         bound["operation"] = json!("repository");
@@ -46,7 +43,7 @@ impl RuntimeWorkRpcHandler {
         let task = self
             .local_task_link(&identity.task_id)
             .filter(|link| link.runtime_handle["origin"]["userId"] == identity.user)
-            .ok_or_else(|| AppIpcError::new("permission_denied", "Task owner changed"))?;
+            .ok_or_else(|| AppIpcError::permission_denied("Task owner changed"))?;
         let root = fs::canonicalize(&task.workspace_path)
             .map_err(|_| AppIpcError::new("workspace_unavailable", "Task workspace unavailable"))?;
         if matches_repository(&root, &expected) {

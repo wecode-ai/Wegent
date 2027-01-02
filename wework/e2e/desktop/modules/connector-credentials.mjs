@@ -64,7 +64,7 @@ async function publishLocalRecords(stage, library) {
 // Share production discovery, installation and execution across both stories.
 // Stage the pinned runtime separately so parallel shards cannot mutate its dependencies.
 export async function startCredentialCatalog() {
-  const source = fileURLToPath(new URL('../../../../piece-runtime', import.meta.url))
+  const source = fileURLToPath(new URL('../../../../packages/activepieces/runtime', import.meta.url))
   const stage = await mkdtemp(join(tmpdir(), 'wework-credentials-'))
   const key = randomBytes(32).toString('hex')
   const servers = []

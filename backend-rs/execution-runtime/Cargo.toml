@@ -22,6 +22,7 @@ sha2 = { workspace = true }
 wegent-backend-config = { workspace = true }
 
 [dev-dependencies]
+wegent-backend-test-support.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]

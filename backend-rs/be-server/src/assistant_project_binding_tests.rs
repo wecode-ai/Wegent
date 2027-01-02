@@ -1,6 +1,7 @@
 //! Project adoption on the shared, isolated MySQL permissions fixture.
 use super::*;
 use crate::assistant_shares::mysql_tests::{team, user};
+use brz_http_server::StatusCode;
 
 pub(in crate::assistant_shares) async fn verify(state: &crate::AppState) -> anyhow::Result<()> {
     let mysql = &state.mysql;

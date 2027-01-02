@@ -19,8 +19,7 @@ const APPROVED_REVIEW_HANDOFF: &str = "Only if the sampled evidence supports a f
 
 pub(super) fn review_project_id(value: &str) -> Result<&str, AppIpcError> {
     if !valid_review_project_id(value) {
-        return Err(AppIpcError::new(
-            "bad_request",
+        return Err(AppIpcError::bad_request(
             "A canonical positive backend review project ID is required",
         ));
     }
@@ -480,8 +479,7 @@ impl RuntimeWorkRpcHandler {
         if name == "cancel_schedule" {
             let id = required(args, "scheduleId")?;
             if !self.automation_store.get(id).is_some_and(|a| owned(&a)) {
-                return Err(AppIpcError::new(
-                    "permission_denied",
+                return Err(AppIpcError::permission_denied(
                     "Arrangement does not belong to this user",
                 ));
             }
@@ -504,10 +502,7 @@ impl RuntimeWorkRpcHandler {
                     && automation.task_request["standInCalendar"].is_object()
             })
             .ok_or_else(|| {
-                AppIpcError::new(
-                    "permission_denied",
-                    "Arrangement does not belong to this user",
-                )
+                AppIpcError::permission_denied("Arrangement does not belong to this user")
             })?;
         let updated = Self::edited_calendar_arrangement(automation, args)?;
         self.update_prepared_automation(updated, Some(identity))
@@ -520,7 +515,7 @@ impl RuntimeWorkRpcHandler {
         args: &Value,
     ) -> Result<Automation, AppIpcError> {
         automation.version = args["version"].as_u64().ok_or_else(|| {
-            AppIpcError::new("bad_request", "The version from list_schedules is required")
+            AppIpcError::bad_request("The version from list_schedules is required")
         })?;
         let fields = [
             "title",
@@ -532,8 +527,7 @@ impl RuntimeWorkRpcHandler {
             "enabled",
         ];
         if !fields.iter().any(|field| args.get(*field).is_some()) {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "At least one arrangement field is required",
             ));
         }
@@ -553,13 +547,12 @@ impl RuntimeWorkRpcHandler {
                 }
             }
             automation.schedule = serde_json::from_value(trigger)
-                .map_err(|_| AppIpcError::new("bad_request", "Invalid arrangement trigger"))?;
+                .map_err(|_| AppIpcError::bad_request("Invalid arrangement trigger"))?;
         } else if let Some(filter) = args.get("workdayOnly") {
             let (AutomationSchedule::Cron { workday_only, .. }, Some(value)) =
                 (&mut automation.schedule, filter.as_bool())
             else {
-                return Err(AppIpcError::new(
-                    "bad_request",
+                return Err(AppIpcError::bad_request(
                     "workdayOnly requires a recurring cron schedule and a boolean",
                 ));
             };
@@ -571,7 +564,7 @@ impl RuntimeWorkRpcHandler {
         if let Some(enabled) = args.get("enabled") {
             automation.enabled = enabled
                 .as_bool()
-                .ok_or_else(|| AppIpcError::new("bad_request", "enabled must be a boolean"))?;
+                .ok_or_else(|| AppIpcError::bad_request("enabled must be a boolean"))?;
         }
         Ok(automation)
     }
@@ -599,12 +592,12 @@ impl RuntimeWorkRpcHandler {
         }
         let schedule = schedule_from_args(args)?;
         if args.get("taskId").is_some() {
-            return Err(AppIpcError::new("bad_request", "Calendar events inherit connection settings and cannot select an execution conversation"));
+            return Err(AppIpcError::bad_request("Calendar events inherit connection settings and cannot select an execution conversation"));
         }
         let mut calendar = match args["template"].as_str() {
             None => json!({}),
             Some("weekly_review") => json!({"template":"weekly_review"}),
-            Some(_) => return Err(AppIpcError::new("bad_request", "Unknown calendar template")),
+            Some(_) => return Err(AppIpcError::bad_request("Unknown calendar template")),
         };
         let role_id = args
             .get("roleId")
@@ -613,8 +606,7 @@ impl RuntimeWorkRpcHandler {
             .unwrap_or("@primary");
         if role_id != "@primary" {
             if !calendar["template"].is_null() {
-                return Err(AppIpcError::new(
-                    "bad_request",
+                return Err(AppIpcError::bad_request(
                     "The built-in weekly review belongs to the default assistant",
                 ));
             }
@@ -629,8 +621,7 @@ impl RuntimeWorkRpcHandler {
                     && role["executionDeviceId"] == self.device_id
             });
             if !available {
-                return Err(AppIpcError::new(
-                    "permission_denied",
+                return Err(AppIpcError::permission_denied(
                     "Choose an enabled assistant on this device",
                 ));
             }
@@ -638,8 +629,7 @@ impl RuntimeWorkRpcHandler {
         let sources = self.capture_delegated_read_sources(identity, args)?;
         if !sources.is_empty() {
             if role_id != "@primary" || !calendar["template"].is_null() {
-                return Err(AppIpcError::new(
-                    "bad_request",
+                return Err(AppIpcError::bad_request(
                     "Only a default assistant arrangement can select connected read sources",
                 ));
             }
@@ -648,8 +638,7 @@ impl RuntimeWorkRpcHandler {
         }
         if let Some(tasks) = args.get("historyTaskIds") {
             if !calendar["template"].is_null() || !calendar["readSources"].is_null() {
-                return Err(AppIpcError::new(
-                    "bad_request",
+                return Err(AppIpcError::bad_request(
                     "Choose either a conversation archive or connected source reads",
                 ));
             }
@@ -679,7 +668,7 @@ impl RuntimeWorkRpcHandler {
             "conversationMode":"independent","notificationPolicy":"attention_only",
             "taskRequest":request,"taskPayload":{},"continuationPayload":null
         }))
-        .map_err(|_| AppIpcError::new("bad_request", "Invalid assistant calendar entry"))
+        .map_err(|_| AppIpcError::bad_request("Invalid assistant calendar entry"))
     }
 
     /// Revalidate the scheduled identity and prepare work from its current device-owned settings.
@@ -692,10 +681,10 @@ impl RuntimeWorkRpcHandler {
         let user = owner["userId"]
             .as_i64()
             .filter(|id| *id >= 0)
-            .ok_or_else(|| AppIpcError::new("permission_denied", "Invalid scheduled work owner"))?;
-        let role_id = owner["roleId"].as_str().ok_or_else(|| {
-            AppIpcError::new("permission_denied", "Missing scheduled work identity")
-        })?;
+            .ok_or_else(|| AppIpcError::permission_denied("Invalid scheduled work owner"))?;
+        let role_id = owner["roleId"]
+            .as_str()
+            .ok_or_else(|| AppIpcError::permission_denied("Missing scheduled work identity"))?;
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
         if store
@@ -723,8 +712,7 @@ impl RuntimeWorkRpcHandler {
             .into_iter()
             .find(|role| role["id"] == role_id && (role["enabled"] == true || memory_review))
             .ok_or_else(|| {
-                AppIpcError::new(
-                    "permission_denied",
+                AppIpcError::permission_denied(
                     "The scheduled work identity is paused or no longer exists",
                 )
             })?;
@@ -738,7 +726,7 @@ impl RuntimeWorkRpcHandler {
                 || !self.stand_in_role_runs_here(&config)
                 || self.verified_schedule_account(automation).await?.is_none()
             {
-                return Err(AppIpcError::new("permission_denied", "Personal review requires a verified local assistant and an explicitly approved history window"));
+                return Err(AppIpcError::permission_denied("Personal review requires a verified local assistant and an explicitly approved history window"));
             }
             // Do not inherit a primary assistant's memory-review model or options.
             if let Some(role) = config.as_object_mut() {
@@ -802,7 +790,7 @@ impl RuntimeWorkRpcHandler {
         };
         validate_independent_schedule_runtime(&prepared)?;
         if review || memory_review || personal_review.is_some() {
-            let invalid = || AppIpcError::new("bad_request", "Invalid review execution context");
+            let invalid = || AppIpcError::bad_request("Invalid review execution context");
             let request = prepared["executionRequest"]
                 .as_object_mut()
                 .ok_or_else(invalid)?;
@@ -847,23 +835,21 @@ impl RuntimeWorkRpcHandler {
         role_id: &str,
     ) -> Result<Value, AppIpcError> {
         let id = payload["taskId"].as_str().unwrap_or_default();
-        let link = self.local_task_link(id).ok_or_else(|| {
-            AppIpcError::new("not_found", "Scheduled work is no longer available")
-        })?;
+        let link = self
+            .local_task_link(id)
+            .ok_or_else(|| AppIpcError::not_found("Scheduled work is no longer available"))?;
         if matches!(
             link.runtime_handle["origin"]["type"].as_str(),
             Some("project_coordinator" | "stand_in_identity" | "stand_in_processing")
         ) {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "Choose the concrete work to continue, rather than a coordinator conversation",
             ));
         }
         if !super::stand_in_tasks::owns_task(&link, user)
             || (role_id != "@primary" && link.runtime_handle["origin"]["standInId"] != role_id)
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Scheduled continuation is outside this identity's work",
             ));
         }
@@ -920,12 +906,10 @@ pub(super) fn calendar_trigger(args: &Value, require_future: bool) -> Result<Val
         }
     }
     Ok(if let Some(at) = args["at"].as_str() {
-        let at = chrono::DateTime::parse_from_rfc3339(at).map_err(|_| {
-            AppIpcError::new("bad_request", "A future RFC3339 timestamp is required")
-        })?;
+        let at = chrono::DateTime::parse_from_rfc3339(at)
+            .map_err(|_| AppIpcError::bad_request("A future RFC3339 timestamp is required"))?;
         if (require_future && at <= chrono::Utc::now()) || args["cron"].is_string() {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "Choose one future time or a recurring schedule",
             ));
         }
@@ -936,7 +920,7 @@ pub(super) fn calendar_trigger(args: &Value, require_future: bool) -> Result<Val
             .map(|value| {
                 value
                     .as_bool()
-                    .ok_or_else(|| AppIpcError::new("bad_request", "workdayOnly must be a boolean"))
+                    .ok_or_else(|| AppIpcError::bad_request("workdayOnly must be a boolean"))
             })
             .transpose()?
             .unwrap_or(false);

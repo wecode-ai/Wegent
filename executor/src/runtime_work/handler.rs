@@ -6,6 +6,7 @@
 use super::runtime_handle_messages::{
     append_completed_transcript_messages, set_transcript_snapshot_messages,
 };
+use wegent_protocol::JsonFields;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -525,8 +526,7 @@ fn current_codex_model_provider(
     configured_provider: &str,
 ) -> CodexModelProviderInfo {
     let config = config_response
-        .get("config")
-        .and_then(Value::as_object)
+        .get_object("config")
         .cloned()
         .unwrap_or_default();
     let runtime_provider = string_from_map(&config, "modelProvider")
@@ -570,8 +570,7 @@ fn current_codex_model_provider(
 
 fn codex_models_with_provider(response: &Value, provider: &CodexModelProviderInfo) -> Vec<Value> {
     response
-        .get("data")
-        .and_then(Value::as_array)
+        .get_array("data")
         .map(|models| {
             models
                 .iter()
@@ -617,9 +616,9 @@ fn hook_payload<T: serde::de::DeserializeOwned>(
     let value = payload
         .get(key)
         .cloned()
-        .ok_or_else(|| AppIpcError::new("bad_request", format!("{key} is required")))?;
+        .ok_or_else(|| AppIpcError::bad_request(format!("{key} is required")))?;
     serde_json::from_value(value)
-        .map_err(|error| AppIpcError::new("bad_request", format!("invalid {key}: {error}")))
+        .map_err(|error| AppIpcError::bad_request(format!("invalid {key}: {error}")))
 }
 
 fn hook_rpc_error(error: String) -> AppIpcError {
@@ -732,6 +731,7 @@ pub struct RuntimeWorkRpcHandler {
     verified_connection_owner: runtime_owner::ConnectionOwnerCache,
     connection_owner_initialization: Arc<AsyncMutex<()>>,
     project_programs: project_programs::Host,
+    project_binding_discovery: Arc<AsyncMutex<Option<project_router::BindingDiscovery>>>,
     connection_owner_verification: Arc<runtime_owner::OwnerVerification>,
     remote_comment_scope_cache:
         Arc<Mutex<Option<stand_in_issue_follow::passive::RemoteCommentScopeCache>>>,
@@ -1274,12 +1274,7 @@ impl RuntimeWorkRpcHandler {
                     .extra
                     .insert(GOAL_NEEDS_ATTENTION_MARKER.into(), json!(true));
             }
-            let Some(id) = turn
-                .request
-                .extra
-                .get("runtime_command_id")
-                .and_then(Value::as_str)
-            else {
+            let Some(id) = turn.request.extra.get_str("runtime_command_id") else {
                 return true;
             };
             let Some(command) = persisted_turns
@@ -1506,6 +1501,7 @@ impl RuntimeWorkRpcHandler {
             verified_connection_owner,
             connection_owner_initialization: Arc::new(AsyncMutex::new(())),
             project_programs: Default::default(),
+            project_binding_discovery: Arc::default(),
             connection_owner_verification: Arc::default(),
             remote_comment_scope_cache: Arc::new(Mutex::new(None)),
             portable_scope: Arc::new(Mutex::new(None)),

@@ -16,7 +16,6 @@ use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, Mysql};
 use serde::{Deserialize, Serialize};
 
@@ -156,10 +155,9 @@ pub fn execution_config_from_documents(
 fn normalize_runtime(runtime: &str) -> Result<String, FastApiError> {
     let normalized = runtime.trim().to_lowercase();
     if runtime_auth_file(&normalized).is_none() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!("Unsupported runtime: {runtime}"),
-        ));
+        return Err(FastApiError::bad_request(format!(
+            "Unsupported runtime: {runtime}"
+        )));
     }
     Ok(normalized)
 }
@@ -545,6 +543,7 @@ fn mask_proxy_url(proxy_url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     /// Build a `kinds_json` column from a JSON document text.
     fn document(json: &str) -> KindDocumentRow {

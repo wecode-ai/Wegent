@@ -190,7 +190,7 @@ export class RuntimeApi {
           | 'isAppDevice'
           | 'sameRuntimeDevice'
           | 'notifyAccessRevoked'
-          | 'resolveFileDeviceId'
+          | 'fileDeviceResolver'
           | 'projectChat'
         >
       >,
@@ -567,7 +567,12 @@ export class RuntimeApi {
   }
 
   resolveFileDeviceId(deviceId: string, selected?: string): string {
-    return this.runtime?.resolveFileDeviceId?.(deviceId, selected) ?? deviceId
+    if (isPhoneLocalDeviceId(deviceId)) return deviceId
+    return this.fileDeviceResolver()(deviceId, selected)
+  }
+
+  fileDeviceResolver(): (id: string, selected?: string) => string {
+    return this.runtime?.fileDeviceResolver?.() ?? (id => id)
   }
 
   async readWorkspaceFileChunk(

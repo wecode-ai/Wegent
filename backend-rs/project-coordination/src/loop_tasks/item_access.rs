@@ -13,7 +13,7 @@ use crate::cloud_projects::cloud_project_not_found;
 use crate::http_compat::FastApiError;
 use brz_http_server::StatusCode;
 use brz_mysql::MysqlExecutor;
-use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlRow, MysqlTransaction};
+use brz_mysql::{FromMysqlRow, Mysql, MysqlRow, MysqlTransaction};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::http_error::HttpError;
@@ -88,7 +88,7 @@ pub async fn native_issue_projects_on(
 pub struct IssueReadScope {
     pub project_id: Option<String>,
     creator_id: Option<i32>,
-    participants: Option<Json<Vec<i32>>>,
+    invited_user_id: Option<i32>,
     security_level: Option<String>,
 }
 
@@ -97,19 +97,25 @@ impl IssueReadScope {
         self.security_level.as_deref()
     }
 
-    pub async fn load(mysql: &impl Mysql, issue_id: &str) -> brz_mysql::MysqlResult<Option<Self>> {
+    pub async fn load(
+        mysql: &impl Mysql,
+        issue_id: &str,
+        user_id: i32,
+    ) -> brz_mysql::MysqlResult<Option<Self>> {
         // Scope changes and invitation revocation take effect on the primary immediately.
-        let people = super::issue_invitation::collaborator_people("issue.id", false);
+        // Select only the caller’s invitation and retain its identity for require().
         mysql.with_transaction(async |tx| tx.fetch_optional(
-            format!("SELECT NULLIF(cloud_project_id,'') AS project_id, created_by_user_id AS creator_id,
+            "SELECT NULLIF(cloud_project_id,'') AS project_id, created_by_user_id AS creator_id,
                     CASE WHEN cloud_project_id IS NULL OR cloud_project_id='' THEN
-                      {people}
-                    END AS participants,
+                      (SELECT invitation.user_id FROM loop_items invitation
+                       WHERE invitation.resource_type='collaborator' AND invitation.loop_item_id=issue.id
+                         AND invitation.user_id=? AND invitation.user_id>0 LIMIT 1)
+                    END AS invited_user_id,
                     CAST(JSON_UNQUOTE(JSON_EXTRACT(metadata,'$.security_level'))
                       AS CHAR CHARACTER SET utf8mb4) AS security_level
              FROM loop_items issue WHERE id=? AND resource_type='task'
-               AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))"),
-            (issue_id,),
+               AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))",
+            (user_id, issue_id),
         ).await).await
     }
 
@@ -130,9 +136,7 @@ impl IssueReadScope {
             .await?;
         } else if !can_read_issue_without_project(
             self.creator_id,
-            self.participants
-                .as_ref()
-                .map_or(&[], |value| value.0.as_slice()),
+            self.invited_user_id.as_slice(),
             user_id,
         ) {
             return Err(HttpError::new(StatusCode::NOT_FOUND, "Issue not found"));
@@ -400,12 +404,12 @@ pub fn item_number(item_id: &str) -> Option<i64> {
 }
 
 pub fn todo_not_found() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "TODO not found")
+    FastApiError::not_found("TODO not found")
 }
 
 pub fn assignment_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "loop-items assignments dependency failure");
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 #[cfg(test)]

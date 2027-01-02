@@ -48,8 +48,7 @@ async fn share(
     // Serialize grants on the owned device, including simultaneous first shares.
     let owned:Option<Device> = tx.fetch_optional("SELECT id FROM kinds WHERE id=? AND kind='Device' AND namespace='default' AND user_id=? AND is_active=1 FOR UPDATE",(device,user)).await?;
     let Some(Device { id }) = owned else {
-        return Ok(Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
+        return Ok(Err(FastApiError::not_found(
             "Owned execution environment not found",
         )));
     };
@@ -64,8 +63,7 @@ async fn share(
     let existing: Option<EnvironmentGrantRow> =
         tx.fetch_optional(&sql, (id, entity.as_str())).await?;
     if existing.is_some() {
-        return Ok(Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Ok(Err(FastApiError::conflict(
             "Execution environment is already available in this Workspace",
         )));
     }

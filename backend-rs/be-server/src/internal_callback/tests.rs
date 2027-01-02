@@ -184,7 +184,7 @@ fn channel_prefixes_are_dingtalk_then_telegram() {
 /// Tool starts finalize through the unified block upsert exactly once.
 mod session_finalize_tests {
     use super::session;
-    use brz_redis::{EncodeRedisArg, EncodeRedisArgs, FromRedisBulk, FromRedisValue, RedisValues};
+    use brz_redis::{EncodeRedisArg, EncodeRedisArgs, FromRedisBulk, FromRedisValue};
 
     /// Records each command as `<COMMAND> <key>`. `failing_key` answers its
     /// `GET` with an error (a rejected dependency read); the other
@@ -227,6 +227,7 @@ mod session_finalize_tests {
     }
 
     impl brz_redis::Redis for RecordingRedis {
+        wegent_backend_test_support::redis_stubs!(del_many, mget, pfcount, hget, hmget);
         async fn eval<S, K, A, R>(&self, _script: S, keys: K, args: A) -> brz_redis::RedisResult<R>
         where
             S: EncodeRedisArg + Send,
@@ -290,53 +291,6 @@ mod session_finalize_tests {
         {
             self.record("SET", &key);
             Ok(())
-        }
-
-        async fn del_many<K>(&self, _keys: K) -> brz_redis::RedisResult<i64>
-        where
-            K: EncodeRedisArgs + Send,
-        {
-            Ok(0)
-        }
-
-        async fn mget<K, R>(&self, _keys: K) -> brz_redis::RedisResult<Vec<Option<R>>>
-        where
-            K: EncodeRedisArgs + Send,
-            R: FromRedisBulk + Send,
-        {
-            Ok(Vec::new())
-        }
-
-        async fn pfcount<K>(&self, _keys: K) -> brz_redis::RedisResult<i64>
-        where
-            K: EncodeRedisArgs + Send,
-        {
-            Ok(0)
-        }
-
-        async fn hget<K, F, R>(&self, _key: K, _field: F) -> brz_redis::RedisResult<Option<R>>
-        where
-            K: EncodeRedisArg + Send,
-            F: EncodeRedisArg + Send,
-            R: FromRedisBulk + Send,
-        {
-            Ok(None)
-        }
-
-        async fn hmget<K, F, R>(
-            &self,
-            _key: K,
-            _fields: F,
-        ) -> brz_redis::RedisResult<RedisValues<R>>
-        where
-            K: EncodeRedisArg + Send,
-            F: EncodeRedisArgs + Send,
-            R: FromRedisBulk + Send,
-        {
-            Err(brz_redis::RedisError::new(
-                brz_redis::ErrorKind::ClientError,
-                "stub does not serve HMGET",
-            ))
         }
 
         async fn append<K, V>(&self, key: K, _value: V) -> brz_redis::RedisResult<i64>

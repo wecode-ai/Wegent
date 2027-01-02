@@ -11,7 +11,6 @@ use crate::{
     plugin_publications::{TERMINAL_PUBLICATION_STATUSES, detail, upload},
     plugin_release_publish::close_merge_request,
 };
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, MysqlTransaction};
 use chrono::NaiveDateTime;
 use serde_json::Value;
@@ -57,10 +56,7 @@ pub(in crate::plugin_publications) async fn withdraw(
         close_merge_request(row.merge_request_iid)
             .await
             .map_err(|_| {
-                FastApiError::detail(
-                    StatusCode::BAD_GATEWAY,
-                    "MR could not be closed; publication was not withdrawn",
-                )
+                FastApiError::bad_gateway("MR could not be closed; publication was not withdrawn")
             })?;
     }
     tx.execute(
@@ -103,8 +99,7 @@ pub(in crate::plugin_publications) async fn revise(
         close_merge_request(row.merge_request_iid)
             .await
             .map_err(|_| {
-                FastApiError::detail(
-                    StatusCode::BAD_GATEWAY,
+                FastApiError::bad_gateway(
                     "The previous MR could not be closed; a new revision was not created",
                 )
             })?;

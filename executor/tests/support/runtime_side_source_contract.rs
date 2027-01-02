@@ -7,14 +7,6 @@ use super::*;
 #[tokio::test]
 async fn runtime_tasks_create_ephemeral_codex_thread_hidden_from_task_list() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-ephemeral-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-ephemeral-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-ephemeral-log", "jsonl");
     let fake_codex = write_fake_codex(&log_path);
     let parent_path = log_path.with_extension("parent.jsonl");
@@ -114,14 +106,6 @@ async fn runtime_tasks_create_ephemeral_codex_thread_hidden_from_task_list() {
 #[tokio::test]
 async fn runtime_tasks_wait_for_a_running_source_turn_before_forking_ephemeral_chat() {
     let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-side-source-ready-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-side-source-ready-codex-home", "dir"),
-    );
     let log_path = temp_path("runtime-side-source-ready-log", "jsonl");
     let fake_codex = write_fake_codex_delayed_source_turn(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());

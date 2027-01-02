@@ -11,6 +11,7 @@ use brz_redis::RedisService;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use wegent_protocol::JsonFields;
 
 use brz_socket_io::{Accept, ClientError, ConnectionContext};
 use http::HeaderMap;
@@ -163,8 +164,7 @@ async fn runtime_read() -> Result<Accept<Ownership>, ClientError> {
 
 fn token(credential: &Value) -> Result<&str, ClientError> {
     credential
-        .get("token")
-        .and_then(Value::as_str)
+        .get_str("token")
         .filter(|token| !token.is_empty())
         .ok_or_else(|| ClientError::new("UNAUTHENTICATED", "Missing authentication token"))
 }
@@ -181,10 +181,9 @@ async fn chat(
     #[payload] credential: Value,
     #[auth] user: &AuthenticatedUser,
 ) -> Result<Accept<ChatSession>, ClientError> {
-    let token = credential.get("token").and_then(Value::as_str);
-    let client_origin = (credential.get("client_origin").and_then(Value::as_str)
-        == Some(CLIENT_ORIGIN_WEWORK))
-    .then_some(CLIENT_ORIGIN_WEWORK);
+    let token = credential.get_str("token");
+    let client_origin = (credential.get_str("client_origin") == Some(CLIENT_ORIGIN_WEWORK))
+        .then_some(CLIENT_ORIGIN_WEWORK);
     let session = ChatSession::new(user.identity(), token, client_origin);
     let room = if session.is_wework() {
         format!("wework:user:{}", session.user_id())
@@ -211,7 +210,7 @@ async fn terminal(
     #[payload] credential: Value,
     #[auth] user: &AuthenticatedUser,
 ) -> Result<Accept<wegent_terminal::TerminalSession>, ClientError> {
-    let token = credential.get("token").and_then(Value::as_str);
+    let token = credential.get_str("token");
     let session = wegent_terminal::TerminalSession::new(
         user.identity().user_id,
         token.and_then(auth::token_expiry),

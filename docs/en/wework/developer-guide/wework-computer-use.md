@@ -152,11 +152,15 @@ keeps the structured copy.
 
 ### App access on Mac and Windows
 
-Before first access, the main process displays an approval card at the top center of the main WeWork window. The user can choose **Cancel**, **Allow once** or **Always allow**. **Allow once** covers access to that app during the current tool call only. Listing apps or windows requires no individual grants. Check each script step and every target in a batch before preview or dispatch. If access is denied midway through a script, earlier steps may have taken effect.
+Before first access, the main process displays an approval card at the top center of the main WeWork window. The user can choose **Cancel**, **Allow once**, **Allow requesting conversation** or **Always allow**. **Allow once** covers access to that app during the current tool call only. Listing apps or windows requires no individual grants. Check each script step and every target in a batch before preview or dispatch. If access is denied midway through a script, earlier steps may have taken effect.
 
 The driver worker resolves PIDs and window IDs. The main process queries the OS for the executable and process start identity and checks them again after a user decision. Reject ambiguous window targets. Recording tools are unavailable because they can capture other apps beyond the approved call.
 
 `launch_app` can reuse a grant only after verifying that the target executable matches the approved installation. macOS accepts a name, bundle ID or full bundle path, optionally with ordinary HTTP(S) URLs. Windows requires a direct launch by full `.exe` path. The host rechecks the target before dispatch and stops the launch if verification fails. Launches outside a single app, extra launch arguments, other URL schemes, files, full desktop access and clipboard access require one-time approval.
+
+**Allow requesting conversation** lasts for the computer use connection that requested access. The executor assigns a separate identifier to each MCP session. Scripts and direct calls share that identifier. Reconnecting, disabling computer use or revoking app access ends temporary access. These grants stay out of the persistent list.
+
+On Mac, repeated clicks on identified ordinary buttons in one window recheck button identity and refresh controls between steps. Coordinates must uniquely identify a button in the latest full window screenshot. A changed target stops execution. Earlier clicks remain in effect.
 
 Ordinary clicks and typing follow the Codex task’s AI or manual review setting. Even with a saved app grant, the user must confirm each detected send, deletion or payment and actions with unclear effects. UI signals cannot establish every consequence of an action.
 

@@ -68,10 +68,7 @@ impl ArchiveSlots {
         batch: Option<SemaphorePermit<'a>>,
     ) -> Result<ArchiveAdmission<'a>, FastApiError> {
         let archive = self.archives.try_acquire().map_err(|_| {
-            FastApiError::detail(
-                brz_http_server::StatusCode::SERVICE_UNAVAILABLE,
-                "Repository download capacity exhausted",
-            )
+            FastApiError::service_unavailable("Repository download capacity exhausted")
         })?;
         Ok(ArchiveAdmission {
             _archive: archive,
@@ -461,6 +458,14 @@ mod tests {
     struct Writes(Vec<String>);
 
     impl MysqlTransaction for Writes {
+        wegent_backend_test_support::mysql_read_stubs! {
+            transaction;
+            fetch_optional => panic!("binary persistence reads no row"),
+            fetch_one => panic!("binary persistence fetches no single row"),
+            fetch => futures_util::stream::empty(),
+            fetch_all => panic!("binary persistence fetches no rows"),
+        }
+
         async fn execute<S, A>(&mut self, sql: S, _: A) -> brz_mysql::MysqlResult<MysqlExecution>
         where
             S: AsRef<str> + Send,
@@ -471,46 +476,6 @@ mod tests {
                 rows_affected: 1,
                 last_insert_id: 0,
             })
-        }
-
-        async fn fetch_optional<S, A, T>(&mut self, _: S, _: A) -> brz_mysql::MysqlResult<Option<T>>
-        where
-            S: AsRef<str> + Send,
-            A: MysqlArgs + Send,
-            T: FromMysqlRow + Send,
-        {
-            panic!("binary persistence reads no row")
-        }
-
-        async fn fetch_one<S, A, T>(&mut self, _: S, _: A) -> brz_mysql::MysqlResult<T>
-        where
-            S: AsRef<str> + Send,
-            A: MysqlArgs + Send,
-            T: FromMysqlRow + Send,
-        {
-            panic!("binary persistence fetches no single row")
-        }
-
-        fn fetch<'transaction, S, A, T>(
-            &'transaction mut self,
-            _: S,
-            _: A,
-        ) -> impl futures_util::Stream<Item = brz_mysql::MysqlResult<T>> + Send + 'transaction
-        where
-            S: AsRef<str> + Send + 'transaction,
-            A: MysqlArgs + Send + 'transaction,
-            T: FromMysqlRow + Send + 'transaction,
-        {
-            futures_util::stream::empty()
-        }
-
-        async fn fetch_all<S, A, T>(&mut self, _: S, _: A) -> brz_mysql::MysqlResult<Vec<T>>
-        where
-            S: AsRef<str> + Send,
-            A: MysqlArgs + Send,
-            T: FromMysqlRow + Send,
-        {
-            panic!("binary persistence fetches no rows")
         }
     }
 

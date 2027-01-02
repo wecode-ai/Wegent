@@ -9,6 +9,7 @@ use crate::task_runtime::{
     mcp::{CloudCollaborationRoundCommand, CloudCollaborationRoundDispatcher},
     mcp_http::register_cloud_collaboration_dispatcher,
 };
+use wegent_protocol::JsonFields;
 
 #[path = "collaboration_manager.rs"]
 mod manager;
@@ -346,9 +347,11 @@ impl RuntimeWorkRpcHandler {
             return Vec::new();
         };
         let mut outcomes = Vec::new();
-        for assignment in command.assignments.iter().filter(|assignment| {
-            assignment.get("assignee_type").and_then(Value::as_str) == Some("agent")
-        }) {
+        for assignment in command
+            .assignments
+            .iter()
+            .filter(|assignment| assignment.get_str("assignee_type") == Some("agent"))
+        {
             let Ok(runtime_task_id) =
                 collaboration_member_task_id(&dispatch_task_id, command, assignment)
             else {
@@ -387,9 +390,11 @@ impl RuntimeWorkRpcHandler {
         command: &CloudCollaborationRoundCommand,
     ) -> Result<(), String> {
         let dispatch_task_id = self.collaboration_dispatch_task_id(command)?;
-        for assignment in command.assignments.iter().filter(|assignment| {
-            assignment.get("assignee_type").and_then(Value::as_str) == Some("agent")
-        }) {
+        for assignment in command
+            .assignments
+            .iter()
+            .filter(|assignment| assignment.get_str("assignee_type") == Some("agent"))
+        {
             let runtime_task_id =
                 collaboration_member_task_id(&dispatch_task_id, command, assignment)?;
             if self.local_task_link(&runtime_task_id).is_some() {
@@ -398,9 +403,7 @@ impl RuntimeWorkRpcHandler {
             let profiles = self
                 .local_task_link(&command.manager_runtime_task_id)
                 .and_then(|link| {
-                    link.runtime_handle
-                        .get("collaborationMemberRuntimeProfiles")
-                        .and_then(Value::as_array)
+                    link.runtime_handle.get_array("collaborationMemberRuntimeProfiles")
                         .cloned()
                 })
                 .ok_or_else(|| {
@@ -413,9 +416,7 @@ impl RuntimeWorkRpcHandler {
             let profile = profiles
                 .iter()
                 .find(|profile| {
-                    profile
-                        .get("memberIds")
-                        .and_then(Value::as_array)
+                    profile.get_array("memberIds")
                         .into_iter()
                         .flatten()
                         .filter_map(Value::as_str)
@@ -445,8 +446,8 @@ impl RuntimeWorkRpcHandler {
                 .create_task(payload)
                 .await
                 .map_err(|error| error.message)?;
-            if response.get("success").and_then(Value::as_bool) != Some(true)
-                || response.get("accepted").and_then(Value::as_bool) != Some(true)
+            if response.get_bool("success") != Some(true)
+                || response.get_bool("accepted") != Some(true)
             {
                 return Err(format!(
                     "Collaboration member Runtime rejected task {runtime_task_id}: {response}"
@@ -484,24 +485,15 @@ impl RuntimeWorkRpcHandler {
             }
             let mut all_reported = true;
             for outcome in &outcomes {
-                let status = outcome
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .unwrap_or("running");
+                let status = outcome.get_str("status").unwrap_or("running");
                 if TERMINAL_EXECUTION_STATUSES.contains(&status) {
-                    let assignment_id = outcome
-                        .get("assignment_id")
-                        .and_then(Value::as_str)
-                        .ok_or_else(|| {
-                            "Collaboration member outcome has no assignment identity".to_owned()
-                        })?;
+                    let assignment_id = outcome.get_str("assignment_id").ok_or_else(|| {
+                        "Collaboration member outcome has no assignment identity".to_owned()
+                    })?;
                     let assignment = command
                         .assignments
                         .iter()
-                        .find(|value| {
-                            value.get("assignment_id").and_then(Value::as_str)
-                                == Some(assignment_id)
-                        })
+                        .find(|value| value.get_str("assignment_id") == Some(assignment_id))
                         .ok_or_else(|| {
                             format!("Collaboration assignment {assignment_id} is unavailable")
                         })?;
@@ -509,19 +501,10 @@ impl RuntimeWorkRpcHandler {
                         .report_cloud_collaboration_assignment(
                             command,
                             assignment,
-                            outcome
-                                .get("runtime_task_id")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default(),
+                            outcome.get_str("runtime_task_id").unwrap_or_default(),
                             status,
-                            outcome
-                                .get("result")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default(),
-                            outcome
-                                .get("error")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default(),
+                            outcome.get_str("result").unwrap_or_default(),
+                            outcome.get_str("error").unwrap_or_default(),
                         )
                         .await
                     {
@@ -685,9 +668,11 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Vec<Value>, String> {
         let dispatch_task_id = self.collaboration_dispatch_task_id(command)?;
         let mut outcomes = Vec::new();
-        for assignment in command.assignments.iter().filter(|assignment| {
-            assignment.get("assignee_type").and_then(Value::as_str) == Some("agent")
-        }) {
+        for assignment in command
+            .assignments
+            .iter()
+            .filter(|assignment| assignment.get_str("assignee_type") == Some("agent"))
+        {
             let runtime_task_id =
                 collaboration_member_task_id(&dispatch_task_id, command, assignment)?;
             // A member that never started is reported as failed by the launch
@@ -699,8 +684,7 @@ impl RuntimeWorkRpcHandler {
                     collaboration_member_status(link),
                     collaboration_member_result(link),
                     link.runtime_handle
-                        .get("lastError")
-                        .and_then(Value::as_str)
+                        .get_str("lastError")
                         .unwrap_or_default()
                         .to_owned(),
                 )
@@ -730,8 +714,7 @@ impl RuntimeWorkRpcHandler {
         self.local_task_link(&command.manager_runtime_task_id)
             .and_then(|link| {
                 link.runtime_handle
-                    .get("collaborationDispatchTaskId")
-                    .and_then(Value::as_str)
+                    .get_str("collaborationDispatchTaskId")
                     .map(ToOwned::to_owned)
             })
             .ok_or_else(|| "Collaboration dispatch Runtime identity is unavailable".to_owned())
@@ -771,8 +754,7 @@ impl RuntimeWorkRpcHandler {
             .json::<Value>()
             .await
             .map_err(|error| error.to_string())?
-            .get("items")
-            .and_then(Value::as_array)
+            .get_array("items")
             .cloned()
             .ok_or_else(|| {
                 "Collaboration assignment response is invalid"
@@ -788,29 +770,25 @@ fn cloud_collaboration_round_is_complete(
 ) -> bool {
     outcomes.iter().all(|outcome| {
         outcome
-            .get("status")
-            .and_then(Value::as_str)
+            .get_str("status")
             .is_some_and(|status| TERMINAL_EXECUTION_STATUSES.contains(&status))
     }) && command
         .assignments
         .iter()
-        .filter(|assignment| {
-            assignment.get("assignee_type").and_then(Value::as_str) == Some("agent")
-        })
+        .filter(|assignment| assignment.get_str("assignee_type") == Some("agent"))
         .all(|assignment| {
             required_assignment_string(assignment, "assignment_id").is_ok_and(|id| {
                 outcomes.iter().any(|outcome| {
-                    outcome.get("assignee_type").and_then(Value::as_str) == Some("agent")
-                        && outcome.get("assignment_id").and_then(Value::as_str) == Some(id)
+                    outcome.get_str("assignee_type") == Some("agent")
+                        && outcome.get_str("assignment_id") == Some(id)
                         && outcome.get("execution_id") == assignment.get("execution_id")
                 })
             })
         })
         && command.human_assignment_ids.iter().all(|id| {
             outcomes.iter().any(|outcome| {
-                outcome.get("assignee_type").and_then(Value::as_str) == Some("human")
-                    && outcome.get("human_assignment_id").and_then(Value::as_str)
-                        == Some(id.as_str())
+                outcome.get_str("assignee_type") == Some("human")
+                    && outcome.get_str("human_assignment_id") == Some(id.as_str())
             })
         })
 }

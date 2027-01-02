@@ -11,13 +11,8 @@ import { getPermissionTabs, subscribePermissionTabs } from '../permission-tab-re
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/spinner'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
   PermissionManagementScope,
@@ -605,18 +600,17 @@ export function PermissionGroup({
             </div>
             {editingId === user.id ? (
               <div className="flex items-center gap-2">
-                <Select value={editingRole} onValueChange={v => setEditingRole(v as MemberRole)}>
-                  <SelectTrigger className="w-28 h-11 min-w-[44px]">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {ASSIGNABLE_ROLES.map(role => (
-                      <SelectItem key={role} value={role}>
-                        {t(`document.permission.role.${role}`)}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <SelectField
+                  value={editingRole}
+                  onValueChange={v => setEditingRole(v as MemberRole)}
+                  className="w-28 h-11 min-w-[44px]"
+                >
+                  {ASSIGNABLE_ROLES.map(role => (
+                    <SelectItem key={role} value={role}>
+                      {t(`document.permission.role.${role}`)}
+                    </SelectItem>
+                  ))}
+                </SelectField>
                 <Button
                   variant="ghost"
                   size="icon"

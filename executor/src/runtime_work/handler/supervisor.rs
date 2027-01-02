@@ -23,6 +23,7 @@ use crate::runtime_work::{
     },
     task_create_contract::SupervisorMode,
 };
+use wegent_protocol::JsonFields;
 #[cfg(test)]
 mod interval_tests;
 mod resolution;
@@ -99,7 +100,7 @@ fn model_interface_route(config: &Value) -> Result<Option<String>, AppIpcError> 
     if config["wework_model_kind"] != "model-interface" {
         return Ok(None);
     }
-    let invalid = || AppIpcError::new("bad_request", "Invalid supervisor model API destination");
+    let invalid = || AppIpcError::bad_request("Invalid supervisor model API destination");
     let upstream = local_model_proxy::upstream_from_model_config(config)
         .map_err(|_| invalid())?
         .ok_or_else(invalid)?;
@@ -125,13 +126,13 @@ fn model_interface_route(config: &Value) -> Result<Option<String>, AppIpcError> 
 impl RuntimeWorkRpcHandler {
     fn supervisor_task(&self, payload: &Value) -> Result<RuntimeTaskLink, AppIpcError> {
         let id = runtime_task_id(payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?;
         self.require_device_task_address(&id, runtime_session_id_from_payload(payload).as_deref())?;
         self.store
             .task_overview(&id)
             .or_else(|| self.local_task_by_thread_id(&id))
             .filter(|task| task.status != "archived")
-            .ok_or_else(|| AppIpcError::new("not_found", "runtime task was not found"))
+            .ok_or_else(|| AppIpcError::not_found("runtime task was not found"))
     }
 
     // Hold only the per-task settings mutex during async validation. The send gate
@@ -143,9 +144,10 @@ impl RuntimeWorkRpcHandler {
         model: Option<Arc<CachedSupervisorModel>>,
         expected_target: Option<&Value>,
     ) -> Result<(), AppIpcError> {
-        let mut configs = self.supervisor_model_configs.lock().map_err(|_| {
-            AppIpcError::new("internal_error", "Supervisor configuration is unavailable")
-        })?;
+        let mut configs = self
+            .supervisor_model_configs
+            .lock()
+            .map_err(|_| AppIpcError::internal_error("Supervisor configuration is unavailable"))?;
         let mut committed = Ok(false);
         self.store
             .update_task_metadata(&link.local_task_id, |task| {
@@ -221,7 +223,7 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn set_task_supervisor(&self, payload: Value) -> Result<Value, AppIpcError> {
         let gate = self.task_send_gate(
             &runtime_task_id(&payload)
-                .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?,
+                .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?,
         );
         let _settings = gate.supervisor_settings.lock().await;
         let link = self.supervisor_task(&payload)?;
@@ -299,9 +301,9 @@ impl RuntimeWorkRpcHandler {
             return Err(AppIpcError::new("conflict", "Supervisor changed"));
         }
         let configs = || {
-            self.supervisor_model_configs.lock().map_err(|_| {
-                AppIpcError::new("internal_error", "Supervisor configuration is unavailable")
-            })
+            self.supervisor_model_configs
+                .lock()
+                .map_err(|_| AppIpcError::internal_error("Supervisor configuration is unavailable"))
         };
         let profile = self.supervisor_profile(selection)?;
         if let Some(entry) = configs()?
@@ -362,14 +364,13 @@ impl RuntimeWorkRpcHandler {
             self.validate_supervisor_target(&link, target, true)?;
         }
         let Some(supervisor) = link.supervisor.as_ref() else {
-            return Err(AppIpcError::new("bad_request", "supervisor is disabled"));
+            return Err(AppIpcError::bad_request("supervisor is disabled"));
         };
         if supervisor.status == "disabled" {
             return Err(AppIpcError::new(APPROVAL_REQUIRED, SAVE_SUPERVISOR_AGAIN));
         }
         if !supervisor_session_ready(&link) {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "runtime task session is not ready",
             ));
         }
@@ -386,7 +387,7 @@ impl RuntimeWorkRpcHandler {
             override_targets.or(supervisor.review_targets.as_ref()),
             supervisor.data_egress_acknowledged,
         )
-        .map_err(|e| AppIpcError::new("bad_request", e))?;
+        .map_err(AppIpcError::bad_request)?;
         crate::agents::CodexAppServerClient::validate_supervisor_mode(
             supervisor.codex_native_route.as_deref(),
             effective_mode,
@@ -413,7 +414,7 @@ impl RuntimeWorkRpcHandler {
                         self.validate_supervisor_target(live, target, true)
                     })
                     .ok_or_else(|| {
-                        AppIpcError::new("not_found", "Supervisor target no longer exists")
+                        AppIpcError::not_found("Supervisor target no longer exists")
                     })??;
             }
         }
@@ -532,7 +533,7 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn clear_task_supervisor(&self, payload: Value) -> Result<Value, AppIpcError> {
         let gate = self.task_send_gate(
             &runtime_task_id(&payload)
-                .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?,
+                .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?,
         );
         let _settings = gate.supervisor_settings.lock().await;
         let link = self.supervisor_task(&payload)?;
@@ -1351,7 +1352,7 @@ impl RuntimeWorkRpcHandler {
         let selection = supervisor
             .model_selection
             .as_ref()
-            .ok_or_else(|| AppIpcError::new("bad_request", "supervisor model is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("supervisor model is required"))?;
         let config = if supervisor_model_type(selection).as_deref() == Some("runtime") {
             let mut cfg = payload
                 .get("modelConfig")
@@ -1359,14 +1360,10 @@ impl RuntimeWorkRpcHandler {
                 .filter(|value| value.is_object())
                 .cloned()
                 .ok_or_else(|| {
-                    AppIpcError::new(
-                        "bad_request",
-                        "runtime supervisor model configuration is missing",
-                    )
+                    AppIpcError::bad_request("runtime supervisor model configuration is missing")
                 })?;
             if selection_is_claude_code(selection) != supervisor_uses_claude_code(&cfg) {
-                return Err(AppIpcError::new(
-                    "bad_request",
+                return Err(AppIpcError::bad_request(
                     "Supervisor runtime does not match the selected model",
                 ));
             }
@@ -1375,10 +1372,7 @@ impl RuntimeWorkRpcHandler {
                     if provider.as_str().is_none_or(|id| id.trim().is_empty())
                         || cfg.get("model_provider").is_some_and(|id| id != provider)
                     {
-                        return Err(AppIpcError::new(
-                            "bad_request",
-                            "Invalid Claude Code provider",
-                        ));
+                        return Err(AppIpcError::bad_request("Invalid Claude Code provider"));
                     }
                     cfg["model_provider"] = provider.clone();
                 }
@@ -1399,9 +1393,7 @@ impl RuntimeWorkRpcHandler {
                 Ok::<_, AppIpcError>((cfg, endpoint, codex_route))
             })
             .await
-            .map_err(|_| {
-                AppIpcError::new("internal_error", "Supervisor model validation failed")
-            })??;
+            .map_err(|_| AppIpcError::internal_error("Supervisor model validation failed"))??;
             crate::agents::CodexAppServerClient::validate_supervisor_mode(
                 codex_route.as_deref(),
                 &supervisor.review_mode,
@@ -1437,9 +1429,10 @@ impl RuntimeWorkRpcHandler {
         id: &str,
         model: &Arc<CachedSupervisorModel>,
     ) -> Result<(), AppIpcError> {
-        let mut configs = self.supervisor_model_configs.lock().map_err(|_| {
-            AppIpcError::new("internal_error", "Supervisor configuration is unavailable")
-        })?;
+        let mut configs = self
+            .supervisor_model_configs
+            .lock()
+            .map_err(|_| AppIpcError::internal_error("Supervisor configuration is unavailable"))?;
         // Publication follows the successful task write. A concurrent settings edit wins.
         if self.store.read_loaded_task(id, |task| model.matches(task)) == Some(true) {
             configs.insert(id.to_owned(), model.clone());
@@ -1801,7 +1794,7 @@ impl RuntimeWorkRpcHandler {
         if self.is_active_local_task(local_task_id) {
             let expected = link.runtime_handle["lastTurnId"]
                 .as_str()
-                .ok_or_else(|| AppIpcError::new("bad_request", "Missing supervisor target turn"))?;
+                .ok_or_else(|| AppIpcError::bad_request("Missing supervisor target turn"))?;
             let response = self
                 .deliver_guidance(
                     json!({
@@ -1817,7 +1810,7 @@ impl RuntimeWorkRpcHandler {
                     Some(expected),
                 )
                 .await?;
-            if response.get("accepted").and_then(Value::as_bool) == Some(true) {
+            if response.get_bool("accepted") == Some(true) {
                 return Ok(());
             }
             if string_field(&response, "code").as_deref() != Some("no_active_turn") {
@@ -1831,7 +1824,7 @@ impl RuntimeWorkRpcHandler {
             }
         }
         let thread_id = runtime_session_id_from_link(link)
-            .ok_or_else(|| AppIpcError::new("bad_request", "runtime task session is not ready"))?;
+            .ok_or_else(|| AppIpcError::bad_request("runtime task session is not ready"))?;
         let mut request = supervisor_correction_request(
             base_request,
             local_task_id,
@@ -2196,7 +2189,7 @@ pub(super) async fn workspace_baseline(workspace: &str) -> Result<Option<String>
     let workspace = PathBuf::from(workspace);
     tokio::task::spawn_blocking(move || resolve_head_commit_oid(&workspace))
         .await
-        .map_err(|_| AppIpcError::new("internal_error", "Supervisor baseline lookup failed"))
+        .map_err(|_| AppIpcError::internal_error("Supervisor baseline lookup failed"))
 }
 
 // Only an absent setting can inherit a saved value or a legacy default.
@@ -2205,7 +2198,7 @@ fn supervisor_option<'a, T: Deserialize<'a>>(
     name: &str,
     alias: &str,
 ) -> Result<Option<T>, AppIpcError> {
-    let invalid = || AppIpcError::new("bad_request", format!("Invalid supervisor {name}"));
+    let invalid = || AppIpcError::bad_request(format!("Invalid supervisor {name}"));
     match (payload.get(name), payload.get(alias)) {
         (Some(a), Some(b)) if a != b => Err(invalid()),
         (Some(value), _) | (None, Some(value)) => {
@@ -2217,7 +2210,7 @@ fn supervisor_option<'a, T: Deserialize<'a>>(
 
 fn requested_review_mode(payload: &Value) -> Result<Option<String>, AppIpcError> {
     supervisor_option::<&str>(payload, "reviewMode", "review_mode")?
-        .map(|raw| validate_review_mode(raw.trim()).map_err(|e| AppIpcError::new("bad_request", e)))
+        .map(|raw| validate_review_mode(raw.trim()).map_err(AppIpcError::bad_request))
         .transpose()
 }
 
@@ -2227,19 +2220,13 @@ pub(super) fn configured_supervisor(
 ) -> Result<RuntimeSupervisorState, AppIpcError> {
     let mode = match payload.get("mode") {
         None => SupervisorMode::Auto,
-        Some(value) => SupervisorMode::deserialize(value).map_err(|_| {
-            AppIpcError::new("bad_request", "supervisor mode must be suggest or auto")
-        })?,
+        Some(value) => SupervisorMode::deserialize(value)
+            .map_err(|_| AppIpcError::bad_request("supervisor mode must be suggest or auto"))?,
     };
     let instructions = match payload.get("instructions") {
         Some(Value::String(value)) => value.trim().to_owned(),
         None => String::new(),
-        Some(_) => {
-            return Err(AppIpcError::new(
-                "bad_request",
-                "Invalid supervisor instructions",
-            ))
-        }
+        Some(_) => return Err(AppIpcError::bad_request("Invalid supervisor instructions")),
     };
     let model_selection = payload
         .get("modelSelection")
@@ -2251,13 +2238,9 @@ pub(super) fn configured_supervisor(
                 .and_then(|supervisor| supervisor.model_selection.clone())
         });
     let Some(model_selection) = model_selection else {
-        return Err(AppIpcError::new(
-            "bad_request",
-            "supervisor model is required",
-        ));
+        return Err(AppIpcError::bad_request("supervisor model is required"));
     };
-    validate_supervisor_model_selection(&model_selection)
-        .map_err(|error| AppIpcError::new("bad_request", error))?;
+    validate_supervisor_model_selection(&model_selection).map_err(AppIpcError::bad_request)?;
     // Direct control configures periodic conversation checks. An older desktop
     // can change the reviewer without knowing about scheduling or workspace access.
     let previous_settings = existing
@@ -2277,7 +2260,7 @@ pub(super) fn configured_supervisor(
     let explicit_trigger_mode =
         supervisor_option::<&str>(payload, "triggerMode", "trigger_mode")?.map(str::trim);
     let trigger_mode = match explicit_trigger_mode {
-        Some(raw) => validate_trigger_mode(raw).map_err(|e| AppIpcError::new("bad_request", e))?,
+        Some(raw) => validate_trigger_mode(raw).map_err(AppIpcError::bad_request)?,
         None => previous_settings
             .map(|s| s.trigger_mode.clone())
             .unwrap_or_else(|| TRIGGER_MODE_INTERVAL.to_owned()),
@@ -2291,20 +2274,17 @@ pub(super) fn configured_supervisor(
             },
         );
     if !SUPERVISOR_INTERVAL_SECONDS.contains(&interval_seconds) {
-        return Err(AppIpcError::new(
-            "bad_request",
+        return Err(AppIpcError::bad_request(
             "supervisor interval must be 10, 30, 60, or 300 seconds",
         ));
     }
     if trigger_mode == TRIGGER_MODE_INTERVAL && review_mode == REVIEW_MODE_DEEP {
-        return Err(AppIpcError::new(
-            "bad_request",
+        return Err(AppIpcError::bad_request(
             "Interval trigger only supports fast mode; use on_turn_complete or manual for deep read-only checks",
         ));
     }
     if explicit_trigger_mode == Some(TRIGGER_MODE_INTERVAL) && interval_seconds < 60 {
-        return Err(AppIpcError::new(
-            "bad_request",
+        return Err(AppIpcError::bad_request(
             "Interval trigger requires an interval of at least 60 seconds",
         ));
     }
@@ -2324,9 +2304,7 @@ pub(super) fn configured_supervisor(
     });
     if !(MIN_AUTO_CORRECTIONS..=MAX_AUTO_CORRECTIONS).contains(&max_auto_corrections_per_user_turn)
     {
-        return Err(AppIpcError::new(
-            "bad_request",
-            format!("maxAutoCorrectionsPerUserTurn must be between {MIN_AUTO_CORRECTIONS} and {MAX_AUTO_CORRECTIONS}"),
+        return Err(AppIpcError::bad_request(format!("maxAutoCorrectionsPerUserTurn must be between {MIN_AUTO_CORRECTIONS} and {MAX_AUTO_CORRECTIONS}"),
         ));
     }
     let data_egress_acknowledged = supervisor_option::<bool>(
@@ -2337,7 +2315,7 @@ pub(super) fn configured_supervisor(
     .unwrap_or_else(|| inherited_review.is_some_and(|s| s.data_egress_acknowledged));
     let review_targets =
         checked_review_targets(&review_mode, raw_targets, data_egress_acknowledged)
-            .map_err(|e| AppIpcError::new("bad_request", e))?
+            .map_err(AppIpcError::bad_request)?
             .to_value();
     let baseline_commit_oid = existing
         .as_ref()
@@ -2456,17 +2434,14 @@ fn supervisor_model_reference(selection: &Value) -> Result<Value, String> {
         return Err("supervisor requires a public, user, or group cloud model".to_owned());
     }
     let options = selection
-        .get("options")
-        .and_then(Value::as_object)
+        .get_object("options")
         .ok_or_else(|| "supervisor cloud model options are missing".to_owned())?;
     let namespace = options
-        .get("weworkCloudModelNamespace")
-        .and_then(Value::as_str)
+        .get_str("weworkCloudModelNamespace")
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| "supervisor cloud model namespace is missing".to_owned())?;
     let resource_user_id = options
-        .get("weworkCloudModelResourceUserId")
-        .and_then(Value::as_str)
+        .get_str("weworkCloudModelResourceUserId")
         .and_then(|value| value.parse::<u64>().ok())
         .ok_or_else(|| "supervisor cloud model resource user id is missing".to_owned())?;
     Ok(json!({
@@ -2662,7 +2637,7 @@ struct VisibleAiProgress {
 fn visible_ai_progress(messages: Vec<Value>) -> Result<Option<VisibleAiProgress>, String> {
     let mut assistant_messages = messages
         .into_iter()
-        .filter(|message| message.get("role").and_then(Value::as_str) == Some("assistant"))
+        .filter(|message| message.get_str("role") == Some("assistant"))
         .rev()
         .take(SUPERVISOR_VISIBLE_MESSAGES)
         .collect::<Vec<_>>();
@@ -2759,9 +2734,8 @@ mod tests {
                         ([("content-type", "text/event-stream")], reply)
                     }),
                 );
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
-                let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+                let (base_url, server) = crate::test_http::serve_http(app).await;
+                let base_url = format!("{base_url}/v1");
                 let binary = home.path().join("missing-codex");
                 let open = || {
                     let mut handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(

@@ -76,10 +76,7 @@ impl Update {
                 .get("version")
                 .is_some_and(|v| *v != document["spec"]["version"])
         {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
-                "Template version does not match",
-            ));
+            return Err(FastApiError::conflict("Template version does not match"));
         }
         let map = cap.as_object_mut().ok_or_else(internal_error_body)?;
         map.shift_remove("listingName");
@@ -149,8 +146,7 @@ impl Update {
                 }
                 cap["marketplace"]["exampleConversations"] = examples.clone();
             } else if examples.as_array().is_some_and(|v| !v.is_empty()) {
-                return Err(FastApiError::detail(
-                    StatusCode::BAD_REQUEST,
+                return Err(FastApiError::bad_request(
                     "Example conversations are only supported for Agents",
                 ));
             }
@@ -165,7 +161,7 @@ pub(crate) async fn validate_tags(
     previous: &[String],
     required: bool,
 ) -> Result<(), FastApiError> {
-    let bad = |msg: &str| FastApiError::detail(StatusCode::BAD_REQUEST, msg.to_owned());
+    let bad = |msg: &str| FastApiError::bad_request(msg.to_owned());
     if tags.is_empty() && required {
         return Err(bad("At least one marketplace tag is required"));
     }

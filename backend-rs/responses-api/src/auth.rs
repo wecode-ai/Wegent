@@ -327,14 +327,12 @@ fn auth_error_response(
         } => crate::http_compat::FastApiError::unauthorized("User not found or inactive"),
         brz_http_server::AuthFailure::InvalidCredentials {
             challenge: RESPONSE_USERNAME_REQUIRED,
-        } => crate::http_compat::FastApiError::detail(
-            brz_http_server::StatusCode::BAD_REQUEST,
+        } => crate::http_compat::FastApiError::bad_request(
             "Username is required for service key authentication (use wegent-username header)",
         ),
         brz_http_server::AuthFailure::InvalidCredentials {
             challenge: RESPONSE_INVALID_USERNAME,
-        } => crate::http_compat::FastApiError::detail(
-            brz_http_server::StatusCode::BAD_REQUEST,
+        } => crate::http_compat::FastApiError::bad_request(
             "Username can only contain letters, numbers, underscores, and hyphens",
         ),
         brz_http_server::AuthFailure::InvalidCredentials {
@@ -344,10 +342,7 @@ fn auth_error_response(
             username.unwrap_or_default()
         )),
         brz_http_server::AuthFailure::Internal | brz_http_server::AuthFailure::Unavailable => {
-            crate::http_compat::FastApiError::detail(
-                brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
-                "Internal server error",
-            )
+            crate::http_compat::FastApiError::internal_server_error("Internal server error")
         }
         brz_http_server::AuthFailure::InvalidCredentials {
             challenge: RESPONSE_UNVERIFIABLE_AUTH,

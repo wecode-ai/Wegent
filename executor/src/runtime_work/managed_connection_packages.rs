@@ -896,9 +896,7 @@ mod tests {
                 get(mock_download),
             )
             .with_state(server_state.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (addr, handle) = crate::test_http::serve_socket(app).await;
 
         let temp = tempfile::tempdir().unwrap();
         let base_dir = temp.path().join("managed-packages");
@@ -998,9 +996,7 @@ mod tests {
                 }
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (addr, handle) = crate::test_http::serve_socket(app).await;
 
         let temp = tempfile::tempdir().unwrap();
         let base_dir = temp.path().join("managed-packages");
@@ -1059,9 +1055,7 @@ mod tests {
                     async move { (StatusCode::OK, bytes) }
                 }),
             );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let handle = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (addr, handle) = crate::test_http::serve_socket(app).await;
 
         let temp = tempfile::tempdir().unwrap();
         let base_dir = temp.path().join("managed-packages");

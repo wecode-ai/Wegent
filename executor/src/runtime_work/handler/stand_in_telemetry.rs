@@ -31,7 +31,7 @@ impl RuntimeWorkRpcHandler {
         let user = payload["userId"]
             .as_i64()
             .filter(|id| *id >= 0)
-            .ok_or_else(|| AppIpcError::new("bad_request", "userId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("userId is required"))?;
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         self.store
             .set_telemetry_path(self.task_store_path.as_ref().clone());
@@ -39,7 +39,7 @@ impl RuntimeWorkRpcHandler {
             "runtime.stand_in.telemetry.configure" => {
                 let enabled = payload["enabled"]
                     .as_bool()
-                    .ok_or_else(|| AppIpcError::new("bad_request", "enabled is required"))?;
+                    .ok_or_else(|| AppIpcError::bad_request("enabled is required"))?;
                 store
                     .configure_stand_in_telemetry(
                         user,
@@ -56,7 +56,7 @@ impl RuntimeWorkRpcHandler {
                     .as_array()
                     .filter(|ids| ids.len() <= 100)
                     .ok_or_else(|| {
-                        AppIpcError::new("bad_request", "ids must contain at most 100 event IDs")
+                        AppIpcError::bad_request("ids must contain at most 100 event IDs")
                     })?;
                 let ids = ids
                     .iter()
@@ -64,7 +64,7 @@ impl RuntimeWorkRpcHandler {
                         id.as_str()
                             .filter(|id| uuid::Uuid::parse_str(id).is_ok())
                             .map(str::to_owned)
-                            .ok_or_else(|| AppIpcError::new("bad_request", "Invalid event ID"))
+                            .ok_or_else(|| AppIpcError::bad_request("Invalid event ID"))
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 store

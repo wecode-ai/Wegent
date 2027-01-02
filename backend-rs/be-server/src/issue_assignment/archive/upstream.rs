@@ -173,12 +173,7 @@ async fn load(
         },
     )
     .await
-    .map_err(|err| {
-        FastApiError::detail(
-            StatusCode::BAD_GATEWAY,
-            format!("Provider request failed: {err}"),
-        )
-    })?;
+    .map_err(|err| FastApiError::bad_gateway(format!("Provider request failed: {err}")))?;
     let mut nodes = vec![];
     for value in values {
         let issue: PageIssue =

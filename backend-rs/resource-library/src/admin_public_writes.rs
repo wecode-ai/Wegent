@@ -47,7 +47,7 @@ struct ResourceRow {
     kinds_is_active: bool,
 }
 fn bad(msg: String) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, msg)
+    FastApiError::bad_request(msg)
 }
 fn invalid(field: &str, msg: &str) -> FastApiError {
     FastApiError::request_validation([

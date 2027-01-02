@@ -7,23 +7,12 @@
 import { useState, useMemo } from 'react'
 import { FolderOutput, Users, Building2, AlertCircle } from 'lucide-react'
 import { ApiError } from '@/apis/client'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-  DialogDescription,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { KnowledgeBase } from '@/types/knowledge'
 
@@ -109,27 +98,25 @@ export function MigrateKnowledgeBaseDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent
+      <DialogPanel
         className="max-h-[90dvh] w-[calc(100%_-_1rem)] max-w-md min-w-0 grid-cols-[minmax(0,1fr)] overflow-y-auto"
         data-testid="migrate-kb-dialog"
         closeButtonProps={{
           className: 'right-2 top-2 flex h-11 w-11 items-center justify-center',
           'data-testid': 'close-migrate-kb',
         }}
-      >
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
+        heading={
+          <>
             <FolderOutput className="w-5 h-5 text-primary" />
             {t('document.migrate.title', '迁移知识库')}
-          </DialogTitle>
-          <DialogDescription>
-            {t(
-              'document.migrate.description',
-              '将个人知识库迁移到群组，迁移后该知识库将属于目标群组'
-            )}
-          </DialogDescription>
-        </DialogHeader>
-
+          </>
+        }
+        headingClassName="flex items-center gap-2"
+        description={t(
+          'document.migrate.description',
+          '将个人知识库迁移到群组，迁移后该知识库将属于目标群组'
+        )}
+      >
         <div className="space-y-4 py-4">
           {/* Knowledge base info */}
           {knowledgeBase && (
@@ -146,32 +133,30 @@ export function MigrateKnowledgeBaseDialog({
           {/* Target group selector */}
           <div className="space-y-2">
             <Label>{t('document.migrate.targetGroup', '目标群组')} *</Label>
-            <Select value={selectedGroupId} onValueChange={setSelectedGroupId}>
-              <SelectTrigger data-testid="migrate-target-group">
-                <SelectValue
-                  placeholder={t('document.migrate.selectGroupPlaceholder', '选择要迁移到的群组')}
-                />
-              </SelectTrigger>
-              <SelectContent>
-                {validTargetGroups.length === 0 ? (
-                  <div className="px-2 py-4 text-sm text-text-muted text-center">
-                    {t(
-                      'document.migrate.noAvailableGroups',
-                      '没有可迁移的群组，请先加入或创建一个群组'
-                    )}
-                  </div>
-                ) : (
-                  validTargetGroups.map(group => (
-                    <SelectItem key={group.id} value={group.id}>
-                      <div className="flex items-center gap-2">
-                        <GroupTypeIcon type={group.type} />
-                        <span>{group.displayName}</span>
-                      </div>
-                    </SelectItem>
-                  ))
-                )}
-              </SelectContent>
-            </Select>
+            <SelectField
+              value={selectedGroupId}
+              onValueChange={setSelectedGroupId}
+              data-testid="migrate-target-group"
+              placeholder={t('document.migrate.selectGroupPlaceholder', '选择要迁移到的群组')}
+            >
+              {validTargetGroups.length === 0 ? (
+                <div className="px-2 py-4 text-sm text-text-muted text-center">
+                  {t(
+                    'document.migrate.noAvailableGroups',
+                    '没有可迁移的群组，请先加入或创建一个群组'
+                  )}
+                </div>
+              ) : (
+                validTargetGroups.map(group => (
+                  <SelectItem key={group.id} value={group.id}>
+                    <div className="flex items-center gap-2">
+                      <GroupTypeIcon type={group.type} />
+                      <span>{group.displayName}</span>
+                    </div>
+                  </SelectItem>
+                ))
+              )}
+            </SelectField>
           </div>
 
           {/* Warning note */}
@@ -213,7 +198,7 @@ export function MigrateKnowledgeBaseDialog({
               : t('document.migrate.confirm', '确认迁移')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

@@ -45,9 +45,7 @@ pub(super) async fn message_target<'a>(
             tracing::error!(%error, owner, "message target lookup failed");
             FastApiError::unhandled()
         })?
-        .ok_or_else(|| {
-            FastApiError::detail(StatusCode::NOT_FOUND, "Device not found or access denied")
-        })?;
+        .ok_or_else(|| FastApiError::not_found("Device not found or access denied"))?;
     Ok(MessageTarget {
         owner,
         device,
@@ -99,7 +97,7 @@ fn message_error(method: &str, error: CallFailure) -> FastApiError {
         CallFailure::Internal => FastApiError::unhandled(),
         CallFailure::Rpc(e) => {
             tracing::warn!(method, code = %e.code, "runtime message RPC failed");
-            FastApiError::detail(StatusCode::BAD_GATEWAY, e.message)
+            FastApiError::bad_gateway(e.message)
         }
     }
 }
@@ -488,8 +486,7 @@ fn continuation_handle(
     compile: bool,
 ) -> Result<Value, FastApiError> {
     if history.workspace_path.trim().is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_GATEWAY,
+        return Err(FastApiError::bad_gateway(
             "Runtime returned a different continuation identity",
         ));
     }

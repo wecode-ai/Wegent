@@ -42,8 +42,7 @@ pub(super) fn issue_result_target(
         )
         .map_err(settings_error)?
         // Unknown and out-of-scope task IDs must be indistinguishable.
-        .ok_or_else(|| AppIpcError::new(
-            "permission_denied",
+        .ok_or_else(|| AppIpcError::permission_denied(
             "This Issue result cannot resume the requested task. Do not retry this task from the same result. For cross-batch work, select authorized tasks from list_role_tasks with scope=conversation.",
         ))?;
     Ok(ContinuationTarget {

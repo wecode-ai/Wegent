@@ -11,16 +11,8 @@ import {
 import { OAuthUsage } from './OAuthUsage'
 import { useUser } from '@/features/common/UserContext'
 import { Button } from '@/components/ui/button'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { useTranslation } from '@/hooks/useTranslation'
 
 export function AuthorizedApps() {
@@ -162,35 +154,27 @@ function Panel({ admin, changes = 0 }: { admin: boolean; changes?: number }) {
           {history === grant.id && <OAuthUsage id={grant.id} key={grant.id} />}
         </div>
       ))}
-      <AlertDialog
+      <ConfirmationDialog
         open={!!revoke}
         onOpenChange={open => {
           if (!open) setRevoke(undefined)
         }}
+        title={t('delegation.revokeTitle', { name: revoke?.name })}
+        description={t('delegation.revokeHint')}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t('delegation.revokeTitle', { name: revoke?.name })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>{t('delegation.revokeHint')}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel className="min-h-11" data-testid="oauth-revoke-cancel">
-              {t('common:actions.cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              data-testid="oauth-revoke-confirm"
-              className="min-h-11"
-              onClick={() => {
-                if (revoke) void change(() => api.revoke(revoke.id))
-              }}
-            >
-              {t('delegation.revoke')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        <AlertDialogCancel className="min-h-11" data-testid="oauth-revoke-cancel">
+          {t('common:actions.cancel')}
+        </AlertDialogCancel>
+        <AlertDialogAction
+          data-testid="oauth-revoke-confirm"
+          className="min-h-11"
+          onClick={() => {
+            if (revoke) void change(() => api.revoke(revoke.id))
+          }}
+        >
+          {t('delegation.revoke')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
       {admin && reviews?.length === 0 && <p>{t('delegation.empty')}</p>}
       {reviews?.slice(0, admin ? 25 : undefined).map(item => (
         <div

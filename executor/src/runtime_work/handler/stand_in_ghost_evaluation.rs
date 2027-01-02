@@ -484,9 +484,10 @@ impl RuntimeWorkRpcHandler {
         let user = super::runtime_owner::runtime_user(&payload)?;
         self.verify_local_stand_in_owner(user)?;
         let role_id = match payload.get("roleId") {
-            Some(value) => value.as_str().filter(|id| !id.is_empty()).ok_or_else(|| {
-                AppIpcError::new("bad_request", "roleId must identify an assistant")
-            })?,
+            Some(value) => value
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| AppIpcError::bad_request("roleId must identify an assistant"))?,
             None => "@primary",
         };
         let gate = self.task_send_gate(&format!("ghost-training:{user}"));
@@ -501,8 +502,7 @@ impl RuntimeWorkRpcHandler {
             .into_iter()
             .find(|role| role["id"] == role_id && self.stand_in_role_runs_here(role))
             .ok_or_else(|| {
-                AppIpcError::new(
-                    "permission_denied",
+                AppIpcError::permission_denied(
                     "Assistant belongs to another executor or is unavailable",
                 )
             })?;
@@ -592,7 +592,7 @@ impl RuntimeWorkRpcHandler {
         let owner = &arrangement.task_request["standInOwner"];
         let user = owner["userId"]
             .as_i64()
-            .ok_or_else(|| AppIpcError::new("permission_denied", "Missing training owner"))?;
+            .ok_or_else(|| AppIpcError::permission_denied("Missing training owner"))?;
         self.verify_local_stand_in_owner(user)?;
         let gate = self.task_send_gate(&format!("ghost-training:{user}"));
         let _guard = gate.lock().await;
@@ -672,7 +672,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(i64, i64, &'a str, &'a str), AppIpcError> {
         let user = settings["userId"]
             .as_i64()
-            .ok_or_else(|| AppIpcError::new("permission_denied", "Missing training owner"))?;
+            .ok_or_else(|| AppIpcError::permission_denied("Missing training owner"))?;
         let version = settings["version"]
             .as_i64()
             .ok_or_else(|| AppIpcError::new("configuration_changed", "Missing profile version"))?;

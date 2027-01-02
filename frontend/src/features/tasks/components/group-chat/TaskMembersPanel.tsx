@@ -6,13 +6,8 @@
 
 import { useState, useEffect, useCallback } from 'react'
 import { Users, Link, X, Crown, UserPlus, Copy, Check, Database } from 'lucide-react'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -217,17 +212,17 @@ export function TaskMembersPanel({
   return (
     <>
       <Dialog open={open} onOpenChange={open => !open && handleClose()}>
-        <DialogContent className="sm:max-w-md max-h-[80vh] flex flex-col">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
+        <DialogPanel
+          className="sm:max-w-md max-h-[80vh] flex flex-col"
+          heading={
+            <>
               <Users className="w-5 h-5" />
               {taskTitle}
-            </DialogTitle>
-            <DialogDescription>
-              {inviteUrl ? t('chat:groupChat.members.inviteLink') : ''}
-            </DialogDescription>
-          </DialogHeader>
-
+            </>
+          }
+          headingClassName="flex items-center gap-2"
+          description={inviteUrl ? t('chat:groupChat.members.inviteLink') : ''}
+        >
           {!inviteUrl ? (
             <Tabs defaultValue="members" className="flex-1 flex flex-col min-h-0">
               <TabsList className="grid w-full grid-cols-2">
@@ -377,7 +372,7 @@ export function TaskMembersPanel({
               </Button>
             </div>
           )}
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       {/* Add Members Dialog */}

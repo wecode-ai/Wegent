@@ -19,6 +19,7 @@ use std::{
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use wegent_protocol::JsonFields;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -153,13 +154,10 @@ pub(super) fn build_connector_app_sync_entries(installed: &Value, catalog: &[Val
     let mut entries = Vec::new();
     let mut seen_slugs = HashSet::new();
 
-    if let Some(apps) = installed.get("apps").and_then(Value::as_array) {
+    if let Some(apps) = installed.get_array("apps") {
         for app in apps {
-            let enabled = app.get("enabled").and_then(Value::as_bool).unwrap_or(false);
-            let callable = app
-                .get("callable")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let enabled = app.get_bool("enabled").unwrap_or(false);
+            let callable = app.get_bool("callable").unwrap_or(false);
             if !(enabled && callable) {
                 continue;
             }
@@ -170,16 +168,9 @@ pub(super) fn build_connector_app_sync_entries(installed: &Value, catalog: &[Val
                 continue;
             }
             let name = non_empty_str(app.get("runtime_name")).unwrap_or(slug);
-            let description = app
-                .get("description")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let description = app.get_str("description").unwrap_or_default();
             let tool_loading_mode = non_empty_str(app.get("tool_loading_mode")).unwrap_or("static");
-            let tools = app
-                .get("tool_summaries")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+            let tools = app.get_array("tool_summaries").cloned().unwrap_or_default();
             entries.push(json!({
                 "slug": slug,
                 "name": name,
@@ -192,7 +183,7 @@ pub(super) fn build_connector_app_sync_entries(installed: &Value, catalog: &[Val
     }
 
     for app in catalog {
-        let auth_type = app.get("auth_type").and_then(Value::as_str);
+        let auth_type = app.get_str("auth_type");
         let connection_status = app.pointer("/connection/status").and_then(Value::as_str);
         if auth_type != Some("oauth2") || connection_status == Some("connected") {
             continue;
@@ -204,10 +195,7 @@ pub(super) fn build_connector_app_sync_entries(installed: &Value, catalog: &[Val
             continue;
         }
         let name = non_empty_str(app.get("name")).unwrap_or(slug);
-        let description = app
-            .get("description")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let description = app.get_str("description").unwrap_or_default();
         let tool_loading_mode = non_empty_str(app.get("tool_loading_mode")).unwrap_or("static");
         entries.push(json!({
             "slug": slug,

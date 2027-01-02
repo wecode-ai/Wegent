@@ -49,16 +49,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { useSocket } from '@/contexts/SocketContext'
 import { useAdminDeviceMonitorExtension } from '@extensions/admin-device-monitor'
 import { DeviceUpgradeStatusPayload, ServerEvents } from '@/types/socket'
@@ -641,144 +633,106 @@ export function DeviceMonitorPanel() {
         </div>
       </div>
 
-      <AlertDialog
+      <ConfirmationDialog
         open={isUpgradeAllLocalConfirmOpen}
         onOpenChange={setIsUpgradeAllLocalConfirmOpen}
+        title={t('device_monitor.confirm.upgrade_all_local_title')}
+        description={t('device_monitor.confirm.upgrade_all_local_message')}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t('device_monitor.confirm.upgrade_all_local_title')}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('device_monitor.confirm.upgrade_all_local_message')}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel data-testid="cancel-upgrade-all-local-devices-button">
-              {t('common.cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction asChild>
-              <Button
-                variant="primary"
-                onClick={confirmUpgradeAllLocalDevices}
-                disabled={!!actionLoading['bulk-upgrade-local'] || hasActiveLocalUpgradeBatch}
-                data-testid="confirm-upgrade-all-local-devices-button"
-              >
-                {t('device_monitor.confirm.upgrade_all_local_confirm')}
-              </Button>
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        <AlertDialogCancel data-testid="cancel-upgrade-all-local-devices-button">
+          {t('common.cancel')}
+        </AlertDialogCancel>
+        <AlertDialogAction asChild>
+          <Button
+            variant="primary"
+            onClick={confirmUpgradeAllLocalDevices}
+            disabled={!!actionLoading['bulk-upgrade-local'] || hasActiveLocalUpgradeBatch}
+            data-testid="confirm-upgrade-all-local-devices-button"
+          >
+            {t('device_monitor.confirm.upgrade_all_local_confirm')}
+          </Button>
+        </AlertDialogAction>
+      </ConfirmationDialog>
 
-      <AlertDialog
+      <ConfirmationDialog
         open={isRestartAllCloudConfirmOpen}
         onOpenChange={setIsRestartAllCloudConfirmOpen}
+        title={t('device_monitor.confirm.restart_all_cloud_title')}
+        description={t('device_monitor.confirm.restart_all_cloud_message')}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t('device_monitor.confirm.restart_all_cloud_title')}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('device_monitor.confirm.restart_all_cloud_message')}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel data-testid="cancel-restart-all-cloud-devices-button">
-              {t('common.cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction asChild>
-              <Button
-                variant="primary"
-                onClick={confirmRestartAllCloudDevices}
-                disabled={!!actionLoading['bulk-restart-cloud'] || hasActiveCloudRestartBatch}
-                data-testid="confirm-restart-all-cloud-devices-button"
-              >
-                {t('device_monitor.confirm.restart_all_cloud_confirm')}
-              </Button>
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        <AlertDialogCancel data-testid="cancel-restart-all-cloud-devices-button">
+          {t('common.cancel')}
+        </AlertDialogCancel>
+        <AlertDialogAction asChild>
+          <Button
+            variant="primary"
+            onClick={confirmRestartAllCloudDevices}
+            disabled={!!actionLoading['bulk-restart-cloud'] || hasActiveCloudRestartBatch}
+            data-testid="confirm-restart-all-cloud-devices-button"
+          >
+            {t('device_monitor.confirm.restart_all_cloud_confirm')}
+          </Button>
+        </AlertDialogAction>
+      </ConfirmationDialog>
 
-      <AlertDialog
+      <ConfirmationDialog
         open={!!deviceToRestart}
         onOpenChange={open => !open && setDeviceToRestart(null)}
+        title={t('device_monitor.confirm.restart_title')}
+        description={t('device_monitor.confirm.restart_message', { name: deviceToRestart?.name })}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('device_monitor.confirm.restart_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('device_monitor.confirm.restart_message', { name: deviceToRestart?.name })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel data-testid="cancel-admin-device-restart">
-              {t('common.cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction asChild>
-              <Button
-                variant="primary"
-                onClick={() => deviceToRestart && void handleRestart(deviceToRestart)}
-                data-testid="confirm-admin-device-restart"
-              >
-                {t('device_monitor.actions.restart')}
-              </Button>
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        <AlertDialogCancel data-testid="cancel-admin-device-restart">
+          {t('common.cancel')}
+        </AlertDialogCancel>
+        <AlertDialogAction asChild>
+          <Button
+            variant="primary"
+            onClick={() => deviceToRestart && void handleRestart(deviceToRestart)}
+            data-testid="confirm-admin-device-restart"
+          >
+            {t('device_monitor.actions.restart')}
+          </Button>
+        </AlertDialogAction>
+      </ConfirmationDialog>
 
-      <AlertDialog
+      <ConfirmationDialog
         open={!!deviceToDelete}
         onOpenChange={open => {
           if (!open && !isDeletingDevice) setDeviceToDelete(null)
         }}
+        title={t(
+          deviceToDelete?.device_type === 'cloud'
+            ? 'device_monitor.confirm.delete_cloud_title'
+            : 'device_monitor.confirm.delete_title'
+        )}
+        description={t(
+          deviceToDelete?.device_type === 'cloud'
+            ? 'device_monitor.confirm.delete_cloud_message'
+            : 'device_monitor.confirm.delete_message',
+          { name: deviceToDelete?.name, user: deviceToDelete?.user_name }
+        )}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t(
-                deviceToDelete?.device_type === 'cloud'
-                  ? 'device_monitor.confirm.delete_cloud_title'
-                  : 'device_monitor.confirm.delete_title'
-              )}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {t(
-                deviceToDelete?.device_type === 'cloud'
-                  ? 'device_monitor.confirm.delete_cloud_message'
-                  : 'device_monitor.confirm.delete_message',
-                { name: deviceToDelete?.name, user: deviceToDelete?.user_name }
-              )}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel
-              className="min-h-11 md:min-h-0"
-              disabled={isDeletingDevice}
-              data-testid="cancel-admin-delete-device"
-            >
-              {t('common.cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              variant="primary"
-              className="min-h-11 md:min-h-0"
-              onClick={event => {
-                event.preventDefault()
-                void confirmDeleteDevice()
-              }}
-              disabled={isDeletingDevice}
-              data-testid="confirm-admin-delete-device"
-            >
-              {isDeletingDevice && <Loader2 className="h-4 w-4 animate-spin" />}
-              {t('device_monitor.actions.delete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        <AlertDialogCancel
+          className="min-h-11 md:min-h-0"
+          disabled={isDeletingDevice}
+          data-testid="cancel-admin-delete-device"
+        >
+          {t('common.cancel')}
+        </AlertDialogCancel>
+        <AlertDialogAction
+          variant="primary"
+          className="min-h-11 md:min-h-0"
+          onClick={event => {
+            event.preventDefault()
+            void confirmDeleteDevice()
+          }}
+          disabled={isDeletingDevice}
+          data-testid="confirm-admin-delete-device"
+        >
+          {isDeletingDevice && <Loader2 className="h-4 w-4 animate-spin" />}
+          {t('device_monitor.actions.delete')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
 
       {activeBatchList.length > 0 && (
         <div className="flex flex-wrap gap-2">

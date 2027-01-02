@@ -4,7 +4,6 @@
 
 //! Compile follow-up turns using the persisted runtime and model binding.
 
-use brz_http_server::StatusCode;
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -233,7 +232,7 @@ fn continuation_model(selection: &Value) -> Result<Option<ModelSelection>, FastA
             .as_str()
             .filter(|v| !v.trim().is_empty())
             .map(str::to_owned)
-            .ok_or_else(|| FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid model selection"))
+            .ok_or_else(|| FastApiError::bad_request("Invalid model selection"))
     };
     let selection = ModelSelection {
         model_name: field("modelName")?,

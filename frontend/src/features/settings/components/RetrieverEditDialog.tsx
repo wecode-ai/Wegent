@@ -51,21 +51,10 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Textarea } from '@/components/ui/textarea'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from '@/components/ui/dialog'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Loader2 } from 'lucide-react'
 import { EyeIcon, EyeSlashIcon, BeakerIcon } from '@heroicons/react/24/outline'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -502,12 +491,11 @@ const RetrieverEditDialog: React.FC<RetrieverEditDialogProps> = ({
 
   return (
     <Dialog open={open} onOpenChange={open => !open && onClose()}>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>{isEditing ? t('retrievers.edit') : t('retrievers.create')}</DialogTitle>
-          <DialogDescription>{t('retrievers.description')}</DialogDescription>
-        </DialogHeader>
-
+      <DialogPanel
+        className="max-w-2xl max-h-[90vh] overflow-y-auto"
+        heading={isEditing ? t('retrievers.edit') : t('retrievers.create')}
+        description={t('retrievers.description')}
+      >
         <div className="space-y-4 py-4">
           {/* Retriever Name and Display Name - Two columns */}
           <div className="grid grid-cols-2 gap-4">
@@ -550,18 +538,19 @@ const RetrieverEditDialog: React.FC<RetrieverEditDialogProps> = ({
             <Label htmlFor="storage_type" className="text-sm font-medium">
               {t('retrievers.storage_type_required')}
             </Label>
-            <Select value={storageType} onValueChange={handleStorageTypeChange}>
-              <SelectTrigger id="storage_type" className="bg-base">
-                <SelectValue placeholder={t('retrievers.storage_type_select')} />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="elasticsearch">
-                  {t('retrievers.storage_type_elasticsearch')}
-                </SelectItem>
-                <SelectItem value="qdrant">{t('retrievers.storage_type_qdrant')}</SelectItem>
-                <SelectItem value="milvus">{t('retrievers.storage_type_milvus')}</SelectItem>
-              </SelectContent>
-            </Select>
+            <SelectField
+              value={storageType}
+              onValueChange={handleStorageTypeChange}
+              id="storage_type"
+              className="bg-base"
+              placeholder={t('retrievers.storage_type_select')}
+            >
+              <SelectItem value="elasticsearch">
+                {t('retrievers.storage_type_elasticsearch')}
+              </SelectItem>
+              <SelectItem value="qdrant">{t('retrievers.storage_type_qdrant')}</SelectItem>
+              <SelectItem value="milvus">{t('retrievers.storage_type_milvus')}</SelectItem>
+            </SelectField>
           </div>
 
           {/* URL */}
@@ -675,30 +664,28 @@ const RetrieverEditDialog: React.FC<RetrieverEditDialogProps> = ({
             <Label htmlFor="index_mode" className="text-sm font-medium">
               {t('retrievers.index_strategy_required')}
             </Label>
-            <Select
+            <SelectField
               value={indexMode}
               onValueChange={(value: string) =>
                 setIndexMode(value as 'fixed' | 'rolling' | 'per_dataset' | 'per_user')
               }
+              id="index_mode"
+              className="bg-base"
+              placeholder={t('retrievers.index_strategy')}
             >
-              <SelectTrigger id="index_mode" className="bg-base">
-                <SelectValue placeholder={t('retrievers.index_strategy')} />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="per_user">
-                  {t('retrievers.index_strategy_per_user')}
-                  {STORAGE_TYPE_CONFIG[storageType].recommendedIndexMode === 'per_user' &&
-                    ` (${t('wizard:recommended')})`}
-                </SelectItem>
-                <SelectItem value="per_dataset">
-                  {t('retrievers.index_strategy_per_dataset')}
-                  {STORAGE_TYPE_CONFIG[storageType].recommendedIndexMode === 'per_dataset' &&
-                    ` (${t('wizard:recommended')})`}
-                </SelectItem>
-                <SelectItem value="fixed">{t('retrievers.index_strategy_fixed')}</SelectItem>
-                <SelectItem value="rolling">{t('retrievers.index_strategy_rolling')}</SelectItem>
-              </SelectContent>
-            </Select>
+              <SelectItem value="per_user">
+                {t('retrievers.index_strategy_per_user')}
+                {STORAGE_TYPE_CONFIG[storageType].recommendedIndexMode === 'per_user' &&
+                  ` (${t('wizard:recommended')})`}
+              </SelectItem>
+              <SelectItem value="per_dataset">
+                {t('retrievers.index_strategy_per_dataset')}
+                {STORAGE_TYPE_CONFIG[storageType].recommendedIndexMode === 'per_dataset' &&
+                  ` (${t('wizard:recommended')})`}
+              </SelectItem>
+              <SelectItem value="fixed">{t('retrievers.index_strategy_fixed')}</SelectItem>
+              <SelectItem value="rolling">{t('retrievers.index_strategy_rolling')}</SelectItem>
+            </SelectField>
             <p className="text-xs text-text-muted">
               {indexMode === 'per_user' && t('retrievers.index_strategy_per_user_desc')}
               {indexMode === 'per_dataset' && t('retrievers.index_strategy_per_dataset_desc')}
@@ -842,7 +829,7 @@ const RetrieverEditDialog: React.FC<RetrieverEditDialogProps> = ({
             </Button>
           </div>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

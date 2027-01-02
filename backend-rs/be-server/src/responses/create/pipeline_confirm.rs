@@ -13,7 +13,6 @@
 //! the handoff prompt reuses the shared
 //! [`crate::socketio::chat_send::pipeline_handoff`] reader.
 use crate::task_store::TaskStore;
-use brz_http_server::StatusCode;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -30,10 +29,7 @@ pub(crate) const PIPELINE_CONFIRM: &str = "pipeline:confirm";
 
 /// The endpoint's `400` for an unsupported `wegent_options.action`.
 fn unsupported_action(action: &str) -> FastApiError {
-    FastApiError::detail(
-        StatusCode::BAD_REQUEST,
-        format!("Unsupported wegent_options.action: '{action}'"),
-    )
+    FastApiError::bad_request(format!("Unsupported wegent_options.action: '{action}'"))
 }
 
 /// Whether this create request asks to confirm a pipeline stage.
@@ -52,8 +48,7 @@ pub(crate) fn requested(
         return Err(unsupported_action(action));
     }
     if previous_response_id.is_none() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "wegent_options.action 'pipeline:confirm' requires previous_response_id",
         ));
     }
@@ -79,8 +74,7 @@ pub(crate) fn plan(
     status: Option<&str>,
 ) -> Result<AdvancePlan, FastApiError> {
     if status != Some("PENDING_CONFIRMATION") {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "Task is not awaiting confirmation",
         ));
     }
@@ -89,8 +83,7 @@ pub(crate) fn plan(
         .and_then(Value::as_str)
         != Some("pipeline")
     {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "Stage confirmation is only available for pipeline teams",
         ));
     }
@@ -100,10 +93,7 @@ pub(crate) fn plan(
         .unwrap_or(0) as usize;
     let members = &team["spec"]["members"];
     let Some(member) = members.get(stage.saturating_add(1)) else {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Pipeline stage is unavailable",
-        ));
+        return Err(FastApiError::bad_request("Pipeline stage is unavailable"));
     };
     let new_session = member["botRef"] != members[stage]["botRef"];
     let context_mode = members[stage]["contextPassing"]
@@ -154,10 +144,7 @@ pub(crate) async fn advance(
         .as_ref()
         .and_then(|row| pipeline_confirmation_payload(row, user_id))
     else {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Pipeline task not found",
-        ));
+        return Err(FastApiError::bad_request("Pipeline task not found"));
     };
     let plan = plan(team, &task_json, task_json["status"]["status"].as_str())?;
     if message.trim().is_empty() && plan.context_mode != "none" {
@@ -199,6 +186,7 @@ pub(crate) async fn advance(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
     use serde_json::json;
 
     fn pipeline_team() -> Value {

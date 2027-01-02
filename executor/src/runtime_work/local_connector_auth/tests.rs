@@ -6,6 +6,7 @@ use super::commands::{
 };
 use super::*;
 use std::env;
+use wegent_protocol::JsonFields;
 
 fn write_plugin_manifest(plugin_root: &Path) {
     fs::create_dir_all(plugin_root.join(".codex-plugin")).unwrap();
@@ -743,10 +744,7 @@ $marker = if ($Action -eq 'probe') { '' } else { Join-Path $env:WEGENT_EXECUTOR_
             String::from_utf8_lossy(&output.stderr)
         );
         let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(
-            result.get("status").and_then(Value::as_str),
-            Some(expected_status)
-        );
+        assert_eq!(result.get_str("status"), Some(expected_status));
     }
 
     let prepared = run_plugin_command(
@@ -757,7 +755,7 @@ $marker = if ($Action -eq 'probe') { '' } else { Join-Path $env:WEGENT_EXECUTOR_
     )
     .await
     .unwrap();
-    assert_eq!(prepared.get("status").and_then(Value::as_str), Some("ok"));
+    assert_eq!(prepared.get_str("status"), Some("ok"));
 }
 
 #[test]
@@ -799,8 +797,8 @@ fn normalize_ok_status() {
         tool: None,
     };
     let result = normalize_status_response(&json!({"status": "ok", "hint": "ready"}), &spec);
-    assert_eq!(result.get("status").and_then(Value::as_str), Some("ok"));
-    assert_eq!(result.get("rawStatus").and_then(Value::as_str), Some("ok"));
+    assert_eq!(result.get_str("status"), Some("ok"));
+    assert_eq!(result.get_str("rawStatus"), Some("ok"));
     for status in ["scanned", "ok", "expired", "error", "cancelled"] {
         let response =
             normalize_status_response(&json!({"status": status, "qr_path": "deleted.png"}), &spec);

@@ -10,7 +10,6 @@ use crate::permissions::EntityResolvers;
 use crate::socketio_emit::{SOCKETIO_CHANNEL, emit_message};
 use crate::task_store::TaskStore;
 use crate::{auth::SessionUser, http_compat::FastApiError};
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 use brz_redis::Redis;
 use brz_redis::RedisService;
@@ -136,10 +135,10 @@ async fn correct(
     .await
     .map_err(|_| FastApiError::unhandled())?
     .ok_or_else(|| {
-        FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!("Correction model '{}' not found", body.correction_model_id),
-        )
+        FastApiError::bad_request(format!(
+            "Correction model '{}' not found",
+            body.correction_model_id
+        ))
     })?;
     let spec = &model.json.0["spec"];
     let config = crate::llm_proxy::model_config::extract_and_process_model_config(

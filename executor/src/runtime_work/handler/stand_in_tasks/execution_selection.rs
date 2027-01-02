@@ -320,8 +320,7 @@ impl RuntimeWorkRpcHandler {
             "models" => json!({}),
             "projects" => json!({"codeProjects":{"query":args["query"]}}),
             _ => {
-                return Err(AppIpcError::new(
-                    "bad_request",
+                return Err(AppIpcError::bad_request(
                     "Unknown task execution option kind",
                 ));
             }
@@ -486,9 +485,7 @@ async fn stand_in_model_catalog_is_account_bound_at_each_delegation_level() {
                 }]}))
             }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let backend = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (backend, server) = crate::test_http::serve_http(router).await;
     let root = tempfile::tempdir().unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("worker-device", "/nonexistent");
     *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
@@ -715,9 +712,7 @@ async fn start_execution_options_server(
                 })
             }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let (address, server) = crate::test_http::serve_socket(router).await;
     let connection = ConnectionConfig {
         backend_url: format!("http://{address}"),
         socket_url: format!("ws://{address}/socket.io/"),

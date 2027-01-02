@@ -13,7 +13,7 @@ import {
 } from '@/features/workspace-tabs/workspaceDisplayTabs'
 import { WorkbenchLauncher } from '@/features/workspace-tabs/WorkbenchLauncher'
 import { PendingPreview } from '@/features/notifications/PendingPreview'
-import { INTERACTIONS_TAB_ID } from '@/features/notifications/RuntimeInteractionsContext'
+import { INTERACTIONS_PATH } from '@/features/notifications/RuntimeInteractionsContext'
 import { cn } from '@/lib/utils'
 import { isDesktopRuntime, isElectronRuntime } from '@/lib/runtime-environment'
 import { getPlatform } from '@/lib/platform'
@@ -317,7 +317,7 @@ function WorkspaceRailHeader({ children }: { children: ReactNode }) {
         compact={showTabs && (sidebarCollapsed || !launcherTarget)}
       />
       <MacOSTitleBarDragRegion className="h-full min-w-2 flex-1" />
-      {reserveRail && activeTabId !== INTERACTIONS_TAB_ID && (
+      {reserveRail && !activeTab.contentRoute.startsWith(INTERACTIONS_PATH) && (
         <PendingPreview>
           {sidebarCollapsed && (
             <div ref={actions} className="flex shrink-0 items-center min-[420px]:gap-1" />

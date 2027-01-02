@@ -157,6 +157,8 @@ Prepare downloads, extraction, component composition, and plugin profiles while 
 
 Formal releases build and verify candidate packages, generate update manifests, and only then
 create the version tag and Release. Verification or manifest failures do not consume a tag.
+If `.github/workflows` differs between the candidate and the default branch, GitHub may require Workflows write access to create a historical tag. An administrator must approve this permission for the release app. For such changes, only an untagged candidate on the default branch’s history qualifies for a separate token used to create the draft and publish the version. Asset uploads and channel updates retain the Contents-only write token.
+
 macOS arm64 and Windows x64 independently verify real-package upgrades and rollbacks.
 macOS x64 adopts arm64's successful version paths and minimum source version without running
 release upgrade/rollback E2E. Its records retain x64 package hashes and download URLs, with

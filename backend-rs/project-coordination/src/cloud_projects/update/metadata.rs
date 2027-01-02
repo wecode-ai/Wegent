@@ -10,6 +10,7 @@
 //! (the update `updates.pop`s it after folding it into `metadata_json`).
 use chrono::{SecondsFormat, Utc};
 use serde_json::{Map, Value};
+use wegent_protocol::JsonFields;
 
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
 
@@ -49,8 +50,7 @@ pub(super) async fn merge_metadata<T: MysqlTransaction>(
 ) -> Result<MergeOutcome, MergeError> {
     // `project.task_provider` reads the stored metadata, defaulting to local.
     let task_provider = metadata
-        .get("task_provider")
-        .and_then(Value::as_str)
+        .get_str("task_provider")
         .filter(|value| matches!(*value, "local" | "github" | "gitlab" | "dingtalk_aitable"))
         .unwrap_or("local")
         .to_owned();
@@ -121,7 +121,7 @@ pub(super) async fn merge_metadata<T: MysqlTransaction>(
         let stored = if task_provider == "local" {
             Map::new()
         } else {
-            let current = metadata.get("provider_config").and_then(Value::as_object);
+            let current = metadata.get_object("provider_config");
             store_provider_config(&task_provider, &normalized, current, jwt_key)
                 .map_err(MergeError::Rejected)?
         };
@@ -228,22 +228,21 @@ async fn remove_dropped_board_statuses<T: MysqlTransaction>(
     project_id: i64,
     user_id: i32,
 ) -> Result<(), MergeError> {
-    let previous = metadata.get("board_config").and_then(Value::as_object);
+    let previous = metadata.get_object("board_config");
     let previous_statuses = previous
         .and_then(|config| config.get("statuses"))
         .and_then(Value::as_array);
     let previous_ids: std::collections::BTreeSet<String> = previous_statuses
         .into_iter()
         .flatten()
-        .filter_map(|status| status.get("id").and_then(Value::as_str))
+        .filter_map(|status| status.get_str("id"))
         .map(str::to_owned)
         .collect();
     let next_ids: std::collections::BTreeSet<String> = board_config
-        .get("statuses")
-        .and_then(Value::as_array)
+        .get_array("statuses")
         .into_iter()
         .flatten()
-        .filter_map(|status| status.get("id").and_then(Value::as_str))
+        .filter_map(|status| status.get_str("id"))
         .map(str::to_owned)
         .collect();
     let removed: Vec<String> = previous_ids.difference(&next_ids).cloned().collect();
@@ -344,8 +343,7 @@ async fn remove_dropped_board_statuses<T: MysqlTransaction>(
 /// falling back to the default board when the stored metadata has none.
 pub fn metadata_board_statuses(metadata: &Map<String, Value>) -> Vec<(String, String)> {
     let raw = metadata
-        .get("board_config")
-        .and_then(Value::as_object)
+        .get_object("board_config")
         .and_then(|config| config.get("statuses"))
         .and_then(Value::as_array);
     let Some(raw) = raw else {
@@ -358,7 +356,7 @@ pub fn metadata_board_statuses(metadata: &Map<String, Value>) -> Vec<(String, St
             if id.is_empty() {
                 return None;
             }
-            let name = object.get("name").and_then(Value::as_str).unwrap_or("");
+            let name = object.get_str("name").unwrap_or("");
             Some((id.to_owned(), name.to_owned()))
         })
         .collect()
@@ -388,8 +386,7 @@ fn write_status_change(
     by_user_id: Option<i32>,
 ) {
     let mut history = metadata
-        .get("status_history")
-        .and_then(Value::as_array)
+        .get_array("status_history")
         .cloned()
         .unwrap_or_default();
     let status_name = |status: &str| -> String {
@@ -481,8 +478,7 @@ fn execution_environment_fingerprint(definition: &Value) -> String {
     };
     let mut repositories = Vec::new();
     for repository in definition
-        .get("repositories")
-        .and_then(Value::as_array)
+        .get_array("repositories")
         .into_iter()
         .flatten()
         .filter(|repository| repository.is_object())
@@ -493,12 +489,7 @@ fn execution_environment_fingerprint(definition: &Value) -> String {
         entry.insert("path".to_owned(), Value::String(text(repository, "path")));
         entry.insert(
             "primary".to_owned(),
-            Value::Bool(
-                repository
-                    .get("primary")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
-            ),
+            Value::Bool(repository.get_bool("primary").unwrap_or(false)),
         );
         entry.insert("ref".to_owned(), Value::String(text(repository, "ref")));
         entry.insert("url".to_owned(), Value::String(text(repository, "url")));
@@ -506,8 +497,7 @@ fn execution_environment_fingerprint(definition: &Value) -> String {
     }
     let mut setup_steps = Vec::new();
     for step in definition
-        .get("setup_steps")
-        .and_then(Value::as_array)
+        .get_array("setup_steps")
         .into_iter()
         .flatten()
         .filter(|step| step.is_object())

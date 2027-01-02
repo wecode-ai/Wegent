@@ -314,10 +314,7 @@ async fn archive_on(
             return Err(HttpError::todo_not_found().into_fastapi());
         }
         if version.is_none() {
-            return Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Version is required",
-            ));
+            return Err(FastApiError::unprocessable_entity("Version is required"));
         }
     } else {
         authorize(tx, &root, actor).await?;

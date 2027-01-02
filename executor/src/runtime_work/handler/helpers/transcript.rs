@@ -16,9 +16,7 @@ fn cached_transcript_response(
         && link.runtime == "claude_code"
         && messages.is_empty()
         && link
-            .runtime_handle
-            .get("userMessagePresentations")
-            .and_then(Value::as_array)
+            .runtime_handle.get_array("userMessagePresentations")
             .is_some_and(|items| !items.is_empty());
     let response = transcript_response(TranscriptResponseInput {
         canonical_turns: None,
@@ -111,9 +109,7 @@ fn finalize_cached_transcript(
 }
 
 fn overload_recovery_turn_ids(runtime_handle: &Value) -> std::collections::HashSet<&str> {
-    runtime_handle
-        .get("overloadRecoveryTurnIds")
-        .and_then(Value::as_array)
+    runtime_handle.get_array("overloadRecoveryTurnIds")
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
@@ -127,9 +123,7 @@ fn normalize_overload_recovery_thread(thread: &mut Value, runtime_handle: &Value
 fn normalize_recovered_turns(thread: &mut Value, ids: &HashSet<&str>) {
     if let Some(turns) = thread.get_mut("turns").and_then(Value::as_array_mut) {
         for turn in turns {
-            if turn
-                .get("id")
-                .and_then(Value::as_str)
+            if turn.get_str("id")
                 .is_some_and(|id| ids.contains(id))
             {
                 turn["status"] = json!("completed");
@@ -144,9 +138,7 @@ fn normalize_recovered_turns(thread: &mut Value, ids: &HashSet<&str>) {
 fn normalize_overload_recovery_messages(messages: &mut [Value], runtime_handle: &Value) {
     let ids = overload_recovery_turn_ids(runtime_handle);
     for message in messages {
-        if message
-            .get("turnId")
-            .and_then(Value::as_str)
+        if message.get_str("turnId")
             .is_some_and(|id| ids.contains(id))
         {
             let object = message
@@ -176,9 +168,7 @@ fn retain_visible_transcript_turns(messages: &mut Vec<Value>, superseded: &HashS
 }
 
 fn superseded_transcript_turn_ids(runtime_handle: &Value) -> HashSet<String> {
-    runtime_handle
-        .get("supersededTranscriptTurnIds")
-        .and_then(Value::as_array)
+    runtime_handle.get_array("supersededTranscriptTurnIds")
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
@@ -526,9 +516,7 @@ fn transcript_canonical_turns(
             continue;
         };
         if let Some(message_index) = message_index {
-            let earliest_index = turn
-                .get("messageIndex")
-                .and_then(Value::as_u64)
+            let earliest_index = turn.get_u64("messageIndex")
                 .map_or(message_index, |current| current.min(message_index));
             turn.insert("messageIndex".to_owned(), json!(earliest_index));
         }
@@ -583,7 +571,7 @@ fn transcript_canonical_turns(
         }
 
         // Cached provider messages retain the same item identities and order as live events.
-        if let Some(runtime_items) = message.get("runtimeItems").and_then(Value::as_array) {
+        if let Some(runtime_items) = message.get_array("runtimeItems") {
             items.extend(runtime_items.iter().cloned());
         } else if matches!(item_source, TranscriptTurnItemSource::CachedMessages) {
             append_runtime_message_items(items, message);
@@ -625,7 +613,7 @@ fn append_runtime_message_items(items: &mut Vec<Value>, message: &Value) {
         items.push(item);
     }
 
-    let Some(blocks) = message.get("blocks").and_then(Value::as_array) else {
+    let Some(blocks) = message.get_array("blocks") else {
         return;
     };
     let mut ordered_blocks = blocks.iter().enumerate().collect::<Vec<_>>();
@@ -785,7 +773,7 @@ fn project_interaction_history(response: &mut Value) {
                     items.retain(keep_item);
                     !items.is_empty()
                 });
-            if object.get("role").and_then(Value::as_str) == Some("user") {
+            if object.get_str("role") == Some("user") {
                 return true;
             }
             let keep_blocks = object
@@ -845,21 +833,17 @@ fn project_conversation_context_messages(messages: &mut Vec<Value>) {
         let Some(object) = message.as_object_mut() else {
             return false;
         };
-        let visible_role = object
-            .get("role")
-            .and_then(Value::as_str)
+        let visible_role = object.get_str("role")
             .is_some_and(|role| {
                 role.eq_ignore_ascii_case("user") || role.eq_ignore_ascii_case("assistant")
             });
         if !visible_role {
             return false;
         }
-        let sourced_input = object.get("role").and_then(Value::as_str) == Some("user")
+        let sourced_input = object.get_str("role") == Some("user")
             && (object.get("source").is_some_and(|value| !value.is_null())
                 || object.get("sourcedUserInput") == Some(&Value::Bool(true)));
-        let reply_item = object
-            .get("runtimeItems")
-            .and_then(Value::as_array)
+        let reply_item = object.get_array("runtimeItems")
             .and_then(|items| {
                 items
                     .iter()
@@ -885,14 +869,12 @@ fn project_conversation_context_messages(messages: &mut Vec<Value>) {
         if sourced_input {
             object.insert("sourcedUserInput".into(), json!(true));
         }
-        if object
-            .get("turnId")
-            .and_then(Value::as_str)
+        if object.get_str("turnId")
             .is_some_and(|turn| owner_turns.contains(turn))
         {
             if let Some((id, explicit_final)) = reply_item {
                 if explicit_final
-                    && object.get("status").and_then(Value::as_str) == Some("done")
+                    && object.get_str("status") == Some("done")
                     && object.get("completedAt").is_some_and(|at| !at.is_null())
                 {
                     object.insert("nativeFinalReplyItemId".into(), json!(id));
@@ -1002,9 +984,7 @@ fn attach_legacy_thread_preview(messages: &mut Vec<Value>, thread: &Value, has_o
     else {
         return;
     };
-    let oldest_turn = thread
-        .get("turns")
-        .and_then(Value::as_array)
+    let oldest_turn = thread.get_array("turns")
         .and_then(|turns| turns.first());
     let turn_id = oldest_turn.and_then(|turn| id_field(turn, "id"));
     let oldest_turn_has_user_message = messages.iter().any(|message| {
@@ -1083,10 +1063,8 @@ fn cached_user_message(
     request: &ExecutionRequest,
     payload: &Value,
 ) -> Option<Value> {
-    let content = payload
-        .get("message")
-        .and_then(Value::as_str)
-        .or_else(|| payload.get("content").and_then(Value::as_str))
+    let content = payload.get_str("message")
+        .or_else(|| payload.get_str("content"))
         .unwrap_or_default();
     let created_at = now_ms();
     let attachments = normalized_attachments(payload.get("attachments"), created_at);
@@ -1151,14 +1129,10 @@ fn normalized_attachments(value: Option<&Value>, fallback_created_at: i64) -> Ve
                 .or_else(|| object.get("original_filename"))
                 .and_then(Value::as_str)
                 .unwrap_or("attachment");
-            let mime_type = object
-                .get("mime_type")
-                .and_then(Value::as_str)
+            let mime_type = object.get_str("mime_type")
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or("application/octet-stream");
-            let file_extension = object
-                .get("file_extension")
-                .and_then(Value::as_str)
+            let file_extension = object.get_str("file_extension")
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or_else(|| filename.rfind('.').map_or("", |index| &filename[index..]));
             normalized.insert("filename".to_owned(), Value::String(filename.to_owned()));
@@ -1177,9 +1151,7 @@ fn normalized_attachments(value: Option<&Value>, fallback_created_at: i64) -> Ve
                 "local_path",
                 &["local_path", "localPath"],
             );
-            if let Some(local_path) = normalized
-                .get("local_path")
-                .and_then(Value::as_str)
+            if let Some(local_path) = normalized.get_str("local_path")
                 .filter(|path| !path.trim().is_empty())
                 .map(|path| Value::String(path.to_owned()))
             {
@@ -1279,9 +1251,7 @@ fn merge_completed_transcript_message(existing: &mut Value, mut completed: Value
         {
             return;
         }
-        if let Some(native) = existing
-            .get("blocks")
-            .and_then(Value::as_array)
+        if let Some(native) = existing.get_array("blocks")
             .into_iter()
             .flatten()
             .find(|native| {
@@ -1291,7 +1261,7 @@ fn merge_completed_transcript_message(existing: &mut Value, mut completed: Value
                         .and_then(Value::as_str)
                         == Some("command_execution")
                     && matches!(
-                        native.get("status").and_then(Value::as_str),
+                        native.get_str("status"),
                         Some("done" | "error")
                     )
             })

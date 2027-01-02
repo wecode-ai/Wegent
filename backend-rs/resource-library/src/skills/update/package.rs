@@ -26,13 +26,10 @@ fn value(node: &Yaml) -> Value {
 const LIMIT: usize = 10 * 1024 * 1024;
 pub(super) fn parse(name: &str, bytes: &[u8]) -> Result<(Value, Vec<u8>), FastApiError> {
     if bytes.len() > LIMIT {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::PAYLOAD_TOO_LARGE,
-            format!(
-                "File size {} bytes exceeds maximum allowed size of {LIMIT} bytes",
-                bytes.len()
-            ),
-        ));
+        return Err(FastApiError::payload_too_large(format!(
+            "File size {} bytes exceeds maximum allowed size of {LIMIT} bytes",
+            bytes.len()
+        )));
     }
     let invalid = || bad("Invalid ZIP file");
     let mut archive =

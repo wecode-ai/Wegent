@@ -13,6 +13,15 @@ mod assessment;
 #[path = "project_router_tests.rs"]
 mod tests;
 
+type BindingProbe = tokio::sync::OnceCell<Result<Arc<Value>, AppIpcError>>;
+
+pub(super) struct BindingDiscovery {
+    owner_key: [u8; 32],
+    delay: Duration,
+    retry_at: tokio::time::Instant,
+    probe: Arc<BindingProbe>,
+}
+
 fn target(store: &str, project: &str, group: &str, binding: &Value, device: &str) -> Value {
     json!({"projectStore":store,"projectId":project,"groupId":group,"userId":binding["userId"],"deviceId":device,"binding":binding})
 }
@@ -22,7 +31,7 @@ impl RuntimeWorkRpcHandler {
         match storage {
             "local" => Ok(self.device_id.clone()),
             "cloud" => self.cloud_device_id(),
-            _ => Err(AppIpcError::new("bad_request", "Invalid project storage")),
+            _ => Err(AppIpcError::bad_request("Invalid project storage")),
         }
     }
 
@@ -69,6 +78,79 @@ impl RuntimeWorkRpcHandler {
         self.project_router_status(&store, &target, &id).await
     }
 
+    async fn cloud_project_bindings(&self) -> Result<Option<(Arc<Value>, String)>, AppIpcError> {
+        let (connection, device, probe) = {
+            let mut slot = self.project_binding_discovery.lock().await;
+            let device = self.project_router_device("cloud")?;
+            let connection = self.require_runtime_connection()?;
+            let owner_key = runtime_owner::connection_owner_key(&connection);
+            let now = tokio::time::Instant::now();
+            if slot
+                .as_ref()
+                .is_some_and(|state| state.owner_key != owner_key)
+            {
+                *slot = None;
+            }
+            let state = slot.get_or_insert_with(|| BindingDiscovery {
+                owner_key,
+                delay: Duration::ZERO,
+                retry_at: now,
+                probe: Arc::default(),
+            });
+            if now < state.retry_at {
+                return Ok(None);
+            }
+            (connection, device, state.probe.clone())
+        };
+        let value = probe
+            .get_or_init(|| self.fetch_project_bindings(&connection, &probe))
+            .await
+            .clone()?;
+        if !self.backend_connection.lock().is_ok_and(|current| {
+            current
+                .as_ref()
+                .is_some_and(|current| runtime_owner::same_credential(&connection, current))
+        }) {
+            return Err(AppIpcError::new(
+                "cloud_unavailable",
+                "Runtime connection changed",
+            ));
+        }
+        Ok(Some((value, device)))
+    }
+
+    async fn fetch_project_bindings(
+        &self,
+        connection: &ConnectionConfig,
+        probe: &Arc<BindingProbe>,
+    ) -> Result<Arc<Value>, AppIpcError> {
+        const PATH: &str = "/v1/me/project-coordinator-bindings";
+        let response = Self::runtime_request_on(connection, reqwest::Method::GET, PATH, None).await;
+        let denied = response
+            .as_ref()
+            .is_ok_and(|response| response.status() == reqwest::StatusCode::UNAUTHORIZED);
+        let result = match response {
+            Ok(response) => Self::read_runtime_response(reqwest::Method::GET, PATH, response).await,
+            Err(error) => Err(error),
+        };
+        // A late response from a replaced credential cannot change the current probe.
+        let mut slot = self.project_binding_discovery.lock().await;
+        if let Some(state) = slot
+            .as_mut()
+            .filter(|state| Arc::ptr_eq(&state.probe, probe))
+        {
+            if denied {
+                state.delay =
+                    (state.delay * 2).clamp(Duration::from_secs(30), Duration::from_secs(300));
+                state.retry_at = tokio::time::Instant::now() + state.delay;
+                state.probe = Arc::default();
+            } else {
+                *slot = None;
+            }
+        }
+        result.map(Arc::new)
+    }
+
     pub(super) async fn project_router_contexts(&self, store: &LocalTaskStore) -> Value {
         let mut targets = Vec::new();
         let mut errors = Vec::new();
@@ -83,20 +165,9 @@ impl RuntimeWorkRpcHandler {
             Err(error)=>errors.push(json!({"contextId":"project:local","code":"source_unavailable","message":error.to_string()})),
         }
         if matches!(self.backend_connection_snapshot(), Ok(Some(_))) {
-            let cloud_bindings = async {
-                let device = self.project_router_device("cloud")?;
-                let value = self
-                    .runtime_http(
-                        reqwest::Method::GET,
-                        "/v1/me/project-coordinator-bindings",
-                        None,
-                    )
-                    .await?;
-                Ok::<_, AppIpcError>((value, device))
-            }
-            .await;
-            match cloud_bindings {
-                Ok((value, device)) => {
+            match self.cloud_project_bindings().await {
+                Ok(None) => {}
+                Ok(Some((value, device))) => {
                     for item in value["contexts"].as_array().into_iter().flatten() {
                         if item["binding"]["deviceId"] == device {
                             if let (Some(project), Some(group)) =
@@ -139,13 +210,12 @@ impl RuntimeWorkRpcHandler {
         &self,
         target: &Value,
     ) -> Result<Value, AppIpcError> {
-        let user = target["userId"].as_i64().ok_or_else(|| {
-            AppIpcError::new("permission_denied", "Missing project coordination member")
-        })?;
+        let user = target["userId"]
+            .as_i64()
+            .ok_or_else(|| AppIpcError::permission_denied("Missing project coordination member"))?;
         let storage = target["projectStore"].as_str().unwrap_or_default();
         if target["deviceId"] != self.project_router_device(storage)? {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Project coordination belongs to another device",
             ));
         }
@@ -450,9 +520,9 @@ impl RuntimeWorkRpcHandler {
         method: &str,
         payload: &Value,
     ) -> Result<Value, AppIpcError> {
-        let id = payload["contextId"].as_str().ok_or_else(|| {
-            AppIpcError::new("bad_request", "Missing project coordination context")
-        })?;
+        let id = payload["contextId"]
+            .as_str()
+            .ok_or_else(|| AppIpcError::bad_request("Missing project coordination context"))?;
         let target = store.project_router_target(id).map_err(settings_error)?;
         let gate = self.task_send_gate_for_canonical_id(&tracking_context_id(&target));
         let _guard = gate.lock().await;

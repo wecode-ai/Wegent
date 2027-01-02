@@ -30,19 +30,14 @@ async fn add_execution_environment(
     let device_id = positive_id(&body, "device_id")?;
     let workspace = maintainer_workspace(&mysql, project_id, user.id).await?;
     let workspace_id = workspace.filter(|id| *id != 0).ok_or_else(|| {
-        FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Project is not attached to a Workspace",
-        )
+        FastApiError::unprocessable_entity("Project is not attached to a Workspace")
     })?;
 
     let device = read_device(&mysql, device_id)
         .await
         .map_err(internal_execution_error)?
         .filter(|device| device.is_active)
-        .ok_or_else(|| {
-            FastApiError::detail(StatusCode::NOT_FOUND, "Execution environment not found")
-        })?;
+        .ok_or_else(|| FastApiError::not_found("Execution environment not found"))?;
     let grant_id =
         insert_device_grant(&mysql, device_id, workspace_id, project_id, user.0.id).await?;
     let presence = execution_environment_statuses(state, &[device]).await;
@@ -146,12 +141,7 @@ async fn remove_execution_environment(
         })
         .await
         .map_err(internal_execution_error)?
-        .ok_or_else(|| {
-            FastApiError::detail(
-                StatusCode::NOT_FOUND,
-                "Project execution environment not found",
-            )
-        })?;
+        .ok_or_else(|| FastApiError::not_found("Project execution environment not found"))?;
     pending
         .publish(state)
         .await
@@ -195,10 +185,7 @@ fn device_from_row(row: MysqlRow) -> MysqlResult<Option<ExecutionEnvironmentRow>
 }
 
 fn grant_conflict() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::CONFLICT,
-        "Execution environment is already available in this Project",
-    )
+    FastApiError::conflict("Execution environment is already available in this Project")
 }
 
 async fn insert_device_grant<M: Mysql>(

@@ -547,9 +547,8 @@ fn creation_cloud_models_preserve_deployment_prefix_and_composer_model_options()
                 Json(json!({"data":[{"name":"cloud-primary","type":"public","namespace":"default","resourceUserId":0,
                     "runtime":{"family":"custom.openai-responses"},"isActive":true}]}))
             }));
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let base = format!("http://{}/deployed/api/", listener.local_addr().unwrap());
-            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let (base, server) = crate::test_http::serve_http(app).await;
+            let base = format!("{base}/deployed/api/");
             let mut handler = RuntimeWorkRpcHandler::new("creation-device", "/bin/false");
             handler.backend_connection = Arc::new(Mutex::new(Some(ConnectionConfig {
                 backend_url: base.clone(),

@@ -22,7 +22,8 @@ import {
   toolOutputText,
 } from './response-protocol.mjs'
 
-const PROMPT = 'WEWORK_CLOUD_BLOCKING_QUESTION_FILES'
+const TASK_PROMPT = 'WEWORK_CLOUD_BLOCKING_QUESTION_FILES'
+const PROMPT = 'Which changes does the attached brief need?'
 const CONTENT = 'CLOUD_BLOCKING_QUESTION_REAL_FILE_BYTES'
 const FILE = 'cloud-question-brief.txt'
 const DONE = 'CLOUD_BLOCKING_QUESTION_FILES_COMPLETE'
@@ -102,7 +103,7 @@ export function createCloudQuestionAttachments({ modelResponseTimeoutMs }) {
   const verified = new Set()
   return {
     respond(body) {
-      if (!modelRequestTexts(body).includes(PROMPT)) return undefined
+      if (!modelRequestTexts(body).includes(TASK_PROMPT)) return undefined
       for (const [index, fixture] of CASES.entries()) {
         if (!requestContainsToolOutput(body, callId(fixture))) {
           return [...(index === 1 ? [assistantMessage(DONE)] : []), ...questionCall(body, fixture)]
@@ -136,7 +137,7 @@ export function createCloudQuestionAttachments({ modelResponseTimeoutMs }) {
         model.displayName || model.modelId || model.name
       )
       await ensurePlanMode(control)
-      await control.command('fill', composerSelector, { value: PROMPT })
+      await control.command('fill', composerSelector, { value: TASK_PROMPT })
       await control.command(
         'waitFor',
         `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`,
@@ -274,7 +275,15 @@ async function verifyResolvedQuestionSource(control, interactionId, address, tas
   )
   await control.command('waitFor', row, { text: PROMPT, visible: true, timeoutMs })
   await control.command('clickWhenEnabled', row, { timeoutMs })
-  await control.command('waitFor', INTERACTIONS + ' [data-testid="interaction-question-heading"]', {
+  const summary = '[data-testid="interaction-history-summary"]'
+  await control.command('waitFor', `${INTERACTIONS} ${summary}`, {
+    text: PROMPT,
+    visible: true,
+    timeoutMs,
+  })
+  // The popover puts the source in its heading instead of the inline summary.
+  const detail = `${INTERACTIONS} :is([data-testid="interaction-popover"], ${summary})`
+  await control.command('waitFor', `${detail} [data-tooltip-label=${JSON.stringify(taskTitle)}]`, {
     text: taskTitle,
     visible: true,
     timeoutMs,

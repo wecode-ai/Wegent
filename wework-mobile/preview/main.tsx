@@ -1,4 +1,4 @@
-import FileViewer, { type FileViewerHandle } from '@file-viewer/react'
+import FileViewer, { type FileViewerHandle, type ViewerState } from '@file-viewer/react'
 import officeRenderers from '@file-viewer/preset-office'
 import liteRenderers from '@file-viewer/preset-lite'
 import engineeringRenderers from '@file-viewer/preset-engineering'
@@ -24,6 +24,7 @@ import {
 import {
   canPreviewSource,
   isPreviewLinkAllowed,
+  observeGalleryImage,
   previewFileLink,
   type PreviewEvent,
   type PreviewState,
@@ -34,6 +35,7 @@ import { codeItemMetrics, codeLayout, codeStyles, codeTheme } from './codePresen
 import { HtmlPreview } from './HtmlPreview'
 import { readSourcePreview } from './sourcePreview'
 import { PreviewModes } from './PreviewModes'
+import { imageSwipe } from './imageSwipe'
 import './style.css'
 
 declare global {
@@ -213,12 +215,28 @@ function TextPreview({
 
 function BinaryPreview({ state }: { state: PreviewState }) {
   const viewer = useRef<FileViewerHandle>(null)
+  const swipe = useMemo(
+    () =>
+      state.imageNavigation
+        ? imageSwipe(
+            () =>
+              !viewer.current?.getZoomState()?.canReset && (window.visualViewport?.scale ?? 1) <= 1,
+            step => post({ type: 'image-step', step })
+          )
+        : undefined,
+    [state.imageNavigation]
+  )
   const host = useRef<HTMLDivElement>(null)
   const [file, setFile] = useState<File | null>(null)
   const [ready, setReady] = useState(false)
   const [source, setSource] = useState<{ file: File; text: string } | null>(null)
   const initial = useRef(state.initialPosition)
   const reportReady = useCallback(() => setReady(true), [])
+  // FileViewer treats a new listener as an options update and reloads the file.
+  const onViewerStateChange = useCallback((value: ViewerState) => {
+    if (value.error) reportError(value.error)
+    else if (value.ready) setReady(true)
+  }, [])
   const options = useMemo(
     () => ({
       preset: [officeRenderers, liteRenderers, engineeringRenderers],
@@ -263,6 +281,15 @@ function BinaryPreview({ state }: { state: PreviewState }) {
   }, [state.url, state.name, state.mimeType])
 
   useEffect(() => {
+    if (!ready || !state.imageNavigation) return
+    // Observe the stage image, not the viewer's hidden lightbox copy.
+    return observeGalleryImage(
+      host.current?.querySelector<HTMLImageElement>('.image-stage img'),
+      post
+    )
+  }, [ready, state.imageNavigation])
+
+  useEffect(() => {
     if (!ready) return
     const api = viewer.current?.getApi()
     if (api && initial.current)
@@ -294,6 +321,7 @@ function BinaryPreview({ state }: { state: PreviewState }) {
     <div
       ref={host}
       className="binary-preview"
+      {...swipe}
       onScrollCapture={event => {
         const target = event.target as HTMLElement
         if (target.scrollHeight > target.clientHeight) {
@@ -326,10 +354,7 @@ function BinaryPreview({ state }: { state: PreviewState }) {
           size={state.size}
           options={options}
           className="file-viewer wework-diagram-preview"
-          onStateChange={value => {
-            if (value.error) reportError(value.error)
-            if (value.ready) reportReady()
-          }}
+          onStateChange={onViewerStateChange}
         />
       )}
     </div>

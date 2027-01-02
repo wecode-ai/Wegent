@@ -7,8 +7,8 @@
 **/.ruff_cache
 **/target
 **/.env
-piece-runtime/library
-piece-runtime/oauth-clients
+packages/activepieces/runtime/library
+packages/activepieces/runtime/oauth-clients
 .git
 .live-architecture
 **/.live-architecture

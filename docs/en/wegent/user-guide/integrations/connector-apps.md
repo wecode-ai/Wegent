@@ -21,6 +21,8 @@ Fixed headers are never returned in plaintext by the administrator API or UI. Le
 
 ## Self-hosted Activepieces connectors
 
+Before upgrading an existing deployment, back up local files under `piece-runtime/`. Before starting with the new configuration, move any local `.env`, `oauth-clients/`, `library/` and `directory/private/` from the old default locations to the corresponding paths under `packages/activepieces/runtime/`, preserving permissions. Files configured through external absolute paths can stay in place.
+
 Personal assistants and organization apps share the installer and `piece-runtime`. Members can install reviewed tools in Wework. Administrators use Wegent for organization-wide publication, role selection and shared OAuth client configuration.
 
 The **All** tab searches the entire versioned catalog file bundled with your deployment. Search and installation work without the Activepieces cloud API. When you install a new version, the installer downloads only that version from the public npm registry. You can reopen and configure saved versions offline under **Installed**. Remote tools still need access to their target services.
@@ -37,7 +39,7 @@ Enable the installer and runtime once per deployment. The distribution ships two
 To add a compatible list query, review the bundle and its network access in isolation and record these constraints in the policy. A tool may declare a change selector under `changes`. Use `{"path":"/updated_at"}` for one revision, or `{"path":"/data","id":"/id"}` for new list members. Add `"version":"/updated_at"` to detect edits per item. Each snapshot supports up to 128 unique IDs. Watches compare only the rows the query returns and do not traverse all upstream pages. Checks use periodic read-only queries. They do not run native provider triggers.
 
 Mount the entire `/app/directory` directory read-only on the installer so trusted maintainers can replace each file atomically from outside the service. Existing installations keep their pinned version. New installations require matching pins and download the package on demand. Members can reuse the same verified release. Enforce process separation and deployment-level egress controls. Only include reviewed packages in the policy.
-For an internal website, deploy a reviewed page reader with a private Activepieces action. Use the optional publication arguments to place its descriptor in the installer’s `directory/private/`. Each member signs in through a dedicated browser and connects with a personal read key. See `piece-browser/README.md` in the repository.
+For an internal website, deploy a reviewed page reader with a private Activepieces action. Use the optional publication arguments to place its descriptor in the installer’s `directory/private/`. Each member signs in through a dedicated browser and connects with a personal read key. See `packages/activepieces/browser/README.md` in the repository.
 
 ### Install a connector and use it in Wework
 
@@ -55,7 +57,7 @@ An app in the catalog must meet the package format, authentication and read-only
 Routine search and installation do not require the script. To discover new connectors and versions, use Node.js 22.15 or later in an isolated environment with access to npm. Start at the repository root. Run `npm ci --ignore-scripts` once to prepare the environment.
 
 ```bash
-cd piece-runtime
+cd packages/activepieces/runtime
 npm ci --ignore-scripts
 npm run update-directory -- --check
 npm run update-directory
@@ -70,7 +72,7 @@ If `activepieces.jsonl.pending` already exists, confirm that all refresh jobs on
 ### Start and verify
 
 1. Use Wegent backend and frontend images that include private connectors. Use Docker Compose 2.24 or newer and keep your existing Wegent configuration, including the encryption keys described below. Set `PIECE_RUNTIME_KEY` in the repository root `.env` file. Generate an independent random value with `openssl rand -hex 32`. Keep it out of source control and logs.
-2. The default profile file is `piece-runtime/profiles.example.json`. For production, copy it to your configuration directory and set `PIECE_PROFILES_PATH` to the absolute host path. Keep only the apps and `tools` you need. Use a unique slug starting with `ap-`. Optionally restrict `allowed_roles`, for example to `["admin"]`. If omitted or empty, all signed-in users can see the enabled app.
+2. The default profile file is `packages/activepieces/runtime/profiles.example.json`. For production, copy it to your configuration directory and set `PIECE_PROFILES_PATH` to the absolute host path. Keep only the apps and `tools` you need. Use a unique slug starting with `ap-`. Optionally restrict `allowed_roles`, for example to `["admin"]`. If omitted or empty, all signed-in users can see the enabled app.
 3. Run the following command from the repository root. The overlay connects the backend, installer and runtime to a dedicated network without publishing installer or runtime ports on the host.
 
    ```bash
@@ -88,12 +90,12 @@ Compose creates a persistent `piece-marketplace` volume. The installer can write
 
 Marketplace users can skip manual publication. For air-gapped deployments or an independent review process, use the separate local library. Each library supports up to 128 published releases.
 
-**1. Prepare the library.** Compose mounts `piece-runtime/library` read-only in the runtime by default. Set `PIECE_LIBRARY_PATH` to use a different absolute host path. Outside Compose, set `PIECE_LIBRARY_DIR` on the runtime. Restrict writes to trusted publishers and ensure all runtime replicas can read the same files. The filesystem must support hard links. Keep the manifests and bundles together, up to 128 releases.
+**1. Prepare the library.** Compose mounts `packages/activepieces/runtime/library` read-only in the runtime by default. Set `PIECE_LIBRARY_PATH` to use a different absolute host path. Outside Compose, set `PIECE_LIBRARY_DIR` on the runtime. Restrict writes to trusted publishers and ensure all runtime replicas can read the same files. The filesystem must support hard links. Keep the manifests and bundles together, up to 128 releases.
 
 **2. Review the package and actions.** Use Node.js 22.15+ and jq in an isolated publishing environment. Check provenance, integrity, licensing and source code first. Review authentication, outbound requests, request count and returned fields. Inspection executes package initialization code. Child processes cannot safely run arbitrary untrusted JavaScript. This example uses the pinned JSON 0.2.3 development dependency, excluded from the production image.
 
 ```bash
-cd piece-runtime
+cd packages/activepieces/runtime
 npm ci --include=dev --ignore-scripts --no-audit --no-fund
 work=$(mktemp -d)
 pkg="$PWD/node_modules/@activepieces/piece-json"
@@ -138,9 +140,9 @@ The importer accepts standalone Activepieces v2 CommonJS packages up to 8 MiB wi
 
 The example uses user-supplied tokens or multiple fields such as a Jira Cloud site URL, email and API token. Wegent encrypts credentials per user. The runtime does not persist them. Grant the minimum permissions needed. Users must replace manually supplied short-lived tokens when they expire.
 
-For automatic renewal, register an OAuth application for the deployment with each relevant provider. Each user grants access separately. The callback must exactly match the backend's `CONNECTOR_OAUTH_REDIRECT_URI`, for example `https://wegent.example.com/api/connector-apps/oauth/callback`. Route it to the Wegent backend. Inject the callback and client secrets as environment variables only into the backend. With Compose, set `PIECE_OAUTH_ENV_FILE` to a protected environment file. The default is the optional `piece-runtime/.env`.
+For automatic renewal, register an OAuth application for the deployment with each relevant provider. Each user grants access separately. The callback must exactly match the backend's `CONNECTOR_OAUTH_REDIRECT_URI`, for example `https://wegent.example.com/api/connector-apps/oauth/callback`. Route it to the Wegent backend. Inject the callback and client secrets as environment variables only into the backend. With Compose, set `PIECE_OAUTH_ENV_FILE` to a protected environment file. The default is the optional `packages/activepieces/runtime/.env`.
 
-For imported `OAUTH2` releases, install a client before import. Put `<digest>.json` in the backend-only `PIECE_OAUTH_PATH` directory, defaulting to `piece-runtime/oauth-clients`. Outside Compose set `WEGENT_PIECE_OAUTH_DIR`. Use top-level fields `client` and `client_secret`. For `client`, use the contents of the `oauth` object below without `client_secret_env`. Public clients use `token_auth_method` set to `none`, require PKCE and omit the secret. Restrict file permissions and replace files atomically. Keep secrets out of the release library. Secrets can rotate without restarting. Republish the app configuration when the client ID, endpoints or scopes change. Without this file at first import the app accepts a personal access token.
+For imported `OAUTH2` releases, install a client before import. Put `<digest>.json` in the backend-only `PIECE_OAUTH_PATH` directory, defaulting to `packages/activepieces/runtime/oauth-clients`. Outside Compose set `WEGENT_PIECE_OAUTH_DIR`. Use top-level fields `client` and `client_secret`. For `client`, use the contents of the `oauth` object below without `client_secret_env`. Public clients use `token_auth_method` set to `none`, require PKCE and omit the secret. Restrict file permissions and replace files atomically. Keep secrets out of the release library. Secrets can rotate without restarting. Republish the app configuration when the client ID, endpoints or scopes change. Without this file at first import the app accepts a personal access token.
 
 For example, enable the Google Sheets API, remove `fields` from the `ap-sheets` entry and add the following `oauth` property to that same object. Set `client_id` to the registered web application's ID and supply the secret through the backend environment variable `PIECE_OAUTH_GOOGLE_SECRET`. Renewal depends on the provider issuing a refresh token.
 

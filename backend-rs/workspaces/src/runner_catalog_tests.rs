@@ -4,6 +4,7 @@
 
 //! Focused tests for `GET /api/v1/resources/execution-environments`.
 use super::*;
+use brz_http_server::StatusCode;
 use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as MysqlValue};
 
 fn normalize(sql: &str) -> String {

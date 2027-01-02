@@ -36,6 +36,7 @@ impl RecordingRedis {
 }
 
 impl brz_redis::Redis for RecordingRedis {
+    wegent_backend_test_support::redis_stubs!(set, mget, del_many, pfcount, hget, hmget);
     async fn get<K, R>(&self, key: K) -> brz_redis::RedisResult<Option<R>>
     where
         K: brz_redis::EncodeRedisArg + Send,
@@ -49,57 +50,6 @@ impl brz_redis::Redis for RecordingRedis {
             ))?)),
             None => Ok(None),
         }
-    }
-
-    async fn set<K, V>(&self, _: K, _: V) -> brz_redis::RedisResult<()>
-    where
-        K: brz_redis::EncodeRedisArg + Send,
-        V: brz_redis::EncodeRedisArg + Send,
-    {
-        Ok(())
-    }
-
-    async fn mget<K, R>(&self, _: K) -> brz_redis::RedisResult<Vec<Option<R>>>
-    where
-        K: brz_redis::EncodeRedisArgs + Send,
-        R: brz_redis::FromRedisBulk + Send,
-    {
-        Ok(Vec::new())
-    }
-
-    async fn del_many<K>(&self, _: K) -> brz_redis::RedisResult<i64>
-    where
-        K: brz_redis::EncodeRedisArgs + Send,
-    {
-        Ok(0)
-    }
-
-    async fn pfcount<K>(&self, _: K) -> brz_redis::RedisResult<i64>
-    where
-        K: brz_redis::EncodeRedisArgs + Send,
-    {
-        Ok(0)
-    }
-
-    async fn hget<K, F, R>(&self, _: K, _: F) -> brz_redis::RedisResult<Option<R>>
-    where
-        K: brz_redis::EncodeRedisArg + Send,
-        F: brz_redis::EncodeRedisArg + Send,
-        R: brz_redis::FromRedisBulk + Send,
-    {
-        Ok(None)
-    }
-
-    async fn hmget<K, F, R>(&self, _: K, _: F) -> brz_redis::RedisResult<brz_redis::RedisValues<R>>
-    where
-        K: brz_redis::EncodeRedisArg + Send,
-        F: brz_redis::EncodeRedisArgs + Send,
-        R: brz_redis::FromRedisBulk + Send,
-    {
-        Err(brz_redis::RedisError::new(
-            brz_redis::ErrorKind::ClientError,
-            "stub does not serve HMGET",
-        ))
     }
 }
 

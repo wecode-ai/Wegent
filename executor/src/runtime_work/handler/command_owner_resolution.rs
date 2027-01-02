@@ -6,10 +6,7 @@ fn field<'a>(payload: &'a Value, name: &str) -> Result<&'a str, AppIpcError> {
         .as_str()
         .filter(|value| !value.is_empty() && value.trim() == *value && value.len() <= 256)
         .ok_or_else(|| {
-            AppIpcError::new(
-                "bad_request",
-                format!("{name} must be a nonempty bounded string"),
-            )
+            AppIpcError::bad_request(format!("{name} must be a nonempty bounded string"))
         })
 }
 
@@ -226,8 +223,7 @@ impl RuntimeWorkRpcHandler {
                         .is_some_and(|id| *id != self.device_id)
             })
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Only the recorded owner on the original device can resolve this execution.",
             ));
         }

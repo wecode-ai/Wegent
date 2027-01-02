@@ -11,10 +11,7 @@ use std::ops::Range;
 use wegent_local_task_store::store::{AcceptedReply, DeliveryRole, ObservedReply};
 
 fn denied() -> AppIpcError {
-    AppIpcError::new(
-        "permission_denied",
-        "Issue history is not available to this role",
-    )
+    AppIpcError::permission_denied("Issue history is not available to this role")
 }
 
 fn invalid() -> AppIpcError {

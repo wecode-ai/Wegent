@@ -756,6 +756,7 @@ mod tests {
     }
 
     impl brz_redis::Redis for CommandCapture {
+        wegent_backend_test_support::redis_stubs!(get, set, mget, del_many, pfcount, hget);
         async fn command<R>(&self, command: brz_redis::Cmd) -> brz_redis::RedisResult<R>
         where
             R: brz_redis::FromRedisValue + Send,
@@ -772,53 +773,6 @@ mod tests {
                 .expect("capture lock")
                 .push((command.name().to_string(), arguments));
             R::from_redis_value(&brz_redis::Value::Okay)
-        }
-
-        async fn get<K, R>(&self, _key: K) -> brz_redis::RedisResult<Option<R>>
-        where
-            K: brz_redis::EncodeRedisArg + Send,
-            R: brz_redis::FromRedisBulk + Send,
-        {
-            Ok(None)
-        }
-
-        async fn set<K, V>(&self, _key: K, _value: V) -> brz_redis::RedisResult<()>
-        where
-            K: brz_redis::EncodeRedisArg + Send,
-            V: brz_redis::EncodeRedisArg + Send,
-        {
-            Ok(())
-        }
-
-        async fn mget<K, R>(&self, _keys: K) -> brz_redis::RedisResult<Vec<Option<R>>>
-        where
-            K: brz_redis::EncodeRedisArgs + Send,
-            R: brz_redis::FromRedisBulk + Send,
-        {
-            Ok(Vec::new())
-        }
-
-        async fn del_many<K>(&self, _keys: K) -> brz_redis::RedisResult<i64>
-        where
-            K: brz_redis::EncodeRedisArgs + Send,
-        {
-            Ok(0)
-        }
-
-        async fn pfcount<K>(&self, _keys: K) -> brz_redis::RedisResult<i64>
-        where
-            K: brz_redis::EncodeRedisArgs + Send,
-        {
-            Ok(0)
-        }
-
-        async fn hget<K, F, R>(&self, _key: K, _field: F) -> brz_redis::RedisResult<Option<R>>
-        where
-            K: brz_redis::EncodeRedisArg + Send,
-            F: brz_redis::EncodeRedisArg + Send,
-            R: brz_redis::FromRedisBulk + Send,
-        {
-            Ok(None)
         }
 
         async fn hmget<K, F, R>(

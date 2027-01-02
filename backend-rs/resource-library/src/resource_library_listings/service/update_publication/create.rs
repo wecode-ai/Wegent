@@ -5,7 +5,7 @@ use super::*;
 use crate::resource_library_listings::{models::resource_type_entry, repository::KIND_COLUMNS};
 
 fn bad(message: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, message.to_owned())
+    FastApiError::bad_request(message.to_owned())
 }
 
 pub(super) fn source_query(body: &Value, user: &SessionUser) -> Result<String, FastApiError> {

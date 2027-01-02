@@ -10,7 +10,7 @@ use brz_redis::RedisService;
 use crate::background_jobs::project::{authority, issues, queue};
 
 fn bad_request(message: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, message)
+    FastApiError::bad_request(message)
 }
 
 fn command_scope(project: &str, group: &str, command: &str) -> Result<String, FastApiError> {
@@ -85,10 +85,7 @@ async fn authorize_command(
     .await
     .map_err(|error| {
         tracing::error!(%error, "project coordination authorization dependency failure");
-        FastApiError::detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Unable to validate project coordination authorization",
-        )
+        FastApiError::internal_server_error("Unable to validate project coordination authorization")
     })?
     .ok_or_else(|| {
         FastApiError::forbidden("Project coordination authorization is unavailable or revoked")
@@ -120,10 +117,7 @@ impl Receipt {
             ));
         }
         let intent: Value = serde_json::from_str(&self.execution_payload).map_err(|_| {
-            FastApiError::detail(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "The coordination command receipt is invalid",
-            )
+            FastApiError::internal_server_error("The coordination command receipt is invalid")
         })?;
         if let Some(digest) = digest
             && intent["origin_context"]["project_coordination"]["inputDigest"] != digest
@@ -413,6 +407,7 @@ async fn admit_command_on(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[test]
     fn command_inputs_do_not_trust_client_actor_and_require_current_versions() {

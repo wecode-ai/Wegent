@@ -1,6 +1,78 @@
 import assert from 'node:assert/strict'
 import { withExecutorMcp } from './connector-mcp-client.mjs'
 
+/** A second transport must see its own prompt, checked by the following app-access scenario. */
+export async function verifyComputerUseConversation(
+  control,
+  executorBinary,
+  recordPath,
+  target,
+  timeoutMs
+) {
+  const button = '[data-testid="computer-use-app-session"]'
+  await control.command('focusMainWindow', 'body')
+  await withExecutorMcp(
+    {
+      binary: executorBinary,
+      args: ['computer-use-mcp-server', recordPath],
+      environment: process.env,
+      serverName: 'wegent-computer-use',
+      timeoutMs,
+    },
+    async ({ request }) => {
+      const observe = () =>
+        request('tools/call', {
+          name: 'verify_state',
+          arguments: { ...target, expect: [{ window: { exists: true } }] },
+        })
+      const confirm = async () => {
+        await control.command('waitFor', button, { visible: true, enabled: true, timeoutMs })
+        await control.command('nativePress', button, { key: 'Enter' })
+      }
+      const [first] = await Promise.all([observe(), confirm()])
+      assert.equal(first.structuredContent?.exists, true)
+      await control.command('waitFor', button, { visible: false, timeoutMs })
+      assert.equal((await observe()).structuredContent?.exists, true)
+      // A conversation grant must not turn an ordinary window into an Open sheet.
+      if (process.platform === 'darwin') {
+        const read = await request('tools/call', {
+          name: 'get_window_state',
+          arguments: {
+            ...target,
+            tree_format: 'elements',
+            include_screenshot: false,
+            max_depth: 2,
+          },
+        })
+        assert.equal(read.isError, false)
+        const deny = async () => {
+          const prompt = '[data-testid="computer-use-app-prompt"]'
+          await control.command('waitFor', prompt, { visible: true, text: 'press_key', timeoutMs })
+          await control.command('nativePress', '[data-testid="computer-use-app-deny"]', {
+            key: 'Enter',
+          })
+          await control.command('waitFor', prompt, { visible: false, timeoutMs })
+        }
+        await Promise.all([
+          assert.rejects(
+            request('tools/call', {
+              name: 'press_key',
+              arguments: {
+                ...target,
+                key: 'g',
+                modifiers: ['cmd', 'shift'],
+                delivery_mode: 'background',
+              },
+            }),
+            /Executor MCP JSON-RPC request failed/
+          ),
+          deny(),
+        ])
+      }
+    }
+  )
+}
+
 /** Exercise the real Executor, host bridge, and sandbox over separate MCP calls. */
 export async function verifyComputerUseScriptState({
   executorBinary,

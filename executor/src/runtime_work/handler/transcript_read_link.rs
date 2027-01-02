@@ -14,7 +14,7 @@ impl RuntimeWorkRpcHandler {
             .task_overview(task_id)
             .filter(|link| link.status != "archived" && !self.archived_link_is_deleted(link))
             .ok_or_else(|| {
-                AppIpcError::new("not_found", "Conversation no longer exists on this Runtime")
+                AppIpcError::not_found("Conversation no longer exists on this Runtime")
             })?;
         // Continuation reuses transcript authorization but needs no message
         // projection, provider I/O or admission to the history CPU workers.
@@ -319,7 +319,7 @@ fn indexed_presentation(link: &RuntimeTaskLink, ordinal: usize) -> Result<Value,
     link.runtime_handle["userMessagePresentations"]
         .get(ordinal)
         .cloned()
-        .ok_or_else(|| AppIpcError::new("storage_error", "Invalid presentation position"))
+        .ok_or_else(|| AppIpcError::storage_error("Invalid presentation position"))
 }
 
 pub(super) fn reconciliation_ids(payload: &Value) -> Result<Option<Vec<String>>, AppIpcError> {
@@ -350,16 +350,14 @@ fn parse_reconciliation_ids(
     };
     let values = value
         .as_array()
-        .ok_or_else(|| AppIpcError::new("bad_request", format!("{label} must be an array")))?;
+        .ok_or_else(|| AppIpcError::bad_request(format!("{label} must be an array")))?;
     let mut ids = Vec::new();
     let mut seen = HashSet::new();
     for value in values {
         let id = value
             .as_str()
             .filter(|id| !id.trim().is_empty())
-            .ok_or_else(|| {
-                AppIpcError::new("bad_request", format!("{label} must be nonempty strings"))
-            })?;
+            .ok_or_else(|| AppIpcError::bad_request(format!("{label} must be nonempty strings")))?;
         if seen.insert(id) {
             ids.push(id.to_owned());
         }
@@ -439,13 +437,12 @@ fn page_link(
     {
         let mut messages = Vec::new();
         if let Some(cached) = link.runtime_handle["completedTranscriptMessages"].as_array() {
-            let completed = completed.ok_or_else(|| {
-                AppIpcError::new("storage_error", "Missing completed transcript index")
-            })?;
+            let completed = completed
+                .ok_or_else(|| AppIpcError::storage_error("Missing completed transcript index"))?;
             for ordinal in completed.overlay_positions(&turn_ids) {
                 cancellation.check()?;
                 let message = cached.get(ordinal).ok_or_else(|| {
-                    AppIpcError::new("storage_error", "Invalid completed transcript position")
+                    AppIpcError::storage_error("Invalid completed transcript position")
                 })?;
                 let turn = message["turnId"].as_str().unwrap_or_default();
                 let on_page = turn_ids.contains(turn);

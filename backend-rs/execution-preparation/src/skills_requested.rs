@@ -1,6 +1,7 @@
 //! Explicit subscription Skill references reuse the execution Skill compiler.
 use super::*;
 use std::collections::{BTreeSet, HashMap};
+use wegent_protocol::JsonFields;
 
 #[allow(clippy::too_many_arguments)]
 pub async fn append_requested_skills<M: Mysql, T: UserMcpAccessTokens>(
@@ -427,10 +428,8 @@ fn first_member_ref(team_json: &Value) -> Option<(&str, &str)> {
         .and_then(|members| members.first())
         .and_then(|member| member.get("botRef"))?;
     Some((
-        bot.get("namespace")
-            .and_then(Value::as_str)
-            .unwrap_or("default"),
-        bot.get("name").and_then(Value::as_str)?,
+        bot.get_str("namespace").unwrap_or("default"),
+        bot.get_str("name")?,
     ))
 }
 
@@ -477,11 +476,8 @@ async fn late_ghost_capabilities<M: Mysql, R: brz_redis::Redis>(
     else {
         return Ok(MergedGhostCapabilities::default());
     };
-    let namespace = reference
-        .get("namespace")
-        .and_then(Value::as_str)
-        .unwrap_or("default");
-    let name = reference.get("name").and_then(Value::as_str).unwrap_or("");
+    let namespace = reference.get_str("namespace").unwrap_or("default");
+    let name = reference.get_str("name").unwrap_or("");
     let chain =
         super::super::ghost::load_ghost_chain(reads.cache, reads.owner_user_id, namespace, name)
             .await
@@ -632,11 +628,7 @@ fn add_resolved_preload_skills(
     missing: &[String],
     resolved: &serde_json::Map<String, Value>,
 ) {
-    let mut names: Vec<Value> = leader
-        .get("skills")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let mut names: Vec<Value> = leader.get_array("skills").cloned().unwrap_or_default();
     let existing: HashSet<_> = names.iter().filter_map(Value::as_str).collect();
     let additions: Vec<_> = missing
         .iter()
@@ -654,8 +646,7 @@ fn add_resolved_preload_skills(
 /// resolved ref unless a stored identity disagrees on `skill_id`/`namespace`.
 pub fn sync_bot_skill_refs(bot: &mut Value, resolved: &serde_json::Map<String, Value>) {
     let bot_skills: Vec<String> = bot
-        .get("skills")
-        .and_then(Value::as_array)
+        .get_array("skills")
         .map(|names| {
             names
                 .iter()
@@ -668,11 +659,7 @@ pub fn sync_bot_skill_refs(bot: &mut Value, resolved: &serde_json::Map<String, V
         return;
     }
     // `bot_config.setdefault("skill_refs", {})`.
-    let mut bot_refs = bot
-        .get("skill_refs")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+    let mut bot_refs = bot.get_object("skill_refs").cloned().unwrap_or_default();
     for name in bot_skills {
         let Some(reference) = resolved.get(&name) else {
             continue;
@@ -732,15 +719,10 @@ pub async fn extend_resolved_skills_from_bot_configs<
     let mut existing: Vec<String> = skills
         .skills
         .iter()
-        .filter_map(|skill| {
-            skill
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
+        .filter_map(|skill| skill.get_str("name").map(str::to_string))
         .collect();
     for bot in bot_configs {
-        let Some(names) = bot.get("skills").and_then(Value::as_array) else {
+        let Some(names) = bot.get_array("skills") else {
             continue;
         };
         for name in names.iter().filter_map(Value::as_str) {

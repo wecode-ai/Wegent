@@ -60,8 +60,7 @@ impl Board<'_> {
                 .and_then(|v| v.0.value.as_ref())
                 .and_then(|v| v.task_provider.as_deref())
             {
-                return Err(FastApiError::detail(
-                    StatusCode::UNPROCESSABLE_ENTITY,
+                return Err(FastApiError::unprocessable_entity(
                     "This source does not provide atomic batch mutation receipts",
                 ));
             }
@@ -199,8 +198,7 @@ impl Board<'_> {
         let transition_request = Request::parse_patch(&body)?;
         let edit = super::super::patch::schedule_edit(&body)?;
         if transition_request.is_none() && edit.is_none() {
-            return Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
+            return Err(FastApiError::unprocessable_entity(
                 "Unsupported board patch",
             ));
         }

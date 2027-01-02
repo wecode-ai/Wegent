@@ -10,13 +10,8 @@ import {
   cloudRunnerModels,
   type ProjectAgentConfigurationHost,
 } from '@wegent/collaboration'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { WebAgentResourceForm } from './WebAgentResourceForm'
 import { listWebTemplateAgentEnvironments } from './templateAgentRouting'
 import { collaborationLocationPath } from './routes'
@@ -51,7 +46,7 @@ export const webProjectAgentConfigurationHost: ProjectAgentConfigurationHost = {
           if (!open && !busy) onClose()
         }}
       >
-        <DialogContent
+        <DialogPanel
           className="flex max-h-[90dvh] max-w-[92vw] flex-col gap-0 overflow-hidden rounded-[20px] p-0 sm:max-w-[520px] sm:rounded-[20px]"
           closeButtonProps={{
             'aria-label': closeLabel,
@@ -74,15 +69,14 @@ export const webProjectAgentConfigurationHost: ProjectAgentConfigurationHost = {
           }}
           preventEscapeClose={busy}
           preventOutsideClick={busy}
+          heading={title}
+          headerClassName="space-y-1 px-5 pb-4 pr-12 pt-5"
+          headingClassName="text-lg leading-6"
+          description={description}
+          descriptionClassName="text-sm leading-5 text-text-muted"
         >
-          <DialogHeader className="space-y-1 px-5 pb-4 pr-12 pt-5">
-            <DialogTitle className="text-lg leading-6">{title}</DialogTitle>
-            <DialogDescription className="text-sm leading-5 text-text-muted">
-              {description}
-            </DialogDescription>
-          </DialogHeader>
           <div className="flex min-h-0 flex-col">{children}</div>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
     )
   },

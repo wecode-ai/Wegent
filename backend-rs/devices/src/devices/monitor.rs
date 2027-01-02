@@ -9,7 +9,6 @@ use super::{
     runtime_capacity_slot_values,
 };
 use brz_collections::BrzHashSet;
-use brz_http_server::StatusCode;
 use brz_json::JsonProjection;
 use brz_mysql::MysqlService;
 use brz_redis::{Redis, RedisBytes};
@@ -177,12 +176,7 @@ impl Filters {
             .map(|v| {
                 v.parse::<Version>()
                     .map(|version| (op, version))
-                    .map_err(|_| {
-                        FastApiError::detail(
-                            StatusCode::BAD_REQUEST,
-                            format!("Invalid version filter: {v}"),
-                        )
-                    })
+                    .map_err(|_| FastApiError::bad_request(format!("Invalid version filter: {v}")))
             })
             .transpose()?;
         Ok((
@@ -346,6 +340,7 @@ async fn devices(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
     pub(super) fn device(kind: &str) -> Device {
         Device {
             owner: 1,

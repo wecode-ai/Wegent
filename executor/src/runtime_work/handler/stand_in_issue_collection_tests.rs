@@ -52,9 +52,7 @@ async fn assigned_issue_event_is_durable_before_cursor_advances() {
                 axum::http::StatusCode::NOT_FOUND
             }
         });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let backend = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
+    let (backend, server) = crate::test_http::serve_http(router).await;
     let root = tempfile::tempdir().unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
@@ -184,9 +182,7 @@ async fn combined_issue_poll_preserves_independent_checkpoints_and_legacy_reply_
                 axum::http::StatusCode::NOT_FOUND
             }
         });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let backend = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
+    let (backend, server) = crate::test_http::serve_http(router).await;
     let root = tempfile::tempdir().unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
@@ -445,9 +441,7 @@ async fn remote_comment_scopes_are_cached_and_revoked_sources_retry_from_a_new_b
         .route("/api/v1/stand-in-issue-events", get(|| async {
             Json(json!({"events":[],"cursor":0,"has_more":false}))
         }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let backend = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
+    let (backend, server) = crate::test_http::serve_http(router).await;
     let root = tempfile::tempdir().unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
@@ -667,9 +661,7 @@ async fn passive_following_polls_only_active_assignments_and_resumes_after_reope
         .route("/api/v1/stand-in-issue-events", get(|| async {
             Json(json!({"events":[],"cursor":0,"has_more":false}))
         }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let backend = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
+    let (backend, server) = crate::test_http::serve_http(router).await;
     let root = tempfile::tempdir().unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
     handler.store = RuntimeWorkStore::new(root.path().join("runtime.json"));
@@ -868,9 +860,7 @@ async fn superseded_device_skips_issue_polling_listing_and_policy_blocks() {
                 async { Json(json!({"events": [], "cursor": 0, "has_more": false})) }
             }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let backend = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
+    let (backend, server) = crate::test_http::serve_http(router).await;
     let root = tempfile::tempdir().unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
     handler.store = RuntimeWorkStore::new(root.path().join("runtime-index.json"));
@@ -1095,9 +1085,7 @@ async fn redirected_secondary_role_keeps_polling_for_existing_bound_issue_only()
                 async { Json(json!({"events": [], "cursor": 0, "has_more": false})) }
             }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let backend = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
+    let (backend, server) = crate::test_http::serve_http(router).await;
     let root = tempfile::tempdir().unwrap();
     let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");
     handler.store = RuntimeWorkStore::new(root.path().join("runtime-index.json"));

@@ -13,8 +13,7 @@ struct Groups {
 
 fn normalized(groups: Vec<String>) -> Result<Vec<String>, FastApiError> {
     if !(1..=100).contains(&groups.len()) {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Expected 1 to 100 groups",
         ));
     }
@@ -26,10 +25,7 @@ fn normalized(groups: Vec<String>) -> Result<Vec<String>, FastApiError> {
         }
     }
     if names.is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "At least one group is required",
-        ));
+        return Err(FastApiError::bad_request("At least one group is required"));
     }
     Ok(names)
 }
@@ -45,8 +41,7 @@ async fn add_groups(
     let uid = i64::from(user.id);
     for group in &groups {
         if !permitted(state, uid, group, "Developer").await? {
-            return Err(FastApiError::detail(
-                StatusCode::FORBIDDEN,
+            return Err(FastApiError::forbidden(
                 "Developer role is required to add a group Skill",
             ));
         }

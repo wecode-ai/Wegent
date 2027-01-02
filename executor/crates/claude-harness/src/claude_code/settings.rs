@@ -1,5 +1,6 @@
 //! Claude settings and pre-execution hooks.
 use super::*;
+use wegent_protocol::JsonFields;
 
 pub fn restore_claude_plugin_cache(request: &ExecutionRequest, spec: &CommandSpec) {
     let Some(config_dir) = spec
@@ -183,20 +184,17 @@ pub(super) fn ensure_file_edit_hook(hooks: &mut Map<String, Value>, event: &str,
 
 pub(super) fn file_edit_hook_group_matches(group: &Value) -> bool {
     group
-        .get("matcher")
-        .and_then(Value::as_str)
+        .get_str("matcher")
         .is_some_and(|matcher| matcher == CLAUDE_FILE_EDIT_HOOK_MATCHER)
         || group
-            .get("hooks")
-            .and_then(Value::as_array)
+            .get_array("hooks")
             .is_some_and(|hooks| hooks.iter().any(is_wegent_file_edit_hook))
 }
 
 pub(super) fn is_wegent_file_edit_hook(hook: &Value) -> bool {
-    hook.get("type").and_then(Value::as_str) == Some("command")
+    hook.get_str("type") == Some("command")
         && hook
-            .get("command")
-            .and_then(Value::as_str)
+            .get_str("command")
             .is_some_and(|command| command.contains("/api/file-edit-log"))
 }
 

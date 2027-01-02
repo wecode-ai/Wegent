@@ -20,6 +20,7 @@ use wegent_project_coordination::loop_tasks::loop_repository::{
     AssignmentMetadata, BindingRow, CommentRow, assignment_comments_query,
 };
 use wegent_project_coordination::project_chat_message::MessageRow;
+use wegent_protocol::JsonFields;
 
 /// The single approved-workspace projection of one access-point read.
 pub(super) struct AccessPoint {
@@ -368,10 +369,7 @@ pub(super) fn dispatch_endpoint_belongs_to(
     user_id: i32,
     role_id: &str,
 ) -> bool {
-    let Some(endpoint) = metadata
-        .get("assistant_endpoint_ref")
-        .and_then(Value::as_str)
-    else {
+    let Some(endpoint) = metadata.get_str("assistant_endpoint_ref") else {
         return false;
     };
     let parts: Vec<&str> = endpoint.split(':').collect();
@@ -392,8 +390,7 @@ pub(super) fn dispatch_endpoint_belongs_to(
 /// `advance_content_revision(metadata)` without a read-cursor update.
 pub(super) fn advance_content_revision(metadata: &mut Map<String, Value>) {
     let revision = metadata
-        .get("content_revision")
-        .and_then(Value::as_i64)
+        .get_i64("content_revision")
         .filter(|value| *value >= 1)
         .unwrap_or(1)
         + 1;
@@ -628,7 +625,7 @@ fn board_statuses(project: &ProjectEntityRow) -> Vec<(String, String)> {
         .and_then(|json| json.0.value.as_ref())
         .and_then(|metadata| metadata.board_config.as_ref())
         .map(brz_json::OpaqueJson::to_value)
-        && let Some(statuses) = raw.get("statuses").and_then(Value::as_array)
+        && let Some(statuses) = raw.get_array("statuses")
     {
         return statuses
             .iter()
@@ -636,11 +633,7 @@ fn board_statuses(project: &ProjectEntityRow) -> Vec<(String, String)> {
                 let id = entry.get("id")?.as_str()?;
                 Some((
                     id.to_owned(),
-                    entry
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
+                    entry.get_str("name").unwrap_or_default().to_owned(),
                 ))
             })
             .collect();
@@ -677,8 +670,7 @@ pub(super) fn write_status_change(
     completion_owner_user_id: Option<i32>,
 ) {
     let mut history = metadata
-        .get("status_history")
-        .and_then(Value::as_array)
+        .get_array("status_history")
         .cloned()
         .unwrap_or_default();
     let owner = completion_owner_user_id.filter(|owner| *owner > 0);

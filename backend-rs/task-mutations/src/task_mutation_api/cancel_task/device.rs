@@ -183,14 +183,14 @@ pub(super) async fn cancel(
         &state.views.mysql,
         async |tx| {
             let task = lock_task(tx, &tables, id).await?;
-            let status = task["status"]["status"].as_str().ok_or_else(|| {
-                FastApiError::detail(StatusCode::BAD_REQUEST, "Task status is unavailable")
-            })?;
+            let status = task["status"]["status"]
+                .as_str()
+                .ok_or_else(|| FastApiError::bad_request("Task status is unavailable"))?;
             if !matches!(status, "PENDING" | "RUNNING" | "CANCELLING") {
-                return Err(FastApiError::detail(
-                    StatusCode::BAD_REQUEST,
-                    format!("Task is already {}, cannot cancel", status.to_lowercase()),
-                ));
+                return Err(FastApiError::bad_request(format!(
+                    "Task is already {}, cannot cancel",
+                    status.to_lowercase()
+                )));
             }
             if status == "CANCELLING" && !stale(&task["status"]["updatedAt"], Local::now()) {
                 return Ok(Completion::Rollback(Action::Already));

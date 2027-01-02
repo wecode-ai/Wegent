@@ -13,9 +13,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(Vec<Value>, Option<String>), AppIpcError> {
         let user = link.runtime_handle["origin"]["userId"]
             .as_i64()
-            .ok_or_else(|| {
-                AppIpcError::new("permission_denied", "Assistant history has no owner")
-            })?;
+            .ok_or_else(|| AppIpcError::permission_denied("Assistant history has no owner"))?;
         let store = self
             .issue_store_pool
             .open(&self.task_store_path)

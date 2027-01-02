@@ -31,7 +31,7 @@ use wegent_protocol::a2a::{Address, valid_content, valid_text};
 type Result<T> = std::result::Result<T, FastApiError>;
 
 fn invalid() -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid A2A request")
+    FastApiError::unprocessable_entity("Invalid A2A request")
 }
 fn unavailable() -> FastApiError {
     FastApiError::not_found("A2A recipient or task unavailable")

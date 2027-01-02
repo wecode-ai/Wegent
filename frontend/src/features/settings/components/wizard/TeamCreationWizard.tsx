@@ -7,13 +7,8 @@
 import { useCallback, useReducer } from 'react'
 import { Loader2, Wand2, ArrowLeft, ArrowRight, Check, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { useTranslation } from '@/hooks/useTranslation'
 import { wizardApis } from '@/apis/wizard'
 import type { WizardAnswers, ModelRecommendation } from '@/apis/wizard'
@@ -467,7 +462,7 @@ export default function TeamCreationWizard({
 
   return (
     <Dialog open={open} onOpenChange={open => !open && handleClose()}>
-      <DialogContent
+      <DialogPanel
         className={`max-w-5xl overflow-hidden flex flex-col ${
           isPreviewStep ? 'h-[90vh]' : 'max-h-[90vh]'
         }`}
@@ -477,14 +472,15 @@ export default function TeamCreationWizard({
         onConfirmClose={handleClose}
         confirmTitle={t('wizard:confirm_close_title')}
         confirmDescription={t('wizard:confirm_close_description')}
-      >
-        <DialogHeader className="flex-shrink-0">
-          <DialogTitle className="flex items-center gap-2">
+        heading={
+          <>
             <Wand2 className="w-5 h-5 text-primary" />
             {t('wizard:title')}
-          </DialogTitle>
-        </DialogHeader>
-
+          </>
+        }
+        headerClassName="flex-shrink-0"
+        headingClassName="flex items-center gap-2"
+      >
         {/* Step indicator */}
         <div className="flex-shrink-0">
           <WizardStepIndicator currentStep={state.currentStep} totalSteps={TOTAL_STEPS} />
@@ -537,7 +533,7 @@ export default function TeamCreationWizard({
             </Button>
           </div>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

@@ -68,23 +68,20 @@ impl RuntimeWorkRpcHandler {
         args: Value,
     ) -> Result<Value, AppIpcError> {
         if identity.device != self.device_id || identity.work.is_none() {
-            return Err(AppIpcError::new(
-                "permission_denied",
-                "Source work required",
-            ));
+            return Err(AppIpcError::permission_denied("Source work required"));
         }
         let actor = self
             .local_task_link(&identity.task_id)
-            .ok_or_else(|| AppIpcError::new("permission_denied", "Work session unavailable"))?;
+            .ok_or_else(|| AppIpcError::permission_denied("Work session unavailable"))?;
         if actor.runtime_handle["origin"]["userId"] != identity.user
             || actor.runtime_handle["executionRequest"]["user_id"].as_i64() != Some(identity.user)
         {
-            return Err(AppIpcError::new("permission_denied", "Work owner changed"));
+            return Err(AppIpcError::permission_denied("Work owner changed"));
         }
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
         let bound = crate::task_runtime::mcp::git_connections::bind(&store, identity, args)
-            .map_err(|message| AppIpcError::new("permission_denied", message))?;
+            .map_err(AppIpcError::permission_denied)?;
         if bound["subscriptionId"].is_string() {
             self.git_connection_webhook(json!({"operation":"boundary","subscriptionId":bound["subscriptionId"],"generation":bound["generation"]})).await?;
         }
@@ -379,7 +376,7 @@ impl RuntimeWorkRpcHandler {
             let id = payload["subscriptionId"]
                 .as_str()
                 .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-                .ok_or_else(|| AppIpcError::new("bad_request", "Invalid subscription ID"))?;
+                .ok_or_else(|| AppIpcError::bad_request("Invalid subscription ID"))?;
             let mut result=self.runtime_http(reqwest::Method::POST,&format!("{base}/{id}/configuration"),Some(&json!({"deviceId":self.device_id,"generation":payload["generation"],"reveal":true}))).await?;
             let connection = self
                 .backend_connection_snapshot()?
@@ -394,7 +391,7 @@ impl RuntimeWorkRpcHandler {
         let id = payload["subscriptionId"]
             .as_str()
             .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-            .ok_or_else(|| AppIpcError::new("bad_request", "Invalid subscription ID"))?;
+            .ok_or_else(|| AppIpcError::bad_request("Invalid subscription ID"))?;
         let mut body = payload.clone();
         body["deviceId"] = json!(self.device_id);
         let (method, path) = match operation {
@@ -403,8 +400,7 @@ impl RuntimeWorkRpcHandler {
             "takeover" | "pause" => (reqwest::Method::PUT, format!("{base}/{id}")),
             "remove" => (reqwest::Method::DELETE, format!("{base}/{id}")),
             _ => {
-                return Err(AppIpcError::new(
-                    "bad_request",
+                return Err(AppIpcError::bad_request(
                     "Unsupported subscription operation",
                 ))
             }

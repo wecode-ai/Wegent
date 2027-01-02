@@ -7,7 +7,6 @@ pub(crate) use directory::verify_directory;
 mod protocol;
 
 use crate::config::AuthConfig;
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 use brz_mysql::{Json, MysqlResult, MysqlTransaction};
 use brz_redis::RedisService;
@@ -99,12 +98,7 @@ async fn cancel(
     agent_id: &str,
     invocation_id: &str,
 ) -> Result<Value, FastApiError> {
-    let unavailable = || {
-        FastApiError::detail(
-            StatusCode::CONFLICT,
-            "A2A task is unavailable or already finished",
-        )
-    };
+    let unavailable = || FastApiError::conflict("A2A task is unavailable or already finished");
     let invocation = store::get(mysql, INVOCATION_KIND, invocation_id)
         .await
         .map_err(database)?
@@ -432,7 +426,7 @@ pub(crate) async fn send_direct<F: std::future::Future<Output = Result<(), FastA
     invocation: &str,
     active: impl Fn() -> F,
 ) -> Result<String, FastApiError> {
-    let failed = || FastApiError::detail(StatusCode::BAD_GATEWAY, "External A2A execution failed");
+    let failed = || FastApiError::bad_gateway("External A2A execution failed");
     let mut metadata = json!({"input":input});
     let mut operation = Operation::Send;
     let mut delay = 2;

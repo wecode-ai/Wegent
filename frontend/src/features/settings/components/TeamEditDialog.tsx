@@ -6,14 +6,8 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -1427,7 +1421,7 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
   return (
     <>
       <Dialog open={open} onOpenChange={open => !open && onClose()}>
-        <DialogContent
+        <DialogPanel
           className={
             useSimpleEditor
               ? 'flex h-[min(860px,calc(100vh-64px))] w-[800px] max-w-[calc(100vw-48px)] flex-col gap-0 overflow-hidden rounded-2xl p-0'
@@ -1436,22 +1430,15 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
           closeButtonProps={useSimpleEditor ? { className: 'right-6 top-6' } : undefined}
           preventOutsideClick={editingBotDrawerVisible}
           data-testid="team-edit-dialog"
+          heading={isEditing ? t('common:teams.edit_title') : t('common:teams.create_title')}
+          headerClassName={
+            useSimpleEditor ? 'shrink-0 border-b border-border px-8 py-5 pr-16' : undefined
+          }
+          headingClassName={useSimpleEditor ? 'text-xl leading-7' : undefined}
+          description={
+            useSimpleEditor ? t('settings:team.simple.description') : t('common:teams.description')
+          }
         >
-          <DialogHeader
-            className={
-              useSimpleEditor ? 'shrink-0 border-b border-border px-8 py-5 pr-16' : undefined
-            }
-          >
-            <DialogTitle className={useSimpleEditor ? 'text-xl leading-7' : undefined}>
-              {isEditing ? t('common:teams.edit_title') : t('common:teams.create_title')}
-            </DialogTitle>
-            <DialogDescription>
-              {useSimpleEditor
-                ? t('settings:team.simple.description')
-                : t('common:teams.description')}
-            </DialogDescription>
-          </DialogHeader>
-
           <div
             className={
               useSimpleEditor
@@ -1704,7 +1691,7 @@ export default function TeamEditDialog(props: TeamEditDialogProps) {
               {saving ? t('common:actions.saving') : t('common:actions.save')}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       <TeamIdentityConfirmDialog

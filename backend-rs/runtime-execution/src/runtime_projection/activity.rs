@@ -17,6 +17,7 @@
 use brz_mysql::{FromMysqlRow, MysqlResult, MysqlTransaction};
 use chrono::{NaiveDateTime, Utc};
 use serde_json::{Map, Value, json};
+use wegent_protocol::JsonFields;
 
 use crate::loop_tasks::loop_columns::CLOUD_CONTEXT_COLUMNS;
 use crate::loop_tasks::loop_repository::EXECUTION_COLUMNS;
@@ -269,7 +270,7 @@ pub fn completion_identity_matches(
         && metadata.is_some_and(|metadata| {
             metadata.get("execution_id").is_some()
                 && metadata.contains_key("runtime_completed_at")
-                && metadata.get("kind").and_then(Value::as_str) != Some("task_ai_subagent")
+                && metadata.get_str("kind") != Some("task_ai_subagent")
         })
 }
 
@@ -588,7 +589,7 @@ pub(super) async fn project_completed<T: MysqlTransaction>(
 
 /// `_is_subagent_activity` (`loop_item_executions/service.py:3105`).
 pub fn is_subagent_activity(activity: &Message) -> bool {
-    activity.metadata.0.get("kind").and_then(Value::as_str) == Some("task_ai_subagent")
+    activity.metadata.0.get_str("kind") == Some("task_ai_subagent")
 }
 
 /// Python `metadata.get("execution_id") == execution.id`: `_linked_activity`
@@ -640,13 +641,7 @@ async fn automation_activity_message_id<T: MysqlTransaction>(
         .await?;
     Ok(run
         .and_then(|row| row.metadata)
-        .and_then(|metadata| {
-            metadata
-                .0
-                .get("activity_message_id")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
+        .and_then(|metadata| metadata.0.get_str("activity_message_id").map(str::to_owned))
         .unwrap_or_default())
 }
 
@@ -795,8 +790,7 @@ pub fn reconciled_candidate(
     let bound = activity
         .metadata
         .0
-        .get("runtime_turn_id")
-        .and_then(Value::as_str)
+        .get_str("runtime_turn_id")
         .filter(|value| !value.is_empty());
     if let Some(bound) = bound {
         return (bound == turn_id).then_some(activity);

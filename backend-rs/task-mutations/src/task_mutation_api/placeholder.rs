@@ -3,7 +3,6 @@
 
 //! Reserve a task id without creating an executable task or workspace.
 use crate::TaskMutationsState;
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlTransaction;
 use serde_json::json;
 use wegent_http_compat::FastApiError;
@@ -16,10 +15,7 @@ struct Placeholder {
 }
 
 fn unavailable() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Unable to allocate task ID: Failed to allocate task ID",
-    )
+    FastApiError::service_unavailable("Unable to allocate task ID: Failed to allocate task ID")
 }
 
 fn document(name: &str, sharded: bool) -> String {
@@ -89,8 +85,7 @@ pub async fn reserve_placeholder(
             Err(e) if allocation.is_some() && e.database_code() == Some(1062) => continue,
             Err(e) => {
                 tracing::error!(%e,"task placeholder insertion failed");
-                return Err(FastApiError::detail(
-                    StatusCode::INTERNAL_SERVER_ERROR,
+                return Err(FastApiError::internal_server_error(
                     "Unable to allocate task ID: Failed to allocate task ID",
                 ));
             }

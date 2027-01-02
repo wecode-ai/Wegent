@@ -6,7 +6,7 @@ use super::execution::cancel::{CancellationScope, CancellationTarget, send_stop}
 use super::{model, state};
 use crate::{auth::SessionUser, http_compat::FastApiError};
 use crate::{background_jobs::BackgroundJobsClient, task_store::TaskStore};
-use brz_http_server::{Response, StatusCode};
+use brz_http_server::Response;
 use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, MysqlRow, MysqlTransaction};
 use brz_redis::RedisService;
@@ -18,16 +18,14 @@ fn validate(status: &str) -> Result<(), FastApiError> {
         status,
         "CANCELLED" | "COMPLETED" | "COMPLETED_SILENT" | "FAILED"
     ) {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!("Cannot cancel execution in {status} state"),
-        ));
+        return Err(FastApiError::bad_request(format!(
+            "Cannot cancel execution in {status} state"
+        )));
     }
     if !state::valid_transition(status, "CANCELLED") {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!("Cannot transition from {status} to CANCELLED"),
-        ));
+        return Err(FastApiError::bad_request(format!(
+            "Cannot transition from {status} to CANCELLED"
+        )));
     }
     Ok(())
 }
@@ -108,8 +106,7 @@ pub(super) async fn cancel_owned(
                 .ok_or_else(|| FastApiError::not_found("Execution not found"))?;
             validate(&status)?;
             if current_task != task {
-                return Err(FastApiError::detail(
-                    StatusCode::CONFLICT,
+                return Err(FastApiError::conflict(
                     "Execution task changed during cancellation. Retry cancellation.",
                 ));
             }
@@ -158,6 +155,7 @@ pub(super) async fn cancel_owned(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[test]
     fn cancellation_rejects_terminal_executions_including_repeated_requests() {

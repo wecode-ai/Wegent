@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use base64::Engine as _;
-use brz_http_server::{Binary, HttpResponse, StatusCode};
+use brz_http_server::{Binary, HttpResponse};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -114,8 +114,7 @@ pub(super) fn verify_snapshot(request: &DeclareRequest, bytes: &[u8]) -> Result<
     if bytes.len() as u64 != request.file_size
         || format!("{:x}", Sha256::digest(bytes)) != request.sha256
     {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Artifact file changed before it could be stored",
         ));
     }
@@ -272,17 +271,11 @@ fn invalid_chunk() -> FastApiError {
     file_error("Invalid artifact file response")
 }
 fn file_error(message: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_GATEWAY, message)
+    FastApiError::bad_gateway(message)
 }
 fn too_large() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::PAYLOAD_TOO_LARGE,
-        "Artifact exceeds 50 MiB limit",
-    )
+    FastApiError::payload_too_large("Artifact exceeds 50 MiB limit")
 }
 fn unavailable() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Artifact execution source is unavailable",
-    )
+    FastApiError::service_unavailable("Artifact execution source is unavailable")
 }

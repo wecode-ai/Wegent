@@ -469,9 +469,7 @@ mod background_model_tests {
                         "output":[{"type":"message","content":[{"type":"output_text","text":r#"{"selected":[0]}"#}]}]}});
                     ([("content-type","text/event-stream")], format!("data: {reply}\n\n"))
                 }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let (url, server) = crate::test_http::serve_http(router).await;
 
         let connection = Arc::new(Mutex::new(Some(ConnectionConfig {
             backend_url: url.clone(),

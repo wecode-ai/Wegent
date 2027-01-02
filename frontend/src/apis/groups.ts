@@ -29,12 +29,15 @@ function buildQueryString(params: Record<string, string | number | undefined>): 
 /**
  * List user's groups (created + joined)
  */
-export const listGroups = async (params?: {
-  page?: number
-  limit?: number
-}): Promise<GroupListResponse> => {
+export const listGroups = async (
+  params?: {
+    page?: number
+    limit?: number
+  },
+  signal?: AbortSignal
+): Promise<GroupListResponse> => {
   const queryString = params ? buildQueryString(params) : ''
-  return await apiClient.get<GroupListResponse>(`/groups${queryString}`)
+  return await apiClient.get<GroupListResponse>(`/groups${queryString}`, { signal })
 }
 
 /**

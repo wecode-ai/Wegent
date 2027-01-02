@@ -6,6 +6,7 @@ use std::{
     sync::{Arc, Mutex, Once, OnceLock, RwLock},
     time::Duration,
 };
+use wegent_protocol::JsonFields;
 
 type DependencySource = (String, String);
 type DependencyKey = (String, String, String, String);
@@ -155,27 +156,26 @@ impl AuthoritativeDeclarations {
                 continue;
             }
 
-            let channel = match provider.get("channel").and_then(Value::as_str) {
+            let channel = match provider.get_str("channel") {
                 Some("email" | "message" | "git") => {
                     provider["channel"].as_str().map(str::to_owned)
                 }
                 Some(_) => return Err(invalid()),
                 None => None,
             };
-            let activation_mode = match provider.get("activationMode").and_then(Value::as_str) {
+            let activation_mode = match provider.get_str("activationMode") {
                 Some("ordered") => "ordered".to_owned(),
                 Some("time") | None => "time".to_owned(),
                 Some(_) => return Err(invalid()),
             };
-            let resource_selection = match provider.get("resourceSelection").and_then(Value::as_str)
-            {
+            let resource_selection = match provider.get_str("resourceSelection") {
                 Some("list") => "list".to_owned(),
                 Some("search") | None => "search".to_owned(),
                 Some(_) => return Err(invalid()),
             };
 
             let mut actions = BTreeMap::new();
-            if let Some(raw_actions) = provider.get("actions").and_then(Value::as_array) {
+            if let Some(raw_actions) = provider.get_array("actions") {
                 for action in raw_actions {
                     let Some(action_id) = action["id"].as_str().filter(|id| !id.is_empty()) else {
                         return Err(invalid());
@@ -270,20 +270,14 @@ impl AuthoritativeDeclarations {
                             return Err(invalid());
                         }
                         let dependency = &connections["dependencies"][alias];
-                        let output_args = spec
-                            .get("outputArgs")
-                            .and_then(Value::as_array)
-                            .ok_or_else(invalid)?;
+                        let output_args = spec.get_array("outputArgs").ok_or_else(invalid)?;
                         if !output_args
                             .iter()
                             .all(|item| item.as_str().is_some_and(|s| !s.is_empty()))
                         {
                             return Err(invalid());
                         }
-                        let actions_map = spec
-                            .get("actions")
-                            .and_then(Value::as_object)
-                            .ok_or_else(invalid)?;
+                        let actions_map = spec.get_object("actions").ok_or_else(invalid)?;
                         for (action_id, operations) in actions_map {
                             if !actions.contains_key(action_id) || !operations.is_object() {
                                 return Err(invalid());
@@ -292,10 +286,10 @@ impl AuthoritativeDeclarations {
                                 "outputArgs": output_args,
                                 "operations": operations,
                             });
-                            if let Some(slug) = spec.get("connectorSlug").and_then(Value::as_str) {
+                            if let Some(slug) = spec.get_str("connectorSlug") {
                                 action_decl["connectorSlug"] = json!(slug);
                             }
-                            if let Some(tool_id) = spec.get("toolId").and_then(Value::as_str) {
+                            if let Some(tool_id) = spec.get_str("toolId") {
                                 action_decl["toolId"] = json!(tool_id);
                             }
                             for source in std::iter::once(&dependency["source"]).chain(
@@ -911,8 +905,8 @@ impl ConnectionHost {
                 .or_insert(index);
             if let Some(cli_action) = reference.get("cliActionTools").filter(|v| v.is_object()) {
                 if let (Some(output_args), Some(actions_map)) = (
-                    cli_action.get("outputArgs").and_then(Value::as_array),
-                    cli_action.get("actions").and_then(Value::as_object),
+                    cli_action.get_array("outputArgs"),
+                    cli_action.get_object("actions"),
                 ) {
                     for (action_id, operations) in actions_map {
                         if !operations.is_object() {
@@ -922,11 +916,10 @@ impl ConnectionHost {
                             "outputArgs": output_args,
                             "operations": operations,
                         });
-                        if let Some(slug) = cli_action.get("connectorSlug").and_then(Value::as_str)
-                        {
+                        if let Some(slug) = cli_action.get_str("connectorSlug") {
                             decl["connectorSlug"] = json!(slug);
                         }
-                        if let Some(tool_id) = cli_action.get("toolId").and_then(Value::as_str) {
+                        if let Some(tool_id) = cli_action.get_str("toolId") {
                             decl["toolId"] = json!(tool_id);
                         }
                         action_tools
@@ -948,15 +941,14 @@ impl ConnectionHost {
                 continue;
             };
             let channel = entry
-                .get("channel")
-                .and_then(Value::as_str)
+                .get_str("channel")
                 .filter(|ch| matches!(*ch, "email" | "message" | "git"))
                 .map(str::to_owned);
-            let activation_mode = match entry.get("activationMode").and_then(Value::as_str) {
+            let activation_mode = match entry.get_str("activationMode") {
                 Some("ordered") => "ordered".to_owned(),
                 _ => "time".to_owned(),
             };
-            let resource_selection = match entry.get("resourceSelection").and_then(Value::as_str) {
+            let resource_selection = match entry.get_str("resourceSelection") {
                 Some("list") => "list".to_owned(),
                 _ => "search".to_owned(),
             };

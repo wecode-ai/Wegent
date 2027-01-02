@@ -5,7 +5,6 @@
 //! The create flow's ACL-context failure
 //! (`app/services/knowledge/knowledge_visibility_query.py:_get_user_or_raise`)
 //! and its endpoint response.
-use brz_http_server::StatusCode;
 
 use wegent_http_compat::FastApiError;
 
@@ -50,9 +49,7 @@ impl From<brz_mysql::MysqlError> for KnowledgeAccessError {
 /// dependency `500`.
 pub fn knowledge_access_error(error: KnowledgeAccessError) -> FastApiError {
     match error {
-        KnowledgeAccessError::UserNotFound => {
-            FastApiError::detail(StatusCode::BAD_REQUEST, "User not found")
-        }
+        KnowledgeAccessError::UserNotFound => FastApiError::bad_request("User not found"),
         KnowledgeAccessError::Mysql(error) => {
             wegent_execution_preparation::request_dependency(error)
         }

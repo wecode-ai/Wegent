@@ -15,7 +15,7 @@ const TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 const MAX_ACTIVE_INQUIRIES: usize = 64;
 
 fn denied(message: &str) -> AppIpcError {
-    AppIpcError::new("permission_denied", message)
+    AppIpcError::permission_denied(message)
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, AppIpcError> {

@@ -504,15 +504,13 @@ fn build_session_record_matches_the_recorded_pending_shape() {
 /// `cache_manager.set`'s returned flag and answers its own 500.
 #[tokio::test]
 async fn create_write_surfaces_the_swallowed_failure() {
-    use brz_redis::{
-        EncodeRedisArg, EncodeRedisArgs, ErrorKind, FromRedisBulk, FromRedisValue, RedisError,
-        RedisResult, RedisValues,
-    };
+    use brz_redis::{ErrorKind, FromRedisValue, RedisError, RedisResult};
 
     /// A `Redis` stub whose `SET` answers with an error, exercising the
     /// source's checked write flag.
     struct FailRedis;
     impl Redis for FailRedis {
+        wegent_backend_test_support::redis_stubs!(get, set, mget, del_many, pfcount, hget, hmget);
         async fn command<R>(&self, _command: brz_redis::Cmd) -> RedisResult<R>
         where
             R: FromRedisValue + Send,
@@ -520,65 +518,6 @@ async fn create_write_surfaces_the_swallowed_failure() {
             Err(RedisError::new(
                 ErrorKind::ClientError,
                 "stub write failure",
-            ))
-        }
-
-        async fn get<K, R>(&self, _key: K) -> RedisResult<Option<R>>
-        where
-            K: EncodeRedisArg + Send,
-            R: FromRedisBulk + Send,
-        {
-            Ok(None)
-        }
-
-        async fn set<K, V>(&self, _key: K, _value: V) -> RedisResult<()>
-        where
-            K: EncodeRedisArg + Send,
-            V: EncodeRedisArg + Send,
-        {
-            Ok(())
-        }
-
-        async fn mget<K, R>(&self, _keys: K) -> RedisResult<Vec<Option<R>>>
-        where
-            K: EncodeRedisArgs + Send,
-            R: FromRedisBulk + Send,
-        {
-            Ok(Vec::new())
-        }
-
-        async fn del_many<K>(&self, _keys: K) -> RedisResult<i64>
-        where
-            K: EncodeRedisArgs + Send,
-        {
-            Ok(0)
-        }
-
-        async fn pfcount<K>(&self, _keys: K) -> RedisResult<i64>
-        where
-            K: EncodeRedisArgs + Send,
-        {
-            Ok(0)
-        }
-
-        async fn hget<K, F, R>(&self, _key: K, _field: F) -> RedisResult<Option<R>>
-        where
-            K: EncodeRedisArg + Send,
-            F: EncodeRedisArg + Send,
-            R: FromRedisBulk + Send,
-        {
-            Ok(None)
-        }
-
-        async fn hmget<K, F, R>(&self, _key: K, _fields: F) -> RedisResult<RedisValues<R>>
-        where
-            K: EncodeRedisArg + Send,
-            F: EncodeRedisArgs + Send,
-            R: FromRedisBulk + Send,
-        {
-            Err(RedisError::new(
-                ErrorKind::ClientError,
-                "stub does not serve HMGET",
             ))
         }
     }

@@ -47,7 +47,6 @@
 //! committing the soft delete. See the delete module for lock ordering.
 use std::sync::Arc;
 
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlRow};
 use chrono::NaiveDateTime;
 use serde::Deserialize;
@@ -797,7 +796,7 @@ async fn find_active_project(
         .fetch_optional(sql, ())
         .await
         .map_err(dependency_error)?;
-    project.ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Project not found"))
+    project.ok_or_else(|| FastApiError::not_found("Project not found"))
 }
 
 /// `_with_task_project_label(task, None)`: drop `metadata.labels.projectId`
@@ -888,10 +887,7 @@ mod auth_tests;
 /// exception as `500 {"detail": "Failed to delete project: <error>"}`.
 fn delete_project_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "delete project dependency failure");
-    FastApiError::detail(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        format!("Failed to delete project: {error}"),
-    )
+    FastApiError::internal_server_error(format!("Failed to delete project: {error}"))
 }
 
 #[path = "projects_add_task.rs"]

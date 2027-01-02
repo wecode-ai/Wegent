@@ -55,3 +55,5 @@ pub use workspace_paths::metadata::migrate as migrate_workspace_metadata;
 mod native_history_fixture;
 #[cfg(test)]
 pub(crate) mod test_env;
+#[cfg(test)]
+pub(crate) mod test_http;

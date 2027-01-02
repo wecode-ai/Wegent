@@ -3,7 +3,6 @@ use super::{Definition, SessionUser, internal, storage, valid_definition};
 use crate::http_compat::FastApiError;
 use crate::permissions::EntityResolvers;
 use crate::permissions::ResourceLookup;
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, MysqlResult, MysqlTransaction};
 use brz_redis::RedisService;
@@ -267,10 +266,7 @@ async fn bind_on(
     team: &AssistantTeamDefinition,
 ) -> MysqlResult<Result<Adopted, FastApiError>> {
     if !storage::lock_publisher(tx, owner).await? || !lock_project(tx, project).await? {
-        return Ok(Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Project unavailable",
-        )));
+        return Ok(Err(FastApiError::not_found("Project unavailable")));
     }
     match authority::execution_priority_on(&mut &mut *tx, project, i64::from(owner)).await {
         Ok(priority) if priority <= 1 => (),
@@ -344,8 +340,7 @@ async fn bind_on(
     }
     let collision:Option<i64> = tx.fetch_optional("SELECT g.id FROM kinds g JOIN resource_members p ON p.resource_type='CollaborationGroup' AND p.resource_id=g.id AND p.entity_type='project' AND p.entity_id=? AND p.status='approved' WHERE g.kind='CollaborationGroup' AND g.name=? AND g.is_active=TRUE AND g.id<>? LIMIT 1",(project,team.name.as_str(),existing.as_ref().map_or(0,|g|g.id))).await?;
     if collision.is_some() {
-        return Ok(Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Ok(Err(FastApiError::conflict(
             "A project group already uses this name",
         )));
     }
@@ -380,19 +375,15 @@ fn project_access_error(error: anyhow::Error) -> FastApiError {
 }
 
 fn source_changed() -> FastApiError {
-    FastApiError::detail(StatusCode::CONFLICT, "Refresh the personal team definition")
+    FastApiError::conflict("Refresh the personal team definition")
 }
 
 fn source_mismatch() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::CONFLICT,
-        "Project Agent does not run the selected personal role Team",
-    )
+    FastApiError::conflict("Project Agent does not run the selected personal role Team")
 }
 
 fn invalid() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::UNPROCESSABLE_ENTITY,
+    FastApiError::unprocessable_entity(
         "Every personal team role must map to one distinct project Agent",
     )
 }

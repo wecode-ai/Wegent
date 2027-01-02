@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use wegent_protocol::JsonFields;
 
 #[derive(serde::Serialize)]
 pub(in crate::agents) struct NativeRole<'a> {
@@ -98,8 +99,7 @@ pub(in crate::agents) fn plan_coordinate_roles<'a>(
     let mut member_context = None;
     for bot in members {
         if bot
-            .get("shell_type")
-            .and_then(Value::as_str)
+            .get_str("shell_type")
             .is_some_and(|kind| !kind.eq_ignore_ascii_case(shell))
         {
             return Err(format!("{shell} native subagents require {shell} Bots"));
@@ -162,10 +162,7 @@ pub(in crate::agents) fn plan_coordinate_roles<'a>(
                 .find(|text| !text.trim().is_empty())
                 .unwrap_or(&name)
                 .to_owned(),
-            prompt: bot
-                .get("system_prompt")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
+            prompt: bot.get_str("system_prompt").unwrap_or_default(),
             model: bot
                 .pointer("/agent_config/env/model_id")
                 .and_then(Value::as_str)
@@ -282,11 +279,7 @@ fn native_role_tools(
 }
 
 pub(in crate::agents) fn native_role_name(bot: &Value) -> String {
-    let raw_name = bot
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or("unnamed")
-        .trim();
+    let raw_name = bot.get_str("name").unwrap_or("unnamed").trim();
     let bot_id = value_i64(bot.get("id"));
     let mut name = raw_name
         .chars()

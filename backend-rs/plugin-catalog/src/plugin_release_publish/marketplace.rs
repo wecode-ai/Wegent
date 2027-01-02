@@ -39,11 +39,11 @@ pub(crate) struct PublishedRelease {
 }
 
 fn unprocessable(detail: impl Into<String>) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, detail.into())
+    FastApiError::unprocessable_entity(detail.into())
 }
 
 fn conflict(detail: impl Into<String>) -> FastApiError {
-    FastApiError::detail(StatusCode::CONFLICT, detail.into())
+    FastApiError::conflict(detail.into())
 }
 
 fn database_error(error: brz_mysql::MysqlError) -> FastApiError {
@@ -441,10 +441,7 @@ async fn publish_release<T: MysqlTransaction>(
     let storage_error = |error: anyhow::Error| {
         tracing::error!(%error, "plugin package store failed");
         if visibility == "personal" {
-            FastApiError::detail(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Plugin package storage unavailable",
-            )
+            FastApiError::service_unavailable("Plugin package storage unavailable")
         } else {
             FastApiError::unhandled()
         }

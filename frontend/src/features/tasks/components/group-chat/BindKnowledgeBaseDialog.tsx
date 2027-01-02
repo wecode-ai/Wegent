@@ -6,13 +6,8 @@
 
 import { useState, useEffect, useMemo } from 'react'
 import { Database, Check, Loader2, Search } from 'lucide-react'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -127,15 +122,17 @@ export default function BindKnowledgeBaseDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md max-h-[80vh] flex flex-col">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
+      <DialogPanel
+        className="sm:max-w-md max-h-[80vh] flex flex-col"
+        heading={
+          <>
             <Database className="w-5 h-5" />
             {t('groupChat.knowledge.addTitle')}
-          </DialogTitle>
-          <DialogDescription>{t('groupChat.knowledge.addDescription')}</DialogDescription>
-        </DialogHeader>
-
+          </>
+        }
+        headingClassName="flex items-center gap-2"
+        description={t('groupChat.knowledge.addDescription')}
+      >
         <div className="flex-1 flex flex-col min-h-0 space-y-4">
           {/* Search */}
           <div className="relative">
@@ -236,7 +233,7 @@ export default function BindKnowledgeBaseDialog({
             </Button>
           </div>
         </div>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

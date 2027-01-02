@@ -4,7 +4,7 @@
 //! Read the delivery and its ordered assets before fetching the content.
 use super::{
     DeliveryResponse, DeliveryRow, FastApiError, FlexibleUser, LOOP_ITEMS_COLUMNS, ProjectState,
-    StatusCode, delivery_response, internal_error,
+    delivery_response, internal_error,
 };
 use crate::loop_tasks::{
     http_error::HttpError, item_access::require_item_access, loop_repository::TaskItemFullRow,
@@ -55,7 +55,7 @@ async fn get_delivery(
     let row = find_delivery(mysql, delivery_id)
         .await
         .map_err(internal_error)?
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Delivery not found"))?;
+        .ok_or_else(|| FastApiError::not_found("Delivery not found"))?;
     // The delivery access check reads the task by id without a deletion filter.
     let item_id = quote_sql_literal(
         row.loop_item_id

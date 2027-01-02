@@ -8,7 +8,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Loader2, Pencil, Play, Plus, Power, PowerOff, Search } from 'lucide-react'
 import { adminApis } from '@/apis/admin'
 import { ApiError } from '@/apis/client'
-import { useConnectorScope, useCurrentConnectorScope } from '@/features/settings/useConnectorScope'
+import { useApiScope, useCurrentApiScope } from '@/hooks/useApiScope'
 import type {
   AdminConnectorApp,
   ConnectorAuthType,
@@ -17,33 +17,14 @@ import type {
 } from '@/apis/admin'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { Switch } from '@/components/ui/switch'
 import { Tag } from '@/components/ui/tag'
 import { Textarea } from '@/components/ui/textarea'
@@ -72,12 +53,12 @@ import {
 import { ConnectorProfiles } from './ConnectorProfiles'
 
 export default function ConnectorAppList() {
-  const { key, scope } = useConnectorScope()
+  const { key, scope } = useApiScope()
   return <ConnectorAppCatalog key={key} scope={scope} />
 }
 
 function ConnectorAppCatalog({ scope }: { scope: unknown }) {
-  const isCurrent = useCurrentConnectorScope(scope)
+  const isCurrent = useCurrentApiScope(scope)
   const { t } = useTranslation('admin')
   const { toast } = useToast()
   const [apps, setApps] = useState<AdminConnectorApp[]>([])
@@ -536,72 +517,56 @@ function ConnectorAppCatalog({ scope }: { scope: unknown }) {
         onChange={setForm}
         onSave={() => void save()}
       />
-      <AlertDialog
+      <ConfirmationDialog
         open={Boolean(deleteTarget) && deleteStep === 'warning'}
         onOpenChange={open => {
           if (!open) closeDeleteDialog()
         }}
+        title={t('connector_apps.delete_impact_title')}
+        description={t('connector_apps.delete_impact_body', {
+          name: deleteTarget?.name,
+          count: deleteTarget?.connection_count ?? 0,
+        })}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('connector_apps.delete_impact_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('connector_apps.delete_impact_body', {
-                name: deleteTarget?.name,
-                count: deleteTarget?.connection_count ?? 0,
-              })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel data-testid="cancel-delete-app">
-              {t('common:actions.cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              className="bg-error hover:bg-error/90"
-              onClick={event => {
-                // Radix closes the dialog on activation; without preventing it
-                // the close handler clears deleteTarget before the second step.
-                event.preventDefault()
-                setDeleteStep('confirm')
-              }}
-              data-testid="acknowledge-delete-app"
-            >
-              {t('connector_apps.delete_impact_continue')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-      <AlertDialog
+        <AlertDialogCancel data-testid="cancel-delete-app">
+          {t('common:actions.cancel')}
+        </AlertDialogCancel>
+        <AlertDialogAction
+          className="bg-error hover:bg-error/90"
+          onClick={event => {
+            // Radix closes the dialog on activation; without preventing it
+            // the close handler clears deleteTarget before the second step.
+            event.preventDefault()
+            setDeleteStep('confirm')
+          }}
+          data-testid="acknowledge-delete-app"
+        >
+          {t('connector_apps.delete_impact_continue')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
+      <ConfirmationDialog
         open={Boolean(deleteTarget) && deleteStep === 'confirm'}
         onOpenChange={open => {
           if (!open) closeDeleteDialog()
         }}
+        title={t('connector_apps.confirm_delete_app_title')}
+        description={t('connector_apps.confirm_delete_app', {
+          name: deleteTarget?.name,
+        })}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('connector_apps.confirm_delete_app_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('connector_apps.confirm_delete_app', {
-                name: deleteTarget?.name,
-              })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={deletingAppId !== null} data-testid="cancel-delete-app">
-              {t('common:actions.cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              className="bg-error hover:bg-error/90"
-              onClick={() => void deleteConnectorApp()}
-              disabled={deletingAppId !== null}
-              data-testid="confirm-delete-app"
-            >
-              {deletingAppId !== null ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
-              {t('connector_apps.delete_forever')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        <AlertDialogCancel disabled={deletingAppId !== null} data-testid="cancel-delete-app">
+          {t('common:actions.cancel')}
+        </AlertDialogCancel>
+        <AlertDialogAction
+          className="bg-error hover:bg-error/90"
+          onClick={() => void deleteConnectorApp()}
+          disabled={deletingAppId !== null}
+          data-testid="confirm-delete-app"
+        >
+          {deletingAppId !== null ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
+          {t('connector_apps.delete_forever')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
     </div>
   )
 }
@@ -680,13 +645,13 @@ function ConnectorAppDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[88vh] max-w-3xl overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>
-            {t(editing ? 'connector_apps.dialog.edit_title' : 'connector_apps.dialog.create_title')}
-          </DialogTitle>
-          <DialogDescription>{t('connector_apps.dialog.description')}</DialogDescription>
-        </DialogHeader>
+      <DialogPanel
+        className="max-h-[88vh] max-w-3xl overflow-y-auto"
+        heading={t(
+          editing ? 'connector_apps.dialog.edit_title' : 'connector_apps.dialog.create_title'
+        )}
+        description={t('connector_apps.dialog.description')}
+      >
         <div className="grid gap-4 md:grid-cols-2">
           <FormField label={t('connector_apps.fields.name')}>
             <Input
@@ -726,25 +691,21 @@ function ConnectorAppDialog({
             />
           </FormField>
           <FormField label={t('connector_apps.fields.transport')}>
-            <Select
+            <SelectField
               value={form.transport}
               onValueChange={value => update('transport', value as ConnectorTransport)}
+              data-testid="connector-app-transport"
             >
-              <SelectTrigger data-testid="connector-app-transport">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="streamable-http">Streamable HTTP</SelectItem>
-                <SelectItem value="sse">SSE</SelectItem>
-                <SelectItem value="http">HTTP API</SelectItem>
-              </SelectContent>
-            </Select>
+              <SelectItem value="streamable-http">Streamable HTTP</SelectItem>
+              <SelectItem value="sse">SSE</SelectItem>
+              <SelectItem value="http">HTTP API</SelectItem>
+            </SelectField>
           </FormField>
           <FormField
             label={t('connector_apps.fields.tool_loading_mode')}
             hint={t('connector_apps.hints.tool_loading_mode')}
           >
-            <Select
+            <SelectField
               value={form.toolLoadingMode}
               onValueChange={value => {
                 if (value === 'static') {
@@ -753,15 +714,11 @@ function ConnectorAppDialog({
                 }
                 update('toolLoadingMode', 'lazy')
               }}
+              data-testid="connector-app-tool-loading-mode"
             >
-              <SelectTrigger data-testid="connector-app-tool-loading-mode">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="static">{t('connector_apps.tool_loading.static')}</SelectItem>
-                <SelectItem value="lazy">{t('connector_apps.tool_loading.lazy')}</SelectItem>
-              </SelectContent>
-            </Select>
+              <SelectItem value="static">{t('connector_apps.tool_loading.static')}</SelectItem>
+              <SelectItem value="lazy">{t('connector_apps.tool_loading.lazy')}</SelectItem>
+            </SelectField>
           </FormField>
           {form.toolLoadingMode === 'lazy' ? (
             <FormField
@@ -780,19 +737,15 @@ function ConnectorAppDialog({
             </FormField>
           ) : null}
           <FormField label={t('connector_apps.fields.auth_type')}>
-            <Select
+            <SelectField
               value={form.authType}
               onValueChange={value => update('authType', value as ConnectorAuthType)}
+              data-testid="connector-app-auth-type"
             >
-              <SelectTrigger data-testid="connector-app-auth-type">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none">{t('connector_apps.auth.none')}</SelectItem>
-                <SelectItem value="oauth2">{t('connector_apps.auth.oauth2')}</SelectItem>
-                <SelectItem value="bearer">{t('connector_apps.auth.bearer')}</SelectItem>
-              </SelectContent>
-            </Select>
+              <SelectItem value="none">{t('connector_apps.auth.none')}</SelectItem>
+              <SelectItem value="oauth2">{t('connector_apps.auth.oauth2')}</SelectItem>
+              <SelectItem value="bearer">{t('connector_apps.auth.bearer')}</SelectItem>
+            </SelectField>
           </FormField>
           <FormField label={t('connector_apps.fields.icon_url')}>
             <Input
@@ -814,18 +767,14 @@ function ConnectorAppDialog({
             </FormField>
           ) : null}
           <FormField label={t('connector_apps.fields.visibility')}>
-            <Select
+            <SelectField
               value={form.visibility}
               onValueChange={value => update('visibility', value as ConnectorVisibility)}
+              data-testid="connector-app-visibility"
             >
-              <SelectTrigger data-testid="connector-app-visibility">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">{t('connector_apps.visibility.all')}</SelectItem>
-                <SelectItem value="roles">{t('connector_apps.visibility.roles')}</SelectItem>
-              </SelectContent>
-            </Select>
+              <SelectItem value="all">{t('connector_apps.visibility.all')}</SelectItem>
+              <SelectItem value="roles">{t('connector_apps.visibility.roles')}</SelectItem>
+            </SelectField>
           </FormField>
           {form.visibility === 'roles' ? (
             <div className="md:col-span-2">
@@ -938,36 +887,28 @@ function ConnectorAppDialog({
             {t('common.save')}
           </Button>
         </DialogFooter>
-      </DialogContent>
-      <AlertDialog
+      </DialogPanel>
+      <ConfirmationDialog
         open={pendingStaticLoading}
         onOpenChange={open => {
           if (!open) setPendingStaticLoading(false)
         }}
+        title={t('connector_apps.static_loading_warning_title')}
+        description={t('connector_apps.static_loading_warning_body')}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('connector_apps.static_loading_warning_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('connector_apps.static_loading_warning_body')}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel data-testid="cancel-static-loading">
-              {t('common:actions.cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                update('toolLoadingMode', 'static')
-                setPendingStaticLoading(false)
-              }}
-              data-testid="confirm-static-loading"
-            >
-              {t('connector_apps.static_loading_confirm')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        <AlertDialogCancel data-testid="cancel-static-loading">
+          {t('common:actions.cancel')}
+        </AlertDialogCancel>
+        <AlertDialogAction
+          onClick={() => {
+            update('toolLoadingMode', 'static')
+            setPendingStaticLoading(false)
+          }}
+          data-testid="confirm-static-loading"
+        >
+          {t('connector_apps.static_loading_confirm')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
     </Dialog>
   )
 }

@@ -11,6 +11,7 @@ export interface ComputerUseStatus {
     identifier?: string
     tool: string
     canRemember: boolean
+    canAllowSession?: boolean
     step?: { index: number; total: number; tool: string; windowId: number }
     risk?: 'send' | 'delete' | 'payment' | 'unverified'
   }
@@ -30,7 +31,7 @@ export interface ComputerUseStatus {
 
 export function resolveComputerUseApp(
   requestId: string,
-  decision: 'once' | 'always' | 'deny'
+  decision: 'session' | 'once' | 'always' | 'deny'
 ): Promise<void> {
   return invokeDesktopHost('computerUse.resolveApp', { requestId, decision })
 }

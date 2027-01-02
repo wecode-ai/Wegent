@@ -70,7 +70,7 @@ async function openBridge(timeoutMs = 90_000, preview?: ComputerUsePreview) {
       body: JSON.stringify(body),
       signal,
     })
-  return { service, call }
+  return { service, call, executorHome }
 }
 
 describe('ComputerUseService', () => {
@@ -712,6 +712,71 @@ describe('ComputerUseService', () => {
       error: null,
     })
   })
+  test('keeps conversation grants isolated and never applies them to sensitive actions', async () => {
+    const { service, call, executorHome } = await openBridge()
+    const main = { isDestroyed: () => false, isFocused: () => true }
+    const a = '00000000-0000-4000-8000-000000000001'
+    const b = '00000000-0000-4000-8000-000000000002'
+    const id = 'b'.repeat(64)
+    mocks.identity.mockResolvedValue([
+      { id, name: 'Example', executable: join(tmpdir(), 'Example'), instance: 'first' },
+    ])
+    mocks.callTool.mockImplementation(async (name, _args, options) => {
+      await options.authorize(name, [32], name === 'click' ? 'delete' : undefined)
+      return { text: 'ok' }
+    })
+    const run = (approvalScope?: string, name = 'get_window_state') =>
+      call({
+        action: 'callTool',
+        name,
+        approvalScope,
+        arguments: { pid: 32, window_id: 1, approvalScope: a },
+      }).then(r => r.json())
+    const choose = async (decision: 'session' | 'deny', canAllow: boolean) => {
+      const prompt = await vi.waitFor(async () => {
+        const value = (await service.status()).pendingApp
+        expect(value).toBeDefined()
+        return value!
+      })
+      expect(Boolean(prompt.canAllowSession)).toBe(canAllow)
+      if (!canAllow) expect(() => service.resolveApp(main, prompt.requestId, 'session')).toThrow()
+      service.resolveApp(main, prompt.requestId, decision)
+    }
+    expect(await run('bad')).toMatchObject({ ok: false })
+    for (const reset of ['revoke', 'disconnect']) {
+      const initial = run(a)
+      await choose('session', true)
+      expect(await initial).toMatchObject({ ok: true })
+      expect((await service.listApps()).apps).toEqual([])
+      expect(await run(a)).toMatchObject({ ok: true })
+      for (const [scope, name] of [
+        [b, 'get_window_state'],
+        [a, 'click'],
+        [undefined, 'get_window_state'],
+      ]) {
+        const pending = run(scope, name)
+        await choose('deny', scope === b)
+        expect(await pending).toMatchObject({ ok: false })
+      }
+      if (reset === 'revoke') await service.revokeApp(main, id)
+      else {
+        await service.setEnabled(false)
+        await service.setEnabled(true)
+        // The old bridge has been retired. The same scope now needs a fresh decision.
+        const runtime = JSON.parse(
+          await readFile(join(executorHome, 'runtime/computer-use-bridge.json'), 'utf8')
+        )
+        const pending = fetch('http://' + runtime.address + '/computer', {
+          method: 'POST',
+          headers: { authorization: 'Bearer ' + runtime.token },
+          body: JSON.stringify({ action: 'callTool', name: 'get_window_state', approvalScope: a }),
+        })
+        await choose('deny', true)
+        expect(await (await pending).json()).toMatchObject({ ok: false })
+      }
+    }
+  })
+
   test('scopes app decisions to focused, live requests and stops access on revocation', async () => {
     const { service, call } = await openBridge()
     const main = { isDestroyed: () => false, isFocused: () => true }

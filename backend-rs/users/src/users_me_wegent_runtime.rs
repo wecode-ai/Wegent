@@ -24,7 +24,6 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use brz_http_server::{
     AuthFailure, AuthRequest, Authenticator, EphemeralBytesArena, IntoHttpError, Response,
-    StatusCode,
 };
 use brz_mysql::Mysql;
 use brz_mysql::MysqlService;
@@ -130,10 +129,7 @@ async fn runtime_user_response(
         .await
         .map_err(|_| FastApiError::unhandled())?;
     let Some(user) = user else {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            USER_NOT_FOUND_DETAIL,
-        ));
+        return Err(FastApiError::not_found(USER_NOT_FOUND_DETAIL));
     };
     let fields = user_profile.runtime_user_payload_fields(&user);
     let payload = runtime_user_payload(&user, &fields, actor.expire_at);
@@ -278,6 +274,7 @@ fn encrypt_cbc(key: &[u8], iv: &[u8], plain: &str) -> Result<Vec<u8>, CryptoConf
 mod tests {
     use super::*;
     use crate::user_profile::UserViewExtension as _;
+    use brz_http_server::StatusCode;
     use chrono::NaiveDate;
     use jsonwebtoken::{Algorithm, EncodingKey};
     use wegent_identity::task_token::extract_token_from_header;

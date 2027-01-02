@@ -4,7 +4,6 @@
 
 //! Managed cloud device removal via the distribution's cloud provider.
 
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 use brz_mysql::MysqlTransaction;
 use brz_redis::Redis;
@@ -42,12 +41,9 @@ pub(crate) async fn delete_cloud_device(
     record_id: i64,
     spec: &Value,
 ) -> Result<(), FastApiError> {
-    let provider = cloud_device_destroyer.as_ref().ok_or_else(|| {
-        FastApiError::detail(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Cloud device deletion is unavailable",
-        )
-    })?;
+    let provider = cloud_device_destroyer
+        .as_ref()
+        .ok_or_else(|| FastApiError::service_unavailable("Cloud device deletion is unavailable"))?;
     let sandbox = sandbox_id(spec)?;
     let redis = optional_redis.ok_or_else(status_unavailable)?;
     provider.destroy(record_id, sandbox).await?;
@@ -118,8 +114,7 @@ async fn remove_cloud_records<R: Redis>(
 }
 
 fn status_unavailable() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::SERVICE_UNAVAILABLE,
+    FastApiError::service_unavailable(
         "Cloud device registration cleanup is temporarily unavailable",
     )
 }
@@ -130,17 +125,13 @@ fn sandbox_id(spec: &Value) -> Result<&str, FastApiError> {
     spec["cloudConfig"]["sandboxId"]
         .as_str()
         .filter(|id| !id.trim().is_empty() && !matches!(*id, "." | ".."))
-        .ok_or_else(|| {
-            FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Cloud device has no valid sandbox ID",
-            )
-        })
+        .ok_or_else(|| FastApiError::unprocessable_entity("Cloud device has no valid sandbox ID"))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{StatusCode, delete_cloud_device, sandbox_id};
+    use super::{delete_cloud_device, sandbox_id};
+    use brz_http_server::StatusCode;
     use serde_json::json;
 
     #[test]

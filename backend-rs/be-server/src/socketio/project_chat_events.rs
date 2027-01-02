@@ -24,6 +24,7 @@ use brz_mysql::MysqlService;
 use brz_redis::RedisService;
 use std::sync::Arc;
 use wegent_project_notifications::IssueImRecipientResolver;
+use wegent_protocol::JsonFields;
 
 use brz_socket_io::{ClientError, Reply};
 use serde_json::{Map, Value, json};
@@ -67,6 +68,7 @@ fn payload(data: &Value) -> Map<String, Value> {
         ("triggerMessageId", "trigger_message_id"),
         ("afterSequence", "after_sequence"),
         ("messageId", "message_id"),
+        ("messageIds", "message_ids"),
     ];
     let mut out = Map::new();
     let Some(object) = data.as_object() else {
@@ -332,7 +334,7 @@ pub(crate) async fn subscribe(
         request.task_id.as_deref(),
         request.after_sequence,
         request.limit,
-        request.message_id.as_deref(),
+        request.message_ids.as_deref(),
     )
     .await
     {
@@ -378,7 +380,7 @@ struct SubscribeRequest {
     task_id: Option<String>,
     after_sequence: i64,
     limit: i64,
-    message_id: Option<String>,
+    message_ids: Option<Vec<String>>,
 }
 
 impl SubscribeRequest {
@@ -387,16 +389,40 @@ impl SubscribeRequest {
             project_id: required_identifier(payload, "project_id")?,
             task_id: optional_identifier(payload, "task_id")?,
             after_sequence: optional_i64(payload, "after_sequence").unwrap_or(0).max(0),
-            message_id: optional_identifier(payload, "message_id")?,
-            limit: optional_i64(payload, "limit")
-                .unwrap_or(DEFAULT_LIMIT)
-                .clamp(1, LIMIT_MAX),
+            message_ids: Self::exact_ids(payload)?,
+            limit: if payload.contains_key("message_ids") {
+                LIMIT_MAX
+            } else {
+                optional_i64(payload, "limit")
+                    .unwrap_or(DEFAULT_LIMIT)
+                    .clamp(1, LIMIT_MAX)
+            },
         })
+    }
+
+    fn exact_ids(payload: &Map<String, Value>) -> Result<Option<Vec<String>>, String> {
+        let single = optional_identifier(payload, "message_id")?;
+        let Some(batch) = payload.get("message_ids") else {
+            return Ok(single.map(|id| vec![id]));
+        };
+        let ids = batch
+            .as_array()
+            .filter(|ids| single.is_none() && !ids.is_empty() && ids.len() <= LIMIT_MAX as usize)
+            .ok_or("invalid message_ids")?;
+        ids.iter()
+            .map(|id| {
+                id.as_str()
+                    .filter(|id| !id.is_empty() && id.len() <= IDENTIFIER_MAX)
+                    .map(str::to_owned)
+                    .ok_or_else(|| "invalid message_ids".to_owned())
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some)
     }
 
     fn subscription_room(&self) -> Option<String> {
         // Exact reads authorize the message without changing an existing subscription.
-        self.message_id
+        self.message_ids
             .is_none()
             .then(|| project_chat_room(&self.project_id, self.task_id.as_deref()))
     }
@@ -570,10 +596,7 @@ impl AgentStartRequest {
             runtime_device_id: required_bounded(payload, "runtime_device_id", 1, 255)?,
             runtime_task_id: required_bounded(payload, "runtime_task_id", 1, 255)?,
             _prompt: optional_string(payload, "prompt"),
-            auto_retry: payload
-                .get("auto_retry")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            auto_retry: payload.get_bool("auto_retry").unwrap_or(false),
             model: optional_string(payload, "model"),
         })
     }
@@ -756,11 +779,7 @@ async fn fail_agent(
         load_user_message(mysql, &row.trigger_message_id, user_id).await?
     };
     let started_by_user = row.trigger_message_id.is_empty()
-        && row
-            .metadata()
-            .get("started_by_user_id")
-            .and_then(Value::as_i64)
-            == Some(user_id);
+        && row.metadata().get_i64("started_by_user_id") == Some(user_id);
     if trigger.is_none() && !started_by_user {
         return Err(ack_error(
             "SCOPE_FORBIDDEN",
@@ -860,11 +879,8 @@ pub(crate) async fn comment_execute(
 
 /// `sio.emit(PROJECT_CHAT_CREATED_EVENT, message, room=...)`.
 async fn emit_created(redis: Option<&RedisService>, runtime: &Arc<SocketRuntime>, view: &Value) {
-    let project_id = view
-        .get("projectId")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let task_id = view.get("taskId").and_then(Value::as_str);
+    let project_id = view.get_str("projectId").unwrap_or_default();
+    let task_id = view.get_str("taskId");
     let room = project_chat_room(project_id, task_id);
     let shared = shared_message_payload(view);
     if let Err(error) = runtime

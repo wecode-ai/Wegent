@@ -25,7 +25,7 @@ pub(crate) fn open(
 ) -> futures_util::future::BoxFuture<'static, Result<Value, AppIpcError>> {
     Box::pin(async move {
         let request: OpenRequest = serde_json::from_value(payload)
-            .map_err(|_| AppIpcError::new("bad_request", "Invalid plugin configuration target"))?;
+            .map_err(|_| AppIpcError::bad_request("Invalid plugin configuration target"))?;
         let payload =
             json!({"pluginKey":request.plugin_key,"marketplaceId":request.marketplace_id});
         drop(crate::services::capability_activation::begin_execution().await);

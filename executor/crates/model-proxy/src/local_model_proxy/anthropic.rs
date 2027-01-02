@@ -5,6 +5,7 @@
 //! OpenAI Responses to Anthropic Messages compatibility for Codex.
 
 use std::{collections::VecDeque, pin::Pin};
+use wegent_protocol::JsonFields;
 
 use axum::body::Bytes;
 use futures_util::{Stream, StreamExt};
@@ -34,13 +35,8 @@ pub(super) fn responses_to_anthropic(body: &Value) -> Result<(Value, ToolContext
 
     let mut system = Vec::new();
     let mut messages = Vec::new();
-    for message in chat_body
-        .get("messages")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        match message.get("role").and_then(Value::as_str) {
+    for message in chat_body.get_array("messages").into_iter().flatten() {
+        match message.get_str("role") {
             Some("system") => system.push(text_value(message.get("content"))),
             Some("tool") => append_tool_result(message, &mut messages),
             Some("assistant") => messages.push(assistant_message(message)),
@@ -62,7 +58,7 @@ pub(super) fn responses_to_anthropic(body: &Value) -> Result<(Value, ToolContext
             result.insert(target.to_owned(), value.clone());
         }
     }
-    if let Some(tools) = chat_body.get("tools").and_then(Value::as_array) {
+    if let Some(tools) = chat_body.get_array("tools") {
         result.insert(
             "tools".to_owned(),
             Value::Array(
@@ -92,16 +88,10 @@ fn assistant_message(message: &Value) -> Value {
     if !text.is_empty() {
         content.push(json!({"type": "text", "text": text}));
     }
-    for call in message
-        .get("tool_calls")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
+    for call in message.get_array("tool_calls").into_iter().flatten() {
         let function = call.get("function").unwrap_or(&Value::Null);
         let input = function
-            .get("arguments")
-            .and_then(Value::as_str)
+            .get_str("arguments")
             .and_then(|value| serde_json::from_str(value).ok())
             .unwrap_or_else(|| json!({}));
         content.push(json!({
@@ -130,7 +120,7 @@ fn append_user_content(content: Value, messages: &mut Vec<Value>) {
     };
     if let Some(last) = messages
         .last_mut()
-        .filter(|value| value.get("role").and_then(Value::as_str) == Some("user"))
+        .filter(|value| value.get_str("role") == Some("user"))
     {
         if let Some(existing) = last.get_mut("content").and_then(Value::as_array_mut) {
             existing.extend(content);
@@ -145,7 +135,7 @@ fn anthropic_content(content: Option<&Value>) -> Value {
         Some(Value::Array(parts)) => Value::Array(
             parts
                 .iter()
-                .filter_map(|part| match part.get("type").and_then(Value::as_str) {
+                .filter_map(|part| match part.get_str("type") {
                     Some("text") => Some(part.clone()),
                     Some("image_url") => image_block(part.get("image_url")),
                     _ => None,
@@ -178,7 +168,7 @@ fn text_value(value: Option<&Value>) -> String {
         Some(Value::String(value)) => value.clone(),
         Some(Value::Array(values)) => values
             .iter()
-            .filter_map(|value| value.get("text").and_then(Value::as_str))
+            .filter_map(|value| value.get_str("text"))
             .collect::<Vec<_>>()
             .join("\n"),
         _ => String::new(),
@@ -227,17 +217,10 @@ pub(super) fn anthropic_response_to_chat(response: &Value) -> Value {
     let mut text = String::new();
     let mut reasoning = String::new();
     let mut tool_calls = Vec::new();
-    for block in response
-        .get("content")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        match block.get("type").and_then(Value::as_str) {
-            Some("text") => text.push_str(block.get("text").and_then(Value::as_str).unwrap_or("")),
-            Some("thinking") => {
-                reasoning.push_str(block.get("thinking").and_then(Value::as_str).unwrap_or(""))
-            }
+    for block in response.get_array("content").into_iter().flatten() {
+        match block.get_str("type") {
+            Some("text") => text.push_str(block.get_str("text").unwrap_or("")),
+            Some("thinking") => reasoning.push_str(block.get_str("thinking").unwrap_or("")),
             Some("tool_use") => tool_calls.push(json!({
                 "id": block.get("id").cloned().unwrap_or(Value::Null),
                 "type": "function",
@@ -261,10 +244,7 @@ pub(super) fn anthropic_response_to_chat(response: &Value) -> Value {
     if !tool_calls.is_empty() {
         message["tool_calls"] = Value::Array(tool_calls);
     }
-    let stop_reason = response
-        .get("stop_reason")
-        .and_then(Value::as_str)
-        .unwrap_or("end_turn");
+    let stop_reason = response.get_str("stop_reason").unwrap_or("end_turn");
     let usage = anthropic_usage_to_chat(response.get("usage"));
     json!({
         "id": response.get("id").cloned().unwrap_or_else(|| json!("msg_wework_anthropic")),
@@ -356,19 +336,14 @@ impl<S> AnthropicStreamState<S> {
     }
 
     fn handle_event(&mut self, event: &Value) {
-        match event.get("type").and_then(Value::as_str) {
+        match event.get_str("type") {
             Some("message_start") => {
                 let message = event.get("message").unwrap_or(&Value::Null);
                 self.response_id = message
-                    .get("id")
-                    .and_then(Value::as_str)
+                    .get_str("id")
                     .unwrap_or("msg_wework_anthropic")
                     .to_owned();
-                self.model = message
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
+                self.model = message.get_str("model").unwrap_or_default().to_owned();
                 self.input_tokens = message
                     .pointer("/usage/input_tokens")
                     .and_then(Value::as_u64)
@@ -440,9 +415,9 @@ impl<S> AnthropicStreamState<S> {
     }
 
     fn start_content_block(&mut self, event: &Value) {
-        let index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
+        let index = event.get_u64("index").unwrap_or(0);
         let block = event.get("content_block").unwrap_or(&Value::Null);
-        if block.get("type").and_then(Value::as_str) == Some("tool_use") {
+        if block.get_str("type") == Some("tool_use") {
             self.output_observed = true;
             log_executor_event(
                 "local model proxy anthropic tool use",
@@ -450,11 +425,7 @@ impl<S> AnthropicStreamState<S> {
                     ("tool_index", index.to_string()),
                     (
                         "tool_name",
-                        block
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned(),
+                        block.get_str("name").unwrap_or_default().to_owned(),
                     ),
                 ],
             );
@@ -468,20 +439,17 @@ impl<S> AnthropicStreamState<S> {
     }
 
     fn content_delta(&mut self, event: &Value) {
-        let index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
+        let index = event.get_u64("index").unwrap_or(0);
         let delta = event.get("delta").unwrap_or(&Value::Null);
-        let chat_delta = match delta.get("type").and_then(Value::as_str) {
+        let chat_delta = match delta.get_str("type") {
             Some("text_delta") => {
-                self.output_observed |= delta
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .is_some_and(|value| !value.is_empty());
+                self.output_observed |=
+                    delta.get_str("text").is_some_and(|value| !value.is_empty());
                 json!({"content": delta.get("text")})
             }
             Some("thinking_delta") => {
                 self.output_observed |= delta
-                    .get("thinking")
-                    .and_then(Value::as_str)
+                    .get_str("thinking")
                     .is_some_and(|value| !value.is_empty());
                 json!({"reasoning_content": delta.get("thinking")})
             }

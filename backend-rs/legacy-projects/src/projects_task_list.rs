@@ -69,7 +69,7 @@ pub(crate) fn encode_task_cursor(task: &ProjectTaskSummary) -> String {
 /// signed-64-bit task id. Everything else is the source's
 /// `400 {"detail": "Invalid task cursor"}`.
 pub(crate) fn decode_task_cursor(cursor: &str) -> Result<(NaiveDateTime, i64), FastApiError> {
-    let invalid = || FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid task cursor");
+    let invalid = || FastApiError::bad_request("Invalid task cursor");
     let mut padded = cursor.to_string();
     let remainder = padded.len() % 4;
     if remainder != 0 {
@@ -397,7 +397,7 @@ async fn list_project_tasks_inner(
     let project = query_readable_project(&state.mysql, project_id, user_id, &params.client_origin)
         .await
         .map_err(task_list_error)?
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Project not found"))?;
+        .ok_or_else(|| FastApiError::not_found("Project not found"))?;
 
     let include_pending_cleanup =
         params.include_pending_cleanup && project.projects_user_id == user_id;

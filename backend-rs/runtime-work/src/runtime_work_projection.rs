@@ -434,7 +434,7 @@ pub(crate) fn local_task_summary(
             })
             .transpose()?,
         git_info: optional_object(task, &["gitInfo", "git_info"])?,
-        parent: optional_address(task, &["parent"])?,
+        parent: parent_address(task)?,
         children: children(task)?,
         created_at: optional_timestamp(task, &["createdAt", "created_at"])?,
         updated_at: optional_timestamp(task, &["updatedAt", "updated_at"])?,
@@ -528,14 +528,22 @@ fn optional_timestamp(object: &Map<String, Value>, keys: &[&str]) -> Result<Opti
 }
 
 /// `parent: Optional[RuntimeTaskAddressRef]`.
-fn optional_address(
-    task: &Map<String, Value>,
-    keys: &[&str],
-) -> Result<Option<TaskAddressRef>, String> {
-    match first_present(task, keys) {
+fn parent_address(task: &Map<String, Value>) -> Result<Option<TaskAddressRef>, String> {
+    match task.get("parent") {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::Object(object)) => task_address_ref(object).map(Some),
-        Some(_) => Err(keys[0].to_string()),
+        // Older local forks and imports can carry provenance without a routable
+        // address. Keep the task, but never guess the source device of an import.
+        Some(Value::Object(parent))
+            if first_present(parent, &["deviceId", "device_id"]).is_none()
+                && parent
+                    .get("taskId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.is_empty()) =>
+        {
+            Ok(None)
+        }
+        Some(Value::Object(parent)) => task_address_ref(parent).map(Some),
+        Some(_) => Err("parent".to_string()),
     }
 }
 

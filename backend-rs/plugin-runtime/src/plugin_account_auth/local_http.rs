@@ -145,7 +145,7 @@ async fn execute_exchange(
             .map_err(ExchangeFailure::from)
     } else {
         timing.failure_stage = Some("session_disabled");
-        Err(FastApiError::detail(StatusCode::NOT_FOUND, "plugin_auth_http_disabled").into())
+        Err(FastApiError::not_found("plugin_auth_http_disabled").into())
     };
     finish_exchange(result, capability, &timing)
 }

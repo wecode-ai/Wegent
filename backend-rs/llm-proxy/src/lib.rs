@@ -268,7 +268,7 @@ struct TaskRestriction {
 }
 
 fn task_denied() -> FastApiError {
-    FastApiError::detail(StatusCode::FORBIDDEN, "Collaboration task access denied")
+    FastApiError::forbidden("Collaboration task access denied")
 }
 
 fn task_restriction(
@@ -353,8 +353,7 @@ async fn proxy_llm_responses<'a>(
             %model_name,
             "LLM proxy model configuration incomplete"
         );
-        return Err(FastApiError::detail(
-            StatusCode::SERVICE_UNAVAILABLE,
+        return Err(FastApiError::service_unavailable(
             "Model configuration incomplete",
         ));
     }
@@ -363,9 +362,8 @@ async fn proxy_llm_responses<'a>(
     let target_model = strip_long_context_suffix(&provider_model_id);
     let body_bytes =
         if !delegated && headers.first("x-wegent-request-mode").as_deref() == Some("passthrough") {
-            wegent_protocol::map_request_model(body(), &target_model).map_err(|_| {
-                FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid model routing field")
-            })?
+            wegent_protocol::map_request_model(body(), &target_model)
+                .map_err(|_| FastApiError::bad_request("Invalid model routing field"))?
         } else {
             body_json["model"] = Value::String(target_model);
             crate::json_compat::python_json_value(&body_json).into_bytes()
@@ -537,10 +535,7 @@ async fn resolve_request_in_transaction(
                     FastApiError::unhandled()
                 })?;
                 if !authorized {
-                    return Err(FastApiError::detail(
-                        StatusCode::FORBIDDEN,
-                        "Cloud model access denied",
-                    ));
+                    return Err(FastApiError::forbidden("Cloud model access denied"));
                 }
             }
             let lookup = ModelLookup {
@@ -617,10 +612,7 @@ async fn resolve_proxy_request(
                     "group"
                 }
         {
-            return Err(FastApiError::detail(
-                StatusCode::FORBIDDEN,
-                "Cloud model access denied",
-            ));
+            return Err(FastApiError::forbidden("Cloud model access denied"));
         }
     } else {
         validate_model_access(lookup, &user, &model_type, &namespace, resource_user_id).await?;
@@ -692,10 +684,7 @@ async fn resolve_provider_api_key(
 
 /// `HTTPException(503, "Model credentials unavailable")`.
 fn model_credentials_unavailable() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Model credentials unavailable",
-    )
+    FastApiError::service_unavailable("Model credentials unavailable")
 }
 
 /// `resolve_llm_proxy_model_config`.
@@ -804,16 +793,10 @@ fn model_config_from_row(
     interface: Option<ModelInterfaceSelection<'_>>,
 ) -> Result<(model_config::ModelConfig, Value, i64), FastApiError> {
     let Some(row) = row else {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Cloud model not found",
-        ));
+        return Err(FastApiError::not_found("Cloud model not found"));
     };
     if !model_config::model_row_access_allowed(model_type, &row.json.0, &user.user_name) {
-        return Err(FastApiError::detail(
-            StatusCode::FORBIDDEN,
-            "Cloud model access denied",
-        ));
+        return Err(FastApiError::forbidden("Cloud model access denied"));
     }
     let spec = row
         .json
@@ -828,19 +811,13 @@ fn model_config_from_row(
             bound_model_id,
         }) => {
             if bound_model_id.is_some_and(|id| id != row.id) {
-                return Err(FastApiError::detail(
-                    StatusCode::FORBIDDEN,
-                    "Cloud model access denied",
-                ));
+                return Err(FastApiError::forbidden("Cloud model access denied"));
             }
             protocol
         }
         Some(ModelInterfaceSelection::ProjectOffer { kind_id, preferred }) => {
             if kind_id != row.id || !matches!(model_type, "group" | "user") {
-                return Err(FastApiError::detail(
-                    StatusCode::FORBIDDEN,
-                    "Cloud model access denied",
-                ));
+                return Err(FastApiError::forbidden("Cloud model access denied"));
             }
             preferred.filter(|protocol| spec["modelConfig"]["interfaces"][*protocol].is_object())
         }
@@ -1149,12 +1126,8 @@ fn normalize_context_overflow(
 
 /// `_parse_request_body`.
 fn parse_request_body(body: &[u8]) -> Result<(Value, String), FastApiError> {
-    let value: Value = serde_json::from_slice(body).map_err(|_| {
-        FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "LLM proxy request body must be valid JSON",
-        )
-    })?;
+    let value: Value = serde_json::from_slice(body)
+        .map_err(|_| FastApiError::bad_request("LLM proxy request body must be valid JSON"))?;
     let model_name = match &value {
         Value::Object(object) => object
             .get("model")
@@ -1163,18 +1136,13 @@ fn parse_request_body(body: &[u8]) -> Result<(Value, String), FastApiError> {
             .filter(|name| !name.is_empty())
             .map(str::to_string),
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
-            return Err(FastApiError::detail(
-                StatusCode::BAD_REQUEST,
+            return Err(FastApiError::bad_request(
                 "LLM proxy request body must be an object",
             ));
         }
     };
-    let model_name = model_name.ok_or_else(|| {
-        FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "LLM proxy request body model is required",
-        )
-    })?;
+    let model_name = model_name
+        .ok_or_else(|| FastApiError::bad_request("LLM proxy request body model is required"))?;
     Ok((value, model_name))
 }
 
@@ -1183,10 +1151,7 @@ fn required_header(value: Option<String>, name: &str) -> Result<String, FastApiE
     let value = value.unwrap_or_default();
     let value = value.trim();
     if value.is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!("Missing {name} header"),
-        ));
+        return Err(FastApiError::bad_request(format!("Missing {name} header")));
     }
     Ok(value.to_string())
 }
@@ -1194,17 +1159,13 @@ fn required_header(value: Option<String>, name: &str) -> Result<String, FastApiE
 /// `_resource_user_id`.
 fn resource_user_id(value: Option<String>) -> Result<i64, FastApiError> {
     let raw = required_header(value, MODEL_USER_ID_HEADER)?;
-    let parsed: i64 = raw.parse().map_err(|_| {
-        FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!("Invalid {MODEL_USER_ID_HEADER} header"),
-        )
-    })?;
+    let parsed: i64 = raw
+        .parse()
+        .map_err(|_| FastApiError::bad_request(format!("Invalid {MODEL_USER_ID_HEADER} header")))?;
     if parsed < 0 {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!("Invalid {MODEL_USER_ID_HEADER} header"),
-        ));
+        return Err(FastApiError::bad_request(format!(
+            "Invalid {MODEL_USER_ID_HEADER} header"
+        )));
     }
     Ok(parsed)
 }
@@ -1227,10 +1188,7 @@ fn merge_headers_case_insensitive<const N: usize>(
 /// `httpx.RequestError` mapping of the source's 502
 /// (`HTTPException(502, f"Upstream request failed: {exc}")`).
 fn httpx_request_error(message: &str) -> FastApiError {
-    FastApiError::detail(
-        StatusCode::BAD_GATEWAY,
-        format!("Upstream request failed: {message}"),
-    )
+    FastApiError::bad_gateway(format!("Upstream request failed: {message}"))
 }
 
 #[cfg(test)]

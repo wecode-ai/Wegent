@@ -98,21 +98,17 @@ impl RuntimeWorkRpcHandler {
             || identity.coordinator_batch.is_some()
             || identity.project.is_some()
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Webhook configuration requires an owner conversation",
             ));
         }
         let actor = self
             .local_task_link(&identity.task_id)
-            .ok_or_else(|| AppIpcError::new("permission_denied", "Conversation unavailable"))?;
+            .ok_or_else(|| AppIpcError::permission_denied("Conversation unavailable"))?;
         if actor.runtime_handle["origin"]["userId"] != identity.user
             || actor.runtime_handle["executionRequest"]["user_id"].as_i64() != Some(identity.user)
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
-                "Conversation owner changed",
-            ));
+            return Err(AppIpcError::permission_denied("Conversation owner changed"));
         }
         let store = LocalTaskStore::open(self.task_store_path.as_ref())
             .map_err(super::stand_in::settings_error)?;
@@ -143,8 +139,7 @@ impl RuntimeWorkRpcHandler {
         let profile: Value = serde_json::from_str(source["profile"].as_str().unwrap_or(""))
             .map_err(|_| AppIpcError::new("git_connection_invalid", "Invalid account"))?;
         if args["repository"] != source["name"] || args["instance"] != profile[0] {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Webhook target does not match the saved source",
             ));
         }
@@ -162,14 +157,12 @@ impl RuntimeWorkRpcHandler {
         };
         if !plan {
             if events.is_empty() || events.len() > 64 {
-                return Err(AppIpcError::new(
-                    "bad_request",
+                return Err(AppIpcError::bad_request(
                     "Explicit webhook events are required",
                 ));
             }
             if github && events != vec![json!("*")] {
-                return Err(AppIpcError::new(
-                    "bad_request",
+                return Err(AppIpcError::bad_request(
                     "GitHub repository connections subscribe to all events",
                 ));
             }
@@ -185,10 +178,7 @@ impl RuntimeWorkRpcHandler {
                         })
                     }))
             {
-                return Err(AppIpcError::new(
-                    "bad_request",
-                    "Invalid GitLab event flags",
-                ));
+                return Err(AppIpcError::bad_request("Invalid GitLab event flags"));
             }
         }
         let subscription = source["subscriptionId"].as_str().unwrap();
@@ -207,8 +197,7 @@ impl RuntimeWorkRpcHandler {
             );
         }
         if args["callbackUrl"] != callback {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "Read git_webhook_plan before approving the exact callback destination",
             ));
         }

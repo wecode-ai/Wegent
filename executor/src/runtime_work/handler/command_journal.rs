@@ -1,6 +1,7 @@
 //! Command identity and recovery facts share the encrypted Runtime queue commit.
 use super::*;
 use sha2::{Digest, Sha256};
+use wegent_protocol::JsonFields;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -58,7 +59,7 @@ fn command_id(turn: &SpawnTurnRequest) -> Result<Option<String>, AppIpcError> {
     value
         .as_str()
         .map(|id| Some(id.to_owned()))
-        .ok_or_else(|| AppIpcError::new("bad_request", "commandId must be a string"))
+        .ok_or_else(|| AppIpcError::bad_request("commandId must be a string"))
 }
 
 pub(super) fn key(task: &str, command: &str) -> String {
@@ -118,8 +119,7 @@ impl RuntimeCommand {
             return Ok(None);
         };
         if id.trim() != id || id.is_empty() || id.len() > 256 {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "commandId must contain 1-256 bytes without surrounding whitespace",
             ));
         }
@@ -127,18 +127,15 @@ impl RuntimeCommand {
             && !turn
                 .request
                 .extra
-                .get("user_id")
-                .and_then(Value::as_i64)
+                .get_i64("user_id")
                 .is_some_and(|user| user >= 0)
         {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "A command requires its execution user identity",
             ));
         }
         let Some(input) = turn.request.extra.get("runtime_command_input") else {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "Command input identity is missing",
             ));
         };
@@ -149,9 +146,7 @@ impl RuntimeCommand {
                 let keys = value
                     .as_array()
                     .filter(|keys| keys.len() <= 1000)
-                    .ok_or_else(|| {
-                        AppIpcError::new("bad_request", "Invalid resource event identities")
-                    })?;
+                    .ok_or_else(|| AppIpcError::bad_request("Invalid resource event identities"))?;
                 keys.iter()
                     .map(|key| {
                         key.as_str()
@@ -160,7 +155,7 @@ impl RuntimeCommand {
                             })
                             .map(str::to_owned)
                             .ok_or_else(|| {
-                                AppIpcError::new("bad_request", "Invalid resource event identity")
+                                AppIpcError::bad_request("Invalid resource event identity")
                             })
                     })
                     .collect::<Result<Vec<_>, _>>()?
@@ -192,8 +187,7 @@ impl RuntimeCommand {
             .get("user_id")
             .is_some_and(|actor| Some(actor) != incoming.turn.request.extra.get("user_id"))
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Execution replay belongs to a different owner",
             ));
         }
@@ -419,22 +413,14 @@ impl RuntimeWorkRpcHandler {
         let journal = self
             .command_journal
             .lock()
-            .map_err(|_| AppIpcError::new("internal_error", "Command journal is unavailable"))?;
+            .map_err(|_| AppIpcError::internal_error("Command journal is unavailable"))?;
         let commands = journal
             .values()
             .filter(|command| command.turn.local_task_id == task)
             .collect::<Vec<_>>();
         for command in &commands {
-            if command
-                .turn
-                .request
-                .extra
-                .get("user_id")
-                .and_then(Value::as_i64)
-                != Some(user)
-            {
-                return Err(AppIpcError::new(
-                    "permission_denied",
+            if command.turn.request.extra.get_i64("user_id") != Some(user) {
+                return Err(AppIpcError::permission_denied(
                     "Command owner does not match the conversation",
                 ));
             }
@@ -540,10 +526,10 @@ impl RuntimeWorkRpcHandler {
             return Ok(None);
         }
         let mut request = execution_request(payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "executionRequest is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("executionRequest is required"))?;
         apply_runtime_payload_metadata(&mut request, payload);
         let task = runtime_task_id(payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required with commandId"))?;
+            .ok_or_else(|| AppIpcError::bad_request("taskId is required with commandId"))?;
         let runtime = string_field(payload, "runtime")
             .or_else(|| {
                 payload
@@ -644,26 +630,17 @@ impl RuntimeWorkRpcHandler {
             self.verify_runtime_user(&payload).await?;
         }
         let task = runtime_task_id(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?;
         let id = string_field(&payload, "commandId")
-            .ok_or_else(|| AppIpcError::new("bad_request", "commandId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("commandId is required"))?;
         let owned = self
             .command_journal
             .lock()
             .expect("command journal poisoned")
             .get(&key(&task, &id))
-            .is_some_and(|command| {
-                command
-                    .turn
-                    .request
-                    .extra
-                    .get("user_id")
-                    .and_then(Value::as_i64)
-                    == Some(user)
-            });
+            .is_some_and(|command| command.turn.request.extra.get_i64("user_id") == Some(user));
         if !owned {
-            return Err(AppIpcError::new(
-                "not_found",
+            return Err(AppIpcError::not_found(
                 "Command receipt was not found for this user and task",
             ));
         }
@@ -674,15 +651,7 @@ impl RuntimeWorkRpcHandler {
             .expect("command journal lock should not be poisoned");
         let command = commands
             .get(&key(&task, &id))
-            .filter(|command| {
-                command
-                    .turn
-                    .request
-                    .extra
-                    .get("user_id")
-                    .and_then(Value::as_i64)
-                    == Some(user)
-            })
+            .filter(|command| command.turn.request.extra.get_i64("user_id") == Some(user))
             .cloned();
         drop(commands);
         match command {
@@ -701,8 +670,7 @@ impl RuntimeWorkRpcHandler {
                 });
                 Ok(receipt)
             }
-            None => Err(AppIpcError::new(
-                "not_found",
+            None => Err(AppIpcError::not_found(
                 "Command receipt was not found for this user and task",
             )),
         }
@@ -744,11 +712,7 @@ impl RuntimeWorkRpcHandler {
         generation: u64,
         native: Option<(u64, String, String)>,
     ) {
-        let Some(id) = request
-            .extra
-            .get("runtime_command_id")
-            .and_then(Value::as_str)
-        else {
+        let Some(id) = request.extra.get_str("runtime_command_id") else {
             return;
         };
         let task = task.to_owned();
@@ -933,8 +897,7 @@ impl RuntimeWorkRpcHandler {
                         .turn
                         .request
                         .extra
-                        .get("resource_event_keys")
-                        .and_then(Value::as_array)
+                        .get_array("resource_event_keys")
                         .is_some_and(|keys| !keys.is_empty())
                     {
                         if let Some(operation) = command

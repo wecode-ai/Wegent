@@ -19,6 +19,7 @@ use crate::task_store::TaskStore;
 use brz_mysql::MysqlService;
 use brz_redis::RedisService;
 use std::sync::Arc;
+use wegent_protocol::JsonFields;
 
 use brz_json::OpaqueJson;
 use brz_mysql::{Json, MysqlTransaction as _};
@@ -51,9 +52,7 @@ pub(crate) async fn retry(
     socket_id: &str,
     data: Value,
 ) -> Result<Reply<Value>, ClientError> {
-    let entrypoint = if session.is_wework()
-        || data.get("client_origin").and_then(Value::as_str) == Some("wework")
-    {
+    let entrypoint = if session.is_wework() || data.get_str("client_origin") == Some("wework") {
         "wework"
     } else {
         "web"
@@ -200,20 +199,13 @@ struct RetryPayload {
 impl RetryPayload {
     fn parse(data: &Value) -> Option<Self> {
         Some(Self {
-            task_id: data.get("task_id").and_then(Value::as_i64)?,
-            subtask_id: data.get("subtask_id").and_then(Value::as_i64)?,
-            force_override_bot_model: data
-                .get("force_override_bot_model")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            task_id: data.get_i64("task_id")?,
+            subtask_id: data.get_i64("subtask_id")?,
+            force_override_bot_model: data.get_str("force_override_bot_model").map(str::to_string),
             force_override_bot_model_type: data
-                .get("force_override_bot_model_type")
-                .and_then(Value::as_str)
+                .get_str("force_override_bot_model_type")
                 .map(str::to_string),
-            use_model_override: data
-                .get("use_model_override")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            use_model_override: data.get_bool("use_model_override").unwrap_or(false),
         })
     }
 }
@@ -918,10 +910,7 @@ mod tests {
         })
         .await;
         let state = crate::app_test_support::app(fixture.mysql.clone());
-        let error = crate::http_compat::FastApiError::detail(
-            brz_http_server::StatusCode::BAD_REQUEST,
-            "Selected device is offline",
-        );
+        let error = crate::http_compat::FastApiError::bad_request("Selected device is offline");
 
         finalize_retry_failure(state.dispatch_resources(), 10, 20, 7, 2, &error).await;
 

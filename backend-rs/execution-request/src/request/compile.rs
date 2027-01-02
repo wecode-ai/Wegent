@@ -4,6 +4,7 @@
 
 //! Compile the resolved session in request-preparation order.
 use super::*;
+use wegent_protocol::JsonFields;
 
 mod diagnostics;
 mod model;
@@ -136,8 +137,7 @@ pub(super) async fn build(
     let (git_repo, git_url, git_domain, git_repo_id, branch_name) =
         git_fields(&workspace_repository);
     if created_git_repository.is_some() && git_url.trim().is_empty() {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "Git workspace is missing a repository URL",
         ));
     }
@@ -212,16 +212,12 @@ pub(super) async fn build(
 
     // The api_key credential resolution (`resolve_llm_proxy_provider_api_key`).
     let api_key = model_config
-        .get("api_key")
-        .and_then(Value::as_str)
+        .get_str("api_key")
         .unwrap_or_default()
         .to_string();
     // Detached device and subscription turns finish the session context
     // before contacting the credential provider.
-    let template = model_config
-        .get("_api_key_template")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+    let template = model_config.get_str("_api_key_template").map(str::to_owned);
     let resolve_key = || async {
         state
             .llm_proxy_credentials
@@ -256,9 +252,8 @@ pub(super) async fn build(
     // `think_config` is the fallback only when nothing is selected.
     crate::reasoning::merge_model_reasoning(&mut model_config, input.reasoning);
 
-    crate::model_config::apply_generation_params(&mut model_config, selected_generation).map_err(
-        |message| FastApiError::detail(brz_http_server::StatusCode::BAD_REQUEST, message),
-    )?;
+    crate::model_config::apply_generation_params(&mut model_config, selected_generation)
+        .map_err(FastApiError::bad_request)?;
 
     // The ghost chain reads through the deployment's cached kind reader.
     let ghost_ref = bot_spec.get("ghostRef");
@@ -292,10 +287,7 @@ pub(super) async fn build(
         tracing::error!(%error, "failed to load the bot ghost chain");
         FastApiError::internal()
     })?;
-    let capability_mode = bot_spec
-        .get("capability_mode")
-        .and_then(Value::as_str)
-        .unwrap_or("manual");
+    let capability_mode = bot_spec.get_str("capability_mode").unwrap_or("manual");
     let merged = if capability_mode == "follow_device" {
         Default::default()
     } else {

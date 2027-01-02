@@ -18,33 +18,14 @@ import { AdminReviews } from './ModelDelegation'
 import { useUser } from '@/features/common/UserContext'
 import { ReviewPanel, AppPermissions, useReview } from './OAuthReviewPanel'
 import UnifiedAddButton from '@/components/common/UnifiedAddButton'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { useToast } from '@/hooks/use-toast'
@@ -538,19 +519,15 @@ function Clients({ mode }: OAuthClientManagementProps) {
         </>
       )}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto bg-surface sm:max-w-[620px]">
-          <DialogHeader>
-            <DialogTitle>
-              {editing ? t('oauth_clients.edit_title') : t('oauth_clients.create_title')}
-            </DialogTitle>
-            <DialogDescription>
-              {t(
-                editing && tab === 'security'
-                  ? 'delegation.configHint'
-                  : 'oauth_clients.dialog_description'
-              )}
-            </DialogDescription>
-          </DialogHeader>
+        <DialogPanel
+          className="max-h-[90vh] overflow-y-auto bg-surface sm:max-w-[620px]"
+          heading={editing ? t('oauth_clients.edit_title') : t('oauth_clients.create_title')}
+          description={t(
+            editing && tab === 'security'
+              ? 'delegation.configHint'
+              : 'oauth_clients.dialog_description'
+          )}
+        >
           <div className="space-y-4">
             {(!editing || tab === 'basic') && (
               <div className="grid gap-4 sm:grid-cols-2">
@@ -564,22 +541,16 @@ function Clients({ mode }: OAuthClientManagementProps) {
                   />
                 </Field>
                 <Field label={t('oauth_clients.type')}>
-                  <Select
+                  <SelectField
                     value={form.clientType}
                     onValueChange={value =>
                       setForm(previous => ({ ...previous, clientType: value as OAuthClientType }))
                     }
+                    data-testid="oauth-client-type"
                   >
-                    <SelectTrigger data-testid="oauth-client-type">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="public">{t('oauth_clients.public')}</SelectItem>
-                      <SelectItem value="confidential">
-                        {t('oauth_clients.confidential')}
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
+                    <SelectItem value="public">{t('oauth_clients.public')}</SelectItem>
+                    <SelectItem value="confidential">{t('oauth_clients.confidential')}</SelectItem>
+                  </SelectField>
                 </Field>
               </div>
             )}
@@ -643,21 +614,19 @@ function Clients({ mode }: OAuthClientManagementProps) {
               {t('common:actions.save')}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       <Dialog open={!!credentials} onOpenChange={open => !open && setCredentials(null)}>
-        <DialogContent className="bg-surface sm:max-w-[560px]">
-          <DialogHeader>
-            <DialogTitle>{t('oauth_clients.secret_title')}</DialogTitle>
-            <DialogDescription>
-              {t(
-                credentials?.clientSecret
-                  ? 'oauth_clients.secret_warning'
-                  : 'oauth_clients.public_credential_note'
-              )}
-            </DialogDescription>
-          </DialogHeader>
+        <DialogPanel
+          className="bg-surface sm:max-w-[560px]"
+          heading={t('oauth_clients.secret_title')}
+          description={t(
+            credentials?.clientSecret
+              ? 'oauth_clients.secret_warning'
+              : 'oauth_clients.public_credential_note'
+          )}
+        >
           {credentials && (
             <div className="space-y-3">
               <SecretRow
@@ -688,34 +657,29 @@ function Clients({ mode }: OAuthClientManagementProps) {
               {t('common:actions.confirm')}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
-      <AlertDialog open={!!deleteTarget} onOpenChange={open => !open && setDeleteTarget(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('oauth_clients.delete_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('oauth_clients.delete_description', { name: deleteTarget?.name })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel className="min-h-11" data-testid="oauth-client-delete-cancel">
-              {t('common:actions.cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              className="min-h-11"
-              onClick={event => {
-                event.preventDefault()
-                void remove()
-              }}
-              data-testid="oauth-client-delete-confirm"
-            >
-              {t('common:actions.delete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmationDialog
+        open={!!deleteTarget}
+        onOpenChange={open => !open && setDeleteTarget(null)}
+        title={t('oauth_clients.delete_title')}
+        description={t('oauth_clients.delete_description', { name: deleteTarget?.name })}
+      >
+        <AlertDialogCancel className="min-h-11" data-testid="oauth-client-delete-cancel">
+          {t('common:actions.cancel')}
+        </AlertDialogCancel>
+        <AlertDialogAction
+          className="min-h-11"
+          onClick={event => {
+            event.preventDefault()
+            void remove()
+          }}
+          data-testid="oauth-client-delete-confirm"
+        >
+          {t('common:actions.delete')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
     </div>
   )
 }

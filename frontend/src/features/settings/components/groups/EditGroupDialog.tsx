@@ -11,13 +11,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { updateGroup } from '@/apis/groups'
 import { useUser } from '@/features/common/UserContext'
 import { toast } from 'sonner'
@@ -146,7 +141,7 @@ export function EditGroupDialog({ isOpen, onClose, onSuccess, group }: EditGroup
         {/* Visibility */}
         <div>
           <Label htmlFor="visibility">{t('groups:groups.visibility')}</Label>
-          <Select
+          <SelectField
             value={formData.visibility}
             onValueChange={(value: GroupVisibility) => {
               // Prevent setting empty value (Radix Select may trigger this unexpectedly)
@@ -155,23 +150,20 @@ export function EditGroupDialog({ isOpen, onClose, onSuccess, group }: EditGroup
               }
             }}
             disabled={isSubmitting}
+            id="visibility"
+            data-testid="visibility-select"
           >
-            <SelectTrigger id="visibility" data-testid="visibility-select">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="internal">
-                <div className="flex flex-col">
-                  <span>{t('groups:groups.internal')}</span>
-                </div>
-              </SelectItem>
-              <SelectItem value="public">
-                <div className="flex flex-col">
-                  <span>{t('groups:groups.public')}</span>
-                </div>
-              </SelectItem>
-            </SelectContent>
-          </Select>
+            <SelectItem value="internal">
+              <div className="flex flex-col">
+                <span>{t('groups:groups.internal')}</span>
+              </div>
+            </SelectItem>
+            <SelectItem value="public">
+              <div className="flex flex-col">
+                <span>{t('groups:groups.public')}</span>
+              </div>
+            </SelectItem>
+          </SelectField>
           <p className="text-xs text-text-muted mt-1">
             {formData.visibility === 'public' && t('groups:groupCreate.visibilityPublicHint')}
             {formData.visibility === 'internal' && t('groups:groupCreate.visibilityInternalHint')}
@@ -182,7 +174,7 @@ export function EditGroupDialog({ isOpen, onClose, onSuccess, group }: EditGroup
         {isAdmin && (
           <div>
             <Label htmlFor="level">{t('groups:groups.level')}</Label>
-            <Select
+            <SelectField
               value={formData.level}
               onValueChange={(value: GroupLevel) => {
                 if (value) {
@@ -190,23 +182,20 @@ export function EditGroupDialog({ isOpen, onClose, onSuccess, group }: EditGroup
                 }
               }}
               disabled={isSubmitting}
+              id="level"
+              data-testid="level-select"
             >
-              <SelectTrigger id="level" data-testid="level-select">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="group">
-                  <div className="flex flex-col">
-                    <span>{t('groups:groups.levels.group')}</span>
-                  </div>
-                </SelectItem>
-                <SelectItem value="organization">
-                  <div className="flex flex-col">
-                    <span>{t('groups:groups.levels.organization')}</span>
-                  </div>
-                </SelectItem>
-              </SelectContent>
-            </Select>
+              <SelectItem value="group">
+                <div className="flex flex-col">
+                  <span>{t('groups:groups.levels.group')}</span>
+                </div>
+              </SelectItem>
+              <SelectItem value="organization">
+                <div className="flex flex-col">
+                  <span>{t('groups:groups.levels.organization')}</span>
+                </div>
+              </SelectItem>
+            </SelectField>
             <p className="text-xs text-text-muted mt-1">
               {formData.level === 'organization' && t('groups:groupCreate.levelOrganizationHint')}
               {formData.level === 'group' && t('groups:groupCreate.levelGroupHint')}

@@ -1,4 +1,5 @@
 use super::*;
+use wegent_protocol::JsonFields;
 
 pub(super) fn load_runtime_projection_task(
     connection: &Connection,
@@ -30,15 +31,13 @@ pub(super) fn load_runtime_projection_task(
 
 pub(super) fn projection_has_metadata_context(metadata: &Value) -> bool {
     let tags_present = metadata
-        .get("tags")
-        .and_then(Value::as_array)
+        .get_array("tags")
         .is_some_and(|tags| !tags.is_empty());
     let workflow_present = metadata
         .get("workflow")
         .is_some_and(|workflow| !workflow.is_null());
     let due_date_present = metadata
-        .get("due_at")
-        .and_then(Value::as_str)
+        .get_str("due_at")
         .is_some_and(|due_at| !due_at.trim().is_empty());
     tags_present || workflow_present || due_date_present
 }
@@ -120,23 +119,12 @@ pub(super) fn update_projection_context(
     else {
         return Ok(false);
     };
-    let source_title = projection
-        .get("source_title")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let source_description = projection
-        .get("source_description")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let source_title = projection.get_str("source_title").unwrap_or_default();
+    let source_description = projection.get_str("source_description").unwrap_or_default();
     let has_additional_context =
         projection_has_intrinsic_context(task, source_title, source_description)
             || projection_has_related_context(connection, task_id)?;
-    if task
-        .metadata
-        .get("has_additional_context")
-        .and_then(Value::as_bool)
-        == Some(has_additional_context)
-    {
+    if task.metadata.get_bool("has_additional_context") == Some(has_additional_context) {
         return Ok(false);
     }
     task.metadata["has_additional_context"] = json!(has_additional_context);

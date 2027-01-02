@@ -14,7 +14,6 @@ use crate::{
     http_compat::FastApiError,
     transaction_outcome::{self, Completion},
 };
-use brz_http_server::StatusCode;
 use brz_mysql::{Json, MysqlTransaction};
 use serde_json::Value;
 use tokio::sync::{Semaphore, SemaphorePermit};
@@ -98,10 +97,7 @@ pub(super) async fn complete(
             if row.status == "uploading" {
                 submit(tx, target, row, &mut objects, slot).await?;
             } else if !can_replay(&row.status) {
-                return Err(FastApiError::detail(
-                    StatusCode::CONFLICT,
-                    "Revision cannot be completed",
-                ));
+                return Err(FastApiError::conflict("Revision cannot be completed"));
             }
             // Read generated check/event IDs from the writer, before a concurrent
             // revision can become current or replica lag can hide the submission.
@@ -178,9 +174,7 @@ async fn submit(
         )
         .await
         .map_err(db_error)?
-        .ok_or_else(|| {
-            FastApiError::detail(StatusCode::NOT_FOUND, "Source personal plugin not found")
-        })?;
+        .ok_or_else(|| FastApiError::not_found("Source personal plugin not found"))?;
     let (bytes, result, row) = tokio::task::spawn_blocking(move || {
         let _slot = slot;
         let report = inspect::inspect(

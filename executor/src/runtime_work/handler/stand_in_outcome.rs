@@ -488,7 +488,7 @@ impl RuntimeWorkRpcHandler {
         use super::stand_in_task_results::{
             automatic_result_target, stand_in_result_command, stand_in_result_completion,
         };
-        let invalid = || AppIpcError::new("bad_request", "Invalid work outcome");
+        let invalid = || AppIpcError::bad_request("Invalid work outcome");
         let name = || {
             args["target"]
                 .as_str()

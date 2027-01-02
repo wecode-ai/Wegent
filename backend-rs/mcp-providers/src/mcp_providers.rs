@@ -22,7 +22,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
-use brz_http_server::StatusCode;
 use brz_json::OpaqueJson;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 use serde::Serialize;
@@ -391,10 +390,7 @@ async fn get_provider_servers(
 /// unused because the source answers a failed sync with a 200 body.
 #[allow(dead_code)]
 fn unknown_provider(provider_key: &str) -> FastApiError {
-    FastApiError::detail(
-        StatusCode::NOT_FOUND,
-        format!("Unknown provider: {provider_key}"),
-    )
+    FastApiError::not_found(format!("Unknown provider: {provider_key}"))
 }
 
 /// `shared.utils.crypto` provider-key decryption, shared with the stored-key

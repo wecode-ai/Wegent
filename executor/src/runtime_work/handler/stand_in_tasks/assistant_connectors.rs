@@ -116,9 +116,8 @@ async fn assistant_connectors_pin_the_private_actor_account_and_execution() {
             assert_eq!(body, json!({"user_id":7,"assistant_id":"review","name":"reports__lookup","arguments":{"id":42}}));
             Json(json!({"content":42,"is_error":false}))
         }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let backend = format!("http://{}/api", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (backend, server) = crate::test_http::serve_http(app).await;
+    let backend = format!("{backend}/api");
     for (role, token, method) in [
         (None, "desktop-session", LIST),
         (Some("review"), "wg-device", CALL),

@@ -127,10 +127,7 @@ impl RuntimeWorkRpcHandler {
                 self.control_rollback_creation_binding(context, binding.as_ref(), &device, &task)
                     .await?;
             }
-            return Err(AppIpcError::new(
-                "invalid_response",
-                "Invalid creation response",
-            ));
+            return Err(AppIpcError::invalid_response("Invalid creation response"));
         };
         fields.remove("runtimeHandle");
         if result["accepted"] == true && (result["taskId"] != task || result["deviceId"] != device)
@@ -142,8 +139,7 @@ impl RuntimeWorkRpcHandler {
                 self.control_rollback_creation_binding(context, binding.as_ref(), &device, &task)
                     .await?;
             }
-            return Err(AppIpcError::new(
-                "invalid_response",
+            return Err(AppIpcError::invalid_response(
                 "Runtime created a different conversation from the requested binding",
             ));
         }
@@ -169,9 +165,7 @@ impl RuntimeWorkRpcHandler {
         let source = self
             .store
             .read_task(&context.task_id, RuntimeTaskLink::shell_execution_snapshot)
-            .ok_or_else(|| {
-                AppIpcError::new("not_found", "Calling conversation no longer exists")
-            })?;
+            .ok_or_else(|| AppIpcError::not_found("Calling conversation no longer exists"))?;
         let mut intent = args.get("options").cloned().unwrap_or(json!({}));
         let explicit_model =
             intent.get("modelSelection").is_some() || intent.get("modelId").is_some();
@@ -299,8 +293,7 @@ impl RuntimeWorkRpcHandler {
             let source = self.control_target(&json!({"conversation_id":reference}))?;
             self.authorize_control_target(context, &source).await?;
             if restricted_execution(&source) {
-                return Err(AppIpcError::new(
-                    "permission_denied",
+                return Err(AppIpcError::permission_denied(
                     "Delegated conversations cannot be forked into personal executions",
                 ));
             }

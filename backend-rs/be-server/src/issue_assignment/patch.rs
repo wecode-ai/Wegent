@@ -395,7 +395,7 @@ pub(super) fn schedule_edit(body: &Value) -> Result<Option<ScheduleEdit>, FastAp
 }
 
 fn invalid_schedule_edit() -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid Issue edit")
+    FastApiError::unprocessable_entity("Invalid Issue edit")
 }
 
 /// `LoopItemService.update` for the general branch (no completion, no
@@ -524,8 +524,7 @@ pub(super) async fn write_locked(
     if let (Some(start), Some(due)) = (next_start, next_due)
         && start > due
     {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "start_at cannot be after due_at",
         ));
     }
@@ -642,12 +641,7 @@ pub(super) async fn write_locked(
 
 /// Keep mixed edits out of the direct-assignment transaction.
 fn direct_assignment(mut body: Value) -> Result<AssignmentInput, FastApiError> {
-    let invalid = || {
-        FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Expected a direct Issue assignment",
-        )
-    };
+    let invalid = || FastApiError::unprocessable_entity("Expected a direct Issue assignment");
     let fields = body.as_object_mut().ok_or_else(invalid)?;
     if fields.keys().any(|field| {
         !matches!(

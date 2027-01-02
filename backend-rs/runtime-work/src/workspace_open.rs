@@ -14,7 +14,6 @@ use crate::{
     runtime_work_http::services,
     runtime_work_projection::normalize_workspace_path,
 };
-use brz_http_server::StatusCode;
 use serde_json::{Value, json};
 
 const RUNTIMES: &[&str] = &["codex", "claude_code", "acp"];
@@ -183,9 +182,9 @@ async fn dispatch(
     .await
     .map_err(|error| match error {
         CallFailure::Rpc(e) if e.code == "device_not_found" => {
-            FastApiError::detail(StatusCode::NOT_FOUND, "Device not found or access denied")
+            FastApiError::not_found("Device not found or access denied")
         }
-        CallFailure::Rpc(e) => FastApiError::detail(StatusCode::BAD_GATEWAY, e.message),
+        CallFailure::Rpc(e) => FastApiError::bad_gateway(e.message),
         CallFailure::Internal => FastApiError::unhandled(),
     })?;
     request.response(&result)

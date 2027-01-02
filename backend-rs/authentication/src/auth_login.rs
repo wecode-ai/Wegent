@@ -233,10 +233,7 @@ where
     };
     if user.is_active == 0 {
         // Raised as HTTPException(400) inside `authenticate_user`.
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::BAD_REQUEST,
-            "User not activated",
-        ));
+        return Err(FastApiError::bad_request("User not activated"));
     }
     // passlib bcrypt verify: CPU-heavy work, bounded on the blocking pool.
     let hash = user.password_hash.clone();
@@ -254,10 +251,7 @@ where
 /// `400 {"detail":"Invalid username or password"}` (the handler's
 /// `HTTPException` after a `None` from `authenticate_user`).
 fn invalid_credentials() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::BAD_REQUEST,
-        "Invalid username or password",
-    )
+    FastApiError::bad_request("Invalid username or password")
 }
 
 #[cfg(test)]

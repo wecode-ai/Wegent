@@ -453,9 +453,12 @@ CI 稳定性依赖以下约束：
   和 Kimi Code 通过 `.github/claude-code-cli/package-lock.json` 共享一份锁定完整
   依赖图和包完整性的 npm 安装。
 - Rust 单测、Windows check、发布、快照和 macOS 内存门禁通过 sccache 复用编译器
-  输出。`main` 预热会在 `macos-14` 上执行与内存门禁一致的 Electron 桌面构建，
+  输出。`main` 在 `macos-15` 上预热 ARM64 桌面构建，x64 由发布和快照任务按需编译。
   非 `main` 任务以只读模式访问共享 sccache。sccache 临时无法安装时，任务会输出
   告警并直接编译，不会因为缓存优化不可用而失败。
+- macOS 原生构建成功后，主分支在 Electron 打包前保存 Executor 和后端的 Cargo 编译目录。
+  写入键带运行 ID 和尝试次数，避免中断的上传阻塞后续写入。同一依赖摘要已有缓存时
+  直接复用，其他摘要只供 Cargo 校验后复用。最终二进制仍须精确匹配源码摘要。
 - Wework Desktop Core E2E 继续使用 `main` 拥有的 Cargo target cache，因为它需要
   在多个桌面 job 之间复用同一套完整二进制产物。
 - 平台 E2E、Release 和 Snapshot 的 Docker BuildKit cache 存放在对应 GHCR 镜像的

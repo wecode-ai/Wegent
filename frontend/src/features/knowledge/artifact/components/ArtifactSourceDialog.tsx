@@ -6,14 +6,8 @@
 
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { useTranslation } from '@/hooks/useTranslation'
 import { ArtifactSourceSelector, type ArtifactSourceScope } from './ArtifactSourceSelector'
 
@@ -53,15 +47,12 @@ export function ArtifactSourceDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
+      <DialogPanel
         className="flex max-h-[80vh] flex-col sm:max-w-2xl"
         data-testid="artifact-source-dialog"
+        heading={t('artifact.sourceDialog.title')}
+        description={t('artifact.sourceDialog.description')}
       >
-        <DialogHeader>
-          <DialogTitle>{t('artifact.sourceDialog.title')}</DialogTitle>
-          <DialogDescription>{t('artifact.sourceDialog.description')}</DialogDescription>
-        </DialogHeader>
-
         <div className="min-h-0 flex-1 overflow-auto">
           <ArtifactSourceSelector
             knowledgeBaseId={knowledgeBaseId}
@@ -84,7 +75,7 @@ export function ArtifactSourceDialog({
             {t('artifact.sourceDialog.apply')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

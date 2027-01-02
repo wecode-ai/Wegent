@@ -15,14 +15,8 @@ import { teamApis } from '@/apis/team'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Input } from '@/components/ui/input'
 import { useToast } from '@/hooks/use-toast'
@@ -244,18 +238,13 @@ export function McpTargetSelectorDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent
+      <DialogPanel
         className="max-h-[84vh] max-w-6xl overflow-hidden"
         preventEscapeClose={saving}
         preventOutsideClick={saving}
+        heading={t('mcp_market.choose_target')}
+        description={t('mcp_market.choose_target_description', { name: server?.name || '' })}
       >
-        <DialogHeader>
-          <DialogTitle>{t('mcp_market.choose_target')}</DialogTitle>
-          <DialogDescription>
-            {t('mcp_market.choose_target_description', { name: server?.name || '' })}
-          </DialogDescription>
-        </DialogHeader>
-
         <div className="relative">
           <Search
             className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted"
@@ -398,7 +387,7 @@ export function McpTargetSelectorDialog({
             </div>
           </DialogFooter>
         )}
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

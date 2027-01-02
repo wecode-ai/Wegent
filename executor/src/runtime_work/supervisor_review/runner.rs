@@ -6,6 +6,7 @@
 //! execution helpers for general-purpose read-only background supervision.
 
 use std::path::PathBuf;
+use wegent_protocol::JsonFields;
 
 use serde_json::Value;
 
@@ -27,18 +28,12 @@ pub(crate) struct SupervisorRunOverride {
 /// provider, which MUST be hard-rejected because ACP cannot guarantee read-only isolation.
 pub(crate) fn is_generic_acp_supervisor_config(config: &Value) -> bool {
     let provider_instance = config
-        .get("providerInstanceId")
-        .and_then(Value::as_str)
+        .get_str("providerInstanceId")
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    matches!(
-        config.get("wework_model_kind").and_then(Value::as_str),
-        Some("acp")
-    ) || matches!(config.get("runtime").and_then(Value::as_str), Some("acp"))
-        || matches!(
-            config.get("runnerModelRuntime").and_then(Value::as_str),
-            Some("acp")
-        )
+    matches!(config.get_str("wework_model_kind"), Some("acp"))
+        || matches!(config.get_str("runtime"), Some("acp"))
+        || matches!(config.get_str("runnerModelRuntime"), Some("acp"))
         || provider_instance.is_some_and(|id| id != "claude_code")
 }
 
@@ -47,16 +42,9 @@ pub(crate) fn supervisor_uses_claude_code(config: &Value) -> bool {
     if is_generic_acp_supervisor_config(config) {
         return false;
     }
-    matches!(
-        config.get("wework_model_kind").and_then(Value::as_str),
-        Some("claude-code")
-    ) || matches!(
-        config.get("runtime").and_then(Value::as_str),
-        Some("claude_code")
-    ) || matches!(
-        config.get("runnerModelRuntime").and_then(Value::as_str),
-        Some("claude_code")
-    )
+    matches!(config.get_str("wework_model_kind"), Some("claude-code"))
+        || matches!(config.get_str("runtime"), Some("claude_code"))
+        || matches!(config.get_str("runnerModelRuntime"), Some("claude_code"))
 }
 
 /// Returns `true` when a `modelSelection` payload targets Claude Code.
@@ -67,13 +55,9 @@ pub(crate) fn selection_is_claude_code(selection: &Value) -> bool {
         .and_then(Value::as_str)
         .unwrap_or_default();
     let options = &selection["options"];
-    let runner_runtime = options
-        .get("runnerModelRuntime")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let runner_runtime = options.get_str("runnerModelRuntime").unwrap_or_default();
     let provider_instance = options
-        .get("providerInstanceId")
-        .and_then(Value::as_str)
+        .get_str("providerInstanceId")
         .map(str::trim)
         .filter(|s| !s.is_empty());
     if name.starts_with("acp:")
@@ -168,8 +152,7 @@ pub(crate) fn resolve_claude_supervisor_upstream(
         .map(str::trim)
         .filter(|m| !m.is_empty())
         .or_else(|| {
-            env.get("ANTHROPIC_MODEL")
-                .and_then(Value::as_str)
+            env.get_str("ANTHROPIC_MODEL")
                 .map(str::trim)
                 .filter(|m| !m.is_empty())
         });

@@ -191,8 +191,7 @@ impl RuntimeWorkRpcHandler {
         let store = self.store.clone();
         let task = task.to_owned();
         crate::runtime_work::transcript_work::run(move |cancel| {
-            let storage_error =
-                |err: std::io::Error| AppIpcError::new("storage_error", err.to_string());
+            let storage_error = |err: std::io::Error| AppIpcError::storage_error(err.to_string());
             let (messages, earlier_messages) = store
                 .read_handoff_context_tail(&task, limit, frozen_only, token_cap)
                 .map_err(storage_error)?;
@@ -227,7 +226,7 @@ impl RuntimeWorkRpcHandler {
                 }
                 Ok(())
             })
-            .ok_or_else(|| AppIpcError::new("not_found", "runtime task was not found"))?
+            .ok_or_else(|| AppIpcError::not_found("runtime task was not found"))?
     }
 
     pub(in crate::runtime_work::handler) async fn list_handoff_segments(
@@ -235,7 +234,7 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         let task_id = runtime_task_id(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?;
         self.require_device_task_address(
             &task_id,
             runtime_session_id_from_payload(&payload).as_deref(),
@@ -258,8 +257,7 @@ impl RuntimeWorkRpcHandler {
                         })
                         .map(Vec::as_slice)
                         .ok_or_else(|| {
-                            AppIpcError::new(
-                                "bad_request",
+                            AppIpcError::bad_request(
                                 "Expected at most 48 non-negative segment numbers",
                             )
                         })
@@ -268,7 +266,7 @@ impl RuntimeWorkRpcHandler {
             self.store
                 .handoff_segments_for_task(&local_task_id, sequences)
         }
-        .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?;
+        .map_err(|error| AppIpcError::storage_error(error.to_string()))?;
         let active_segment_id = segments.last().map(|s| s.segment_id.clone());
         Ok(json!({
             "success": true,
@@ -357,9 +355,7 @@ impl RuntimeWorkRpcHandler {
                     .as_str()
                     .map(str::trim)
                     .filter(|path| !path.is_empty())
-                    .ok_or_else(|| {
-                        AppIpcError::new("bad_request", "Invalid Claude Code executable")
-                    })?;
+                    .ok_or_else(|| AppIpcError::bad_request("Invalid Claude Code executable"))?;
                 claude_executable = Some(path.to_owned());
             }
             if let Some(mode) = request.extra.get("claude_permission_mode") {
@@ -368,8 +364,7 @@ impl RuntimeWorkRpcHandler {
                         claude_mode = Some(mode.to_owned());
                     }
                     _ => {
-                        return Err(AppIpcError::new(
-                            "bad_request",
+                        return Err(AppIpcError::bad_request(
                             "Invalid Claude Code permission mode",
                         ))
                     }
@@ -390,7 +385,7 @@ impl RuntimeWorkRpcHandler {
             if let Some(existing) = self
                 .store
                 .handoff_segment_by_client_message(local_task_id, client_id)
-                .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?
+                .map_err(|error| AppIpcError::storage_error(error.to_string()))?
             {
                 if existing.request_fingerprint.as_deref() != Some(fingerprint.as_str()) {
                     return Err(AppIpcError::new(
@@ -443,7 +438,7 @@ impl RuntimeWorkRpcHandler {
             });
             let (_, revision) = self
                 .resolve_new_task_provider(&target.runtime, &target_payload, request)?
-                .ok_or_else(|| AppIpcError::new("bad_request", "providerInstanceId is required"))?;
+                .ok_or_else(|| AppIpcError::bad_request("providerInstanceId is required"))?;
             if revision == super::providers::antigravity::catalog::MANAGED_REVISION {
                 let _ = self.managed_antigravity_provider()?;
             }
@@ -638,13 +633,13 @@ impl RuntimeWorkRpcHandler {
             launch_token: launch_token.clone(),
             handoff_reason: target.reason.clone(),
             retry_input: serde_json::to_vec(&retry_input)
-                .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?,
+                .map_err(|error| AppIpcError::storage_error(error.to_string()))?,
             handoff_meta: {
                 let mut meta = serde_json::to_value(&built.metadata)
-                    .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?;
+                    .map_err(|error| AppIpcError::storage_error(error.to_string()))?;
                 let obj = meta
                     .as_object_mut()
-                    .ok_or_else(|| AppIpcError::new("storage_error", "Invalid handoff metadata"))?;
+                    .ok_or_else(|| AppIpcError::storage_error("Invalid handoff metadata"))?;
                 if let Some(ref perm) = effective_permission_profile {
                     obj.insert("permissionProfile".to_owned(), perm.clone());
                 }
@@ -692,8 +687,7 @@ impl RuntimeWorkRpcHandler {
         } else {
             publish()
         };
-        let outcome =
-            outcome.map_err(|error| AppIpcError::new("storage_error", error.to_string()))?;
+        let outcome = outcome.map_err(|error| AppIpcError::storage_error(error.to_string()))?;
         let segment = match outcome {
             HandoffCommitOutcome::Committed { segment, .. } => segment,
             HandoffCommitOutcome::Replayed(existing) => {

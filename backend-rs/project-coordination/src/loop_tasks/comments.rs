@@ -17,7 +17,6 @@
 //!    author-name lookup for the remaining rows.
 use std::collections::HashMap;
 
-use brz_http_server::StatusCode;
 use chrono::{NaiveDateTime, Utc};
 
 use crate::ProjectState;
@@ -178,10 +177,7 @@ async fn external_comments(
     let number = item_number(item_id).ok_or_else(todo_not_found)?;
     let access = require_cloud_project_role(&state.mysql, &project.id, user.id).await?;
     if !has_permission(&access.role, "Viewer") {
-        return Err(FastApiError::detail(
-            StatusCode::FORBIDDEN,
-            "Insufficient permission",
-        ));
+        return Err(FastApiError::forbidden("Insufficient permission"));
     }
     let issue = crate::loop_item_pages::get_issue(
         &state
@@ -214,10 +210,9 @@ fn comment_endpoint(
     number: i64,
 ) -> Result<(String, String, String), FastApiError> {
     let task_provider = project.task_provider();
-    let (config, token) = provider::resolve_provider_config(key, project)
-        .map_err(|error| FastApiError::detail(StatusCode::CONFLICT, error))?;
-    let repository = provider::provider_repository(&config)
-        .map_err(|error| FastApiError::detail(StatusCode::CONFLICT, error))?;
+    let (config, token) =
+        provider::resolve_provider_config(key, project).map_err(FastApiError::conflict)?;
+    let repository = provider::provider_repository(&config).map_err(FastApiError::conflict)?;
     let api_base = provider::api_base(&task_provider, &config);
     let path = if task_provider == "github" {
         format!("/repos/{repository}/issues/{number}/comments")
@@ -284,8 +279,7 @@ async fn list_provider_comments(
         let batch = batch.as_array().ok_or_else(empty_value)?;
         if page > MAX_EXTERNAL_COMMENT_PAGES {
             if !batch.is_empty() {
-                return Err(FastApiError::detail(
-                    StatusCode::BAD_GATEWAY,
+                return Err(FastApiError::bad_gateway(
                     "Provider comment list exceeds the supported page limit",
                 ));
             }
@@ -393,12 +387,12 @@ fn pydantic_naive_datetime(value: NaiveDateTime) -> String {
 /// A source-unhandled dependency failure (`python_exception_handler` 500).
 fn internal(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "loop-item comments dependency failure");
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 /// A response-model validation failure or malformed provider payload.
 fn empty_value() -> FastApiError {
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 #[cfg(test)]

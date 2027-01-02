@@ -311,7 +311,7 @@ fn participation_sql(item: &str, user: i32) -> String {
 }
 
 fn binding_changed() -> FastApiError {
-    FastApiError::detail(StatusCode::CONFLICT, "Task binding changed")
+    FastApiError::conflict("Task binding changed")
 }
 
 fn rejection_error(rejection: TaskBindingRejection) -> FastApiError {
@@ -322,10 +322,9 @@ fn rejection_error(rejection: TaskBindingRejection) -> FastApiError {
         TaskBindingRejection::ActiveDeviceRequired => {
             FastApiError::forbidden("Stand-in conversations require an active owned device")
         }
-        TaskBindingRejection::ConversationReserved => FastApiError::detail(
-            StatusCode::CONFLICT,
-            "This stand-in Issue conversation is already reserved",
-        ),
+        TaskBindingRejection::ConversationReserved => {
+            FastApiError::conflict("This stand-in Issue conversation is already reserved")
+        }
     }
 }
 

@@ -13,13 +13,8 @@ import { Clock, AlertCircle } from 'lucide-react'
 import { useTranslation } from '@/hooks/useTranslation'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { CollapsibleSection } from '@/components/common/CollapsibleSection'
 import type { GitRepoInfo, GitBranch } from '@/types/api'
 import type { SubscriptionTriggerType } from '@/types/subscription'
@@ -215,19 +210,15 @@ export function SubscriptionOptionsSection({
               </div>
               <div className="flex-1">
                 <Label>{t('interval_unit')}</Label>
-                <Select
+                <SelectField
                   value={(triggerConfig.unit as string) || 'hours'}
                   onValueChange={value => setTriggerConfig({ ...triggerConfig, unit: value })}
+                  className={intervalError ? 'border-destructive' : ''}
                 >
-                  <SelectTrigger className={intervalError ? 'border-destructive' : ''}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="minutes">{t('unit_minutes')}</SelectItem>
-                    <SelectItem value="hours">{t('unit_hours')}</SelectItem>
-                    <SelectItem value="days">{t('unit_days')}</SelectItem>
-                  </SelectContent>
-                </Select>
+                  <SelectItem value="minutes">{t('unit_minutes')}</SelectItem>
+                  <SelectItem value="hours">{t('unit_hours')}</SelectItem>
+                  <SelectItem value="days">{t('unit_days')}</SelectItem>
+                </SelectField>
               </div>
             </div>
             {intervalError && (
@@ -271,19 +262,14 @@ export function SubscriptionOptionsSection({
         return (
           <div>
             <Label>{t('event_type')}</Label>
-            <Select
+            <SelectField
               value={(triggerConfig.event_type as string) || 'webhook'}
               onValueChange={value => setTriggerConfig({ ...triggerConfig, event_type: value })}
             >
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="webhook">Webhook</SelectItem>
-                <SelectItem value="git_push">Git Push</SelectItem>
-                <SelectItem value="inbox_message">Inbox Message</SelectItem>
-              </SelectContent>
-            </Select>
+              <SelectItem value="webhook">Webhook</SelectItem>
+              <SelectItem value="git_push">Git Push</SelectItem>
+              <SelectItem value="inbox_message">Inbox Message</SelectItem>
+            </SelectField>
             {triggerConfig.event_type === 'git_push' && (
               <div className="mt-3 space-y-3">
                 <div>
@@ -354,17 +340,12 @@ export function SubscriptionOptionsSection({
         <Label className="text-sm font-medium">
           {t('trigger_type')} <span className="text-destructive">*</span>
         </Label>
-        <Select value={triggerType} onValueChange={handleTriggerTypeChange}>
-          <SelectTrigger className="h-10">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="cron">{t('trigger_cron')}</SelectItem>
-            <SelectItem value="interval">{t('trigger_interval')}</SelectItem>
-            <SelectItem value="one_time">{t('trigger_one_time')}</SelectItem>
-            <SelectItem value="event">{t('trigger_event')}</SelectItem>
-          </SelectContent>
-        </Select>
+        <SelectField value={triggerType} onValueChange={handleTriggerTypeChange} className="h-10">
+          <SelectItem value="cron">{t('trigger_cron')}</SelectItem>
+          <SelectItem value="interval">{t('trigger_interval')}</SelectItem>
+          <SelectItem value="one_time">{t('trigger_one_time')}</SelectItem>
+          <SelectItem value="event">{t('trigger_event')}</SelectItem>
+        </SelectField>
       </div>
 
       {/* Trigger Config */}
@@ -377,37 +358,33 @@ export function SubscriptionOptionsSection({
       <div className="grid grid-cols-2 gap-4">
         <div className="space-y-2">
           <Label className="text-sm font-medium">{t('retry_count')}</Label>
-          <Select
+          <SelectField
             value={retryCount.toString()}
             onValueChange={value => setRetryCount(parseInt(value))}
+            className="h-10"
           >
-            <SelectTrigger className="h-10">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="0">0 ({t('no_retry')})</SelectItem>
-              <SelectItem value="1">1</SelectItem>
-              <SelectItem value="2">2</SelectItem>
-              <SelectItem value="3">3</SelectItem>
-            </SelectContent>
-          </Select>
+            <SelectItem value="0">0 ({t('no_retry')})</SelectItem>
+            <SelectItem value="1">1</SelectItem>
+            <SelectItem value="2">2</SelectItem>
+            <SelectItem value="3">3</SelectItem>
+          </SelectField>
         </div>
 
         <div className="space-y-2">
           <Label className="text-sm font-medium">{t('timeout_seconds')}</Label>
-          <Select value={timeoutSelectValue} onValueChange={handleTimeoutPresetChange}>
-            <SelectTrigger className="h-10" data-testid="timeout-preset-select">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {TIMEOUT_PRESETS.map(preset => (
-                <SelectItem key={preset.seconds} value={preset.seconds.toString()}>
-                  {formatTimeoutPresetLabel(preset)}
-                </SelectItem>
-              ))}
-              <SelectItem value={CUSTOM_TIMEOUT_VALUE}>{t('custom_minute')}</SelectItem>
-            </SelectContent>
-          </Select>
+          <SelectField
+            value={timeoutSelectValue}
+            onValueChange={handleTimeoutPresetChange}
+            className="h-10"
+            data-testid="timeout-preset-select"
+          >
+            {TIMEOUT_PRESETS.map(preset => (
+              <SelectItem key={preset.seconds} value={preset.seconds.toString()}>
+                {formatTimeoutPresetLabel(preset)}
+              </SelectItem>
+            ))}
+            <SelectItem value={CUSTOM_TIMEOUT_VALUE}>{t('custom_minute')}</SelectItem>
+          </SelectField>
           {timeoutSelectValue === CUSTOM_TIMEOUT_VALUE && (
             <div className="relative">
               <Input
@@ -440,25 +417,21 @@ export function SubscriptionOptionsSection({
             <Label className="text-sm font-medium">
               {t('expiration_type') || 'Expiration Type'}
             </Label>
-            <Select
+            <SelectField
               value={expirationType}
               onValueChange={value =>
                 setExpirationType(value as 'none' | 'fixed_date' | 'duration_days')
               }
+              className="h-10"
             >
-              <SelectTrigger className="h-10">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none">{t('expiration_none') || 'No Expiration'}</SelectItem>
-                <SelectItem value="fixed_date">
-                  {t('expiration_fixed_date') || 'Fixed Date'}
-                </SelectItem>
-                <SelectItem value="duration_days">
-                  {t('expiration_duration_days') || 'Duration (Days)'}
-                </SelectItem>
-              </SelectContent>
-            </Select>
+              <SelectItem value="none">{t('expiration_none') || 'No Expiration'}</SelectItem>
+              <SelectItem value="fixed_date">
+                {t('expiration_fixed_date') || 'Fixed Date'}
+              </SelectItem>
+              <SelectItem value="duration_days">
+                {t('expiration_duration_days') || 'Duration (Days)'}
+              </SelectItem>
+            </SelectField>
           </div>
 
           {/* Fixed Date Picker */}

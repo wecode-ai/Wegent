@@ -9,21 +9,10 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from '@/components/ui/dialog'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Progress } from '@/components/ui/progress'
 import { Loader2 } from 'lucide-react'
 import { BeakerIcon, CheckCircleIcon, XCircleIcon } from '@heroicons/react/24/outline'
@@ -525,14 +514,11 @@ const ShellEditDialog: React.FC<ShellEditDialogProps> = ({
 
   return (
     <Dialog open={open} onOpenChange={open => !open && handleClose()}>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>
-            {isEditing ? t('common:shells.edit_title') : t('common:shells.create_title')}
-          </DialogTitle>
-          <DialogDescription>{t('common:shells.description')}</DialogDescription>
-        </DialogHeader>
-
+      <DialogPanel
+        className="max-w-2xl max-h-[90vh] overflow-y-auto"
+        heading={isEditing ? t('common:shells.edit_title') : t('common:shells.create_title')}
+        description={t('common:shells.description')}
+      >
         <div className="space-y-4 py-4">
           {/* Shell Name and Display Name - Two columns */}
           <div className="grid grid-cols-2 gap-4">
@@ -573,25 +559,22 @@ const ShellEditDialog: React.FC<ShellEditDialogProps> = ({
             <Label htmlFor="baseShellRef" className="text-sm font-medium">
               {t('common:shells.base_shell')} <span className="text-red-400">*</span>
             </Label>
-            <Select
+            <SelectField
               value={baseShellRef}
               onValueChange={setBaseShellRef}
               disabled={isEditing || loadingBaseShells}
+              className="bg-base"
+              placeholder={t('common:shells.select_base_shell')}
             >
-              <SelectTrigger className="bg-base">
-                <SelectValue placeholder={t('common:shells.select_base_shell')} />
-              </SelectTrigger>
-              <SelectContent>
-                {baseShells.map(baseShell => (
-                  <SelectItem key={baseShell.name} value={baseShell.name}>
-                    <div className="flex items-center gap-2">
-                      <span>{baseShell.displayName || baseShell.name}</span>
-                      <span className="text-xs text-text-muted">({baseShell.shellType})</span>
-                    </div>
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              {baseShells.map(baseShell => (
+                <SelectItem key={baseShell.name} value={baseShell.name}>
+                  <div className="flex items-center gap-2">
+                    <span>{baseShell.displayName || baseShell.name}</span>
+                    <span className="text-xs text-text-muted">({baseShell.shellType})</span>
+                  </div>
+                </SelectItem>
+              ))}
+            </SelectField>
             <p className="text-xs text-text-muted">{t('common:shells.base_shell_hint')}</p>
 
             {/* Software Requirements Display */}
@@ -785,7 +768,7 @@ const ShellEditDialog: React.FC<ShellEditDialogProps> = ({
             </Button>
           </div>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

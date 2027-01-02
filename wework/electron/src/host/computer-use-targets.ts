@@ -8,6 +8,16 @@ import {
   windowTools,
   type DesktopWindow,
 } from './computer-use-delivery.js'
+import {
+  matchesPathEdit,
+  matchesPathReturn,
+  matchesFolderShortcut,
+  openSheet,
+  type OpenSheet,
+  openPanelPath,
+  type OpenPanelPath,
+} from './computer-use-open-panel.js'
+import { ControlSnapshot } from './computer-use-clicks.js'
 import { actionRisk, indexControls, type ComputerUseRisk } from './computer-use-risk.js'
 
 export interface BatchStep {
@@ -21,7 +31,12 @@ type BatchRisk = { risk: ComputerUseRisk; pid: number; step: BatchStep }
 export type ApprovalRisk = ComputerUseRisk | BatchRisk[]
 
 type Args = Record<string, unknown>
-type Prepared = { args: Args; pids: number[] | undefined; risk?: ApprovalRisk }
+type Prepared = {
+  args: Args
+  pids: number[] | undefined
+  risk?: ApprovalRisk
+  navigation?: { target: DesktopWindow; path: (OpenPanelPath & { edit?: string }) | OpenSheet }
+}
 type Session = string | undefined
 const discovery = new Set([
   'list_apps',
@@ -102,6 +117,11 @@ class Snapshots {
     this.byWindow.set(`${window.pid}:${window.window_id}`, snapshot)
   }
 
+  current(window: DesktopWindow) {
+    const id = this.byWindow.get(`${window.pid}:${window.window_id}`)
+    return id ? this.byId.get(id) : undefined
+  }
+
   resolve(token: unknown) {
     const id = tokenSnapshot(token)
     if (!id) throw new Error(invalidToken)
@@ -118,13 +138,30 @@ export const persistentRecording = new Set([
 
 /** Decide app scope before either a preview or a native action can run. */
 export class ComputerUseTargets {
+  candidates?: ControlSnapshot
   private readonly sessions = new Map<Session, Snapshots>()
   // Each native snapshot owns a distinct window object. Only a token resolved
   // through that session's index can retrieve its control categories.
-  private controls = new WeakMap<DesktopWindow, Uint8Array>()
+  // Keep the field identity until its snapshot expires, even after a failed write
+  // invalidates the proof that it is safe to edit.
+  private readonly pathFields = new WeakMap<DesktopWindow, Set<number>>()
 
-  prepare(name: string, args: Args): Prepared {
-    const prepared = this.prepareAction(name, args)
+  private rejectPathInput(window: DesktopWindow, name: string, args: Args) {
+    if (
+      (name === 'set_value' || name === 'type_text') &&
+      typeof args.element_token === 'string' &&
+      this.pathFields.get(window)?.has(Number(args.element_token.slice(10)))
+    )
+      throw new Error('Read the file picker again and set an absolute path in a standalone call')
+  }
+
+  private controls = new WeakMap<
+    DesktopWindow,
+    { tags: Uint8Array; path?: OpenPanelPath; sheet?: OpenSheet }
+  >()
+
+  prepare(name: string, args: Args, scope?: string): Prepared {
+    const prepared = this.prepareAction(name, args, scope)
     // Invalidate before dispatch, even when the worker throws or a batch stops
     // partway. A write may also affect another session targeting the same UI.
     if (
@@ -140,7 +177,7 @@ export class ComputerUseTargets {
     return prepared
   }
 
-  private prepareAction(name: string, args: Args): Prepared {
+  private prepareAction(name: string, args: Args, scope?: string): Prepared {
     if (persistentRecording.has(name)) throw new Error('Persistent recording is unavailable')
     if (discovery.has(name)) return { args, pids: undefined }
     if (name === 'check_permissions') {
@@ -185,7 +222,27 @@ export class ComputerUseTargets {
       return { args, pids: [] }
     }
     const target = this.resolve(args, session)
-    const risk = actionRisk(name, args, this.controls.get(target))
+    const controls = this.controls.get(target)
+    const risk = actionRisk(name, args, controls?.tags)
+    if (name === 'press_key' && risk === 'unverified' && !('element_token' in args)) {
+      const current = this.sessions.get(session)?.current(target)
+      const sheet = current && this.controls.get(current)?.sheet
+      if (sheet && matchesFolderShortcut(sheet, args, scope))
+        return { args, pids: [target.pid], navigation: { target, path: sheet } }
+    }
+    if (name === 'set_value' && controls?.path && matchesPathEdit(controls.path, args, scope))
+      return {
+        args: { ...args, ...target },
+        pids: [target.pid],
+        navigation: { target, path: { ...controls.path, edit: args.value } },
+      }
+    if (name === 'press_key' && controls?.path && matchesPathReturn(controls.path, args, scope))
+      return {
+        args: { ...args, ...target },
+        pids: [target.pid],
+        navigation: { target, path: controls.path },
+      }
+    this.rejectPathInput(target, name, args)
     return {
       args: needsBinding(args) ? { ...args, ...target } : args,
       pids: [target.pid],
@@ -229,7 +286,8 @@ export class ComputerUseTargets {
     for (const [tool, step, total] of batchSteps(args)) {
       window = this.resolve(step, session, window)
       pids.add(window.pid)
-      const next = actionRisk(tool, step, changed ? undefined : this.controls.get(window))
+      this.rejectPathInput(window, tool, step)
+      const next = actionRisk(tool, step, changed ? undefined : this.controls.get(window)?.tags)
       if (next)
         risks.push({
           risk: next,
@@ -253,7 +311,7 @@ export class ComputerUseTargets {
     }
   }
 
-  observe(name: string, args: Args, result: ToolResult): ToolResult | undefined {
+  observe(name: string, args: Args, result: ToolResult, scope?: string): ToolResult | undefined {
     if (result.isError !== false) return
     if (name === 'end_session') this.sessions.delete(sessionOf(args))
     if (
@@ -273,6 +331,29 @@ export class ComputerUseTargets {
     if (!objectArgs(state) || state.pid !== window.pid || state.window_id !== window.window_id)
       throw new Error('Unexpected native window identity')
     const { elements } = state
+    const controls =
+      typeof state.snapshot_id === 'string' ? indexControls(state.snapshot_id, elements) : undefined
+    if (scope && controls && !result.degraded && process.platform === 'darwin')
+      this.candidates = new ControlSnapshot(window, session, scope, state, controls.tags, args)
+    if (controls) {
+      const nativeScope =
+        scope &&
+        process.platform === 'darwin' &&
+        !result.degraded &&
+        args.query == null &&
+        args.region == null &&
+        args.since == null
+          ? scope
+          : undefined
+      const sheet = nativeScope ? openSheet(state, nativeScope) : undefined
+      const indices = controls.pathIndices
+      if (process.platform === 'darwin' && indices) this.pathFields.set(window, indices)
+      const path =
+        nativeScope && indices?.size === 1
+          ? openPanelPath(state, indices.values().next().value!, nativeScope)
+          : undefined
+      this.controls.set(window, { tags: controls.tags, path, sheet })
+    }
     // Native markdown reads include private structured rows for the risk check only.
     let output: ToolResult | undefined
     if (
@@ -295,8 +376,6 @@ export class ComputerUseTargets {
       this.sessions.set(session, snapshots)
     }
     snapshots.bind(window, state.snapshot_id)
-    const controls = indexControls(state.snapshot_id, elements)
-    if (controls) this.controls.set(window, controls)
     return output
   }
 }

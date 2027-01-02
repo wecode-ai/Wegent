@@ -41,12 +41,7 @@ pub(super) fn offers<'a>(changes: &[&'a Change]) -> Result<Vec<Offer<'a>>, FastA
                     raw.parse::<i64>()
                         .ok()
                         .filter(|id| *id > 0 && id.to_string() == *raw)
-                        .ok_or_else(|| {
-                            FastApiError::detail(
-                                StatusCode::UNPROCESSABLE_ENTITY,
-                                "Invalid resource ID",
-                            )
-                        })
+                        .ok_or_else(|| FastApiError::unprocessable_entity("Invalid resource ID"))
                 })
                 .transpose()?;
             offers.push(Offer {

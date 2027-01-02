@@ -7,6 +7,7 @@
 use brz_mysql::{Json, Mysql, MysqlResult};
 use brz_redis::Redis;
 use serde_json::{Map, Value, json};
+use wegent_protocol::JsonFields;
 
 use super::CompletionStore;
 use super::text_value::terminal_text_value;
@@ -79,14 +80,12 @@ pub fn merge_blocks(existing_blocks: &Value, new_blocks: &Value) -> Vec<Value> {
                         updated.insert(key.clone(), value.clone());
                     }
                 }
-                if existing.get("type").and_then(Value::as_str) == Some("card")
+                if existing.get_str("type") == Some("card")
                     && existing
-                        .get("card_status")
-                        .and_then(Value::as_str)
+                        .get_str("card_status")
                         .is_some_and(|status| TERMINAL_CARD_STATUSES.contains(&status))
                     && block
-                        .get("card_status")
-                        .and_then(Value::as_str)
+                        .get_str("card_status")
                         .is_some_and(|status| NONTERMINAL_CARD_STATUSES.contains(&status))
                 {
                     for key in [
@@ -162,7 +161,7 @@ fn enrich_tool_result(result: &mut Map<String, Value>, include_knowledge_sources
         let Value::Object(block) = block else {
             continue;
         };
-        if block.get("type").and_then(Value::as_str) != Some("tool") {
+        if block.get_str("type") != Some("tool") {
             continue;
         }
         let knowledge_tool = sources
@@ -222,14 +221,12 @@ pub async fn collect_completed_result<M: Mysql, R: Redis>(
         .unwrap_or_default();
 
     let mut termination_reason = runtime
-        .get("termination_reason")
-        .and_then(Value::as_str)
+        .get_str("termination_reason")
         .filter(|value| !value.is_empty())
         .map(str::to_string);
     if termination_reason.is_none() {
         termination_reason = existing_result
-            .get("termination_reason")
-            .and_then(Value::as_str)
+            .get_str("termination_reason")
             .filter(|value| !value.is_empty())
             .map(str::to_string);
     }
@@ -309,7 +306,7 @@ pub async fn collect_completed_result<M: Mysql, R: Redis>(
 
     if normalized_status == "FAILED" {
         let code = error_code
-            .or_else(|| final_result.get("error_type").and_then(Value::as_str))
+            .or_else(|| final_result.get_str("error_type"))
             .unwrap_or("generic_error");
         let message = error_message.unwrap_or_default();
         final_result.extend(terminal_failure_details(message, code, background_failure));

@@ -210,8 +210,7 @@ async fn ensure_can_manage<A: TeamAccess + ?Sized>(
 /// update.
 fn reject_existing_grant(existing: Option<&ExistingGrant>) -> Result<(), FastApiError> {
     if existing.is_some_and(|grant| RESOURCE_USE_ROLES.contains(&grant.role.as_str())) {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Agent is already available in this Workspace",
         ));
     }

@@ -4,13 +4,8 @@
 import { Check, Clock, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { useTranslation } from '@/hooks/useTranslation'
 import { ASSIGNABLE_ROLES } from '@/types/base-role'
 import type { MemberRole, PendingPermissionInfo } from '@/types/knowledge'
@@ -76,24 +71,18 @@ export function PermissionRequests({
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-1 sm:gap-2">
-              <Select
+              <SelectField
                 value={roles[permission.id] || permission.role || 'Reporter'}
                 onValueChange={value => onRoleChange(permission.id, value as MemberRole)}
+                className="w-28 h-11 min-w-[44px]"
+                data-testid={`permission-approval-role-${permission.id}`}
               >
-                <SelectTrigger
-                  className="w-28 h-11 min-w-[44px]"
-                  data-testid={`permission-approval-role-${permission.id}`}
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {ASSIGNABLE_ROLES.map(role => (
-                    <SelectItem key={role} value={role} className="min-h-11">
-                      {t(`document.permission.role.${role}`)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                {ASSIGNABLE_ROLES.map(role => (
+                  <SelectItem key={role} value={role} className="min-h-11">
+                    {t(`document.permission.role.${role}`)}
+                  </SelectItem>
+                ))}
+              </SelectField>
               <Button
                 variant="ghost"
                 size="icon"

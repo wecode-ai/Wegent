@@ -23,8 +23,7 @@ pub(crate) fn present(arguments: Value) -> Result<Value, AppIpcError> {
             name == "present_interaction" || !catalog.iter().any(|tool| tool["name"] == *name)
         })
     {
-        return Err(AppIpcError::new(
-            "bad_request",
+        return Err(AppIpcError::bad_request(
             "Invalid interaction document or tool binding",
         ));
     }

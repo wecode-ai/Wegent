@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Collect only the first choice's content deltas, omitting reasoning and usage.
 
-use super::{FastApiError, StatusCode, prompt};
+use super::{FastApiError, prompt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use wegent_llm_proxy::model_config::ModelConfig;
@@ -34,8 +34,7 @@ struct Event {
 }
 
 fn failure() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::INTERNAL_SERVER_ERROR,
+    FastApiError::internal_server_error(
         "Failed to iterate prompt: 500: Failed to generate response: Model request failed",
     )
 }

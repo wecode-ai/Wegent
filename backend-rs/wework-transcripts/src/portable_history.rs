@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use brz_http_server::{Query, StatusCode};
+use brz_http_server::Query;
 use brz_mysql::FromMysqlRow;
 use serde::{Deserialize, Serialize};
 
@@ -26,8 +26,7 @@ impl HistoryQuery {
     fn bounds(&self) -> Result<(i64, u32), FastApiError> {
         let limit = self.limit.unwrap_or(25);
         if !(1..=50).contains(&limit) {
-            return Err(FastApiError::detail(
-                StatusCode::BAD_REQUEST,
+            return Err(FastApiError::bad_request(
                 "History page size must be between 1 and 50",
             ));
         }
@@ -35,10 +34,7 @@ impl HistoryQuery {
             None => i64::MAX,
             Some(before) if before > 0 => before - 1,
             Some(_) => {
-                return Err(FastApiError::detail(
-                    StatusCode::BAD_REQUEST,
-                    "History cursor must be positive",
-                ));
+                return Err(FastApiError::bad_request("History cursor must be positive"));
             }
         };
         Ok((upper_bound, limit))

@@ -41,14 +41,13 @@ impl RuntimeWorkRpcHandler {
         };
         if let Some(bound_owner) = payload.get("ownerId").filter(|value| !value.is_null()) {
             if bound_owner.as_i64() != Some(owner) {
-                return Err(AppIpcError::new(
-                    "permission_denied",
+                return Err(AppIpcError::permission_denied(
                     "Connection service account changed",
                 ));
             }
         }
         let scope = PluginAccountScope::new(connection.backend_url, owner)
-            .map_err(|error| AppIpcError::new("permission_denied", error))?;
+            .map_err(AppIpcError::permission_denied)?;
         use sha2::{Digest, Sha256};
         let account_key = format!(
             "{:x}",
@@ -137,14 +136,13 @@ impl RuntimeWorkRpcHandler {
         };
         if let Some(bound_owner) = payload.get("ownerId").filter(|value| !value.is_null()) {
             if bound_owner.as_i64() != Some(owner) {
-                return Err(AppIpcError::new(
-                    "permission_denied",
+                return Err(AppIpcError::permission_denied(
                     "Connection service account changed",
                 ));
             }
         }
         let scope = PluginAccountScope::new(connection.backend_url.clone(), owner)
-            .map_err(|error| AppIpcError::new("permission_denied", error))?;
+            .map_err(AppIpcError::permission_denied)?;
         let account_key = managed::account_hash(&scope);
         if payload["accountOnly"] == true {
             return Ok(json!({"accountKey": account_key}));
@@ -360,15 +358,14 @@ impl RuntimeWorkRpcHandler {
 
     fn temporary_connection_store(&self) -> Result<(PathBuf, PluginAccountScope), AppIpcError> {
         if !self.cloud_connection_observations.load(Ordering::Acquire) {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "A remote Runtime is required",
             ));
         }
         let connection = self.require_runtime_connection()?;
         let user = Self::local_connection_user(&connection)?;
         let scope = PluginAccountScope::new(connection.backend_url, user)
-            .map_err(|error| AppIpcError::new("permission_denied", error))?;
+            .map_err(AppIpcError::permission_denied)?;
         let root = self
             .task_store_path
             .parent()
@@ -389,8 +386,7 @@ impl RuntimeWorkRpcHandler {
         let account_gen = super::super::connection_host::account_generation();
         let (root, owner) = self.temporary_connection_store()?;
         if payload["ownerId"].as_i64() != Some(owner.user_id) {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Connection service account changed",
             ));
         }
@@ -416,8 +412,7 @@ impl RuntimeWorkRpcHandler {
         let account_gen = super::super::connection_host::account_generation();
         let (root, owner) = self.temporary_connection_store()?;
         if authenticated_owner != Some(owner.user_id) {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Connection approval requires the owner",
             ));
         }

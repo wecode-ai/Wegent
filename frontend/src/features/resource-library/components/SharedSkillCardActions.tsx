@@ -27,16 +27,8 @@ import {
   type ReferencedGhost,
 } from '@/apis/skills'
 import { Button } from '@/components/ui/button'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -274,34 +266,26 @@ export function SharedSkillCardActions({
         />
       )}
       {dialog?.type === 'delete' && (
-        <AlertDialog
+        <ConfirmationDialog
           open
           onOpenChange={open => {
             if (!open && !busy) setDialog(null)
           }}
+          title={t('skills.delete_confirm_title')}
+          description={t('skills.delete_confirm_message', { skillName })}
         >
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>{t('skills.delete_confirm_title')}</AlertDialogTitle>
-              <AlertDialogDescription>
-                {t('skills.delete_confirm_message', { skillName })}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel disabled={busy}>{t('actions.cancel')}</AlertDialogCancel>
-              <AlertDialogAction
-                className="bg-red-500"
-                disabled={busy}
-                onClick={event => {
-                  event.preventDefault()
-                  void remove()
-                }}
-              >
-                {t(busy ? 'actions.deleting' : 'actions.delete')}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+          <AlertDialogCancel disabled={busy}>{t('actions.cancel')}</AlertDialogCancel>
+          <AlertDialogAction
+            className="bg-red-500"
+            disabled={busy}
+            onClick={event => {
+              event.preventDefault()
+              void remove()
+            }}
+          >
+            {t(busy ? 'actions.deleting' : 'actions.delete')}
+          </AlertDialogAction>
+        </ConfirmationDialog>
       )}
       {(dialog?.type === 'view' || dialog?.type === 'delete_conflict') && (
         <SkillReferenceConflictDialog

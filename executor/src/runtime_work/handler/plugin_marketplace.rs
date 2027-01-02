@@ -11,6 +11,7 @@ use crate::services::capability_activation;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use toml_edit::DocumentMut;
+use wegent_protocol::JsonFields;
 
 mod manifest_read;
 use manifest_read::read_install_marketplace_name;
@@ -39,9 +40,9 @@ impl RuntimeWorkRpcHandler {
         params: Value,
     ) -> Result<Value, AppIpcError> {
         let name = string_field(&params, "marketplaceName")
-            .ok_or_else(|| AppIpcError::new("bad_request", "marketplaceName is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("marketplaceName is required"))?;
         let source_revision = string_field(&params, "sourceRevision")
-            .ok_or_else(|| AppIpcError::new("bad_request", "sourceRevision is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("sourceRevision is required"))?;
         let config = self.read_marketplace_config().await?;
         let marketplace = confirmed_marketplace_source(&config, &name, &source_revision)?;
         if marketplace["source_type"] != "git" {
@@ -88,15 +89,14 @@ impl RuntimeWorkRpcHandler {
         params: Value,
     ) -> Result<Value, AppIpcError> {
         let marketplace_name = string_field(&params, "marketplaceName")
-            .ok_or_else(|| AppIpcError::new("bad_request", "marketplaceName is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("marketplaceName is required"))?;
         let source_revision = string_field(&params, "sourceRevision")
-            .ok_or_else(|| AppIpcError::new("bad_request", "sourceRevision is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("sourceRevision is required"))?;
         let installations_revision = string_field(&params, "installationsRevision")
-            .ok_or_else(|| AppIpcError::new("bad_request", "installationsRevision is required"))?;
-        let confirmed: Vec<String> = serde_json::from_value(params["confirmedPluginIds"].clone())
-            .map_err(|_| {
-            AppIpcError::new("bad_request", "confirmedPluginIds must be a list")
-        })?;
+            .ok_or_else(|| AppIpcError::bad_request("installationsRevision is required"))?;
+        let confirmed: Vec<String> =
+            serde_json::from_value(params["confirmedPluginIds"].clone())
+                .map_err(|_| AppIpcError::bad_request("confirmedPluginIds must be a list"))?;
         if !native_cache_segment(&marketplace_name) {
             return Err(marketplace_management_error(
                 "Invalid Codex marketplace cache identity",
@@ -190,15 +190,14 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         let marketplace_id = string_field(&payload, "marketplaceId")
-            .ok_or_else(|| AppIpcError::new("bad_request", "marketplaceId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("marketplaceId is required"))?;
         if marketplace_id != WEWORK_PERSONAL_MARKETPLACE_ID {
-            return Err(AppIpcError::new(
-                "bad_request",
-                format!("Unsupported bundled plugin marketplace: {marketplace_id}"),
-            ));
+            return Err(AppIpcError::bad_request(format!(
+                "Unsupported bundled plugin marketplace: {marketplace_id}"
+            )));
         }
         let source = string_field(&payload, "source")
-            .ok_or_else(|| AppIpcError::new("bad_request", "source is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("source is required"))?;
         let _guard = self.bundled_plugin_marketplace_reconciliation.lock().await;
         let native_read = codex_app_server_restart_gate().read().await;
         let snapshot = self.bundled_marketplace_snapshot(&marketplace_id).await?;
@@ -282,10 +281,7 @@ impl RuntimeWorkRpcHandler {
                 ));
             }
         };
-        let added_name = added
-            .get("marketplaceName")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let added_name = added.get_str("marketplaceName").unwrap_or_default();
         if added_name != marketplace_id {
             return Err(AppIpcError::new(
                 "bundled_plugin_marketplace_reconciliation_failed",
@@ -715,20 +711,16 @@ fn confirm_marketplace_plugins(
 }
 
 fn marketplace_entry<'a>(response: &'a Value, marketplace_id: &str) -> Option<&'a Value> {
-    response
-        .get("marketplaces")
-        .and_then(Value::as_array)
-        .and_then(|marketplaces| {
-            marketplaces.iter().find(|marketplace| {
-                marketplace.get("name").and_then(Value::as_str) == Some(marketplace_id)
-            })
-        })
+    response.get_array("marketplaces").and_then(|marketplaces| {
+        marketplaces
+            .iter()
+            .find(|marketplace| marketplace.get_str("name") == Some(marketplace_id))
+    })
 }
 
 fn marketplace_source(marketplace: &Value) -> Option<String> {
     marketplace
-        .get("path")
-        .and_then(Value::as_str)
+        .get_str("path")
         .map(str::trim)
         .filter(|source| !source.is_empty())
         .map(str::to_owned)

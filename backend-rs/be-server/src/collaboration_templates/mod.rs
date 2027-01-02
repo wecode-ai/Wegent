@@ -56,8 +56,7 @@ impl SaveRequest {
                 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         });
         if invalid_id || invalid_creation {
-            return Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
+            return Err(FastApiError::unprocessable_entity(
                 "Invalid template write identity",
             ));
         }
@@ -79,7 +78,7 @@ fn internal(error: impl std::fmt::Display) -> FastApiError {
 }
 
 fn not_found() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Collaboration template not found")
+    FastApiError::not_found("Collaboration template not found")
 }
 
 fn collaboration(row: &Row) -> bool {
@@ -469,16 +468,14 @@ async fn save_template(
     name: String,
     body: Value,
 ) -> Result<Value, FastApiError> {
-    let request: SaveRequest = serde_json::from_value(body).map_err(|_| {
-        FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid template request")
-    })?;
+    let request: SaveRequest = serde_json::from_value(body)
+        .map_err(|_| FastApiError::unprocessable_entity("Invalid template request"))?;
     request.validate_identity()?;
     schema::validate(&request.document)?;
     if request.document["metadata"]["name"] != name
         || request.document["metadata"]["namespace"] != "default"
     {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "Personal templates must use their own default namespace",
         ));
     }
@@ -532,14 +529,12 @@ async fn save_template(
     let id = match outcome {
         SaveResult::Saved(id) => id,
         SaveResult::Deleted => {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
+            return Err(FastApiError::conflict(
                 "This template was deleted. Create a new template with the latest client or choose another name.",
             ));
         }
         SaveResult::Conflict => {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
+            return Err(FastApiError::conflict(
                 "Template name or version already exists; save under a new name or version",
             ));
         }

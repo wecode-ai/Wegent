@@ -14,7 +14,6 @@
 //! `CapabilityInstallation` rows, commits, replays the `expire_on_commit`
 //! refreshes, and renders the shared bindings response.
 
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult, MysqlTransaction};
 
 use crate::http_compat::FastApiError;
@@ -55,8 +54,7 @@ pub(super) async fn sync_bindings(
     let source = fetch_team_source(mysql, agent_id).await?;
     require_publish_permission(state, &source, user_id, user_role).await?;
     if source.kinds_user_id == 0 {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "System agents are globally available and do not need bindings",
         ));
     }
@@ -81,9 +79,7 @@ pub(super) async fn sync_bindings(
         .fetch_optional(refresh_kind_statement(source.kinds_id), ())
         .await
         .map_err(internal_error)?
-        .ok_or_else(|| {
-            FastApiError::detail(StatusCode::NOT_FOUND, "Capability resource not found")
-        })?;
+        .ok_or_else(|| FastApiError::not_found("Capability resource not found"))?;
     bindings_response(mysql, &source, user_id)
         .await
         .map_err(internal_error)
@@ -159,10 +155,7 @@ async fn authorized_namespaces(
             .any(|namespace| namespace.namespace_name == *name)
     });
     if missing {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Target group not found",
-        ));
+        return Err(FastApiError::not_found("Target group not found"));
     }
     for namespace in &namespaces {
         let name = &namespace.namespace_name;
@@ -230,7 +223,7 @@ where
             quote_literal(&requested.namespace_name)
         ), ()).await.map_err(internal_error)?
           .filter(|row: &DesiredNamespaceRow| row.namespace_id == requested.namespace_id)
-          .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Target group not found"))?;
+          .ok_or_else(|| FastApiError::not_found("Target group not found"))?;
         ensure_agent_access_binding(
             mysql,
             source,
@@ -517,8 +510,7 @@ where
     {
         return Ok(());
     }
-    Err(FastApiError::detail(
-        StatusCode::FORBIDDEN,
+    Err(FastApiError::forbidden(
         "Developer role is required to install into a group",
     ))
 }

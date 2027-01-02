@@ -24,10 +24,10 @@ fn db<T>(_: T) -> FastApiError {
     FastApiError::internal()
 }
 fn invalid(msg: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, msg.to_owned())
+    FastApiError::unprocessable_entity(msg.to_owned())
 }
 fn conflict(msg: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::CONFLICT, msg.to_owned())
+    FastApiError::conflict(msg.to_owned())
 }
 fn storage_error<T>(_: T) -> FastApiError {
     // The endpoint's `_raise_storage_unavailable` body for a
@@ -108,47 +108,35 @@ fn check_upload_envelope(content_length: Option<&str>, bytes: &[u8]) -> Result<(
         let length = raw
             .trim()
             .parse::<i64>()
-            .map_err(|_| FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid Content-Length"))?;
+            .map_err(|_| FastApiError::bad_request("Invalid Content-Length"))?;
         if length > MAX_BYTES as i64 {
-            return Err(FastApiError::detail(
-                StatusCode::PAYLOAD_TOO_LARGE,
+            return Err(FastApiError::payload_too_large(
                 "Smart app package is too large",
             ));
         }
     }
     if bytes.len() > MAX_BYTES {
-        return Err(FastApiError::detail(
-            StatusCode::PAYLOAD_TOO_LARGE,
+        return Err(FastApiError::payload_too_large(
             "Smart app package is too large",
         ));
     }
     if bytes.is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Smart app package is empty",
-        ));
+        return Err(FastApiError::bad_request("Smart app package is empty"));
     }
     Ok(())
 }
 
 fn verify_package(bytes: &[u8], size: i64, digest: &str) -> Result<(), FastApiError> {
     if bytes.len() as i64 != size {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Uploaded Smart app size changed",
-        ));
+        return Err(FastApiError::bad_request("Uploaded Smart app size changed"));
     }
     if bytes.len() > 50 * 1024 * 1024 {
-        return Err(FastApiError::detail(
-            StatusCode::PAYLOAD_TOO_LARGE,
+        return Err(FastApiError::payload_too_large(
             "Smart app package is too large",
         ));
     }
     if format!("{:x}", Sha256::digest(bytes)) != digest {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Uploaded Smart app hash changed",
-        ));
+        return Err(FastApiError::bad_request("Uploaded Smart app hash changed"));
     }
     Ok(())
 }

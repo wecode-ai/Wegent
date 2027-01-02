@@ -608,10 +608,7 @@ async fn start(
             .await;
         }
         Admission::Conflict => {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
-                "Request id already used",
-            ));
+            return Err(FastApiError::conflict("Request id already used"));
         }
         Admission::Retired => return Err(missing()),
         Admission::Active => {

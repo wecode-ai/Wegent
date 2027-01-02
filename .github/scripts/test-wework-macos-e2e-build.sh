@@ -193,7 +193,7 @@ cat >"$repo/bin/cargo" <<'EOF'
 set -euo pipefail
 echo executor >> "$BUILD_EVENTS"
 [[ "$*" == *"--config profile.release.package.wegent-executor.opt-level=$EXECUTOR_OPT_LEVEL" ]]
-if [[ "$WARM_EXECUTOR_TARGET" == true || "$EXECUTOR_OPT_LEVEL" != 0 ]]; then
+if [[ "$EXPECT_WARM" == true || "$EXECUTOR_OPT_LEVEL" != 0 ]]; then
   test -z "${CARGO_PROFILE_RELEASE_OPT_LEVEL:-}"
 else
   test "$CARGO_PROFILE_RELEASE_OPT_LEVEL" = "$EXECUTOR_OPT_LEVEL"
@@ -226,8 +226,10 @@ chmod +x "$repo/.github/scripts/build-macos-e2e-runtimes.sh" "$repo/bin/pnpm" "$
 
 verify_build() {
   local include_backend="$1" fail_runtime="$2" fail_install="$3" expected="$4" opt_level="${5:-3}"
-  local warm="${6:-false}" restored="${7:-false}"
-  local case_id="$include_backend-$fail_runtime-$fail_install-$opt_level-$warm-$restored"
+  local warm="${6:-false}" restored="${7:-false}" matched="${8:-}"
+  local primary=target-current
+  if [[ "$restored" == true ]]; then primary=""; fi
+  local case_id="$include_backend-$fail_runtime-$fail_install-$opt_level-$warm-$restored-$matched"
   local events="$temp_dir/build-$case_id.events" status=0
   touch "$events" "$temp_dir/output-$case_id"
   if [[ "$restored" == true ]]; then
@@ -238,7 +240,8 @@ verify_build() {
     cd "$repo"
     PATH="$repo/bin:$PATH" TEST_RUNTIME_ROOT="$temp_dir/runtime-$case_id" \
       BUILD_EVENTS="$events" INCLUDE_BACKEND="$include_backend" GITHUB_OUTPUT="$temp_dir/output-$case_id" \
-      EXECUTOR_OPT_LEVEL="$opt_level" WARM_EXECUTOR_TARGET="$warm" \
+      EXECUTOR_OPT_LEVEL="$opt_level" EXPECT_WARM="$warm" \
+      EXECUTOR_PRIMARY="$primary" EXECUTOR_MATCH="$matched" BACKEND_PRIMARY="" BACKEND_MATCH="" \
       WEWORK_EXECUTOR_TARGET_DIR="$temp_dir/target-$case_id" \
       FAIL_RUNTIME_BUILD="$fail_runtime" FAIL_DEPENDENCIES="$fail_install" \
       bash -e -o pipefail "$temp_dir/build.sh"
@@ -249,6 +252,11 @@ verify_build() {
     test ! -s "$temp_dir/output-$case_id"
   elif [[ "$status" == 0 ]]; then
     grep -Fxq "executor-opt-level=$opt_level" "$temp_dir/output-$case_id"
+    if [[ "$warm" == true ]]; then
+      ! grep -Fxq 'save-executor-target=true' "$temp_dir/output-$case_id" || exit 1
+    else
+      grep -Fxq 'save-executor-target=true' "$temp_dir/output-$case_id"
+    fi
   fi
 }
 
@@ -256,7 +264,9 @@ verify_build true 0 0 $'runtimes\npackage'
 verify_build true 1 0 runtimes
 verify_build false 0 0 $'executor\npackage' 0
 verify_build false 0 0 $'executor\npackage' 1
-verify_build false 0 0 $'executor\npackage' 1 true
+verify_build false 0 0 $'executor\npackage' 1 true false target-current
+verify_build false 0 0 $'executor\npackage' 0 true false target-current-run-42-1
+verify_build false 0 0 $'executor\npackage' 0 false false target-other-run-42-1
 verify_build false 0 0 package 0 false true
 verify_build false 1 0 executor 1
 verify_build false 0 1 executor 0

@@ -10,19 +10,14 @@ import { adminApis } from '@/apis/admin'
 import { ApiError } from '@/apis/client'
 import type { ConnectorImport, ConnectorProfile, ConnectorRelease } from '@/apis/connectorProfiles'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Input } from '@/components/ui/input'
 import { Tag } from '@/components/ui/tag'
 import { matchesConnectorAppQuery } from '@/features/settings/connectorAppSearch'
 import { useTranslation } from '@/hooks/useTranslation'
 import { ConnectorImportForm } from './ConnectorImportForm'
-import { useConnectorResource } from './useConnectorResource'
+import { useScopedResource } from '@/hooks/useScopedResource'
 
 interface ImportDialogProps {
   profile?: ConnectorProfile
@@ -55,7 +50,7 @@ export function ConnectorImportDialog({
   const [selected, setSelected] = useState<ConnectorRelease>()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const library = useConnectorResource(adminApis.getConnectorReleases, isCurrent)
+  const library = useScopedResource(adminApis.getConnectorReleases, isCurrent)
   const current = profile?.release
   const releases = useMemo(() => {
     const options = (library.data ?? []).filter(item => !current || item.piece === current.piece)
@@ -101,7 +96,7 @@ export function ConnectorImportDialog({
 
   return (
     <Dialog open onOpenChange={open => !open && !saving && onClose()}>
-      <DialogContent
+      <DialogPanel
         data-testid="connector-import-dialog"
         className="flex max-h-[92dvh] w-[calc(100%-1.5rem)] max-w-2xl flex-col gap-0 overflow-hidden rounded-xl p-0"
         closeButtonProps={{
@@ -111,25 +106,26 @@ export function ConnectorImportDialog({
           className:
             'flex items-center justify-center max-md:right-1 max-md:top-1 max-md:h-11 max-md:w-11',
         }}
+        heading={
+          selected
+            ? t('connector_apps.import.configure', { name: profile?.name ?? selected.name })
+            : profile
+              ? t('connector_apps.import.edit', { name: profile.name })
+              : t('connector_apps.import.title')
+        }
+        headerClassName="border-b border-border p-4 pr-12 text-left md:p-6 md:pr-12"
+        headingClassName="break-words leading-snug"
+        description={
+          selected ? (
+            <ReleaseIdentity release={selected} />
+          ) : current ? (
+            t('connector_apps.import.edit_hint', { version: current.version })
+          ) : (
+            t('connector_apps.import.choose_hint')
+          )
+        }
+        descriptionClassName="break-words text-text-secondary"
       >
-        <DialogHeader className="border-b border-border p-4 pr-12 text-left md:p-6 md:pr-12">
-          <DialogTitle className="break-words leading-snug">
-            {selected
-              ? t('connector_apps.import.configure', { name: profile?.name ?? selected.name })
-              : profile
-                ? t('connector_apps.import.edit', { name: profile.name })
-                : t('connector_apps.import.title')}
-          </DialogTitle>
-          <DialogDescription className="break-words text-text-secondary">
-            {selected ? (
-              <ReleaseIdentity release={selected} />
-            ) : current ? (
-              t('connector_apps.import.edit_hint', { version: current.version })
-            ) : (
-              t('connector_apps.import.choose_hint')
-            )}
-          </DialogDescription>
-        </DialogHeader>
         {selected ? (
           <ReleaseEditor
             key={selected.digest}
@@ -173,7 +169,7 @@ export function ConnectorImportDialog({
             )}
           </div>
         )}
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }
@@ -304,7 +300,7 @@ function ReleaseEditor({ release, profile, isCurrent, ...props }: ReleaseEditorP
     (signal: AbortSignal) => adminApis.getConnectorRelease(release.digest, signal),
     [release.digest]
   )
-  const detail = useConnectorResource(load, isCurrent)
+  const detail = useScopedResource(load, isCurrent)
   if (!detail.data) {
     return (
       <div className="space-y-3 p-4 md:p-6">

@@ -36,7 +36,6 @@ use crate::WorkspaceState;
 use crate::auth::SessionUser;
 use crate::http_compat::FastApiError;
 use crate::workspace_rendering::{ExecutionEnvironment, datetime_value, execution_environment};
-use brz_http_server::StatusCode;
 use brz_json::OpaqueJson;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 use chrono::NaiveDateTime;
@@ -406,7 +405,7 @@ async fn workspaces_list<M: Mysql>(
 /// The list read's MySQL failure: `500 {"detail": "Internal server error"}`.
 fn list_internal_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "workspaces dependency failure");
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 /// `access_role`: the owner always reports `Owner`; every other caller reports

@@ -5,7 +5,6 @@
 
 use std::sync::Arc;
 
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlTransaction;
 use serde::{Deserialize, Serialize};
 
@@ -42,23 +41,19 @@ fn metadata<'a>(
             super::document::mime_type(&extension)
         }
         _ => {
-            return Err(FastApiError::detail(
-                StatusCode::BAD_REQUEST,
-                format!(
-                    "Unsupported video format: {extension}. Supported formats: \
+            return Err(FastApiError::bad_request(format!(
+                "Unsupported video format: {extension}. Supported formats: \
                      .avi, .flv, .mkv, .mov, .mp4, .wmv"
-                ),
-            ));
+            )));
         }
     };
     let max_mb = crate::config::env_or_dotenv("MAX_UPLOAD_VIDEO_FILE_SIZE_MB")
         .and_then(|value| value.parse::<i64>().ok())
         .unwrap_or(1024);
     if request.file_size > max_mb.saturating_mul(1024 * 1024) {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!("Video file size exceeds maximum limit ({max_mb} MB)"),
-        ));
+        return Err(FastApiError::bad_request(format!(
+            "Video file size exceeds maximum limit ({max_mb} MB)"
+        )));
     }
     Ok(VideoMetadata {
         original_filename: &request.filename,
@@ -72,10 +67,7 @@ fn metadata<'a>(
 
 fn upload_failed(error: impl std::fmt::Display) -> FastApiError {
     tracing::error!(%error, "video metadata upload failed");
-    FastApiError::detail(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Failed to upload video metadata",
-    )
+    FastApiError::internal_server_error("Failed to upload video metadata")
 }
 
 #[brz_http_server::post("/api/attachments/upload-video-metadata")]

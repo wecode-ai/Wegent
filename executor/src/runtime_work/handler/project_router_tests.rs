@@ -2,6 +2,66 @@ use super::super::project_coordination_commands::tests::fixture;
 use super::*;
 
 #[tokio::test]
+async fn cloud_binding_denials_back_off_without_blocking_local_discovery_or_new_credentials() {
+    use axum::{http::HeaderMap, routing::get, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (_directory, handler, store, _, _) = fixture();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let hits = requests.clone();
+    let app = Router::new().route(
+        "/api/v1/me/project-coordinator-bindings",
+        get(move |headers: HeaderMap| {
+            hits.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if headers["authorization"] == "Bearer refreshed" {
+                    Ok(Json(json!({"contexts":[]})))
+                } else {
+                    Err(axum::http::StatusCode::UNAUTHORIZED)
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {
+        backend_url: format!("http://{}", listener.local_addr().unwrap()),
+        auth_token: "expired".into(),
+        ..Default::default()
+    });
+    let server = tokio::spawn(async { axum::serve(listener, app).await.unwrap() });
+
+    for (index, delay) in [30, 60, 120, 240, 300, 300].into_iter().enumerate() {
+        let (denied, concurrent) = tokio::join!(
+            handler.project_router_contexts(&store),
+            handler.project_router_contexts(&store),
+        );
+        assert_eq!(denied["errors"], concurrent["errors"]);
+        assert_eq!(denied["errors"][0]["code"], "cloud_request_failed");
+        assert_eq!(denied["errors"][0]["contextId"], "project:cloud");
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(delay - 5)).await;
+        let skipped = handler.clone().project_router_contexts(&store).await;
+        assert_eq!(skipped["contexts"].as_array().unwrap().len(), 1);
+        assert_eq!(requests.load(Ordering::SeqCst), index + 1);
+        if index < 5 {
+            tokio::time::advance(Duration::from_secs(5)).await;
+        }
+        tokio::time::resume();
+    }
+    handler
+        .backend_connection
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .auth_token = "refreshed".into();
+    let recovered = handler.project_router_contexts(&store).await;
+    assert_eq!(recovered["errors"], json!([]));
+    assert_eq!(requests.load(Ordering::SeqCst), 7);
+    server.abort();
+}
+
+#[tokio::test]
 async fn cloud_discovery_uses_the_registered_route_and_rejects_disconnected_targets() {
     use axum::{routing::get, Json, Router};
 

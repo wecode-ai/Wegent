@@ -4,6 +4,7 @@ import {
   canSearchPreview,
   canSwitchPreviewMode,
   isPreviewLinkAllowed,
+  observeGalleryImage,
   parsePreviewEvent,
 } from './protocol'
 import { createPreviewResourceBridge } from './resourceBridge'
@@ -141,4 +142,67 @@ describe('preview bridge boundaries', () => {
       bridge.dispose()
     }
   )
+})
+
+describe('image gallery touch navigation', () => {
+  it('only reports a displayed image after decoding the current page', async () => {
+    const post = vi.fn()
+    const valid = { decode: () => Promise.resolve() }
+    const stop = observeGalleryImage(valid, post)
+    expect(post).not.toHaveBeenCalled()
+    stop?.()
+    await Promise.resolve()
+    expect(post).not.toHaveBeenCalled()
+    observeGalleryImage({ decode: () => Promise.reject(new Error('Invalid SVG')) }, post)
+    await Promise.resolve()
+    expect(post).toHaveBeenCalledExactlyOnceWith({ type: 'error', message: '无法显示此图片' })
+    observeGalleryImage(valid, post)
+    await Promise.resolve()
+    expect(post).toHaveBeenLastCalledWith({ type: 'image-ready' })
+  })
+
+  it('accepts only horizontal swipes at fit and cancels pinches and interrupted drags', async () => {
+    const { imageSwipe } = await import('./imageSwipe')
+    let fit = true
+    const step = vi.fn()
+    const swipe = imageSwipe(() => fit, step)
+    const currentTarget = { style: { transform: '' } }
+    const at = (x: number, y = 100, fingers = 1) => {
+      const point = { clientX: x, clientY: y }
+      return {
+        currentTarget,
+        touches: Array(fingers).fill(point),
+        changedTouches: [point],
+      } as unknown as Parameters<typeof swipe.onTouchStartCapture>[0]
+    }
+    for (const [x, y] of [
+      [160, 104],
+      [120, 220],
+      [115, 110],
+    ]) {
+      swipe.onTouchStartCapture(at(180))
+      swipe.onTouchMoveCapture(at(x, y))
+      swipe.onTouchEndCapture(at(x, y, 0))
+    }
+    expect(step.mock.calls).toEqual([[1]])
+    fit = false
+    swipe.onTouchStartCapture(at(150))
+    swipe.onTouchEndCapture(at(265, 100, 0))
+    fit = true
+    swipe.onTouchStartCapture(at(180))
+    swipe.onTouchStartCapture(at(180, 110, 2))
+    swipe.onTouchEndCapture(at(55, 100, 0))
+    swipe.onTouchStartCapture(at(16))
+    swipe.onTouchEndCapture(at(110, 100, 0))
+    swipe.onTouchStartCapture(at(180))
+    swipe.onTouchMoveCapture(at(258))
+    expect(currentTarget.style.transform).toBe('translateX(78px)')
+    swipe.onTouchCancelCapture(at(260))
+    swipe.onTouchEndCapture(at(280, 100, 0))
+    expect(currentTarget.style.transform).toBe('')
+    expect(step).toHaveBeenCalledOnce()
+    swipe.onTouchStartCapture(at(120))
+    swipe.onTouchEndCapture(at(225, 100, 0))
+    expect(step.mock.calls).toEqual([[1], [-1]])
+  })
 })

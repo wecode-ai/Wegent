@@ -7,7 +7,6 @@
 //! application state.
 mod add;
 
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, Mysql};
 use chrono::NaiveDateTime;
 
@@ -140,7 +139,7 @@ impl ExecutionEnvironmentRow {
 
 fn internal_execution_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "cloud-projects execution-environments dependency failure");
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 /// The approved `Device` grants joined with `kinds`, ordered by
@@ -368,7 +367,7 @@ async fn execution_environments(
     .map_err(internal_execution_error)?
     .into_iter()
     .next()
-    .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Cloud project not found"))?;
+    .ok_or_else(|| FastApiError::not_found("Cloud project not found"))?;
     let workspace_id = access.workspace.id.clone();
     let metadata = access
         .project

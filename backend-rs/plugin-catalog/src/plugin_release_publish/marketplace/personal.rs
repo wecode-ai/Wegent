@@ -13,7 +13,6 @@ use crate::{
     http_compat::FastApiError,
     plugins_marketplace::{kind_name, legacy_kind_name},
 };
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlTransaction;
 use serde_json::{Value, json};
 
@@ -52,7 +51,7 @@ pub(crate) async fn publish(
         .await
         .map_err(database_error)?
         .filter(|plugin| plugin.owner_user_id == i64::from(user_id))
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Personal plugin not found"))?;
+        .ok_or_else(|| FastApiError::not_found("Personal plugin not found"))?;
     if plugin.visibility != "personal"
         || plugin.status == "deleted"
         || plugin.catalog_namespace != format!("personal/{user_id}")

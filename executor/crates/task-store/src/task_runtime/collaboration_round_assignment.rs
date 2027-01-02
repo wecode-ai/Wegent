@@ -3,11 +3,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use wegent_protocol::JsonFields;
 
 pub(super) fn round_owner(dispatched: &[Value]) -> Option<&Value> {
     dispatched
         .iter()
-        .find(|assignment| assignment["assignee_type"] == "human")
+        .find(|assignment| assignment.get_str("assignee_type") == Some("human"))
         .or_else(|| dispatched.first())
 }
 
@@ -25,14 +26,11 @@ pub(super) fn apply_round_assignee(
         return Ok(());
     };
     let (to_type, to_id, to_name, assignee_agent_id, assignee_user_id) =
-        match target.get("assignee_type").and_then(Value::as_str) {
+        match target.get_str("assignee_type") {
             Some("human") => {
-                let id = target
-                    .get("human_user_id")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| {
-                        TaskRuntimeError::Invalid("human assignment identity is missing".to_owned())
-                    })?;
+                let id = target.get_str("human_user_id").ok_or_else(|| {
+                    TaskRuntimeError::Invalid("human assignment identity is missing".to_owned())
+                })?;
                 let user_id = id.parse::<i64>().map_err(|_| {
                     TaskRuntimeError::Invalid(
                         "local collaboration human assignee identity must be a numeric user id"
@@ -42,28 +40,19 @@ pub(super) fn apply_round_assignee(
                 (
                     "user",
                     id.to_owned(),
-                    target
-                        .get("human_user_name")
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned),
+                    target.get_str("human_user_name").map(ToOwned::to_owned),
                     None,
                     Some(user_id),
                 )
             }
             _ => {
-                let id = target
-                    .get("agent_id")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| {
-                        TaskRuntimeError::Invalid("agent assignment identity is missing".to_owned())
-                    })?;
+                let id = target.get_str("agent_id").ok_or_else(|| {
+                    TaskRuntimeError::Invalid("agent assignment identity is missing".to_owned())
+                })?;
                 (
                     "agent",
                     id.to_owned(),
-                    target
-                        .get("agent_name")
-                        .and_then(Value::as_str)
-                        .map(ToOwned::to_owned),
+                    target.get_str("agent_name").map(ToOwned::to_owned),
                     Some(id.to_owned()),
                     None,
                 )

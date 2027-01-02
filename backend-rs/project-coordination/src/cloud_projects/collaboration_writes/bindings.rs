@@ -19,7 +19,7 @@ async fn attach_group(
             (group_id,workspace.to_string())).await.map_err(internal_error)?;
         source.ok_or_else(||FastApiError::not_found("Collaboration group not found"))?;
         grant_group(tx,group_id,"project",project_id,user.id).await.map_err(|err|if err.is_duplicate_key(){
-            FastApiError::detail(StatusCode::CONFLICT,"Collaboration group is already added to this Project")
+            FastApiError::conflict("Collaboration group is already added to this Project")
         }else{internal_error(err)})?;
         Ok(Completion::Commit(refresh(tx,group_id,workspace,project_id).await?))
     },FastApiError::internal).await?;

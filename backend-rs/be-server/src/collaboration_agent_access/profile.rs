@@ -35,8 +35,7 @@ impl Profile {
             || self.instructions.chars().count() > 50_000
             || self.version.is_empty()
         {
-            return Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
+            return Err(FastApiError::unprocessable_entity(
                 "Invalid collaboration agent profile",
             ));
         }
@@ -144,7 +143,7 @@ async fn update_profile(
             return Ok(Err(unavailable()));
         };
         if current.version != body.version {
-            return Ok(Err(FastApiError::detail(StatusCode::CONFLICT, "Agent profile changed")));
+            return Ok(Err(FastApiError::conflict("Agent profile changed")));
         }
         // Match TeamUpdate's optional labels representation. Only the category
         // key can change, including when it is the last key being removed.

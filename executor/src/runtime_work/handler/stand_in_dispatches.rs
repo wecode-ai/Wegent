@@ -376,8 +376,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(());
         };
         if config["enabled"] != true {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Stand-in dispatch is paused on this device",
             ));
         }

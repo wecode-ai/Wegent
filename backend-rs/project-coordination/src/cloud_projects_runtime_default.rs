@@ -18,7 +18,6 @@
 //! 4. the response returns the project id, user id, and the binding's
 //!    `parent_id` (the Runtime profile id) or `null` when no binding exists.
 mod write;
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
 use serde::Serialize;
 use wegent_backend_persistence::sql_support::quote_sql_literal;
@@ -97,14 +96,13 @@ async fn runtime_default(
     // `require_cloud_project_role(db, project_id, user_id, Viewer)`.
     let number: i64 = project_id
         .parse()
-        .map_err(|_| FastApiError::detail(StatusCode::NOT_FOUND, "Cloud project not found"))?;
+        .map_err(|_| FastApiError::not_found("Cloud project not found"))?;
     let repository = BoardSnapshotRepository::new(&state.mysql);
     let access = repository
         .require_cloud_project_role(number, user_id)
         .await
         .map_err(internal_error)?;
-    let access = access
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Cloud project not found"))?;
+    let access = access.ok_or_else(|| FastApiError::not_found("Cloud project not found"))?;
 
     if !has_permission(&access.role, "Viewer") {
         return Err(FastApiError::forbidden("Insufficient permission"));
@@ -125,7 +123,7 @@ async fn runtime_default(
 
 fn internal_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "cloud-projects runtime-default dependency failure");
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 #[cfg(test)]

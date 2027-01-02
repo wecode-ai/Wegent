@@ -4,21 +4,10 @@ import { useEffect, useState, useMemo } from 'react'
 import type { AdminUser } from '@/apis/admin'
 import { apiClient } from '@/apis/client'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from '@/components/ui/dialog'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { useTranslation } from '@/hooks/useTranslation'
 
 interface Selection {
@@ -84,13 +73,10 @@ export function ManagedPluginDialog({ user, close }: { user: AdminUser; close: (
         if (!open && !saving) close()
       }}
     >
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{t('managed_plugins.title')}</DialogTitle>
-          <DialogDescription>
-            {t('managed_plugins.description', { name: user.user_name })}
-          </DialogDescription>
-        </DialogHeader>
+      <DialogPanel
+        heading={t('managed_plugins.title')}
+        description={t('managed_plugins.description', { name: user.user_name })}
+      >
         {failed || loadError ? (
           <div role="alert">
             <p>{t(failed ? 'managed_plugins.save_error' : 'managed_plugins.load_error')}</p>
@@ -127,7 +113,7 @@ export function ManagedPluginDialog({ user, close }: { user: AdminUser; close: (
                   <label className="break-all text-sm" htmlFor={'plugin-' + id}>
                     {id}
                   </label>
-                  <Select
+                  <SelectField
                     disabled={saving}
                     value={selected}
                     onValueChange={value => {
@@ -136,30 +122,24 @@ export function ManagedPluginDialog({ user, close }: { user: AdminUser; close: (
                       else next[id] = value === 'on'
                       setDraft({ ...data, defaults: next })
                     }}
+                    className="min-h-11 md:min-h-9"
+                    id={'plugin-' + id}
+                    data-testid={'plugin-grant-' + id}
                   >
-                    <SelectTrigger
-                      className="min-h-11 md:min-h-9"
-                      id={'plugin-' + id}
-                      data-testid={'plugin-grant-' + id}
+                    <SelectItem data-testid={'plugin-off-' + id} value="off">
+                      {t('managed_plugins.off')}
+                    </SelectItem>
+                    <SelectItem
+                      data-testid={'plugin-optional-' + id}
+                      value="optional"
+                      disabled={!version}
                     >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem data-testid={'plugin-off-' + id} value="off">
-                        {t('managed_plugins.off')}
-                      </SelectItem>
-                      <SelectItem
-                        data-testid={'plugin-optional-' + id}
-                        value="optional"
-                        disabled={!version}
-                      >
-                        {t('managed_plugins.optional')} ({version ?? t('managed_plugins.missing')})
-                      </SelectItem>
-                      <SelectItem data-testid={'plugin-on-' + id} value="on" disabled={!version}>
-                        {t('managed_plugins.on')} ({version ?? t('managed_plugins.missing')})
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
+                      {t('managed_plugins.optional')} ({version ?? t('managed_plugins.missing')})
+                    </SelectItem>
+                    <SelectItem data-testid={'plugin-on-' + id} value="on" disabled={!version}>
+                      {t('managed_plugins.on')} ({version ?? t('managed_plugins.missing')})
+                    </SelectItem>
+                  </SelectField>
                 </div>
               )
             })}
@@ -203,7 +183,7 @@ export function ManagedPluginDialog({ user, close }: { user: AdminUser; close: (
             {t('common:actions.save')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

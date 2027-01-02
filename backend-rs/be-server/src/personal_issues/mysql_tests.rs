@@ -1002,7 +1002,7 @@ async fn verify(mysql: MysqlService) {
             &mut query,
             "1001",
             Some("another-issue"),
-            Some(&migrated[1]),
+            Some(std::slice::from_ref(&migrated[1])),
             HistoryPage::Latest { limit: 1 },
         )
         .await
@@ -1773,6 +1773,19 @@ async fn verify_project_collaborator_removal(state: &AppState) {
             .iter()
             .any(|issue| issue["id"] == "project-guest-issue")
     );
+    // A replica may still hold the previous project and its manual invitation.
+    for (parent, expected) in [("1001", true), ("1002", false)] {
+        let allowed =
+            wegent_project_coordination::loop_tasks::issue_invitation::permits_read_in_project(
+                mysql,
+                "project-guest-issue",
+                parent,
+                8,
+            )
+            .await
+            .unwrap();
+        assert_eq!(allowed, expected, "primary project {parent}");
+    }
     // A provider assignee snapshot must not replace an explicit invitation.
     for provider in ["gitlab", "github", "dingtalk_aitable"] {
         mysql.execute("UPDATE loop_items SET metadata=JSON_SET(metadata,'$.task_provider',?) WHERE id='1001'", (provider,)).await.unwrap();

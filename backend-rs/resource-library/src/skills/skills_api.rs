@@ -228,7 +228,7 @@ async fn download(
 fn attachment_header_error(
     error: brz_http_server::HeaderBlockError,
 ) -> crate::http_compat::FastApiError {
-    crate::http_compat::FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+    crate::http_compat::FastApiError::internal_server_error(error.to_string())
 }
 
 /// 403 body for system-skill download denial.

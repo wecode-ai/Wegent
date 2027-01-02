@@ -100,8 +100,7 @@ impl RuntimeWorkRpcHandler {
             self.read_cloud_project_issue(user, issue_id).await?
         };
         if issue["cloud_project_id"] != project {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Issue does not belong to this project",
             ));
         }
@@ -116,16 +115,10 @@ impl RuntimeWorkRpcHandler {
         let path = super::stand_in_issue_training::issue_path(&["v1", "loop-items", issue_id])?;
         let response = self.get_cloud_issue_as(user, &path).await?;
         if response.status() == reqwest::StatusCode::FORBIDDEN {
-            return Err(AppIpcError::new(
-                "permission_denied",
-                "Issue access was revoked",
-            ));
+            return Err(AppIpcError::permission_denied("Issue access was revoked"));
         }
         if response.status() == reqwest::StatusCode::NOT_FOUND {
-            return Err(AppIpcError::new(
-                "not_found",
-                "Issue is no longer available",
-            ));
+            return Err(AppIpcError::not_found("Issue is no longer available"));
         }
         Self::read_runtime_response(reqwest::Method::GET, &path, response).await
     }
@@ -137,10 +130,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<reqwest::Response, AppIpcError> {
         let connection = self.require_runtime_connection()?;
         if self.connected_runtime_user(&connection).await? != user {
-            return Err(AppIpcError::new(
-                "permission_denied",
-                "Issue account changed",
-            ));
+            return Err(AppIpcError::permission_denied("Issue account changed"));
         }
         let response =
             Self::runtime_request_on(&connection, reqwest::Method::GET, path, None).await?;
@@ -149,10 +139,7 @@ impl RuntimeWorkRpcHandler {
             || connection.backend_url != current.backend_url
             || connection.auth_token != current.auth_token
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
-                "Issue connection changed",
-            ));
+            return Err(AppIpcError::permission_denied("Issue connection changed"));
         }
         Ok(response)
     }
@@ -595,7 +582,7 @@ impl RuntimeWorkRpcHandler {
         }
         let user = origin["userId"]
             .as_i64()
-            .ok_or_else(|| AppIpcError::new("permission_denied", "Missing reply owner"))?;
+            .ok_or_else(|| AppIpcError::permission_denied("Missing reply owner"))?;
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         let settings = store
             .personal_stand_in(user, &self.device_id)

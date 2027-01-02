@@ -148,13 +148,10 @@ async fn parse(
 }
 
 fn unavailable() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "反馈通道异常，请联系开发者",
-    )
+    FastApiError::service_unavailable("反馈通道异常，请联系开发者")
 }
 fn conflict(message: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::CONFLICT, message)
+    FastApiError::conflict(message)
 }
 fn response(status: StatusCode, body: Value) -> Result<Response, FastApiError> {
     Ok(Response::owned_bytes(
@@ -188,10 +185,7 @@ async fn check_limit(
     if rate_limit::hit(redis, limit, &key, "/api/v1/feedback").await {
         return Ok(());
     }
-    Err(FastApiError::detail(
-        StatusCode::TOO_MANY_REQUESTS,
-        "Rate limit exceeded",
-    ))
+    Err(FastApiError::too_many_requests("Rate limit exceeded"))
 }
 
 #[brz_http_server::post("/api/v1/feedback", access = optional)]

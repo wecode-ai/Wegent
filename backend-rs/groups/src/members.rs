@@ -137,7 +137,7 @@ pub(super) async fn require_group(
         format!("SELECT {NAMESPACE_COLUMNS} \nFROM namespace \nWHERE namespace.name = ? AND namespace.is_active = true \n LIMIT 1"),
         (group_name,),
     ).await.map_err(internal)?.ok_or_else(|| match action {
-        Action::CreateSubgroup => FastApiError::detail(brz_http_server::StatusCode::BAD_REQUEST, format!("Parent group '{group_name}' does not exist")),
+        Action::CreateSubgroup => FastApiError::bad_request(format!("Parent group '{group_name}' does not exist")),
         _ => FastApiError::not_found("Group not found"),
     })?;
     let (required, denied) = match action {

@@ -67,10 +67,7 @@ struct Policy {
 }
 
 fn stale() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::CONFLICT,
-        "Invitation or authority changed. Refresh and review again.",
-    )
+    FastApiError::conflict("Invitation or authority changed. Refresh and review again.")
 }
 fn denied() -> FastApiError {
     FastApiError::forbidden("Agent agreement access denied")

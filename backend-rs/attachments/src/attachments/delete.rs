@@ -7,7 +7,6 @@
 
 use std::sync::Arc;
 
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlTransaction;
 use serde::Serialize;
 
@@ -21,14 +20,10 @@ struct DeletedAttachment {
 
 fn validate_deletion(context_type: &str, subtask_id: i64) -> Result<(), FastApiError> {
     if context_type != "attachment" {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Attachment not found",
-        ));
+        return Err(FastApiError::not_found("Attachment not found"));
     }
     if subtask_id > 0 {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "Cannot delete attachment that is linked to a message",
         ));
     }
@@ -37,7 +32,7 @@ fn validate_deletion(context_type: &str, subtask_id: i64) -> Result<(), FastApiE
 
 fn dependency_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "attachment deletion database operation failed");
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error")
+    FastApiError::internal_server_error("Internal Server Error")
 }
 
 #[brz_http_server::delete("/api/attachments/:attachment_id")]
@@ -53,7 +48,7 @@ async fn delete_attachment(
     )
     .await
     .map_err(dependency_error)?
-    .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Attachment not found"))?;
+    .ok_or_else(|| FastApiError::not_found("Attachment not found"))?;
     validate_deletion(&context.context_type, context.subtask_id)?;
 
     // The service repeats the owned lookup rather than trusting the route's row.
@@ -65,12 +60,7 @@ async fn delete_attachment(
     .await
     .map_err(dependency_error)?
     .filter(|context| context.subtask_id <= 0)
-    .ok_or_else(|| {
-        FastApiError::detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Failed to delete attachment",
-        )
-    })?;
+    .ok_or_else(|| FastApiError::internal_server_error("Failed to delete attachment"))?;
     remove_storage(state, &context).await;
     state
         .mysql
@@ -133,6 +123,7 @@ async fn clear_mysql_storage<T: MysqlTransaction>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[test]
     fn only_unlinked_attachments_can_be_deleted() {

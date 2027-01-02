@@ -13,15 +13,40 @@ vi.mock('expo-secure-store', () => ({
   },
 }))
 import { Animated, ScrollView } from 'react-native'
+import { DRAWER_DOCK_HORIZONTAL_INSET } from '@/domain/drawerLayout'
 import type { DeviceInfo } from '@/types/runtime'
 const scrollDeviceStrip = vi.hoisted(() => vi.fn())
 import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WorkspaceContext } from './workspaceContext'
+import { MobileWorkbenchTabs } from './MobileWorkbenchTabs'
+import { MobileWorkbenchTabs as IosWorkbenchTabs } from './MobileWorkbenchTabs.ios'
+import { WorkbenchDrawer } from './WorkbenchDrawer'
+import { WorkbenchDockRow } from './WorkbenchGlassControls'
 import { WorkbenchSidebar } from './WorkbenchSidebar'
+import { WorkbenchAppsScreen } from './WorkbenchTabPages'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+const navigation = vi.hoisted(() => ({
+  platform: 'ios',
+  focused: true,
+  viewport: { width: 393, height: 852 },
+  backHandlers: new Set<() => boolean>(),
+}))
+vi.mock('@react-navigation/native', () => ({
+  useIsFocused: () => navigation.focused,
+  useFocusEffect: (effect: React.EffectCallback) => React.useEffect(effect, [effect]),
+}))
+vi.mock('react-native-keyboard-controller', () => ({ useKeyboardState: () => false }))
+vi.mock('react-native-reanimated', () => ({
+  default: { View: 'AnimatedView' },
+  FadeInDown: { duration: () => ({}) },
+  ReduceMotion: { System: 'system' },
+  useAnimatedStyle: (compute: () => unknown) => compute(),
+  withSpring: (value: number) => value,
+}))
+vi.mock('expo-linear-gradient', () => ({ LinearGradient: 'LinearGradient' }))
 vi.mock('@expo/vector-icons/Ionicons', () => ({ default: 'Icon' }))
 vi.mock('react-native', () => ({
   Animated: {
@@ -45,12 +70,20 @@ vi.mock('react-native', () => ({
     View: 'AnimatedView',
   },
   BackHandler: {
-    addEventListener: () => ({ remove: vi.fn() }),
+    addEventListener: (_event: string, handler: () => boolean) => {
+      navigation.backHandlers.add(handler)
+      return { remove: () => navigation.backHandlers.delete(handler) }
+    },
   },
   Image: 'Image',
+  Keyboard: { dismiss: vi.fn() },
   Modal: 'Modal',
   PanResponder: { create: (config: unknown) => ({ panHandlers: config }) },
-  Platform: { OS: 'ios' },
+  Platform: {
+    get OS() {
+      return navigation.platform
+    },
+  },
   Pressable: 'Pressable',
   ScrollView: ({ ref, ...props }: { ref?: React.Ref<{ scrollTo: typeof scrollDeviceStrip }> }) => {
     React.useImperativeHandle(ref, () => ({ scrollTo: scrollDeviceStrip }))
@@ -58,7 +91,7 @@ vi.mock('react-native', () => ({
   },
   View: 'View',
   ActivityIndicator: 'ActivityIndicator',
-  useWindowDimensions: () => ({ width: 393, height: 852 }),
+  useWindowDimensions: () => navigation.viewport,
   StyleSheet: {
     create: (styles: unknown) => styles,
     hairlineWidth: 1,
@@ -71,7 +104,8 @@ vi.mock('react-native-paper', () => ({
   useTheme: () => ({ colors: {} }),
 }))
 vi.mock('react-native-safe-area-context', () => ({
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
+  SafeAreaView: 'SafeAreaView',
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }))
 vi.mock('./ConversationMenuNative', () => ({ ConversationMenuNative: 'NativeMenu' }))
 vi.mock('./LiquidGlass', () => ({
@@ -99,7 +133,150 @@ describe('sidebar connection retry', () => {
     if (renderer) await act(() => renderer.unmount())
     storedPins.clear()
     scrollDeviceStrip.mockClear()
+    navigation.platform = 'ios'
+    navigation.focused = true
+    vi.restoreAllMocks()
   })
+  it.each([
+    ['ios', IosWorkbenchTabs],
+    ['android', MobileWorkbenchTabs],
+  ] as const)(
+    'switches devices on a Home long press without opening the drawer on %s',
+    async (platform, Tabs) => {
+      navigation.platform = platform
+      const onSelectDevice = vi.fn()
+      const onSelectAllDevices = vi.fn()
+      const onRefreshDevices = vi.fn(async () => {})
+      const devices: DeviceInfo[] = [
+        computer,
+        { ...computer, id: 12, device_id: 'laptop', execution_target_id: 'laptop', name: 'Laptop' },
+        { ...computer, id: 13, device_id: 'away', execution_target_id: 'away', status: 'offline' },
+      ]
+      const page = (connected = true, scope = 'user-a') => (
+        <WorkbenchDrawer
+          accountScope={scope}
+          devicePinScope={scope}
+          userLabel="User"
+          devices={connected ? devices : undefined}
+          selectedDeviceId={null}
+          allDevicesSelected={false}
+          onSelectDevice={onSelectDevice}
+          onSelectAllDevices={onSelectAllDevices}
+          onRefreshDevices={onRefreshDevices}
+          onSettings={vi.fn()}
+          failures={[]}
+          onRetryFailure={vi.fn()}
+        >
+          <Tabs
+            renderHome={() => null}
+            renderAssistant={() => null}
+            renderApps={bottom => (
+              <WorkbenchAppsScreen bottomDockOffset={bottom} onSettings={vi.fn()} />
+            )}
+          />
+        </WorkbenchDrawer>
+      )
+      await act(() => {
+        renderer = create(page())
+      })
+      const find = (testID: string) => renderer.root.findByProps({ testID }).props
+      const tap = (id: string) => act(() => find(id).onPress())
+      const home = () => find('workbench-tab-home')
+      const hold = () =>
+        act(() =>
+          home().onLongPress({
+            nativeEvent: { pageX: 104, pageY: 820, locationX: 30, locationY: 20 },
+          })
+        )
+      const absent = (testID: string) =>
+        expect(renderer.root.findAllByProps({ testID })).toHaveLength(0)
+      const appDock = () => {
+        const row = renderer.root.findByType(WorkbenchDockRow).findByType(Animated.View)
+        const style = Object.assign({}, ...row.props.style.flat())
+        return { ...style, opacity: style.opacity.value }
+      }
+      const expectBottomSheet = () => {
+        const { left, right, bottom } = Object.assign({}, ...find('device-picker-sheet').style)
+        expect(left).toBe(8)
+        expect(right).toBe(left)
+        expect(bottom).toBe(8)
+        expect(find('device-picker-close').accessibilityLabel).toBe('关闭执行设备选择')
+      }
+      expect(find('workbench-tab-apps').onLongPress).toBeUndefined()
+      expect(find('workbench-tab-assistant').onLongPress).toBeUndefined()
+      await tap('workbench-tab-apps')
+      const dock = appDock()
+      expect(dock.opacity).toBe(1)
+      expect(dock.left ?? dock.paddingHorizontal).toBe(DRAWER_DOCK_HORIZONTAL_INSET)
+      await hold()
+      expectBottomSheet()
+      expect(appDock()).toEqual({ ...dock, opacity: 0 })
+      absent('workbench-sidebar')
+      absent('device-option-away')
+      expect(find('device-option-app-record-11').accessibilityState.selected).toBe(true)
+      expect(home().accessibilityState.selected).toBe(false)
+      if (platform === 'android') {
+        await act(() => {
+          expect([...navigation.backHandlers].at(-1)?.()).toBe(true)
+        })
+      } else await tap('device-picker-backdrop')
+      absent('device-picker-sheet')
+      expect(appDock()).toEqual(dock)
+      expect(find('workbench-tab-apps').accessibilityState.selected).toBe(true)
+      expect(onSelectDevice).not.toHaveBeenCalled()
+      await hold()
+      await tap('device-picker-close')
+      absent('device-picker-sheet')
+      expect(appDock()).toEqual(dock)
+      expect(find('workbench-tab-apps').accessibilityState.selected).toBe(true)
+      expect(onSelectDevice).not.toHaveBeenCalled()
+      expect(onSelectAllDevices).not.toHaveBeenCalled()
+      await hold()
+      await tap('device-option-laptop')
+      expect(onSelectDevice).toHaveBeenCalledExactlyOnceWith('laptop')
+      expect(home().accessibilityState.selected).toBe(true)
+      absent('device-picker-sheet')
+      await hold()
+      await tap('device-option-all')
+      expect(onSelectAllDevices).toHaveBeenCalledOnce()
+      absent('device-picker-sheet')
+      expect(onRefreshDevices).not.toHaveBeenCalled()
+
+      await tap('workbench-tab-apps')
+      await hold()
+      expect(appDock().opacity).toBe(0)
+      await act(() => renderer.update(page(false)))
+      absent('device-picker-sheet')
+      expect(appDock()).toEqual(dock)
+      expect(home().accessibilityActions).toBeUndefined()
+      // React Native needs the handler through release to suppress the ordinary tap.
+      await hold()
+      absent('device-picker-sheet')
+      expect(find('workbench-tab-apps').accessibilityState.selected).toBe(true)
+      await tap('workbench-tab-home')
+      expect(home().accessibilityState.selected).toBe(true)
+      await act(() => renderer.update(page()))
+      absent('device-picker-sheet')
+      await hold()
+      const pinReads = vi.spyOn(storedPins, 'get')
+      await act(() => renderer.update(page(true, 'user-b')))
+      absent('device-picker-sheet')
+      expect(pinReads).not.toHaveBeenCalled()
+      await act(() => home().onAccessibilityAction({ nativeEvent: { actionName: 'switchDevice' } }))
+      expectBottomSheet()
+      expect(pinReads).toHaveBeenCalledOnce()
+      expect(find('device-option-all')).toBeDefined()
+      navigation.focused = false
+      await act(() => renderer.update(page(true, 'user-b')))
+      navigation.focused = true
+      await act(() => renderer.update(page(true, 'user-b')))
+      absent('device-picker-sheet')
+      await tap('workbench-tab-assistant')
+      await tap('workbench-tab-home')
+      expect(home().accessibilityState.selected).toBe(true)
+      absent('device-picker-sheet')
+    }
+  )
   it('switches the selected workspace, closes the drawer and hides a cleared count', async () => {
     const select = vi.fn()
     const onDismiss = vi.fn()
@@ -297,6 +474,7 @@ describe('sidebar connection retry', () => {
       )
     })
     await act(() => renderer.root.findByProps({ testID: 'device-picker-trigger' }).props.onPress())
+    expect(renderer.root.findAllByProps({ testID: 'device-picker-close' })).toHaveLength(0)
     await act(() => renderer.root.findByProps({ testID: 'device-option-cloud-2' }).props.onPress())
     expect(onSelectDevice).toHaveBeenCalledWith('cloud-2')
     expect(onDismiss).toHaveBeenCalledTimes(1)

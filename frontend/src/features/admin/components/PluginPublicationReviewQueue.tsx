@@ -30,13 +30,8 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
 import { formatUTC8DateTime } from '@/lib/utils'
@@ -490,7 +485,7 @@ export default function PluginPublicationReviewQueue() {
               className="h-11"
               data-testid="plugin-publication-review-filter-submitter"
             />
-            <Select
+            <SelectField
               value={statusFilter}
               onValueChange={value => {
                 const nextStatus = value as PluginPublicationStatus | 'all'
@@ -501,24 +496,21 @@ export default function PluginPublicationReviewQueue() {
                   status: nextStatus === DEFAULT_STATUS ? null : nextStatus,
                 })
               }}
+              className="h-11"
+              data-testid="plugin-publication-review-filter-status"
             >
-              <SelectTrigger className="h-11" data-testid="plugin-publication-review-filter-status">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {STATUS_FILTERS.map(status => (
-                  <SelectItem key={status} value={status}>
-                    {status === 'all'
-                      ? t('marketplace_management.plugin_publications.filters.all_statuses')
-                      : t(`marketplace_management.plugin_publications.statuses.${status}`)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              {STATUS_FILTERS.map(status => (
+                <SelectItem key={status} value={status}>
+                  {status === 'all'
+                    ? t('marketplace_management.plugin_publications.filters.all_statuses')
+                    : t(`marketplace_management.plugin_publications.statuses.${status}`)}
+                </SelectItem>
+              ))}
+            </SelectField>
           </div>
 
           <div className="grid gap-2 lg:grid-cols-[180px_minmax(240px,1fr)_44px] lg:items-end">
-            <Select
+            <SelectField
               value={riskFilter}
               onValueChange={value => {
                 const nextRisk = value as PluginPublicationRiskLevel | 'all'
@@ -529,20 +521,17 @@ export default function PluginPublicationReviewQueue() {
                   risk: nextRisk === 'all' ? null : nextRisk,
                 })
               }}
+              className="h-11"
+              data-testid="plugin-publication-review-filter-risk"
             >
-              <SelectTrigger className="h-11" data-testid="plugin-publication-review-filter-risk">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {RISK_FILTERS.map(risk => (
-                  <SelectItem key={risk} value={risk}>
-                    {risk === 'all'
-                      ? t('marketplace_management.plugin_publications.filters.all_risks')
-                      : t(`marketplace_management.plugin_publications.risks.${risk}`)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              {RISK_FILTERS.map(risk => (
+                <SelectItem key={risk} value={risk}>
+                  {risk === 'all'
+                    ? t('marketplace_management.plugin_publications.filters.all_risks')
+                    : t(`marketplace_management.plugin_publications.risks.${risk}`)}
+                </SelectItem>
+              ))}
+            </SelectField>
 
             <div className="grid gap-2 sm:grid-cols-[auto_1fr_auto_1fr] sm:items-center">
               <Label

@@ -1,7 +1,7 @@
 //! Account-owned personal assistant definitions and atomic first-time initialization.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use brz_http_server::{Query, StatusCode};
+use brz_http_server::Query;
 use brz_mysql::{FromMysqlRow, Json, MysqlError, MysqlResult, MysqlService, MysqlTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -659,8 +659,7 @@ async fn get(
     let user = i64::from(user.id);
     if let Some(role) = query.0.role_id {
         if role != "@primary" && !valid_role_id(&role) {
-            return Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
+            return Err(FastApiError::unprocessable_entity(
                 "Invalid personal assistant role ID",
             ));
         }
@@ -722,8 +721,7 @@ async fn initialize(
     body: Initialize,
 ) -> Result<Value, FastApiError> {
     if !body.valid() {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Invalid personal assistant definitions",
         ));
     }
@@ -838,8 +836,7 @@ async fn update_definition(
                     .any(|definition| definition.role_id == id)
         })
     {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Invalid assistant instructions",
         ));
     }
@@ -850,10 +847,7 @@ async fn update_definition(
 }
 
 fn definition_conflict() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::CONFLICT,
-        "Assistant definition changed. Reload and try again.",
-    )
+    FastApiError::conflict("Assistant definition changed. Reload and try again.")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -870,23 +864,19 @@ async fn update_stop_intent(
     body: StopIntentChange,
 ) -> Result<Value, FastApiError> {
     if !body.valid() {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Invalid assistant stop intent",
         ));
     }
     match set_stop_intent(mysql, user, body).await.map_err(internal)? {
         StopIntentOutcome::Updated(view) => Ok(view),
-        StopIntentOutcome::DeviceNotFound => Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
+        StopIntentOutcome::DeviceNotFound => Err(FastApiError::not_found(
             "Device not found or not accessible",
         )),
-        StopIntentOutcome::AssistantNotFound => Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
+        StopIntentOutcome::AssistantNotFound => Err(FastApiError::not_found(
             "Personal assistant is not initialized",
         )),
-        StopIntentOutcome::Conflict => Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        StopIntentOutcome::Conflict => Err(FastApiError::conflict(
             "Assistant stop intent changed. Reload and try again.",
         )),
     }
@@ -990,22 +980,15 @@ async fn set_stop_intent(
 fn definition_storage_error(error: MysqlError) -> FastApiError {
     match &error {
         MysqlError::InvalidQuery { reason } if reason == "assistant_model_device" => {
-            FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Assistant model requires an owned device",
-            )
+            FastApiError::unprocessable_entity("Assistant model requires an owned device")
         }
         MysqlError::InvalidQuery { reason } if reason == "assistant_model_shared_bot" => {
-            FastApiError::detail(
-                StatusCode::CONFLICT,
+            FastApiError::conflict(
                 "Edit the shared assistant Team to change its execution device or model",
             )
         }
         MysqlError::InvalidQuery { reason } if reason == "assistant_acp_model_required" => {
-            FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Select a model for the assistant execution tool",
-            )
+            FastApiError::unprocessable_entity("Select a model for the assistant execution tool")
         }
         _ => internal(error),
     }

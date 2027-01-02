@@ -47,7 +47,6 @@ use serde_json::{Map, Value, json};
 
 use crate::http_compat::FastApiError;
 use crate::responses::dispatch::DispatchResources;
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlTransaction;
 use emitter::StatusUpdatingEmitter;
 
@@ -119,7 +118,7 @@ async fn apply_request(
             &request.event_type,
             &request.data,
         )
-        .map_err(|error| FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, error.0))?
+        .map_err(|error| FastApiError::internal_server_error(error.0))?
     else {
         return Ok(Outcome::Lifecycle);
     };

@@ -23,6 +23,7 @@ export const scriptTool = {
     'app.getState(options), app.query({role,name,text}), app.verify({window:{exists:true}}), ' +
     'app.click(target), app.typeText(text,target?), ' +
     'app.pressKey(key), app.scroll(target,direction,amount), app.setValue(target,value) or app.drag(from,to). ' +
+    'On a macOS Open sheet use app.selectOpenPanelFile({folder,name}) to select only, returning ready, reopen or unverified. ' +
     'Targets are element tokens, [x,y] or {role,name,nth?}. Use explicit IDs for ambiguous windows. ' +
     'No filesystem, network, clipboard, session changes or parallel actions.',
   annotations: {
@@ -201,8 +202,94 @@ const bootstrap = `
     const act = async (name, t, opts) => send(name, { ...opts, ...await target(t) })
     const pressKey = (key, t, opts) => act('press_key', t,
       { ...opts, key: Array.isArray(key) ? key.join('+') : key })
+    // Column view exposes file rows as AXTextField even though clicking one
+    // tries to focus an editor. Only navigate the list, never accept the sheet.
+    const selectOpenPanelFile = async ({folder, name}) => {
+      if (typeof folder !== 'string' || !folder || typeof name !== 'string' || !name) return 'unverified'
+      const initial = lower(name[0])
+      const inspect = async entered => {
+        // The native walk also counts nodes omitted from the result. Leave
+        // traversal headroom for ancestor columns, still cap accepted rows below.
+        const s = await getState({tree_format:'elements', max_depth:5, max_elements:4096, timeout_ms:6000})
+        const rows = s.elements
+        if (s.pid !== pid || s.window_id !== windowId || !Number.isSafeInteger(s.ui_tree_revision) ||
+            s.degraded || s.truncated !== false || s.elements_complete !== true ||
+            !Array.isArray(rows) || rows.length !== s.total_element_count ||
+            rows.length !== s.returned_element_count || rows.length > 2048 ||
+            rows[0]?.role !== 'AXSheet' || rows[0].automation_id !== 'open-panel') return
+        let where, ok, browser, list, parent
+        for (let i = 0; i < rows.length; i++) {
+          const r = rows[i]
+          if (r.element_index !== i || r.in_web_content || (i && r.role === 'AXSheet') ||
+              (r.role === 'AXTextField' && r.focused)) return
+          if (r.automation_id === 'where popup') {
+            if (where) return
+            where = r
+          } else if (r.automation_id === 'OKButton') {
+            if (ok) return
+            ok = r
+          } else if (r.automation_id === 'ColumnView') {
+            if (browser) return
+            browser = r
+          } else if (browser && r.parent_index === browser.element_index && r.role === 'AXList') {
+            parent = list
+            list = r
+          }
+        }
+        if (where?.role !== 'AXPopUpButton' || where.value !== folder ||
+            ok?.role !== 'AXButton' || typeof ok.enabled !== 'boolean' ||
+            browser?.role !== 'AXBrowser' || !list) return
+        // Type-select can be ignored while the folder, not its child column,
+        // owns the selection. Enter the column before moving to the next row.
+        let folderSelected = false
+        let first, second, file, unique = /^[a-z0-9]$/.test(initial)
+        for (const r of rows) {
+          if (r.parent_index !== list.element_index) {
+            if (!entered && !ok.enabled && parent && r.parent_index === parent.element_index &&
+                r.selected === true && r.role === 'AXTextField' && r.value === folder && r.label === folder)
+              folderSelected = true
+            continue
+          }
+          if (!first) first = r
+          else second ??= r
+          if (r.label === name) {
+            if (file) return
+            file = r
+          } else {
+            if (r.selected !== false && !(entered && r === first && r.selected === true)) return
+            if (lower(r.label).startsWith(initial)) unique = false
+          }
+        }
+        if (file?.role !== 'AXTextField' || file.value !== name || file.enabled !== true ||
+            !Array.isArray(file.actions) || !file.actions.includes('AXOpen')) return
+        const canStep = second === file && first.role === 'AXTextField' && first.enabled === true &&
+          first.value === first.label && typeof first.label === 'string' && first.label &&
+          Array.isArray(first.actions) && first.actions.includes('AXOpen')
+        if (entered) {
+          if (!canStep || first.label !== entered || first.selected !== true ||
+              file.selected !== false || !ok.enabled) return
+          return {key:'down', revision:s.ui_tree_revision}
+        }
+        if (file.selected === true) return {status:ok.enabled ? 'ready' : 'reopen'}
+        if (file.selected !== false || ok.enabled) return
+        if (folderSelected && (first === file || canStep))
+          return {key:'right', revision:s.ui_tree_revision, enter:canStep ? first.label : null}
+        return {key:unique ? initial : first === file ? 'right' : null, revision:s.ui_tree_revision}
+      }
+      const before = await inspect()
+      if (before?.status) return before.status
+      const key = before?.key
+      if (!key) return 'unverified'
+      await pressKey(key, null, {ui_tree_revision:before.revision})
+      if (before.enter) {
+        const step = await inspect(before.enter)
+        if (step?.key !== 'down') return 'unverified'
+        await pressKey(step.key, null, {ui_tree_revision:step.revision})
+      }
+      return (await inspect())?.status ?? 'unverified'
+    }
     return {
-      pid, windowId, name: appName, title, getState, query, pressKey, hotkey: pressKey,
+      selectOpenPanelFile, pid, windowId, name: appName, title, getState, query, pressKey, hotkey: pressKey,
       verify: (expect, opts) => send('verify_state', { ...opts, expect: Array.isArray(expect) ? expect : [expect] }),
       click: (t, opts) => act('click', t, opts),
       doubleClick: (t, opts) => act('click', t, { ...opts, count: 2 }),
@@ -220,11 +307,13 @@ const bootstrap = `
     value => { result = { __proto__: null, ok: true, value: value ?? null } },
     error => { result = { __proto__: null, ok: false, issue: codeFor(error) } }
   )
-  return reply => {
+  return (reply, degraded) => {
     if (reply !== undefined) {
       const request = pending
       pending = undefined
-      request.resolve(JSON.parse(reply))
+      const data = JSON.parse(reply)
+      if (degraded && data && typeof data === 'object') data.degraded = true
+      request.resolve(data)
       return
     }
     if (concurrent || (pending && result)) throw Error('Await calls one at a time')
@@ -364,6 +453,7 @@ async function run(
     if (budget <= 0 || performance.now() >= deadline) throw new ScriptError(TIME_LIMIT)
     signal.throwIfAborted()
     let reply = 'null'
+    let degraded = false
     if (name === 'sleep') {
       await delay(milliseconds('sleep.ms', args.ms, deadline - performance.now()), undefined, {
         signal,
@@ -374,6 +464,7 @@ async function run(
       const result = await call(name, args, signal)
       signal.throwIfAborted()
       if (result.isError) return result
+      degraded = name === 'get_window_state' && result.degraded
       reply = result.structuredJson ?? JSON.stringify(result.text)
       for (const image of result.images) {
         images.push(image)
@@ -385,7 +476,7 @@ async function run(
       throw new ScriptError('Desktop response too large')
     start = performance.now()
     using response = vm.newString(reply)
-    take(vm.callFunction(bridge, vm.undefined, response)).dispose()
+    take(vm.callFunction(bridge, vm.undefined, response, degraded ? vm.true : vm.false)).dispose()
   }
 }
 

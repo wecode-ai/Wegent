@@ -117,7 +117,7 @@ impl RuntimeWorkRpcHandler {
                 || (),
             )
             .map(|saved| saved.is_some())
-            .map_err(|_| AppIpcError::new("storage_error", "Cannot persist stopped manager"))
+            .map_err(|_| AppIpcError::storage_error("Cannot persist stopped manager"))
     }
 
     async fn stop_manager_preparation(
@@ -166,7 +166,7 @@ impl RuntimeWorkRpcHandler {
                     }
                 },
             )
-            .map_err(|_| AppIpcError::new("storage_error", "Cannot retire manager round"))?
+            .map_err(|_| AppIpcError::storage_error("Cannot retire manager round"))?
             .ok_or_else(unbound)
     }
 
@@ -195,7 +195,7 @@ fn busy() -> AppIpcError {
 }
 
 fn unbound() -> AppIpcError {
-    AppIpcError::new("not_found", "Manager dispatch binding was not found")
+    AppIpcError::not_found("Manager dispatch binding was not found")
 }
 
 pub(super) struct ManagerReply {
@@ -326,7 +326,7 @@ impl ManagerReply {
 }
 
 fn binding_error() -> AppIpcError {
-    AppIpcError::new("storage_error", "Cannot access manager reply binding")
+    AppIpcError::storage_error("Cannot access manager reply binding")
 }
 
 pub(super) struct ReplyReservation {

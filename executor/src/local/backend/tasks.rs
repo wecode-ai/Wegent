@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{future::Future, pin::Pin, sync::Arc};
+use wegent_protocol::JsonFields;
 
-use serde_json::Value;
 use wegent_execution_contracts::ipc::{
     BoxFuture, PlatformStopResult, PlatformTurn, RuntimeWorkHandler, TurnObserver,
 };
@@ -311,15 +311,8 @@ impl<E: AgentEngine, S: EventSink> TaskRunner for PlatformTaskAdapter<E, S> {
 }
 
 fn local_event_builder(request: &ExecutionRequest) -> ResponsesEventBuilder {
-    let model = request
-        .model_config
-        .get("model_id")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let validation_id = request
-        .validation_params
-        .get("validation_id")
-        .and_then(Value::as_str);
+    let model = request.model_config.get_str("model_id").unwrap_or("");
+    let validation_id = request.validation_params.get_str("validation_id");
     ResponsesEventBuilder::new(&request.task_id, &request.subtask_id, model)
         .with_message_id(request.message_id)
         .with_executor_info(
@@ -327,12 +320,7 @@ fn local_event_builder(request: &ExecutionRequest) -> ResponsesEventBuilder {
             request.executor_namespace.as_deref(),
         )
         .with_validation_id(validation_id)
-        .with_execution_attempt_id(
-            request
-                .extra
-                .get("execution_attempt_id")
-                .and_then(Value::as_str),
-        )
+        .with_execution_attempt_id(request.extra.get_str("execution_attempt_id"))
 }
 
 #[cfg(test)]

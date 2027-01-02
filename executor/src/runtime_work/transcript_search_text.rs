@@ -6,6 +6,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::OnceLock,
 };
+use wegent_protocol::JsonFields;
 
 use regex::Regex;
 use serde_json::{json, Value};
@@ -303,7 +304,7 @@ pub(super) fn codex_turn_search_regions_with_mode(
         .or_else(|| terminal.get("status"))
         .and_then(Value::as_str)
         .unwrap_or("done");
-    let error = terminal.get("error").and_then(Value::as_str);
+    let error = terminal.get_str("error");
     canonical_turn_search_regions_with_mode(
         &json!({"items":items, "status":status, "error":error}),
         &user_texts,
@@ -334,7 +335,7 @@ pub(super) fn canonical_turn_search_regions_with_mode(
         .or_else(|| turn.get("status"))
         .and_then(Value::as_str)
         .unwrap_or("done");
-    let error = turn.get("error").and_then(Value::as_str);
+    let error = turn.get_str("error");
     let mut regions = Vec::new();
     let mut start = 0;
     for (index, item) in items.iter().enumerate() {
@@ -763,25 +764,19 @@ fn is_plugin_workspace_result_line(line: &str) -> bool {
     ]
     .iter()
     .all(|key| result.get(key).is_some_and(Value::is_string));
-    result.get("schemaVersion").and_then(Value::as_f64) == Some(1.0)
+    result.get_f64("schemaVersion") == Some(1.0)
         && has_string_fields
         && result
-            .get("relativePath")
-            .and_then(Value::as_str)
+            .get_str("relativePath")
             .is_some_and(is_safe_relative_path)
+        && result.get_str("sha256").is_some_and(|hash| {
+            hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
         && result
-            .get("sha256")
-            .and_then(Value::as_str)
-            .is_some_and(|hash| {
-                hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-            })
-        && result
-            .get("listingType")
-            .and_then(Value::as_str)
+            .get_str("listingType")
             .is_some_and(|kind| matches!(kind, "plugin" | "skill"))
         && result
-            .get("status")
-            .and_then(Value::as_str)
+            .get_str("status")
             .is_some_and(|status| matches!(status, "ready" | "published" | "pending_review"))
 }
 

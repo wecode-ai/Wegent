@@ -10,14 +10,8 @@ import { listGroups } from '@/apis/groups'
 import { teamApis, type TeamResourceMember } from '@/apis/team'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
 import type { Team } from '@/types/api'
@@ -152,16 +146,15 @@ export function TeamChildNamespaceAuthorizationDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle>{t('teams.child_authorization.title')}</DialogTitle>
-          <DialogDescription>
-            {team
-              ? t('teams.child_authorization.description', { name: team.displayName || team.name })
-              : ''}
-          </DialogDescription>
-        </DialogHeader>
-
+      <DialogPanel
+        className="sm:max-w-lg"
+        heading={t('teams.child_authorization.title')}
+        description={
+          team
+            ? t('teams.child_authorization.description', { name: team.displayName || team.name })
+            : ''
+        }
+      >
         <div className="max-h-[360px] overflow-y-auto pr-1" data-testid="team-child-auth-list">
           {isLoading ? (
             <div className="flex items-center justify-center py-10 text-sm text-text-muted">
@@ -218,7 +211,7 @@ export function TeamChildNamespaceAuthorizationDialog({
             {t('actions.close')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

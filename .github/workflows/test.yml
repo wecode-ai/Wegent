@@ -1126,26 +1126,26 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-wegent-cli-v2-${{ hashFiles('wegent-cli/requirements.txt') }}
+          key: ${{ runner.os }}-pip-wegent-cli-v2-${{ hashFiles('packages/wegent-cli/requirements.txt') }}
           restore-keys: |
             ${{ runner.os }}-pip-wegent-cli-v2-
 
       - name: Install dependencies
-        working-directory: ./wegent-cli
+        working-directory: ./packages/wegent-cli
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install pytest pytest-cov pytest-mock
 
       - name: Run wegent unit tests
-        working-directory: ./wegent-cli
+        working-directory: ./packages/wegent-cli
         run: |
           pytest tests/ --ignore=tests/test_integration.py --cov=wegent --cov-report=xml --cov-report=term-missing -v
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v5
         with:
-          files: ./wegent-cli/coverage.xml
+          files: ./packages/wegent-cli/coverage.xml
           flags: wegent-cli
           name: wegent-cli-coverage
 
@@ -1230,14 +1230,14 @@ jobs:
           done
 
       - name: Install wegent dependencies
-        working-directory: ./wegent-cli
+        working-directory: ./packages/wegent-cli
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install pytest pytest-cov
 
       - name: Run wegent integration tests
-        working-directory: ./wegent-cli
+        working-directory: ./packages/wegent-cli
         env:
           WEGENT_TEST_SERVER: http://localhost:8000
         run: |

@@ -47,23 +47,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Progress } from '@/components/ui/progress'
 import {
   Download,
@@ -1264,22 +1251,17 @@ export function SkillListWithScope({
       )}
 
       {/* Delete confirmation dialog */}
-      <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('skills.delete_confirm_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('skills.delete_confirm_message', { skillName: skillToDelete?.name })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>{t('actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction onClick={handleDelete} disabled={deleting} className="bg-red-500">
-              {deleting ? t('actions.deleting') : t('actions.delete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmationDialog
+        open={deleteDialogOpen}
+        onOpenChange={setDeleteDialogOpen}
+        title={t('skills.delete_confirm_title')}
+        description={t('skills.delete_confirm_message', { skillName: skillToDelete?.name })}
+      >
+        <AlertDialogCancel disabled={deleting}>{t('actions.cancel')}</AlertDialogCancel>
+        <AlertDialogAction onClick={handleDelete} disabled={deleting} className="bg-red-500">
+          {deleting ? t('actions.deleting') : t('actions.delete')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
 
       {/* Upload Modal */}
       <SkillUploadModal
@@ -1343,33 +1325,29 @@ export function SkillListWithScope({
       )}
 
       {/* Update All Confirmation Dialog */}
-      <AlertDialog open={updateAllConfirmOpen} onOpenChange={setUpdateAllConfirmOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('skills.update_all_confirm_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('skills.update_all_confirm_message', { count: getGitSkills().length })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleUpdateAllFromGit}
-              className="bg-primary text-white hover:bg-primary/90"
-            >
-              {t('actions.confirm')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmationDialog
+        open={updateAllConfirmOpen}
+        onOpenChange={setUpdateAllConfirmOpen}
+        title={t('skills.update_all_confirm_title')}
+        description={t('skills.update_all_confirm_message', { count: getGitSkills().length })}
+      >
+        <AlertDialogCancel>{t('actions.cancel')}</AlertDialogCancel>
+        <AlertDialogAction
+          onClick={handleUpdateAllFromGit}
+          className="bg-primary text-white hover:bg-primary/90"
+        >
+          {t('actions.confirm')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
 
       {/* Update All Progress Dialog */}
       <Dialog open={updatingAllFromGit} onOpenChange={() => {}}>
-        <DialogContent className="sm:max-w-md" hideCloseButton>
-          <DialogHeader>
-            <DialogTitle>{t('skills.update_all_progress_title')}</DialogTitle>
-            <DialogDescription>{t('skills.update_all_progress_description')}</DialogDescription>
-          </DialogHeader>
+        <DialogPanel
+          className="sm:max-w-md"
+          hideCloseButton
+          heading={t('skills.update_all_progress_title')}
+          description={t('skills.update_all_progress_description')}
+        >
           {updateAllProgress && (
             <div className="space-y-4 py-4">
               {/* Progress bar */}
@@ -1411,7 +1389,7 @@ export function SkillListWithScope({
               </div>
             </div>
           )}
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
     </div>
   )

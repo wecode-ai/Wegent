@@ -14,21 +14,10 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import {
   GroupedModelSelect,
   type ModelCascadeLabels,
@@ -222,15 +211,17 @@ export function RentSubscriptionDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
+      <DialogPanel
+        className="max-w-lg max-h-[90vh] overflow-y-auto"
+        heading={
+          <>
             <Store className="h-5 w-5" />
             {t('market.rent_subscription')}
-          </DialogTitle>
-          <DialogDescription>{t('market.configure_rental')}</DialogDescription>
-        </DialogHeader>
-
+          </>
+        }
+        headingClassName="flex items-center gap-2"
+        description={t('market.configure_rental')}
+      >
         <div className="space-y-6 py-4">
           {/* Source subscription info */}
           <div className="rounded-lg border border-border bg-surface/50 p-4">
@@ -264,16 +255,11 @@ export function RentSubscriptionDialog({
           {/* Trigger type */}
           <div className="space-y-2">
             <Label>{t('trigger_type')}</Label>
-            <Select value={triggerType} onValueChange={handleTriggerTypeChange}>
-              <SelectTrigger>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="cron">{t('trigger_cron')}</SelectItem>
-                <SelectItem value="interval">{t('trigger_interval')}</SelectItem>
-                <SelectItem value="one_time">{t('trigger_one_time')}</SelectItem>
-              </SelectContent>
-            </Select>
+            <SelectField value={triggerType} onValueChange={handleTriggerTypeChange}>
+              <SelectItem value="cron">{t('trigger_cron')}</SelectItem>
+              <SelectItem value="interval">{t('trigger_interval')}</SelectItem>
+              <SelectItem value="one_time">{t('trigger_one_time')}</SelectItem>
+            </SelectField>
           </div>
 
           {/* Trigger config */}
@@ -305,16 +291,11 @@ export function RentSubscriptionDialog({
                   onChange={e => setIntervalValue(parseInt(e.target.value) || 1)}
                   className="w-24"
                 />
-                <Select value={intervalUnit} onValueChange={setIntervalUnit}>
-                  <SelectTrigger className="w-32">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="minutes">{t('unit_minutes')}</SelectItem>
-                    <SelectItem value="hours">{t('unit_hours')}</SelectItem>
-                    <SelectItem value="days">{t('unit_days')}</SelectItem>
-                  </SelectContent>
-                </Select>
+                <SelectField value={intervalUnit} onValueChange={setIntervalUnit} className="w-32">
+                  <SelectItem value="minutes">{t('unit_minutes')}</SelectItem>
+                  <SelectItem value="hours">{t('unit_hours')}</SelectItem>
+                  <SelectItem value="days">{t('unit_days')}</SelectItem>
+                </SelectField>
               </div>
             )}
             {triggerType === 'one_time' && (
@@ -359,7 +340,7 @@ export function RentSubscriptionDialog({
             {loading ? t('common:loading') : t('market.rent')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

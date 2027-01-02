@@ -21,6 +21,7 @@ export interface PreviewState {
   search: string
   wrap: boolean
   initialPosition: number
+  imageNavigation?: boolean
   theme: 'light' | 'dark'
   plantumlServerUrl: string
 }
@@ -73,6 +74,8 @@ export function canSearchPreview(
 
 export type PreviewEvent =
   | { type: 'ready' }
+  | { type: 'image-ready' }
+  | { type: 'image-step'; step: -1 | 1 }
   | { type: 'mode'; mode: 'preview' | 'source' }
   | { type: 'position'; value: number }
   | { type: 'link'; href: string }
@@ -86,6 +89,24 @@ export interface PreviewResourceResponse {
   error?: string
 }
 
+// FileViewer is ready when the image element is mounted, even if its bytes are invalid.
+export function observeGalleryImage(
+  image: Pick<HTMLImageElement, 'decode'> | null | undefined,
+  post: (event: PreviewEvent) => void
+) {
+  let active = true
+  const failed = () => {
+    if (active) post({ type: 'error', message: '无法显示此图片' })
+  }
+  if (!image) return failed()
+  void image.decode().then(() => {
+    if (active) post({ type: 'image-ready' })
+  }, failed)
+  return () => {
+    active = false
+  }
+}
+
 export function parsePreviewEvent(raw: string, token: string): PreviewEvent | null {
   let value: unknown
   try {
@@ -97,6 +118,9 @@ export function parsePreviewEvent(raw: string, token: string): PreviewEvent | nu
   const event = value as Record<string, unknown>
   if (event.token !== token || !token) return null
   if (event.type === 'ready') return { type: 'ready' }
+  if (event.type === 'image-ready') return { type: 'image-ready' }
+  if (event.type === 'image-step' && (event.step === 1 || event.step === -1))
+    return { type: 'image-step', step: event.step }
   if (event.type === 'mode' && (event.mode === 'preview' || event.mode === 'source'))
     return { type: 'mode', mode: event.mode }
   if (event.type === 'position' && typeof event.value === 'number' && Number.isFinite(event.value))

@@ -42,7 +42,7 @@ pub(super) fn offline_scope(params: &Value) -> Result<Option<PluginAccountScope>
     let Some(scope) = params.get("offline_plugin_scope") else {
         return Ok(None);
     };
-    let invalid = || AppIpcError::new("bad_request", "Invalid offline plugin account scope");
+    let invalid = || AppIpcError::bad_request("Invalid offline plugin account scope");
     if params.as_object().map(|fields| fields.len()) != Some(1) {
         return Err(invalid());
     }

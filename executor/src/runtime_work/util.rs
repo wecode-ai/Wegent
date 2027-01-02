@@ -6,6 +6,7 @@ use std::{
     path::{Component, Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
+use wegent_protocol::JsonFields;
 
 use serde_json::{json, Value};
 
@@ -236,11 +237,7 @@ pub(crate) fn apply_runtime_payload_metadata(request: &mut ExecutionRequest, pay
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|skill| {
-                skill
-                    .as_str()
-                    .or_else(|| skill.get("name").and_then(Value::as_str))
-            })
+            .filter_map(|skill| skill.as_str().or_else(|| skill.get_str("name")))
             .map(str::trim)
             .filter(|name| !name.is_empty())
             .fold(Vec::new(), |mut names, name| {
@@ -340,7 +337,7 @@ pub(super) fn stored_private_discussion(handle: &Value) -> bool {
 }
 
 fn private_context(fields: &serde_json::Map<String, Value>) -> bool {
-    fields.get("conversationContext").and_then(Value::as_str) == Some("private_discussion")
+    fields.get_str("conversationContext") == Some("private_discussion")
 }
 
 pub(crate) fn set_runtime_task_title(request: &mut ExecutionRequest, title: &str) {
@@ -995,8 +992,7 @@ pub(crate) fn bool_field(value: &Value, key: &str) -> Option<bool> {
 }
 
 pub(crate) fn item_type(item: &Value) -> String {
-    item.get("type")
-        .and_then(Value::as_str)
+    item.get_str("type")
         .unwrap_or("")
         .replace('_', "")
         .to_ascii_lowercase()
@@ -1077,8 +1073,7 @@ pub(crate) fn extract_text(item: &Value) -> Option<String> {
         }
     }
     let text = item
-        .get("content")
-        .and_then(Value::as_array)
+        .get_array("content")
         .into_iter()
         .flatten()
         .filter_map(transcript_part_text)
@@ -1096,7 +1091,7 @@ pub(crate) fn is_completed_plan_item(params: &Value) -> bool {
 }
 
 pub(crate) fn reasoning_content(item: &Value) -> Option<String> {
-    if let Some(summary) = item.get("summary").and_then(Value::as_array) {
+    if let Some(summary) = item.get_array("summary") {
         let text = summary
             .iter()
             .filter_map(|value| {

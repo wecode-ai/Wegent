@@ -10,6 +10,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     sync::Arc,
 };
+use wegent_protocol::JsonFields;
 
 #[cfg(not(test))]
 use std::sync::OnceLock;
@@ -482,9 +483,9 @@ pub(crate) fn manager_request_context(
         claims["type"] == "task_token"
             && claims["project_group_execution"] == true
             && claims["device_manager_execution_id"].is_null()
-            && claims["user_id"].as_i64().is_some_and(|id| {
-                id > 0 && Some(id) == request.extra.get("user_id").and_then(Value::as_i64)
-            })
+            && claims["user_id"]
+                .as_i64()
+                .is_some_and(|id| id > 0 && Some(id) == request.extra.get_i64("user_id"))
             && claims["task_id"]
                 .as_i64()
                 .is_some_and(|id| id > 0 && id.to_string() == request.task_id)
@@ -545,8 +546,7 @@ pub(crate) fn project_space_request_context(
     }
     context.principal_id = request
         .extra
-        .get("user_id")
-        .and_then(Value::as_i64)
+        .get_i64("user_id")
         .filter(|id| *id > 0)
         .map(|id| id.to_string());
     context.local_comment_origin = comments::local_stand_in_origin(request);
@@ -704,10 +704,7 @@ pub async fn run() -> Result<(), String> {
         request_count += 1;
         let response = match serde_json::from_str::<Value>(&line) {
             Ok(request) => {
-                let method = request
-                    .get("method")
-                    .and_then(Value::as_str)
-                    .unwrap_or("<missing>");
+                let method = request.get_str("method").unwrap_or("<missing>");
                 let tool = request
                     .pointer("/params/name")
                     .and_then(Value::as_str)
@@ -754,9 +751,7 @@ pub(crate) async fn handle_request_with_context(
     context: &SpaceMcpRequestContext,
 ) -> Option<McpResponse> {
     let id = request.get("id").cloned();
-    match request
-        .get("method")
-        .and_then(Value::as_str)
+    match request.get_str("method")
         .unwrap_or_default()
     {
         "notifications/initialized" => None,
@@ -924,7 +919,7 @@ pub(crate) fn decode_space_context_grant(encoded: &str) -> Option<SpaceContextGr
 fn context_scope_error(grant: &SpaceContextGrant, arguments: &Value) -> Option<String> {
     // Personal task context supplies defaults; only dispatch roles have delegated scope.
     let role = grant.role?;
-    if let Some(requested_space_id) = arguments.get("space_id").and_then(Value::as_str) {
+    if let Some(requested_space_id) = arguments.get_str("space_id") {
         if grant.space_id.as_deref().is_some_and(|space_id| {
             !requested_space_id.trim().is_empty() && requested_space_id != space_id
         }) {
@@ -932,7 +927,7 @@ fn context_scope_error(grant: &SpaceContextGrant, arguments: &Value) -> Option<S
         }
     }
     if role == SpaceContextRole::Executor {
-        if let Some(requested_item_id) = arguments.get("item_id").and_then(Value::as_str) {
+        if let Some(requested_item_id) = arguments.get_str("item_id") {
             if grant.item_id.as_deref().is_some_and(|item_id| {
                 !requested_item_id.trim().is_empty() && requested_item_id != item_id
             }) {
@@ -982,10 +977,10 @@ fn delivery_scope_error(
     address: &RuntimeTaskAddress,
     item_id: &str,
 ) -> Option<String> {
-    if delivery.get("loop_item_id").and_then(Value::as_str) != Some(item_id) {
+    if delivery.get_str("loop_item_id") != Some(item_id) {
         return Some("The requested Delivery is outside this Agent session".to_owned());
     }
-    if delivery.get("status").and_then(Value::as_str) != Some("draft") {
+    if delivery.get_str("status") != Some("draft") {
         return Some("Only a Delivery draft can be changed".to_owned());
     }
     let Some(source) = delivery.get("source_task_snapshot") else {
@@ -1018,7 +1013,7 @@ fn delivery_requirements(item: &Value, workflow_node_id: Option<&str>) -> Value 
             .and_then(|nodes| {
                 nodes
                     .iter()
-                    .find(|node| node.get("id").and_then(Value::as_str) == Some(node_id))
+                    .find(|node| node.get_str("id") == Some(node_id))
             })
     });
     json!({
@@ -1046,7 +1041,7 @@ fn local_workflow_stage_context(item: &Value, workflow_node_id: Option<&str>) ->
         nodes.and_then(|values| {
             values
                 .iter()
-                .find(|node| node.get("id").and_then(Value::as_str) == Some(node_id))
+                .find(|node| node.get_str("id") == Some(node_id))
         })
     });
     let dependency_ids = target
@@ -1061,7 +1056,7 @@ fn local_workflow_stage_context(item: &Value, workflow_node_id: Option<&str>) ->
             nodes.and_then(|values| {
                 values
                     .iter()
-                    .find(|node| node.get("id").and_then(Value::as_str) == Some(dependency_id))
+                    .find(|node| node.get_str("id") == Some(dependency_id))
             })
         })
         .map(|node| {
@@ -1072,7 +1067,7 @@ fn local_workflow_stage_context(item: &Value, workflow_node_id: Option<&str>) ->
                 "delivery_ids": node.get("delivery_ids").cloned().unwrap_or_else(|| json!([])),
                 "selected_sources": target
                     .and_then(|value| value.get("dependency_context"))
-                    .and_then(|value| value.get(node.get("id").and_then(Value::as_str).unwrap_or_default()))
+                    .and_then(|value| value.get(node.get_str("id").unwrap_or_default()))
                     .cloned()
                     .unwrap_or_else(|| json!(["final_result", "deliveries"])),
             })
@@ -1109,19 +1104,15 @@ fn selected_local_delivery_chat(
     let Some(selection) = selection else {
         return Ok(explicit.cloned());
     };
-    let mode = selection
-        .get("mode")
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            super::TaskRuntimeError::Invalid("chat_selection.mode is required".to_owned())
-        })?;
+    let mode = selection.get_str("mode").ok_or_else(|| {
+        super::TaskRuntimeError::Invalid("chat_selection.mode is required".to_owned())
+    })?;
     let mut comments = runtime.list_comments(project_id, item_id, 0)?;
     match mode {
         "all" => {}
         "latest" => {
             let count = selection
-                .get("count")
-                .and_then(Value::as_u64)
+                .get_u64("count")
                 .filter(|count| (1..=500).contains(count))
                 .ok_or_else(|| {
                     super::TaskRuntimeError::Invalid(
@@ -1134,8 +1125,7 @@ fn selected_local_delivery_chat(
         }
         "message_ids" => {
             let ids = selection
-                .get("message_ids")
-                .and_then(Value::as_array)
+                .get_array("message_ids")
                 .filter(|ids| !ids.is_empty() && ids.len() <= 500)
                 .ok_or_else(|| {
                     super::TaskRuntimeError::Invalid(
@@ -1339,8 +1329,7 @@ async fn call_individual_tool(
         }));
     }
     let requested_project_id = arguments
-        .get("space_id")
-        .and_then(Value::as_str)
+        .get_str("space_id")
         .map(ToOwned::to_owned)
         .or_else(|| default_project_id.clone());
     let delegation = if name == "assign_board_item"
@@ -1564,14 +1553,12 @@ async fn call_individual_tool(
                             let members = groups
                                 .iter()
                                 .flat_map(|group| {
-                                    group
-                                        .get("members")
-                                        .and_then(Value::as_array)
+                                    group.get_array("members")
                                         .into_iter()
                                         .flatten()
                                 })
                                 .filter(|member| {
-                                    member.get("kind").and_then(Value::as_str) == Some("human")
+                                    member.get_str("kind") == Some("human")
                                 })
                                 .filter_map(|member| {
                                     let id = member.get("id")?.as_str()?.trim();
@@ -1580,8 +1567,8 @@ async fn call_individual_tool(
                                     }
                                     Some(json!({
                                         "id": id,
-                                        "name": member.get("name").and_then(Value::as_str).unwrap_or(id),
-                                        "role": member.get("role").and_then(Value::as_str).unwrap_or("member"),
+                                        "name": member.get_str("name").unwrap_or(id),
+                                        "role": member.get_str("role").unwrap_or("member"),
                                         "capability": member.get("responsibility").or_else(|| member.get("capability")).and_then(Value::as_str).unwrap_or_default(),
                                     }))
                                 })
@@ -1892,13 +1879,11 @@ async fn call_individual_tool(
                                 item_id,
                                 DeliveryCreate {
                                     title: arguments
-                                        .get("title")
-                                        .and_then(Value::as_str)
+                                        .get_str("title")
                                         .unwrap_or_default()
                                         .to_owned(),
                                     markdown: arguments
-                                        .get("markdown")
-                                        .and_then(Value::as_str)
+                                        .get_str("markdown")
                                         .unwrap_or_default()
                                         .to_owned(),
                                     chat,
@@ -1921,8 +1906,7 @@ async fn call_individual_tool(
             match (item_id, delivery_id, file_path, address) {
                 (Ok(item_id), Ok(delivery_id), Ok(file_path), Ok(address)) => {
                     let relative_path = arguments
-                        .get("relative_path")
-                        .and_then(Value::as_str)
+                        .get_str("relative_path")
                         .or_else(|| {
                             Path::new(file_path)
                                 .file_name()
@@ -2020,8 +2004,7 @@ async fn call_individual_tool(
                         if name == "finalize_delivery" {
                             let input = super::DeliveryFinalize {
                                 fulfillments: arguments
-                                    .get("fulfillments")
-                                    .and_then(Value::as_array)
+                                    .get_array("fulfillments")
                                     .cloned()
                                     .unwrap_or_default(),
                                 runtime_origin: Some(address.clone()),
@@ -2063,18 +2046,9 @@ async fn call_individual_tool(
         },
         "list_table_records" => {
             let project_id = string_argument(&arguments, "space_id");
-            let query = arguments
-                .get("query")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            let cursor = arguments
-                .get("cursor")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
-            let limit = arguments
-                .get("limit")
-                .and_then(Value::as_i64)
-                .unwrap_or(100);
+            let query = arguments.get_str("query").map(ToOwned::to_owned);
+            let cursor = arguments.get_str("cursor").map(ToOwned::to_owned);
+            let limit = arguments.get_i64("limit").unwrap_or(100);
             match project_id {
                 Ok(project_id) => runtime
                     .aitable_list_records(
@@ -2242,8 +2216,7 @@ async fn local_update_issue_status(
         )
         .await?;
     if let Some(comment) = payload
-        .get("comment")
-        .and_then(Value::as_str)
+        .get_str("comment")
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
@@ -2368,8 +2341,7 @@ fn normalize_issue_status_decision(
         return Err("unsupported Issue status".to_owned());
     }
     let reason = arguments
-        .get("reason")
-        .and_then(Value::as_str)
+        .get_str("reason")
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| "reason is required".to_owned())?;
     let mut decision = json!({
@@ -2381,8 +2353,7 @@ fn normalize_issue_status_decision(
         "reason": reason,
     });
     if let Some(comment) = arguments
-        .get("comment")
-        .and_then(Value::as_str)
+        .get_str("comment")
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
@@ -2437,8 +2408,7 @@ async fn call_backend_tool(
         let grant = grant.ok_or_else(|| "Collaboration manager context is required".to_owned())?;
         let dispatch_id = manager_dispatch_id(Some(grant))?;
         let item_id = arguments
-            .get("item_id")
-            .and_then(Value::as_str)
+            .get_str("item_id")
             .or(grant.item_id.as_deref())
             .ok_or_else(|| "item_id is required".to_owned())?;
         let manager_agent_id = grant
@@ -2485,13 +2455,11 @@ async fn call_backend_tool(
             .filter(|value| value.is_object())
             .ok_or_else(|| "workflow plan is required".to_owned())?;
         let round_id = plan
-            .get("round_id")
-            .and_then(Value::as_str)
+            .get_str("round_id")
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| "workflow plan round_id is required".to_owned())?;
         let items = plan
-            .get("items")
-            .and_then(Value::as_array)
+            .get_array("items")
             .filter(|items| !items.is_empty())
             .ok_or_else(|| "workflow plan items must not be empty".to_owned())?;
         let response = backend_json(
@@ -2523,35 +2491,29 @@ async fn call_backend_tool(
             })
             .transpose()?;
         let human_receipts = response
-            .get("human_assignments")
-            .and_then(Value::as_array)
+            .get_array("human_assignments")
             .cloned()
             .unwrap_or_default();
         let mut assignments = Vec::with_capacity(items.len());
         let mut human_assignment_ids = Vec::new();
         for item in items {
             let assignee_type = item
-                .get("assignee_type")
-                .and_then(Value::as_str)
+                .get_str("assignee_type")
                 .ok_or_else(|| "Collaboration assignment assignee_type is required".to_owned())?;
             let assignment_id = item
-                .get("assignment_id")
-                .and_then(Value::as_str)
+                .get_str("assignment_id")
                 .filter(|value| !value.trim().is_empty())
                 .ok_or_else(|| "Collaboration assignment assignment_id is required".to_owned())?;
             let assignee_id = item
-                .get("assignee_id")
-                .and_then(Value::as_str)
+                .get_str("assignee_id")
                 .filter(|value| !value.trim().is_empty())
                 .ok_or_else(|| "Collaboration assignment assignee_id is required".to_owned())?;
             let title = item
-                .get("title")
-                .and_then(Value::as_str)
+                .get_str("title")
                 .filter(|value| !value.trim().is_empty())
                 .ok_or_else(|| "Collaboration assignment title is required".to_owned())?;
             let instructions = item
-                .get("instructions")
-                .and_then(Value::as_str)
+                .get_str("instructions")
                 .filter(|value| !value.trim().is_empty())
                 .ok_or_else(|| "Collaboration assignment instructions are required".to_owned())?;
             let assignee_type = if assignee_type == "investigator" {
@@ -2586,17 +2548,14 @@ async fn call_backend_tool(
             } else if assignee_type == "human" {
                 let receipt = human_receipts
                     .iter()
-                    .find(|receipt| {
-                        receipt.get("assignment_id").and_then(Value::as_str) == Some(assignment_id)
-                    })
+                    .find(|receipt| receipt.get_str("assignment_id") == Some(assignment_id))
                     .ok_or_else(|| {
                         format!(
                             "Backend did not persist human collaboration assignment {assignment_id}"
                         )
                     })?;
                 let human_assignment_id = receipt
-                    .get("human_assignment_id")
-                    .and_then(Value::as_str)
+                    .get_str("human_assignment_id")
                     .filter(|value| !value.trim().is_empty())
                     .ok_or_else(|| {
                         format!(
@@ -2620,10 +2579,9 @@ async fn call_backend_tool(
         let agent_assignment_count = assignments
             .iter()
             .filter(|assignment| {
-                assignment.get("assignee_type").and_then(Value::as_str) == Some("agent")
+                assignment.get_str("assignee_type") == Some("agent")
                     && assignment
-                        .get("agent_id")
-                        .and_then(Value::as_str)
+                        .get_str("agent_id")
                         .is_some_and(|value| !value.trim().is_empty())
             })
             .count();
@@ -2673,7 +2631,7 @@ async fn call_backend_tool(
         "list_spaces" => client.get(format!("{base}/cloud-projects")),
         "list_space_files" => {
             let mut request = client.get(format!("{base}/cloud-projects/{project_id}/files"));
-            if let Some(prefix) = arguments.get("prefix").and_then(Value::as_str) {
+            if let Some(prefix) = arguments.get_str("prefix") {
                 request = request.query(&[("prefix", prefix)]);
             }
             request
@@ -2757,7 +2715,7 @@ async fn call_backend_tool(
             return Ok(normalize_assignment_candidates(members, robots, teams));
         }
         "assign_board_item" => {
-            let notify = arguments.get("notify_assignee").and_then(Value::as_bool).unwrap_or(true);
+            let notify = arguments.get_bool("notify_assignee").unwrap_or(true);
             if let Some(run_id) = grant.and_then(|grant| grant.automation_run_id.as_deref()) {
                 client.post(format!("{base}/cloud-projects/{project_id}/automation-runs/{}/assign", encode_segment(run_id)))
                     .json(&json!({"assignee_type": arguments.get("assignee_type"), "assignee_id": arguments.get("assignee_id"), "notify_assignee": notify}))
@@ -2788,13 +2746,13 @@ async fn call_backend_tool(
                 encode_segment(task_id()?)
             ))
             .query(&[
-                ("after_sequence", arguments.get("after_sequence").and_then(Value::as_i64).unwrap_or(0)),
-                ("limit", arguments.get("limit").and_then(Value::as_i64).unwrap_or(200)),
+                ("after_sequence", arguments.get_i64("after_sequence").unwrap_or(0)),
+                ("limit", arguments.get_i64("limit").unwrap_or(200)),
             ]),
         "add_board_item_comment" => {
             let item = task_id()?;
             let mut body = json!({
-                "body": arguments.get("body").and_then(Value::as_str).unwrap_or_default(),
+                "body": arguments.get_str("body").unwrap_or_default(),
                 "mentions": arguments.get("mentions").cloned().unwrap_or_else(|| json!([])),
             });
             if let Some(target) = arguments.get("reply_to_comment_id") {
@@ -2843,7 +2801,7 @@ async fn call_backend_tool(
                     .map_err(|error| error.to_string())?,
             )
             .await?;
-            let node_id = binding.get("workflow_node_id").and_then(Value::as_str);
+            let node_id = binding.get_str("workflow_node_id");
             if name == "get_delivery_requirements" {
                 let item = backend_json(
                     client
@@ -2880,8 +2838,8 @@ async fn call_backend_tool(
                     encode_segment(task_id()?)
                 ))
                 .json(&json!({
-                    "title": arguments.get("title").and_then(Value::as_str).unwrap_or_default(),
-                    "markdown": arguments.get("markdown").and_then(Value::as_str).unwrap_or_default(),
+                    "title": arguments.get_str("title").unwrap_or_default(),
+                    "markdown": arguments.get_str("markdown").unwrap_or_default(),
                     "chat": arguments.get("chat").cloned().unwrap_or(Value::Null),
                     "chat_selection": arguments
                         .get("chat_selection")
@@ -2906,17 +2864,13 @@ async fn call_backend_tool(
                 return Err(error);
             }
             let bytes = fs::read(file_path).map_err(|error| error.to_string())?;
-            let relative_path = arguments
-                .get("relative_path")
-                .and_then(Value::as_str)
+            let relative_path = arguments.get_str("relative_path")
                 .or_else(|| Path::new(file_path).file_name().and_then(|value| value.to_str()))
                 .ok_or_else(|| "relative_path is required".to_owned())?;
-            let display_name = arguments
-                .get("display_name")
-                .and_then(Value::as_str)
+            let display_name = arguments.get_str("display_name")
                 .unwrap_or(relative_path);
             let mut part = reqwest::multipart::Part::bytes(bytes).file_name(display_name.to_owned());
-            if let Some(content_type) = arguments.get("content_type").and_then(Value::as_str) {
+            if let Some(content_type) = arguments.get_str("content_type") {
                 part = part.mime_str(content_type).map_err(|error| error.to_string())?;
             }
             let response = client
@@ -2944,7 +2898,7 @@ async fn call_backend_tool(
                 .map_err(|error| error.to_string())?;
             let delivery =
                 backend_delivery_detail(&client, &base, auth_token, delivery_id).await?;
-            if delivery.get("loop_item_id").and_then(Value::as_str) != Some(task_id()?) {
+            if delivery.get_str("loop_item_id") != Some(task_id()?) {
                 return Err("The requested Delivery is outside this Agent session".to_owned());
             }
             return Ok(delivery);
@@ -2956,14 +2910,12 @@ async fn call_backend_tool(
                 string_argument(arguments, "asset_id").map_err(|error| error.to_string())?;
             let delivery =
                 backend_delivery_detail(&client, &base, auth_token, delivery_id).await?;
-            if delivery.get("loop_item_id").and_then(Value::as_str) != Some(task_id()?)
-                || !delivery
-                    .get("assets")
-                    .and_then(Value::as_array)
+            if delivery.get_str("loop_item_id") != Some(task_id()?)
+                || !delivery.get_array("assets")
                     .is_some_and(|assets| {
                         assets
                             .iter()
-                            .any(|asset| asset.get("id").and_then(Value::as_str) == Some(asset_id))
+                            .any(|asset| asset.get_str("id") == Some(asset_id))
                     })
             {
                 return Err(
@@ -3044,13 +2996,13 @@ async fn call_backend_tool(
             let mut request = client.get(format!(
                 "{base}/cloud-projects/{project_id}/aitable/records"
             ));
-            if let Some(query) = arguments.get("query").and_then(Value::as_str) {
+            if let Some(query) = arguments.get_str("query") {
                 request = request.query(&[("query", query)]);
             }
-            if let Some(cursor) = arguments.get("cursor").and_then(Value::as_str) {
+            if let Some(cursor) = arguments.get_str("cursor") {
                 request = request.query(&[("cursor", cursor)]);
             }
-            if let Some(limit) = arguments.get("limit").and_then(Value::as_i64) {
+            if let Some(limit) = arguments.get_i64("limit") {
                 request = request.query(&[("limit", limit.to_string())]);
             }
             return backend_json(request.bearer_auth(auth_token).send().await.map_err(|e| e.to_string())?).await;
@@ -3083,14 +3035,14 @@ async fn call_backend_tool(
         "create_table_field" => client
             .post(format!("{base}/cloud-projects/{project_id}/aitable/fields"))
             .json(&json!({
-                "name": arguments.get("name").and_then(Value::as_str).unwrap_or_default(),
+                "name": arguments.get_str("name").unwrap_or_default(),
                 "type": arguments.get("field_type").or_else(|| arguments.get("type")).and_then(Value::as_str).unwrap_or_default(),
                 "config": arguments.get("config").cloned().unwrap_or_else(|| json!({})),
             })),
         "update_table_field" => {
             let field_id = string_argument(arguments, "field_id").map_err(|e| e.to_string())?;
             let mut payload = json!({});
-            if let Some(name) = arguments.get("name").and_then(Value::as_str) {
+            if let Some(name) = arguments.get_str("name") {
                 payload["name"] = json!(name);
             }
             if let Some(config) = arguments.get("config") {
@@ -3120,9 +3072,7 @@ async fn call_backend_tool(
             let file_path =
                 string_argument(arguments, "file_path").map_err(|error| error.to_string())?;
             let bytes = fs::read(file_path).map_err(|error| error.to_string())?;
-            let display_name = arguments
-                .get("display_name")
-                .and_then(Value::as_str)
+            let display_name = arguments.get_str("display_name")
                 .map(ToOwned::to_owned)
                 .or_else(|| {
                     Path::new(&file_path)
@@ -3199,11 +3149,7 @@ async fn call_backend_tool(
     let mut value = backend_json(response).await?;
     if name == "list_spaces" {
         return Ok(Value::Array(
-            value
-                .get("items")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default(),
+            value.get_array("items").cloned().unwrap_or_default(),
         ));
     }
     if name == "list_board_items" || name == "list_deliveries" {
@@ -3305,8 +3251,7 @@ fn normalize_assignment_candidates(members: Value, robots: Value, teams: Value) 
         })
         .collect::<Vec<_>>();
     let teams = teams
-        .get("items")
-        .and_then(Value::as_array)
+        .get_array("items")
         .into_iter()
         .flatten()
         .map(|team| {
@@ -4209,8 +4154,7 @@ fn cells_argument(
     value: &Value,
 ) -> Result<serde_json::Map<String, Value>, super::TaskRuntimeError> {
     value
-        .get("cells")
-        .and_then(Value::as_object)
+        .get_object("cells")
         .cloned()
         .filter(|cells| !cells.is_empty())
         .ok_or_else(|| super::TaskRuntimeError::Invalid("cells must not be empty".to_owned()))
@@ -4224,8 +4168,7 @@ fn binary_input_from_path(
         super::TaskRuntimeError::Invalid(format!("cannot read attachment file: {error}"))
     })?;
     let display_name = arguments
-        .get("display_name")
-        .and_then(Value::as_str)
+        .get_str("display_name")
         .filter(|value| !value.trim().is_empty())
         .map(ToOwned::to_owned)
         .or_else(|| {
@@ -4240,8 +4183,7 @@ fn binary_input_from_path(
     Ok(BinaryInput {
         display_name,
         content_type: arguments
-            .get("content_type")
-            .and_then(Value::as_str)
+            .get_str("content_type")
             .filter(|value| !value.trim().is_empty())
             .map(ToOwned::to_owned),
         base64: STANDARD.encode(bytes),
@@ -4253,8 +4195,7 @@ fn copy_attachment_if_requested(
     source_path: &str,
 ) -> Result<String, super::TaskRuntimeError> {
     let Some(output_path) = arguments
-        .get("output_path")
-        .and_then(Value::as_str)
+        .get_str("output_path")
         .filter(|value| !value.trim().is_empty())
     else {
         return Ok(source_path.to_owned());
@@ -4277,8 +4218,7 @@ fn attachment_output_path(
     attachment_id: &str,
 ) -> Result<PathBuf, super::TaskRuntimeError> {
     if let Some(output_path) = arguments
-        .get("output_path")
-        .and_then(Value::as_str)
+        .get_str("output_path")
         .filter(|value| !value.trim().is_empty())
     {
         return Ok(PathBuf::from(output_path));

@@ -6,14 +6,8 @@
 
 import React from 'react'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { useTranslation } from '@/hooks/useTranslation'
 
 interface TeamModeChangeDialogProps {
@@ -33,11 +27,10 @@ export default function TeamModeChangeDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{t('common:team.mode_change_confirm_title')}</DialogTitle>
-          <DialogDescription>{t('common:team.mode_change_confirm_message')}</DialogDescription>
-        </DialogHeader>
+      <DialogPanel
+        heading={t('common:team.mode_change_confirm_title')}
+        description={t('common:team.mode_change_confirm_message')}
+      >
         <DialogFooter>
           <Button variant="secondary" onClick={onCancel}>
             {t('common:common.cancel')}
@@ -46,7 +39,7 @@ export default function TeamModeChangeDialog({
             {t('common:common.confirm')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

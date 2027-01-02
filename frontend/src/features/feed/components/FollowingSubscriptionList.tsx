@@ -26,16 +26,8 @@ import { toast } from 'sonner'
 import { useTranslation } from '@/hooks/useTranslation'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { subscriptionApis } from '@/apis/subscription'
 import type {
   FollowingSubscriptionResponse,
@@ -371,32 +363,24 @@ export function FollowingSubscriptionList({ followType }: FollowingSubscriptionL
       </div>
 
       {/* Unfollow Confirmation Dialog */}
-      <AlertDialog
+      <ConfirmationDialog
         open={pendingUnfollow !== null}
         onOpenChange={open => {
           if (!open) setPendingUnfollow(null)
         }}
+        title={t('unfollow_confirm_title')}
+        description={t('unfollow_confirm_message', {
+          name: pendingUnfollow?.subscription.display_name,
+        })}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('unfollow_confirm_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('unfollow_confirm_message', {
-                name: pendingUnfollow?.subscription.display_name,
-              })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleConfirmUnfollow}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              {t('unfollow')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+        <AlertDialogAction
+          onClick={handleConfirmUnfollow}
+          className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+        >
+          {t('unfollow')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
 
       {/* History Dialog */}
       <DiscoverHistoryDialog

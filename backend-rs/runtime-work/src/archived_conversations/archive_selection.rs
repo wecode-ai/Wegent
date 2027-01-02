@@ -10,7 +10,6 @@ use crate::{
     runtime_work::list_runtime_work,
     workspace_prepare::require_active_project,
 };
-use brz_http_server::StatusCode;
 use serde_json::{Value, json};
 
 fn positive_id(value: &mut Value) -> Result<(), Issue> {
@@ -46,8 +45,7 @@ fn selector(body: &mut Value) -> Result<(Option<i64>, Option<&str>), FastApiErro
     let project_id = body[id].as_i64();
     let project_key = body[key].as_str().filter(|s| !s.is_empty());
     if project_id.is_none() && project_key.is_none() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "projectId or runtimeProjectKey is required",
         ));
     }
@@ -75,6 +73,7 @@ mod tests {
         RuntimeDeviceWorkspace, RuntimeProjectRef, RuntimeProjectWork, RuntimeWorkListResponse,
         local_task_summary,
     };
+    use brz_http_server::StatusCode;
 
     #[test]
     fn selector_checks_both_aliases_and_rejects_empty_scope() {

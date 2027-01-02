@@ -18,8 +18,6 @@
 //!
 //! The publishing permission check also governs Team binding management.
 
-use brz_http_server::StatusCode;
-
 use crate::ResourceLibraryState;
 use crate::auth::SessionUser;
 use crate::http_compat::FastApiError;
@@ -71,10 +69,7 @@ pub(in crate::resource_library_listings) async fn require_publish_permission(
             return Ok(());
         }
     }
-    Err(FastApiError::detail(
-        StatusCode::FORBIDDEN,
-        "Publish permission denied",
-    ))
+    Err(FastApiError::forbidden("Publish permission denied"))
 }
 
 /// `get_manageable_publication`.
@@ -89,9 +84,7 @@ async fn get_manageable_publication(
     let row = fetch_source(mysql, listing_id)
         .await
         .map_err(internal_error)?
-        .ok_or_else(|| {
-            FastApiError::detail(StatusCode::NOT_FOUND, "Capability resource not found")
-        })?;
+        .ok_or_else(|| FastApiError::not_found("Capability resource not found"))?;
     require_publish_permission(state, &row, user_id, &user.role).await?;
     project_listing(
         mysql,
@@ -225,9 +218,8 @@ async fn publication_by_source(
 ) -> Result<Listing, FastApiError> {
     let (resource_type, source_name, source_namespace) = query.validated()?;
     let ns = source_namespace.as_str();
-    let (_, kind) = super::super::models::resource_type_entry(&resource_type).ok_or_else(|| {
-        FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid resource type")
-    })?;
+    let (_, kind) = super::super::models::resource_type_entry(&resource_type)
+        .ok_or_else(|| FastApiError::unprocessable_entity("Invalid resource type"))?;
     let uid = i64::from(user.id);
     let row: KindRow = state
         .mysql
@@ -237,9 +229,7 @@ async fn publication_by_source(
         )
         .await
         .map_err(internal_error)?
-        .ok_or_else(|| {
-            FastApiError::detail(StatusCode::NOT_FOUND, "Capability resource not found")
-        })?;
+        .ok_or_else(|| FastApiError::not_found("Capability resource not found"))?;
     require_publish_permission(state, &row, uid, &user.role).await?;
     let erp = ErpContext {
         erp: state.erp.as_ref(),
@@ -275,6 +265,7 @@ fn source_identity_limits_default_namespace_and_admin_templates() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     /// Before this migration the route was selected for Rust without a
     /// registered handler, so the gateway answered the recorded request with

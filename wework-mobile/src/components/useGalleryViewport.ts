@@ -1,5 +1,13 @@
 import type { LegendListRef } from '@legendapp/list/react-native'
-import { createContext, useContext, useEffect, useMemo, useState, type RefObject } from 'react'
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type RefObject,
+} from 'react'
 
 export const imageHeight = 280
 export const imageGap = 10
@@ -7,18 +15,60 @@ export const imageStep = imageHeight + imageGap
 
 // A single LegendList row may contain an entire gallery. Observe the list's own
 // coordinates and only mount the visible slots plus one neighboring image.
-export function useGalleryViewport(list: RefObject<LegendListRef | null>, topInset: number) {
+export function useGalleryViewport(
+  list: RefObject<LegendListRef | null>,
+  topInset: number,
+  dataKey: string
+) {
+  const selections = useMemo(createSelections, [dataKey])
   return useMemo(() => {
     const listeners = new Set<() => void>()
     return {
       list,
+      selections,
       topInset,
       listeners,
       notify() {
         for (const update of listeners) update()
       },
     }
-  }, [list, topInset])
+  }, [list, topInset, selections])
+}
+
+function createSelections() {
+  const indices = new Map<string, number>()
+  const listeners = new Map<string, Set<() => void>>()
+  return (key: string) => ({
+    get: () => indices.get(key) ?? 0,
+    subscribe(listener: () => void) {
+      const group = listeners.get(key) ?? new Set<() => void>()
+      group.add(listener)
+      listeners.set(key, group)
+      return () => {
+        group.delete(listener)
+        if (!group.size) listeners.delete(key)
+      }
+    },
+    select(next: number) {
+      if ((indices.get(key) ?? 0) === next) return
+      if (next) indices.set(key, next)
+      else indices.delete(key)
+      listeners.get(key)?.forEach(listener => listener())
+    },
+  })
+}
+
+// A preview can outlive its virtualized row. Only notify that message when it returns.
+export function useGallerySelection(messageId: string, scope: string) {
+  const selections = useContext(GalleryViewportContext)?.selections
+  const selection = useMemo(
+    () => (selections ?? createSelections())(JSON.stringify([scope, messageId])),
+    [selections, messageId, scope]
+  )
+  return [
+    useSyncExternalStore(selection.subscribe, selection.get, selection.get),
+    selection.select,
+  ] as const
 }
 
 export const GalleryViewportContext = createContext<ReturnType<typeof useGalleryViewport> | null>(

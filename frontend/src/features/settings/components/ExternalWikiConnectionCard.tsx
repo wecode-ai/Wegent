@@ -13,16 +13,8 @@ import {
   type WikiConnectionSummary,
   type WikiConnectorOption,
 } from '@/apis/wiki'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -393,45 +385,41 @@ export default function ExternalWikiConnectionCard() {
         </Button>
       </div>
 
-      <AlertDialog
+      <ConfirmationDialog
         open={deleteDialogOpen}
         onOpenChange={open => {
           if (!deleting) setDeleteDialogOpen(open)
         }}
+        title={t('common:wiki.delete_confirm_title')}
+        description={
+          <>
+            {t('common:wiki.delete_confirm_message', {
+              name: displayName || 'Wiki',
+            })}
+            <span className="mt-2 block">{t('common:wiki.delete_reference_hint')}</span>
+          </>
+        }
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('common:wiki.delete_confirm_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('common:wiki.delete_confirm_message', {
-                name: displayName || 'Wiki',
-              })}
-              <span className="mt-2 block">{t('common:wiki.delete_reference_hint')}</span>
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              className="bg-error hover:bg-error/90"
-              disabled={deleting}
-              onClick={event => {
-                event.preventDefault()
-                void handleDelete()
-              }}
-              data-testid="wiki-confirm-delete-connection-button"
-            >
-              {deleting ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  {t('wiki.deleting')}
-                </>
-              ) : (
-                t('wiki.delete')
-              )}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        <AlertDialogCancel disabled={deleting}>{t('common:actions.cancel')}</AlertDialogCancel>
+        <AlertDialogAction
+          className="bg-error hover:bg-error/90"
+          disabled={deleting}
+          onClick={event => {
+            event.preventDefault()
+            void handleDelete()
+          }}
+          data-testid="wiki-confirm-delete-connection-button"
+        >
+          {deleting ? (
+            <>
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              {t('wiki.deleting')}
+            </>
+          ) : (
+            t('wiki.delete')
+          )}
+        </AlertDialogAction>
+      </ConfirmationDialog>
     </div>
   )
 }

@@ -12,8 +12,7 @@ use wegent_local_task_store::StandInProfileDraft;
 mod tests;
 
 pub(super) fn owner_scope_required() -> AppIpcError {
-    AppIpcError::new(
-        "permission_denied",
+    AppIpcError::permission_denied(
         "Use a verified personal conversation on this device. If this conversation is bound to a project, open a new conversation outside the project.",
     )
 }
@@ -26,8 +25,7 @@ impl RuntimeWorkRpcHandler {
         required: ControlOperationAuthority,
         args: Value,
     ) -> Result<Value, AppIpcError> {
-        let denied =
-            || AppIpcError::new("permission_denied", "A verified personal owner is required");
+        let denied = || AppIpcError::permission_denied("A verified personal owner is required");
         let user = self
             .control_account_scope_for(context, required)
             .await?
@@ -57,10 +55,7 @@ impl RuntimeWorkRpcHandler {
             .configured_personal_stand_in(user, &self.device_id)
             .map_err(settings_error)?;
         if settings["userId"] != user {
-            return Err(AppIpcError::new(
-                "permission_denied",
-                "Assistant account mismatch",
-            ));
+            return Err(AppIpcError::permission_denied("Assistant account mismatch"));
         }
         match operation {
             "list_assistants" => {
@@ -80,10 +75,7 @@ impl RuntimeWorkRpcHandler {
                 let change = AssistantChange::parse(user, &args)?;
                 self.propose_assistant(user, &store, settings, change)
             }
-            _ => Err(AppIpcError::new(
-                "not_found",
-                "Unknown assistant capability",
-            )),
+            _ => Err(AppIpcError::not_found("Unknown assistant capability")),
         }
     }
 
@@ -184,7 +176,7 @@ impl<'a> AssistantChange<'a> {
     fn parse(user: i64, args: &'a Value) -> Result<Self, AppIpcError> {
         let version = args["version"]
             .as_i64()
-            .ok_or_else(|| AppIpcError::new("bad_request", "Missing profile version"))?;
+            .ok_or_else(|| AppIpcError::bad_request("Missing profile version"))?;
         let (id, create) = match (args["request_key"].as_str(), args["role_id"].as_str()) {
             (Some(key), None) if args["name"].is_string() && args["prompt"].is_string() => {
                 let digest = Sha256::digest(format!("personal-assistant\0{user}\0{key}"));
@@ -193,8 +185,7 @@ impl<'a> AssistantChange<'a> {
             (None, Some(id)) if args["name"].is_string() || args["prompt"].is_string() => {
                 (id.to_owned(), false)
             }
-            _ => return Err(AppIpcError::new(
-                "bad_request",
+            _ => return Err(AppIpcError::bad_request(
                 "Use request_key, name and prompt to create, or role_id and changed name or prompt to edit",
             )),
         };
@@ -214,7 +205,7 @@ impl<'a> AssistantChange<'a> {
         let row = settings["roles"]
             .as_array_mut()
             .and_then(|roles| roles.iter_mut().find(|role| role["id"] == self.id));
-        let missing = || AppIpcError::new("not_found", "Assistant not found on this device");
+        let missing = || AppIpcError::not_found("Assistant not found on this device");
         if let Some(role) = row {
             if self.id == "@primary" || !handler.stand_in_role_runs_here(role) {
                 return Err(missing());

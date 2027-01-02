@@ -6,13 +6,8 @@
 
 import { useState, useEffect } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/hooks/useTranslation'
 import { updateDocument } from '@/apis/knowledge'
@@ -98,10 +93,10 @@ export function EditDocumentDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>{t('knowledge:document.document.edit')}</DialogTitle>
-        </DialogHeader>
+      <DialogPanel
+        className="max-w-2xl max-h-[90vh] overflow-y-auto"
+        heading={t('knowledge:document.document.edit')}
+      >
         <form onSubmit={handleSubmit}>
           <div className="py-4 space-y-6">
             {/* Document Name */}
@@ -164,7 +159,7 @@ export function EditDocumentDialog({
             </Button>
           </DialogFooter>
         </form>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

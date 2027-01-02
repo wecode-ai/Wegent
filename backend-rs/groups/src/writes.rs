@@ -91,10 +91,9 @@ async fn create_group(
         .map_err(create_error)?
         .is_some()
     {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!("Group '{name}' already exists"),
-        ));
+        return Err(FastApiError::bad_request(format!(
+            "Group '{name}' already exists"
+        )));
     }
     let owner = i64::from(user.id);
     if let Some((parent, _)) = name.rsplit_once('/') {
@@ -157,8 +156,7 @@ async fn insert_group(
 fn member_body(raw: &[u8]) -> Result<(i64, String), FastApiError> {
     // The source endpoint defaults its model to None and catches the attribute error.
     if raw.is_empty() || raw.trim_ascii() == b"null" {
-        return Err(FastApiError::detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        return Err(FastApiError::internal_server_error(
             "Failed to add member: 'NoneType' object has no attribute 'user_id'",
         ));
     }
@@ -321,14 +319,12 @@ async fn delete_empty_group(mysql: &MysqlService, name: &str, id: i64) -> Result
                 .await
                 .map_err(internal)?;
             if children {
-                return Err(FastApiError::detail(
-                    StatusCode::BAD_REQUEST,
+                return Err(FastApiError::bad_request(
                     "Cannot delete group with subgroups. Delete subgroups first.",
                 ));
             }
             if resources {
-                return Err(FastApiError::detail(
-                    StatusCode::BAD_REQUEST,
+                return Err(FastApiError::bad_request(
                     "Cannot delete group with existing resources. Move or delete resources first.",
                 ));
             }

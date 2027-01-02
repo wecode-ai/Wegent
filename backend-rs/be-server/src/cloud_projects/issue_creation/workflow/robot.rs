@@ -72,10 +72,7 @@ fn dependency(error: anyhow::Error) -> MysqlResult<Result<Value, FastApiError>> 
         "Project not found" => return Ok(Err(FastApiError::not_found("Project not found"))),
         _ => &err,
     };
-    Ok(Err(FastApiError::detail(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        detail,
-    )))
+    Ok(Err(FastApiError::unprocessable_entity(detail)))
 }
 
 fn snapshot(

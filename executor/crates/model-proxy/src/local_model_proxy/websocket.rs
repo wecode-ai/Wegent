@@ -13,6 +13,7 @@ use tokio_tungstenite::{
     },
     WebSocketStream,
 };
+use wegent_protocol::JsonFields;
 
 use super::{
     handlers::{authorize_request, forward_official_response_headers},
@@ -287,10 +288,7 @@ fn log_upstream_timing(connection_id: &str, event: &Value) {
 
 impl PendingRequest {
     async fn observe(&mut self, token: &str, event: &Value) -> bool {
-        let kind = event
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let kind = event.get_str("type").unwrap_or_default();
         if !self.first_event_seen && (kind.starts_with("response.") || kind == "error") {
             self.first_event_seen = true;
             log_executor_event(
@@ -371,7 +369,7 @@ async fn prepare_create(
         status: StatusCode::BAD_REQUEST,
         detail: "Invalid Responses WebSocket request".to_owned(),
     })?;
-    if request.get("type").and_then(Value::as_str) != Some("response.create") {
+    if request.get_str("type") != Some("response.create") {
         return Err(HttpError {
             status: StatusCode::BAD_REQUEST,
             detail: "Expected a Responses WebSocket response.create event".to_owned(),
@@ -433,7 +431,7 @@ async fn prepare_create(
         .await?;
     let body = String::from_utf8(prepared.body)
         .map_err(|_| bad_gateway("Invalid Responses WebSocket payload"))?;
-    let previous_response_id = request.get("previous_response_id").and_then(Value::as_str);
+    let previous_response_id = request.get_str("previous_response_id");
     if previous_response_id.is_some() && authorized.model_routing.model_switched {
         // Codex must replay full history when a delta belongs to a different model.
         return Err(RequestError {
@@ -516,7 +514,7 @@ async fn relay(
                     let received_at = Instant::now();
                     let mut terminal = false;
                     if let Ok(event) = serde_json::from_str::<Value>(text.as_str()) {
-                        let kind = event.get("type").and_then(Value::as_str);
+                        let kind = event.get_str("type");
                         if let (Some(trace), Some(kind)) = (timing.as_mut(), kind) {
                             trace.observe(kind, received_at);
                         }

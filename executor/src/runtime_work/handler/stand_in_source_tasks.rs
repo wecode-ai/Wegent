@@ -4,7 +4,7 @@ use crate::task_runtime::mcp::StandInMcpIdentity;
 use sha2::{Digest, Sha256};
 
 fn denied() -> AppIpcError {
-    AppIpcError::new("permission_denied", "A verified owner self-conversation is required to start a personal task from a connected source")
+    AppIpcError::permission_denied("A verified owner self-conversation is required to start a personal task from a connected source")
 }
 
 impl RuntimeWorkRpcHandler {

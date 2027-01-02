@@ -1,5 +1,4 @@
 //! Removing a project definition never deletes the shared Agent resource or execution history.
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlTransaction};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -46,9 +45,8 @@ async fn delete_project_agent(
     #[auth] user: FlexibleUser,
     body: Value,
 ) -> Result<Value, FastApiError> {
-    let input: DeleteInput = serde_json::from_value(body).map_err(|_| {
-        FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid Agent version")
-    })?;
+    let input: DeleteInput = serde_json::from_value(body)
+        .map_err(|_| FastApiError::unprocessable_entity("Invalid Agent version"))?;
     let number = authorize(&state.mysql, project_id, user.id, input.version).await?;
     let (outcome, pending) = state
         .mysql
@@ -101,20 +99,14 @@ async fn authorize<M: Mysql>(
     version: i64,
 ) -> Result<i64, FastApiError> {
     if version < 1 {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid Agent version",
-        ));
+        return Err(FastApiError::unprocessable_entity("Invalid Agent version"));
     }
     let number = super::parse_project_id(project_id)?;
     let Some((_, role)) = super::authorized_project(mysql, number, user_id)
         .await
         .map_err(super::internal_error)?
     else {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Cloud project not found",
-        ));
+        return Err(FastApiError::not_found("Cloud project not found"));
     };
     if !super::members::has_permission(role, "Maintainer") {
         return Err(FastApiError::forbidden("Insufficient permission"));
@@ -228,27 +220,20 @@ pub(super) async fn revoke_unbound_grant(
 fn response(outcome: Outcome) -> Result<Value, FastApiError> {
     match outcome {
         Outcome::Deleted(_) => Ok(json!({})),
-        Outcome::Missing => Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Project Agent not found",
-        )),
+        Outcome::Missing => Err(FastApiError::not_found("Project Agent not found")),
         Outcome::Private => Err(FastApiError::forbidden(
             "Private Agent is not shared with this member",
         )),
-        Outcome::Managed => Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        Outcome::Managed => Err(FastApiError::conflict(
             "PROJECT_AGENT_MANAGED: the current-device Agent cannot be deleted",
         )),
-        Outcome::Referenced => Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        Outcome::Referenced => Err(FastApiError::conflict(
             "PROJECT_AGENT_IN_USE: replace or remove the Agent from its collaboration groups first",
         )),
-        Outcome::Leader => Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        Outcome::Leader => Err(FastApiError::conflict(
             "PROJECT_AGENT_IN_USE: change the project leader before removing this Agent",
         )),
-        Outcome::Changed => Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        Outcome::Changed => Err(FastApiError::conflict(
             "Project Agent changed; refresh and try again",
         )),
     }
@@ -257,6 +242,7 @@ fn response(outcome: Outcome) -> Result<Value, FastApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[tokio::test]
     async fn rejects_inaccessible_projects_before_reading_or_mutating_agents() {

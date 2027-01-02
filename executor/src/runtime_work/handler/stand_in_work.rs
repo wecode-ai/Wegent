@@ -49,7 +49,7 @@ impl RuntimeWorkRpcHandler {
         }
         let id = work["id"]
             .as_str()
-            .ok_or_else(|| AppIpcError::new("bad_request", "Work ID is missing"))?
+            .ok_or_else(|| AppIpcError::bad_request("Work ID is missing"))?
             .to_owned();
         let gate = self.task_send_gate(&format!("dingtalk-dispatch:{id}"));
         let Ok(_guard) = gate.try_lock() else {
@@ -201,7 +201,7 @@ impl RuntimeWorkRpcHandler {
                 .is_some_and(|context| context["sourceMessageId"].is_string())
             {
                 let child = self.local_task_link(local_task_id).ok_or_else(|| {
-                    AppIpcError::new("permission_denied", "Source worker is unavailable")
+                    AppIpcError::permission_denied("Source worker is unavailable")
                 })?;
                 let parent = self.source_task_parent(&child)?;
                 let message = request.extra["standInDelegation"]["sourceMessageId"]
@@ -235,9 +235,7 @@ impl RuntimeWorkRpcHandler {
             if let Some(delegation) = request.extra.get_mut("standInDelegation") {
                 delegation
                     .as_object_mut()
-                    .ok_or_else(|| {
-                        AppIpcError::new("permission_denied", "Invalid delegation context")
-                    })?
+                    .ok_or_else(|| AppIpcError::permission_denied("Invalid delegation context"))?
                     .insert("askBeforeAct".into(), json!(confirm));
             }
             return Ok(inherit);
@@ -408,11 +406,11 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let role = payload["roleId"]
             .as_str()
-            .ok_or_else(|| AppIpcError::new("bad_request", "roleId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("roleId is required"))?;
         let ids = ids
             .as_array()
             .filter(|ids| ids.len() <= 64)
-            .ok_or_else(|| AppIpcError::new("bad_request", "Expected at most 64 report tasks"))?;
+            .ok_or_else(|| AppIpcError::bad_request("Expected at most 64 report tasks"))?;
         self.store.refresh_index_from_disk_if_changed();
         let mut report = serde_json::Map::new();
         let mut connections = Vec::new();
@@ -513,7 +511,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let user = runtime_user(&payload)?;
         let work = string_field(&payload, "workId")
-            .ok_or_else(|| AppIpcError::new("bad_request", "workId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("workId is required"))?;
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         validate_work_accounts(&store, user, &self.device_id, &work, None)?;
         let settings = store
@@ -536,7 +534,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let user = runtime_user(&payload)?;
         let work = string_field(&payload, "workId")
-            .ok_or_else(|| AppIpcError::new("bad_request", "workId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("workId is required"))?;
         if payload["confirmThisRun"] == true {
             return self.confirm_connection_work_once(user, &work).await;
         }
@@ -553,9 +551,9 @@ impl RuntimeWorkRpcHandler {
         let work = store.stand_in_work(user, work_id).map_err(settings_error)?;
         let task_id = work["taskId"]
             .as_str()
-            .ok_or_else(|| AppIpcError::new("bad_request", "Work task ID is missing"))?;
+            .ok_or_else(|| AppIpcError::bad_request("Work task ID is missing"))?;
         let task = self.local_task_link(task_id).ok_or_else(|| {
-            AppIpcError::new("not_found", "Start the original work before continuing it")
+            AppIpcError::not_found("Start the original work before continuing it")
         })?;
         let request = self.confirmed_connection_request(&store, user, &work, &task)?;
         let message = CONFIRM_CONNECTION_WORK_ONCE;
@@ -587,8 +585,7 @@ impl RuntimeWorkRpcHandler {
                 Some("connection_work" | "dingtalk_work")
             )
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "The original work identity no longer matches",
             ));
         }
@@ -608,12 +605,7 @@ impl RuntimeWorkRpcHandler {
         let mut request: ExecutionRequest = serde_json::from_value(
             task.runtime_handle["executionRequest"].clone(),
         )
-        .map_err(|_| {
-            AppIpcError::new(
-                "bad_request",
-                "The original execution context is unavailable",
-            )
-        })?;
+        .map_err(|_| AppIpcError::bad_request("The original execution context is unavailable"))?;
         request.task_id = task.local_task_id.clone();
         request.prompt = json!(CONFIRM_CONNECTION_WORK_ONCE);
         request.extra.insert("origin".into(), origin.clone());
@@ -663,8 +655,7 @@ impl RuntimeWorkRpcHandler {
             .stand_in_messages(user, work_id)
             .map_err(settings_error)?;
         let Some(visible) = project_visible_work(&settings, work, messages) else {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "This work has no source events visible to the current account",
             ));
         };
@@ -684,7 +675,7 @@ impl RuntimeWorkRpcHandler {
             selected_pending_connection_messages(visible.messages, manual, selected_records)?;
         let task_id = work["taskId"]
             .as_str()
-            .ok_or_else(|| AppIpcError::new("bad_request", "Work task ID is missing"))?;
+            .ok_or_else(|| AppIpcError::bad_request("Work task ID is missing"))?;
         if pending.is_empty() {
             if self.local_task_link(task_id).is_some() {
                 return Ok(json!({"deviceId":self.device_id,"taskId":task_id}));
@@ -854,16 +845,16 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let user = runtime_user(&payload)?;
         let work = string_field(&payload, "workId")
-            .ok_or_else(|| AppIpcError::new("bad_request", "workId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("workId is required"))?;
         let target = payload["targetWorkId"].as_str();
         let ids = payload["messageIds"]
             .as_array()
-            .ok_or_else(|| AppIpcError::new("bad_request", "messageIds is required"))?
+            .ok_or_else(|| AppIpcError::bad_request("messageIds is required"))?
             .iter()
             .map(|id| {
                 id.as_str()
                     .map(str::to_owned)
-                    .ok_or_else(|| AppIpcError::new("bad_request", "Message ids must be strings"))
+                    .ok_or_else(|| AppIpcError::bad_request("Message ids must be strings"))
             })
             .collect::<Result<Vec<_>, _>>()?;
         for id in std::iter::once(work.as_str()).chain(target) {
@@ -888,9 +879,9 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let user = runtime_user(&payload)?;
         let work = string_field(&payload, "workId")
-            .ok_or_else(|| AppIpcError::new("bad_request", "workId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("workId is required"))?;
         let message = string_field(&payload, "messageId")
-            .ok_or_else(|| AppIpcError::new("bad_request", "messageId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("messageId is required"))?;
         let target = payload["targetWorkId"].as_str();
         for id in std::iter::once(work.as_str()).chain(target) {
             if self.is_busy_local_task(id) {
@@ -937,8 +928,7 @@ pub(super) fn validate_work_accounts(
             if has_messages
                 || !matches_delegation_account(&settings, &work["roleId"], &work["source"])
             {
-                return Err(AppIpcError::new(
-                    "permission_denied",
+                return Err(AppIpcError::permission_denied(
                     "This work has no source events visible to the current account",
                 ));
             }
@@ -971,8 +961,7 @@ fn validate_message_accounts(
             .is_some_and(|id| selected.contains(id))
             && !message_visible_to_account(&settings, &work["roleId"], &message)
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "This message belongs to a different DingTalk account",
             ));
         }
@@ -991,8 +980,7 @@ fn selected_pending_connection_messages(
             .collect::<std::collections::BTreeSet<_>>()
     });
     if !manual && selected.is_none() {
-        return Err(AppIpcError::new(
-            "permission_denied",
+        return Err(AppIpcError::permission_denied(
             "Automatic source work requires selected event records",
         ));
     }

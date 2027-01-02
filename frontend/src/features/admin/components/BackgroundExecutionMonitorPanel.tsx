@@ -26,13 +26,8 @@ import { ChevronLeftIcon, ChevronRightIcon } from '@heroicons/react/24/solid'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Tag } from '@/components/ui/tag'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { cn } from '@/lib/utils'
 
 interface StatCardProps {
@@ -180,18 +175,13 @@ export function BackgroundExecutionMonitorPanel() {
           <p className="text-text-muted text-sm">{t('admin:monitor.description')}</p>
         </div>
         <div className="flex items-center gap-2">
-          <Select value={timeRange} onValueChange={setTimeRange}>
-            <SelectTrigger className="w-[140px]">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="1">{t('admin:monitor.time_range.1h')}</SelectItem>
-              <SelectItem value="6">{t('admin:monitor.time_range.6h')}</SelectItem>
-              <SelectItem value="24">{t('admin:monitor.time_range.24h')}</SelectItem>
-              <SelectItem value="72">{t('admin:monitor.time_range.3d')}</SelectItem>
-              <SelectItem value="168">{t('admin:monitor.time_range.7d')}</SelectItem>
-            </SelectContent>
-          </Select>
+          <SelectField value={timeRange} onValueChange={setTimeRange} className="w-[140px]">
+            <SelectItem value="1">{t('admin:monitor.time_range.1h')}</SelectItem>
+            <SelectItem value="6">{t('admin:monitor.time_range.6h')}</SelectItem>
+            <SelectItem value="24">{t('admin:monitor.time_range.24h')}</SelectItem>
+            <SelectItem value="72">{t('admin:monitor.time_range.3d')}</SelectItem>
+            <SelectItem value="168">{t('admin:monitor.time_range.7d')}</SelectItem>
+          </SelectField>
           <Button variant="outline" size="icon" onClick={handleRefresh} disabled={isRefreshing}>
             <RefreshCw className={cn('h-4 w-4', isRefreshing && 'animate-spin')} />
           </Button>
@@ -264,17 +254,12 @@ export function BackgroundExecutionMonitorPanel() {
           <h2 className="text-lg font-semibold text-text-primary">
             {t('admin:monitor.error_list.title')}
           </h2>
-          <Select value={statusFilter} onValueChange={setStatusFilter}>
-            <SelectTrigger className="w-[140px]">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{t('admin:monitor.error_list.all_status')}</SelectItem>
-              <SelectItem value="FAILED">{t('admin:monitor.error_list.failed')}</SelectItem>
-              <SelectItem value="CANCELLED">{t('admin:monitor.error_list.cancelled')}</SelectItem>
-              <SelectItem value="RUNNING">{t('admin:monitor.error_list.running')}</SelectItem>
-            </SelectContent>
-          </Select>
+          <SelectField value={statusFilter} onValueChange={setStatusFilter} className="w-[140px]">
+            <SelectItem value="all">{t('admin:monitor.error_list.all_status')}</SelectItem>
+            <SelectItem value="FAILED">{t('admin:monitor.error_list.failed')}</SelectItem>
+            <SelectItem value="CANCELLED">{t('admin:monitor.error_list.cancelled')}</SelectItem>
+            <SelectItem value="RUNNING">{t('admin:monitor.error_list.running')}</SelectItem>
+          </SelectField>
         </div>
 
         <div className="bg-base border border-border rounded-md p-2 w-full max-h-[50vh] flex flex-col overflow-y-auto">

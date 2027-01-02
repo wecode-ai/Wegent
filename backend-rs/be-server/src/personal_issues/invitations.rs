@@ -200,7 +200,7 @@ async fn update_personal_issue(
 }
 
 fn missing(detail: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, detail)
+    FastApiError::not_found(detail)
 }
 
 fn source(direct: &HashSet<i32>, user_id: i32) -> &'static str {

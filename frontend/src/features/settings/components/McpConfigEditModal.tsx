@@ -3,13 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import React, { useEffect, useState, useCallback } from 'react'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -79,10 +74,7 @@ const McpConfigEditModal: React.FC<McpConfigEditModalProps> = ({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{t('bot.edit_mcp_title')}</DialogTitle>
-        </DialogHeader>
+      <DialogPanel heading={t('bot.edit_mcp_title')}>
         <div className="space-y-2">
           <p className="text-sm text-text-secondary">{t('bot.edit_mcp_desc')}</p>
           <Textarea
@@ -106,7 +98,7 @@ const McpConfigEditModal: React.FC<McpConfigEditModalProps> = ({
             {t('actions.save')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

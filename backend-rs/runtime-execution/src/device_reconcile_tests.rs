@@ -2,9 +2,7 @@
 
 use std::sync::{Arc, Mutex as StdMutex};
 
-use brz_mysql::{
-    FromMysqlRow, MysqlArgs, MysqlError, MysqlExecution, MysqlResult, MysqlTransaction,
-};
+use brz_mysql::{MysqlArgs, MysqlError, MysqlExecution, MysqlResult, MysqlTransaction};
 use chrono::{NaiveDateTime, Utc};
 use serde_json::{Value, json};
 
@@ -312,6 +310,14 @@ impl RecordingTransaction {
 }
 
 impl MysqlTransaction for RecordingTransaction {
+    wegent_backend_test_support::mysql_read_stubs! {
+        transaction;
+        fetch_optional => Ok(None),
+        fetch_one => Err(MysqlError::RowNotFound),
+        fetch => futures_util::stream::empty(),
+        fetch_all => Ok(Vec::new()),
+    }
+
     async fn execute<S, A>(&mut self, sql: S, args: A) -> MysqlResult<MysqlExecution>
     where
         S: AsRef<str> + Send,
@@ -327,46 +333,6 @@ impl MysqlTransaction for RecordingTransaction {
             rows_affected: 1,
             last_insert_id: 0,
         })
-    }
-
-    async fn fetch_optional<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<Option<T>>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        Ok(None)
-    }
-
-    async fn fetch_one<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<T>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        Err(MysqlError::RowNotFound)
-    }
-
-    fn fetch<'a, S, A, T>(
-        &'a mut self,
-        _: S,
-        _: A,
-    ) -> impl futures_util::Stream<Item = MysqlResult<T>> + Send + 'a
-    where
-        S: AsRef<str> + Send + 'a,
-        A: MysqlArgs + Send + 'a,
-        T: FromMysqlRow + Send + 'a,
-    {
-        futures_util::stream::empty()
-    }
-
-    async fn fetch_all<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<Vec<T>>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        Ok(Vec::new())
     }
 }
 

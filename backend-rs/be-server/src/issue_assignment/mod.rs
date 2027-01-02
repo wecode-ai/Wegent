@@ -459,10 +459,9 @@ async fn assign_on(
         };
     let provider = locked_access.provider();
     if provider != "local" {
-        return Ok(Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            format!("Project tasks are provided by {provider}; use the local Issue provider"),
-        )));
+        return Ok(Err(FastApiError::conflict(format!(
+            "Project tasks are provided by {provider}; use the local Issue provider"
+        ))));
     }
     if expected_project.is_some_and(|number| item.entity.cloud_project_id != number.to_string()) {
         return Ok(Err(HttpError::todo_not_found().into_fastapi()));
@@ -644,17 +643,13 @@ async fn assign_human(
     let (order, schema) = write.parts();
     let separate_actor_session = schema.is_some();
     let Ok(id) = input.assignee_id.trim().parse::<i32>() else {
-        return Ok(Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Ok(Err(FastApiError::unprocessable_entity(
             "User assignee id must be numeric",
         )));
     };
     let previous_assignee = item.entity.assignee_user_id;
     if input.redeliver && previous_assignee != Some(id) {
-        return Ok(Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            "Issue assignee changed",
-        )));
+        return Ok(Err(FastApiError::conflict("Issue assignee changed")));
     }
     let Some(user) = active_assignee(tx, id).await? else {
         return Ok(Err(inactive_recipient()));
@@ -769,10 +764,7 @@ fn assignment_write_error(error: MysqlError) -> FastApiError {
 
 /// The web client matches this exact Source detail for both create and reassign.
 pub(crate) fn inactive_recipient() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "Issue recipient must be an active user",
-    )
+    FastApiError::unprocessable_entity("Issue recipient must be an active user")
 }
 
 async fn project_response(

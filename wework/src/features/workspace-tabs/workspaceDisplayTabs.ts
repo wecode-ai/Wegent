@@ -2,6 +2,7 @@ import type { WorkspaceTabsContextValue } from './workspaceTabsContextValue'
 import {
   INTERACTIONS_PATH,
   INTERACTIONS_TAB_ID,
+  pendingDetailOrigin,
 } from '@/features/notifications/RuntimeInteractionsContext'
 import type { WorkspaceTab, WorkspaceTabKind } from './workspaceTabs'
 import { harnessAppInstallationIdFromPath } from '../../../electron/src/shared/smart-app-route'
@@ -199,6 +200,18 @@ export function workspaceDisplayTabs(
   const display = { tabs: visible, mainTabId: selected?.id, positions }
   projection.set(selected, display)
   return display
+}
+
+export function workspaceTabAfterClose(
+  tabs: WorkspaceTab[],
+  closing: WorkspaceTab,
+  lastMainTabId?: string
+) {
+  const origin = pendingDetailOrigin(closing.contentRoute)
+  if (origin && origin !== closing.id && workspaceTabForId(tabs, origin)) return origin
+  const visible = workspaceDisplayTabs(tabs, closing.id, lastMainTabId)
+  const index = visible.positions.get(closing.id)
+  if (index !== undefined) return (visible.tabs[index + 1] ?? visible.tabs[index - 1])?.id
 }
 
 export function primaryWorkspacePage(

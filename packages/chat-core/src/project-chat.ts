@@ -177,6 +177,8 @@ interface VerifiedPageUpdate {
 }
 
 export interface ProjectChatSubscribeOptions {
+  previewMessageIds?: string[]
+  latestLimit?: number
   onVerifiedPage?: (updates: VerifiedPageUpdate[]) => void
   onVerifiedMessage?: (message: ProjectChatMessage, kind: ProjectChatVerifiedMessageKind) => void
   waitForSourceRootId?: string
@@ -376,7 +378,25 @@ export function bindProjectChatClient(
       )
     },
     async subscribe(projectId, taskId, afterSequence, onMessage, onChunk, options) {
+      if (options?.previewMessageIds) {
+        // Exact reads are authorized snapshots and never join a live room.
+        const ids = new Set(options.previewMessageIds)
+        const snapshot = await emitWithAck<ProjectChatSubscription>(client, SUBSCRIBE_EVENT, {
+          projectId,
+          taskId,
+          afterSequence,
+          messageIds: [...ids],
+        })
+        const messages = snapshot.messages.filter(
+          row =>
+            row.projectId === projectId &&
+            (row.taskId ?? undefined) === taskId &&
+            ids.has(row.messageId),
+        )
+        return { snapshot: { ...snapshot, messages }, unsubscribe: () => undefined }
+      }
       await client.ensureConnected()
+      const pageOptions = options?.latestLimit ? { limit: options.latestLimit } : {}
       const releaseSubscriptionLease = acquireSubscriptionLease(
         projectId,
         taskId,
@@ -645,6 +665,7 @@ export function bindProjectChatClient(
           projectId,
           taskId,
           afterSequence: 0,
+          ...pageOptions,
         })
           .then((snapshot) => {
             if (!active) {
@@ -679,6 +700,7 @@ export function bindProjectChatClient(
             projectId,
             taskId,
             afterSequence,
+            ...pageOptions,
           },
         )
         subscribed = true

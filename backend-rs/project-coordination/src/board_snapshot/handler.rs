@@ -225,10 +225,7 @@ async fn list_item_views(
 
 /// `404 "Cloud project not found"` (`require_cloud_project_role`).
 fn cloud_project_not_found() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::NOT_FOUND,
-        "Cloud project not found",
-    )
+    FastApiError::not_found("Cloud project not found")
 }
 
 /// FastAPI-style 422 for an unparsable `project_id` path parameter. The source
@@ -247,10 +244,7 @@ fn path_validation_error(value: &str) -> FastApiError {
 
 pub(crate) fn internal_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "board-snapshot dependency failure");
-    FastApiError::detail(
-        brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
-        "Internal server error",
-    )
+    FastApiError::internal_server_error("Internal server error")
 }
 
 #[cfg(test)]
