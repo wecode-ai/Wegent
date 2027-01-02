@@ -19,6 +19,7 @@ import {
   liveTaskReminder,
   reminderCategory,
   reminderGoal,
+  terminalWaitsForInput,
   type TaskReminder,
 } from '@/domain/taskReminder'
 import type { RuntimeStream } from '@/services/runtimeStream'
@@ -171,7 +172,10 @@ export function useRuntimeLifecycleEvents({
         }
         if (pendingSignals) {
           if (terminal)
-            pendingSignals.changed(address, 'terminal', reminder(address, event, true, turnId))
+            pendingSignals.changed(address, 'terminal', reminder(address, event, true, turnId), {
+              subtaskId: turnId,
+              waiting: terminalWaitsForInput(event),
+            })
           else if (event.name === 'runtime.work.changed') pendingSignals.changed(address)
           else if (
             event.name === 'response.block.created' ||

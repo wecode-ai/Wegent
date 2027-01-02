@@ -60,12 +60,45 @@ export function resetNotifications() {
   native.listen.mockReturnValue({ remove: vi.fn() })
 }
 
+export function mockAppState() {
+  const listeners = new Set<(state: string) => void>()
+  native.app.addEventListener.mockImplementation((_event, listener) => {
+    listeners.add(listener)
+    return { remove: () => listeners.delete(listener) }
+  })
+  return (state: string) => {
+    native.app.currentState = state
+    listeners.forEach(listener => listener(state))
+  }
+}
+
 export const phone = { taskId: 'shared', deviceId: 'mobile-local:phone' }
 export const remote = { taskId: 'shared', deviceId: 'remote' }
 export const waitingForInput = {
   silent_exit: true,
   silent_exit_reason: 'waiting_for_user_input',
 }
+const finished = { taskId: remote.taskId, interactionStatus: null }
+export const questionCases: [string, string[], Record<string, unknown>?][] = [
+  ['patch', []],
+  ['answer', []],
+  ['cancel', []],
+  ['pending', ['任务需要你回复']],
+  ['nested', ['任务需要你回复'], { response: waitingForInput }],
+  ['completed', ['任务已完成'], { task: finished }],
+  [
+    'waiting',
+    ['任务需要你回复'],
+    { task: { ...finished, interactionStatus: 'awaitingUserReply' } },
+  ],
+  ['reason', ['任务需要你回复'], { silent_exit_reason: waitingForInput.silent_exit_reason }],
+  ['follow-up', [], { task: finished }],
+  ['queued', [], { task: { ...finished, status: 'queued' } }],
+  ['archived', [], { task: { ...finished, status: 'archived' } }],
+  ['missing', []],
+  ['idle', []],
+  ['running', []],
+]
 export const question = {
   block: {
     id: 'input',
@@ -243,12 +276,14 @@ export async function mountNotifications(remoteEnabled = true) {
     readList(hidden: boolean, complete = true) {
       const { deviceId, taskId } = remote
       const version = lifecycle.workVersion(deviceId)
-      return (running?: boolean, fields = {}) => {
+      return (running?: boolean, fields = {}, duplicate = false) => {
         const tasks = running === undefined ? [] : [{ taskId, running, ...fields }]
+        const workspaces = [{ workspacePath: '/work', tasks }]
+        if (duplicate) workspaces.push({ workspacePath: '/other', tasks })
         const next = adaptRuntimeWorkListResponse(
           {
             coverage: { authorized_index_complete: complete },
-            workspaces: [{ workspacePath: '/work', tasks }],
+            workspaces,
           },
           deviceId,
           undefined,

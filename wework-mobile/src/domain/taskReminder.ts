@@ -141,6 +141,30 @@ function questionReminder(
   }
 }
 
+// Codex sends the exit on data. Claude uses the nested response.
+function waitingExit(data: Record<string, unknown>) {
+  const response = record(data.response)
+  return (
+    data.silent_exit === true ||
+    data.silent_exit_reason === 'waiting_for_user_input' ||
+    response.silent_exit === true ||
+    response.silent_exit_reason === 'waiting_for_user_input'
+  )
+}
+
+// Result filters (for example a queued follow-up) do not imply unresolved input.
+export function terminalWaitsForInput(event: RuntimeStreamEvent) {
+  if (!event.name.endsWith('.completed')) return false
+  const data = eventResult(event.payload)
+  const task = record(data.task)
+  return (
+    task.status !== 'archived' &&
+    (waitingExit(data) ||
+      task.interactionStatus === 'waitingForUserInput' ||
+      task.interactionStatus === 'awaitingUserReply')
+  )
+}
+
 export function liveTaskReminder(
   address: RuntimeTaskAddress,
   event: RuntimeStreamEvent,
@@ -166,14 +190,7 @@ export function liveTaskReminder(
     return
   if (question) return questionReminder(address, data, updated, admitted?.subtaskId)
   const snapshot = data.task == null ? record(listed) : task
-  // Claude uses the response envelope, while Codex emits the flag on data.
-  if (
-    data.silent_exit === true ||
-    record(data.response).silent_exit === true ||
-    snapshot.interactionStatus ||
-    queued(snapshot)
-  )
-    return
+  if (waitingExit(data) || snapshot.interactionStatus || queued(snapshot)) return
   const kind = event.name.endsWith('.completed')
     ? 'completed'
     : event.name.endsWith('.failed') || event.name === 'error'
@@ -284,12 +301,14 @@ type Delivery = {
 
 // Rebuild from the smaller side. Dropping an entire inventory never walks old receipts.
 function retained<T>(receipts: Map<string, T>, candidates: ReadonlySet<string>) {
-  if (!receipts.size) return receipts
+  if (receipts.size <= candidates.size) {
+    for (const key of receipts.keys()) if (!candidates.has(key)) receipts.delete(key)
+    return receipts
+  }
   const next = new Map<string, T>()
-  const keys = candidates.size < receipts.size ? candidates : receipts.keys()
-  for (const key of keys) {
+  for (const key of candidates) {
     const receipt = receipts.get(key)
-    if (receipt && candidates.has(key)) next.set(key, receipt)
+    if (receipt) next.set(key, receipt)
   }
   return next
 }
@@ -309,28 +328,38 @@ export class TaskReminderReceipts {
 
   // Match only receipts that predate the read, including when a task ID is reused.
   observeList(deliver: (taskId: string, kind: ResultKind, subtaskId?: string) => void) {
-    if (!this.questions.size && !this.results.size) return
+    const count = this.questions.size + this.results.size
+    if (!count) return
     const version = this.version
+    let matches = 0
     return {
+      listed: (key: string) => {
+        if (!this.results.has(key) && !this.questions.has(key)) return false
+        matches++
+        return true
+      },
       retain: (candidates: ReadonlySet<string>) => {
+        // The decoder already accounted for every key in an unchanged inventory.
+        if (version === this.version && matches === count) return
         this.questions = retained(this.questions, candidates)
         this.results = retained(this.results, candidates)
       },
-      matches: (key: string) => {
-        const tracked = this.results.get(key) ?? this.questions.get(key)
-        return tracked !== undefined && tracked.version <= version
-      },
       accept: (task: RuntimeTaskSummary) => {
         const key = task.taskId
-        const pending = this.results.get(key)?.deferred
+        const result = this.results.get(key)
+        const tracked = result ?? this.questions.get(key)
+        if (!tracked || tracked.version > version) return
+        const pending = result?.deferred
         const kind = pending && updateSnapshot(pending, record(task))
         if (pending && !kind) return
-        if (task.running) return this.runningChanged(key, true)
-        this.terminal(
-          key,
-          task.executionState?.outcome === 'cancelled' || task.status === 'archived'
+        if (
+          task.status === 'archived' ||
+          (!task.running && task.executionState?.outcome === 'cancelled')
         )
+          return this.cancel(key)
         if (task.interactionStatus === null) this.questions.delete(key)
+        if (task.running) return this.runningChanged(key, true)
+        this.endQuestions(key, true)
         if (!kind || kind === 'waiting') return
         this.results.delete(key)
         if (kind !== 'cancelled') deliver(key, kind, pending?.subtaskId)
@@ -339,18 +368,21 @@ export class TaskReminderReceipts {
   }
 
   runningChanged(key: string, running: boolean) {
-    if (!running) return this.terminal(key, false)
+    if (!running) return this.endQuestions(key, true)
     this.results.delete(key)
     if (this.questions.get(key)?.idle) this.questions.delete(key)
   }
 
-  terminal(key: string, settled: boolean, subtaskId?: string) {
-    if (settled && !isOtherRuntimeTurn(this.results.get(key)?.subtaskId, subtaskId))
-      this.results.delete(key)
+  cancel(key: string, subtaskId?: string) {
+    if (!isOtherRuntimeTurn(this.results.get(key)?.subtaskId, subtaskId)) this.results.delete(key)
+    this.endQuestions(key, false, subtaskId)
+  }
+
+  endQuestions(key: string, waiting: boolean, subtaskId?: string) {
     const turn = this.questions.get(key)
     if (!turn || isOtherRuntimeTurn(turn.subtaskId, subtaskId)) return
     // Keep a waiting question reachable by its answer until the last check finishes.
-    if (!turn.inFlight || settled) this.questions.delete(key)
+    if (!turn.inFlight || !waiting) this.questions.delete(key)
     else if (!turn.idle) {
       turn.idle = true
       turn.version = this.advance(key)

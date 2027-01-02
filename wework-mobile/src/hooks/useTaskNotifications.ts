@@ -111,21 +111,16 @@ export function useTaskNotifications(options: Options) {
     const stopRevocations = runtime.subscribeRevocations(ids => {
       for (const id of ids) preference(id)?.owner.devices.delete(id)
     })
-    const stop = signals.subscribe((address, event, answered, reminder) => {
+    const stop = signals.subscribe((address, event, answered, reminder, input) => {
       if (!reminder && !answered && event !== 'terminal') return
       const { deviceId, taskId } = address
       const setting = preference(deviceId)
       if (!setting || (!setting.enabled && !setting.owner.transport)) return
       const { owner } = setting
       let receipts = owner.devices.get(deviceId)
-      if (reminder?.kind === 'cancelled')
-        return receipts?.terminal(taskId, true, reminder.subtaskId)
-      if (event === 'terminal') {
-        // Waiting exits have no result. A real result supersedes pending input.
-        const result =
-          reminder?.kind === 'completed' || reminder?.kind === 'failed' ? reminder : undefined
-        receipts?.terminal(taskId, !!result, result?.subtaskId ?? result?.deferred?.subtaskId)
-      }
+      if (reminder?.kind === 'cancelled') return receipts?.cancel(taskId, reminder.subtaskId)
+      if (event === 'terminal')
+        receipts?.endQuestions(taskId, input?.waiting === true, input?.subtaskId)
       if (answered) reminder = { kind: 'settled', id: answered }
       if (!reminder) return
       const idleAnswer = reminder.kind === 'settled' && !signals.isRunning(address)

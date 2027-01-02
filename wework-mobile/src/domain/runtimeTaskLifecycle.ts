@@ -74,7 +74,7 @@ interface WorkCursor {
 }
 
 type ListedObserver = {
-  matches: (taskId: string) => boolean
+  listed: (taskId: string) => boolean
   accept: (task: RuntimeTaskSummary) => void
   retain: (candidates: ReadonlySet<string>) => void
 }
@@ -234,11 +234,13 @@ export class RuntimeTaskLifecycleProjection {
       onListed:
         tracked.size || goals?.size || observers.length
           ? taskId => {
-              if (tracked.has(taskId) || goals?.has(taskId)) candidates.add(taskId)
-              else if (observers.length) {
+              if (observers.length) {
+                // One task can be listed in multiple workspaces.
+                if (candidates.has(taskId)) return
                 for (const observer of observers)
-                  if (observer.matches(taskId)) candidates.add(taskId)
+                  if (observer.listed(taskId)) candidates.add(taskId)
               }
+              if (tracked.has(taskId) || goals?.has(taskId)) candidates.add(taskId)
             }
           : undefined,
     }
@@ -831,8 +833,7 @@ export class RuntimeTaskLifecycleProjection {
       }
       // A list-only task can settle without changing a running override.
       if (read.observers.length && read.deviceId === address.deviceId)
-        for (const observer of read.observers)
-          if (observer.matches(task.taskId)) observer.accept(task)
+        for (const observer of read.observers) observer.accept(task)
     }
     const override = this.runningByTask.get(key)
     if (override !== undefined && override !== running) {

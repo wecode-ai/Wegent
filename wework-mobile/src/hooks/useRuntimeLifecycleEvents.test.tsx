@@ -3,6 +3,8 @@ import {
   mountNotifications as renderNotifications,
   native,
   resetNotifications,
+  mockAppState,
+  questionCases,
   phone,
   pendingReview,
   remote,
@@ -276,10 +278,10 @@ describe('task notifications through live runtime events', () => {
     }
   })
 
-  it.each(['patch', 'answer', 'cancel', 'pending', 'nested', 'completed', 'missing', 'idle'])(
-    'rechecks a question after the executor goes idle during a preference read (%s)',
-    async action => {
-      const { emit, ask, update, pendingSignals, readList, holdPreference } =
+  it.each(questionCases)(
+    'rechecks the current question during a preference read (%s)',
+    async (action, expected, exit = waitingForInput) => {
+      const { emit, ask, update, pendingSignals, readList, holdPreference, hasQueued } =
         await mountNotifications()
       const allow = holdPreference()
       await act(async () => {
@@ -288,13 +290,14 @@ describe('task notifications through live runtime events', () => {
       })
       await act(async () => {
         const earlier = action === 'pending' ? readList(true) : undefined
-        const exit = action === 'nested' ? { response: waitingForInput } : waitingForInput
-        const done = { task: { taskId: remote.taskId, interactionStatus: null } }
-        emit(remote, 'response.completed', action === 'completed' ? done : exit)
+        const task = { taskId: remote.taskId, interactionStatus: null }
+        if (action === 'follow-up') hasQueued.mockReturnValueOnce(true)
+        if (action === 'running') readList(true)(true, task)
+        else emit(remote, 'response.completed', exit)
         earlier?.()
         if (action === 'missing') readList(false)()
-        if (action === 'idle') readList(true)(false, done.task)
-        ask(1)
+        if (action === 'idle') readList(true)(false, task)
+        if (action !== 'running') ask(1)
         if (action === 'patch') update(0, 'answered')
         if (action === 'answer')
           pendingSignals.answered(remote, { requestId: 0, interactionScope: 'turn', answers: {} })
@@ -306,8 +309,6 @@ describe('task notifications through live runtime events', () => {
         }
         allow()
       })
-      const expected = action === 'pending' || action === 'nested' ? ['任务需要你回复'] : []
-      if (action === 'completed') expected.push('任务已完成')
       expect(native.schedule.mock.calls.map(([request]) => request.content.title)).toEqual(expected)
       await act(async () => {
         emit(remote, 'response.created', {}, 'next')
@@ -659,10 +660,11 @@ describe('task notifications through live runtime events', () => {
         emit(deferred, 'response.completed', { task: { goalStatus: 'active' } })
       })
       await act(async () => {
+        read()(true, {}, true)
+        emit(deferred, 'runtime.goal.cleared')
         const earlier = read()
         ask(2)
         earlier()
-        emit(deferred, 'runtime.goal.cleared')
         allow()
       })
       expect(native.schedule.mock.calls.map(([r]) => r.content.title)).toEqual(
@@ -728,11 +730,7 @@ describe('task notifications through live runtime events', () => {
   })
 
   it('requests Android permission only on opt-in, keeps denied settings off and isolates phone from logout', async () => {
-    const listeners = new Set<(state: string) => void>()
-    native.app.addEventListener.mockImplementation((_event, listener) => {
-      listeners.add(listener)
-      return { remove: () => listeners.delete(listener) }
-    })
+    const appState = mockAppState()
     native.platform.OS = 'android'
     native.channel.mockResolvedValue({ importance: 4 })
     native.permission.mockResolvedValue({ granted: false, canAskAgain: true })
@@ -767,7 +765,7 @@ describe('task notifications through live runtime events', () => {
     await act(async () => state().settings.phone!.save(false))
     const reads = native.permission.mock.calls.length
     for (let n = 0; n < 8; n++) {
-      await act(async () => listeners.forEach(listener => listener('active')))
+      await act(async () => appState('active'))
     }
     expect(native.permission).toHaveBeenCalledTimes(reads)
   })
@@ -871,15 +869,7 @@ describe('task notifications through live runtime events', () => {
 
   it('refreshes disabled accounts on foreground and suppresses invalid or failed remote reads', async () => {
     native.read.mockResolvedValue('false')
-    const listeners = new Set<(state: string) => void>()
-    native.app.addEventListener.mockImplementation((_event, listener) => {
-      listeners.add(listener)
-      return { remove: () => listeners.delete(listener) }
-    })
-    const appState = (state: string) => {
-      native.app.currentState = state
-      listeners.forEach(listener => listener(state))
-    }
+    const appState = mockAppState()
     const { emit, get, state } = await mountNotifications(false)
     expect(native.permission).not.toHaveBeenCalled()
     get.mockResolvedValue({ tasks: { system: true } })

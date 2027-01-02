@@ -4,11 +4,13 @@ import type { TaskReminder } from './taskReminder'
 import { requestUserInputResponseKey } from '../../../packages/chat-core/src/runtime-user-input'
 
 export type PendingEvent = 'terminal' | 'changed' | 'question' | 'answered' | 'continuation'
+type TerminalInput = { subtaskId?: string; waiting: boolean }
 type Listener = (
   address: RuntimeTaskAddress,
   event: PendingEvent,
   acceptedId?: string,
-  reminder?: TaskReminder
+  reminder?: TaskReminder,
+  input?: TerminalInput
 ) => void
 
 type StopListener = (address: RuntimeTaskAddress, status?: string | null) => void
@@ -46,8 +48,13 @@ export function createPendingSignals(lifecycle: RuntimeTaskLifecycleProjection) 
         active.delete(id)
       }
     },
-    changed(address: RuntimeTaskAddress, event: PendingEvent = 'changed', reminder?: TaskReminder) {
-      for (const listener of listeners) listener(address, event, undefined, reminder)
+    changed(
+      address: RuntimeTaskAddress,
+      event: PendingEvent = 'changed',
+      reminder?: TaskReminder,
+      input?: TerminalInput
+    ) {
+      for (const listener of listeners) listener(address, event, undefined, reminder, input)
     },
     answered(address: RuntimeTaskAddress, response: RequestUserInputResponse) {
       const key = requestUserInputResponseKey(response)
