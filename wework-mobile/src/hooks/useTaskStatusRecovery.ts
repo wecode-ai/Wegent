@@ -41,13 +41,18 @@ export function useTaskStatusRecovery(options: {
     let controller = new AbortController()
     let dirty = false
     let publication: ReturnType<typeof setTimeout> | undefined
-    async function check(key: string, silent: boolean, token: symbol, applied: () => void) {
+    async function check(
+      address: RuntimeTaskAddress,
+      key: string,
+      silent: boolean,
+      token: symbol,
+      applied: () => void
+    ) {
       const { signal } = controller
-      const { currentAddress, connected, tasks } = latest.current
+      const { currentAddress, connected } = latest.current
       const selected = currentAddress.current
-      const visible = selected !== null && runtimeTaskKey(selected) === key
-      const address = visible ? selected : tasks.get(key)?.item.address
-      if (!address || (!isPhoneLocalDeviceId(address.deviceId) && !connected())) return
+      const visible = selected === address
+      if (!isPhoneLocalDeviceId(address.deviceId) && !connected()) return
       const granted = address.projectSession || address.issueExecution
       if (granted && !silent) {
         if (visible) await latest.current.refreshGranted(selected)
@@ -97,20 +102,26 @@ export function useTaskStatusRecovery(options: {
     function read(key: string, silent = false) {
       cancelDeferred(key)
       const repeated = trailing.delete(key)
+      const selected = latest.current.currentAddress.current
+      const address =
+        selected && runtimeTaskKey(selected) === key
+          ? selected
+          : latest.current.tasks.get(key)?.item.address
+      if (!address) return
       reading.add(key)
-      let version = lifecycle.statusVersion(key)
+      let version = lifecycle.statusVersion(address)
       const token = Symbol()
-      void check(key, silent, token, () => {
-        version = lifecycle.statusVersion(key)
+      void check(address, key, silent, token, () => {
+        version = lifecycle.statusVersion(address)
       })
         .catch(error => recordMobileDiagnosticFailure('Task status recovery failed', error))
         .finally(() => {
-          lifecycle.finishStatus(key, token)
+          lifecycle.finishStatus(address, token)
           reading.delete(key)
           if (
             changed.delete(key) &&
             !controller.signal.aborted &&
-            version === lifecycle.statusVersion(key) &&
+            version === lifecycle.statusVersion(address) &&
             lifecycle.isRunning(
               key,
               latest.current.tasks.get(key)?.task,
@@ -124,7 +135,7 @@ export function useTaskStatusRecovery(options: {
                 key,
                 setTimeout(() => {
                   deferred.delete(key)
-                  if (version === lifecycle.statusVersion(key)) schedule(key)
+                  if (version === lifecycle.statusVersion(address)) schedule(key)
                   if (!waiting.has(key)) trailing.delete(key)
                 }, 1000)
               )

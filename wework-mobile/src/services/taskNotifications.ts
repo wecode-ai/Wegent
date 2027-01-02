@@ -2,6 +2,7 @@ import { Platform } from 'react-native'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
 import type { NotificationResponse } from 'expo-notifications'
+import { abortableRuntimeRead } from '../../../wework/src/features/workbench/runtimeConversationReadCancellation'
 import type { PendingTransport } from './pendingAssignment'
 
 // Share one lazy native module load across concurrent delivery and tap listeners.
@@ -36,14 +37,16 @@ export async function taskSystemPreference(
 ): Promise<boolean> {
   if (transport) {
     type Preferences = { tasks?: { system?: boolean } }
-    const result =
+    const operation =
       enabled === undefined
-        ? await transport.get<Preferences>(preferencesPath, { signal })
-        : await transport.put?.<Preferences>(
+        ? transport.get<Preferences>(preferencesPath, { signal, cache: 'no-store' })
+        : transport.put?.<Preferences>(
             preferencesPath,
             { category: 'tasks', channel: 'system', enabled },
             signal
           )
+    // Release the next batch even if a native HTTP read never settles on cancellation.
+    const result = operation && (await abortableRuntimeRead(operation, signal))
     if (typeof result?.tasks?.system !== 'boolean') throw new Error('任务通知设置不可用')
     return result.tasks.system
   }

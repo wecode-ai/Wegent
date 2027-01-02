@@ -16,6 +16,45 @@ const address: RuntimeTaskAddress = {
 }
 
 describe('RuntimeTaskLifecycleProjection', () => {
+  it('replaces remote state without replaying changes or accepting old reads on reused devices', () => {
+    const lifecycle = new RuntimeTaskLifecycleProjection()
+    const phone = { ...address, deviceId: 'mobile-local:phone' }
+    const phoneKey = runtimeTaskKey(phone)
+    const key = runtimeTaskKey(address)
+    lifecycle.executorStarted(phone, { id: 'local' })
+    const phoneRead = lifecycle.transcriptRequested(phone)
+    const phoneVersion = lifecycle.runningVersionFor(phone.deviceId)
+    const inventory = new Map([[key, address]])
+    const idle = new Set<string>()
+    for (const account of ['first', 'second', 'first', 'second']) {
+      const accept = lifecycle.captureTurnStart({ ...address, taskId: 'pending' })
+      const status = lifecycle.observeStatus({ ...address, taskId: 'unlisted' })
+      const transcript = lifecycle.transcriptRequested({ ...address, taskId: 'reading' })
+      const pending = lifecycle.sendRequested({ ...address, taskId: 'sending' })
+      lifecycle.executorStarted(address, { id: account })
+      const previous = lifecycle.snapshot()
+      expect(lifecycle.runningKeys(idle, inventory, address.deviceId).has(key)).toBe(true)
+      const changes: string[] = []
+      const stop = lifecycle.subscribeRunning(key => changes.push(key))
+      lifecycle.resetRemoteDevices(phone.deviceId)
+      stop()
+      expect(changes).toEqual([])
+      expect(previous.get(key)).toBe(true)
+      expect(lifecycle.runningKeys(idle, inventory, address.deviceId).has(key)).toBe(false)
+      expect(lifecycle.runningVersionFor(phone.deviceId)).toBe(phoneVersion)
+      expect(lifecycle.activeSubtaskId(phone)).toBe('local')
+      expect(lifecycle.activeSubtaskId(address)).toBeUndefined()
+      expect(accept()).toBe(false)
+      expect(status(true)).toBe(false)
+      expect(lifecycle.transcriptReceived(transcript, true)).toBe(false)
+      expect(lifecycle.sendRejected(pending)).toBe(false)
+      expect([...lifecycle.snapshot()]).toEqual([[phoneKey, true]])
+    }
+    expect(lifecycle.transcriptReceived(phoneRead, false)).toBe(true)
+    lifecycle.resetRemoteDevices()
+    expect(lifecycle.snapshot().size).toBe(0)
+  })
+
   it('projects a task as running immediately after send acceptance begins', () => {
     const lifecycle = new RuntimeTaskLifecycleProjection()
 

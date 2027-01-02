@@ -31,44 +31,65 @@ export function useTaskNotifications(options: Options) {
   const [permission, setPermission] = useState<Permission>()
   const [error, setError] = useState<unknown>()
   const asking = useRef(false)
-  const checking = useRef(0)
-  const check = useCallback(async (ask: boolean) => {
-    if (asking.current) return false
+  const checking = useRef<Promise<boolean> | undefined>(undefined)
+  const currentPermission = useRef<Permission>(undefined)
+  const check = useCallback((ask: boolean) => {
+    if (ask && asking.current) return Promise.resolve(false)
+    if (!ask && checking.current) return checking.current
     asking.current = ask
-    const id = ++checking.current
-    try {
-      const result = await taskNotificationPermission(ask)
-      if (id !== checking.current) return false
-      setPermission(result)
-      setError(undefined)
-      return result === 'granted'
-    } catch (cause) {
-      if (id === checking.current) {
-        setPermission(undefined)
-        setError(cause)
-      }
-      return false
-    } finally {
-      if (ask) asking.current = false
-    }
+    currentPermission.current = undefined
+    const pending: Promise<boolean> = taskNotificationPermission(ask)
+      .then(
+        result => {
+          if (checking.current !== pending) return false
+          currentPermission.current = result
+          setPermission(result)
+          setError(undefined)
+          return result === 'granted'
+        },
+        cause => {
+          if (checking.current === pending) {
+            setPermission(undefined)
+            setError(cause)
+          }
+          return false
+        }
+      )
+      .finally(() => {
+        if (checking.current === pending) checking.current = undefined
+        if (ask) asking.current = false
+      })
+    checking.current = pending
+    return pending
   }, [])
   const authorize = useCallback(() => check(true), [check])
   const phone = useTaskNotificationPreference(phoneIdentity, authorize)
   const remote = useTaskNotificationPreference(backendIdentity, authorize, runtime.api)
   const enabled = Boolean(phone?.enabled || remote?.enabled)
-  const current = useRef({ phone, remote, runtime, permission })
+  const current = useRef({ phone, remote, runtime })
+  const foreground = useRef(0)
   useLayoutEffect(() => {
-    current.current = { phone, remote, runtime, permission }
+    current.current = { phone, remote, runtime }
   })
 
   useEffect(() => {
-    if (enabled && !permission) void check(false)
-    if (!enabled && permission !== 'blocked') return
+    if (enabled && !permission && !currentPermission.current) void check(false)
+    if (!remote && !enabled && permission !== 'blocked') return
+    let previous = AppState.currentState
     const listener = AppState.addEventListener('change', state => {
-      if (state === 'active') void check(false)
+      if (state === 'active' && previous !== 'active') {
+        foreground.current++
+        void current.current.remote?.refresh()
+        if (enabled || permission === 'blocked') void check(false)
+        else if (permission) {
+          currentPermission.current = undefined
+          setPermission(undefined)
+        }
+      }
+      previous = state
     })
     return () => listener.remove()
-  }, [check, enabled, permission])
+  }, [check, enabled, permission, remote?.owner])
 
   useLayoutEffect(() => {
     let active = true
@@ -94,7 +115,7 @@ export function useTaskNotifications(options: Options) {
       if (!reminder && !answered && event !== 'terminal') return
       const { deviceId, taskId } = address
       const setting = preference(deviceId)
-      if (!setting?.enabled) return
+      if (!setting || (!setting.enabled && !setting.owner.transport)) return
       const { owner } = setting
       let receipts = owner.devices.get(deviceId)
       if (event === 'terminal' || reminder?.kind === 'cancelled')
@@ -110,26 +131,31 @@ export function useTaskNotifications(options: Options) {
       if (!reminder) return
       const delivery = receipts.receive(taskId, reminder)
       if (!delivery) return
-      const eligible = () => {
-        const latest = preference(deviceId)
-        return (
-          active &&
-          delivery.valid?.() !== false &&
-          AppState.currentState === 'background' &&
-          latest?.owner === owner &&
-          owner.devices.get(deviceId) === receipts &&
-          latest.enabled === true &&
-          !latest.busy &&
-          current.current.permission === 'granted' &&
-          runtimeDeviceIndex(current.current.runtime.devices).onlineById.has(deviceId)
-        )
+      const epoch = foreground.current
+      const relevant = () =>
+        active &&
+        epoch === foreground.current &&
+        delivery.valid?.() !== false &&
+        AppState.currentState === 'background' &&
+        preference(deviceId)?.owner === owner &&
+        owner.devices.get(deviceId) === receipts &&
+        !owner.state.busy &&
+        runtimeDeviceIndex(current.current.runtime.devices).onlineById.has(deviceId)
+      const eligible = () =>
+        relevant() && owner.state.enabled === true && currentPermission.current === 'granted'
+      if (!relevant() || (currentPermission.current && currentPermission.current !== 'granted'))
+        return
+      const deliver = async () => {
+        if (owner.transport && (!(await setting.refresh()) || !relevant())) return
+        if (!currentPermission.current) await check(false)
+        if (eligible())
+          await deliverTaskReminder(
+            { scope: owner.scope, deviceId, taskId },
+            delivery.kind,
+            eligible
+          )
       }
-      if (!eligible()) return
-      void deliverTaskReminder(
-        { scope: owner.scope, deviceId, taskId },
-        delivery.kind,
-        eligible
-      ).catch(cause => {
+      void deliver().catch(cause => {
         delivery.failed?.()
         recordMobileDiagnosticFailure('[TaskNotifications] Delivery failed', cause)
         if (active && owner.devices.get(deviceId) === receipts) setting.reportDeliveryFailure(cause)
@@ -142,7 +168,7 @@ export function useTaskNotifications(options: Options) {
       stopRunning()
       stop()
     }
-  }, [runtime.pendingSignals, runtime.subscribeRevocations])
+  }, [runtime.pendingSignals, runtime.subscribeRevocations, check])
 
   const navigation = useTaskTap(options, phone?.owner.scope, remote?.owner.scope)
   return {

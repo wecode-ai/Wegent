@@ -14,7 +14,7 @@ type ResultKind = 'completed' | 'failed'
 type DeferredResult = {
   kind: ResultKind
   goal: boolean
-  goalUpdatedAt?: number
+  observedGoal?: ReminderGoal
   supervisor: boolean
   revision?: bigint
   threadId?: string
@@ -42,6 +42,7 @@ export type ReminderCategory = 'stand_in' | 'project'
 export type ReminderGoal = {
   active: boolean
   updatedAt?: number
+  eventSeq?: number
   turnId?: string
   threadId?: string
 }
@@ -50,16 +51,23 @@ const inactiveGoals = new Set(['complete', 'blocked', 'paused', 'usageLimited', 
 
 export function reminderGoal(
   event: RuntimeStreamEvent,
-  previous?: number
+  previous?: ReminderGoal
 ): ReminderGoal | undefined {
   const data = eventResult(event.payload)
   const goal = record(data.goal)
-  const updatedAt = finiteNumber(goal.updatedAt)
-  if (previous != null && updatedAt != null && updatedAt < previous) return
+  // Clears have no Goal clock. Keep the last timestamp and use executor order
+  // for same-second changes. Nanosecond sequences can round to a tie in JS.
+  const updatedAt = finiteNumber(goal.updatedAt) ?? previous?.updatedAt
+  const eventSeq = finiteNumber(event.payload.eventSeq) ?? previous?.eventSeq
+  if (
+    (previous?.updatedAt != null && updatedAt != null && updatedAt < previous.updatedAt) ||
+    (previous?.eventSeq != null && eventSeq != null && eventSeq < previous.eventSeq)
+  )
+    return
   const turnId = idValue(data.turn_id)
   const threadId = idValue(data.thread_id)
   if (event.name === 'runtime.goal.cleared' || data.goal === null)
-    return { active: false, turnId, threadId }
+    return { active: false, updatedAt, eventSeq, turnId, threadId }
   if (
     typeof goal.status !== 'string' ||
     (goal.status !== 'active' && !inactiveGoals.has(goal.status))
@@ -69,6 +77,7 @@ export function reminderGoal(
   return {
     active: goal.status === 'active',
     updatedAt,
+    eventSeq,
     turnId,
     threadId: threadId ?? idValue(goal.threadId),
   }
@@ -155,7 +164,7 @@ export function liveTaskReminder(
     deferred: {
       kind,
       goal,
-      goalUpdatedAt: observed?.updatedAt,
+      observedGoal: observed,
       supervisor,
       revision: revision(snapshot.snapshotRevision),
       threadId: identity?.threadId ?? threadId ?? observed?.threadId,
@@ -207,7 +216,7 @@ function updateResult(pending: DeferredResult, event: RuntimeStreamEvent) {
     return
   if (event.name === 'runtime.supervisor.updated') return updateSnapshot(pending, record(data.task))
   if (pending.subtaskId && identity.subtaskId && identity.subtaskId !== pending.subtaskId) return
-  const goal = reminderGoal(event, pending.goalUpdatedAt)
+  const goal = reminderGoal(event, pending.observedGoal)
   if (
     !goal ||
     (pending.turnId && goal.turnId && goal.turnId !== pending.turnId) ||
@@ -215,7 +224,7 @@ function updateResult(pending: DeferredResult, event: RuntimeStreamEvent) {
   )
     return
   pending.goal = goal.active
-  pending.goalUpdatedAt = goal.updatedAt
+  pending.observedGoal = goal
   return pending.goal || pending.supervisor ? 'waiting' : pending.kind
 }
 

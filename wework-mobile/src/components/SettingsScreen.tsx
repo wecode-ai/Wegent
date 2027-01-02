@@ -314,6 +314,9 @@ export function SettingsScreen(props: SettingsProps) {
 function TaskNotifications({ settings }: { settings: TaskNotificationSettings }) {
   const theme = useTheme()
   const { permission, enabled, error } = settings
+  useEffect(() => {
+    void settings.remote?.refresh()
+  }, [settings.remote?.owner])
   if (!settings.phone && !settings.remote) return null
   return (
     <SettingsGroup title="通知">

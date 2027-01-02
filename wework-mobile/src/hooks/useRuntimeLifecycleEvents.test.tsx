@@ -1,9 +1,5 @@
 import React from 'react'
-import { createPendingSignals } from '@/domain/pendingSignals'
 import { adaptRuntimeWorkListResponse } from '@/domain/runtimeWorkAdapter'
-import { useTaskNotifications } from './useTaskNotifications'
-import type { MobileRuntimeState } from './mobileRuntimeTypes'
-import type { RuntimeTaskAddress } from '@/types/runtime'
 
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -15,9 +11,19 @@ import {
 } from '@/telemetry/taskOutcome'
 import { useRuntimeLifecycleEvents } from './useRuntimeLifecycleEvents'
 import type { RuntimeStream } from '@/services/runtimeStream'
+import { RuntimeApi } from '@/services/runtimeApi'
+import {
+  mountNotifications as renderNotifications,
+  phone,
+  remote,
+  question,
+  result,
+  response,
+} from './taskNotificationTestFixtures'
 const errorAlert = vi.hoisted(() => vi.fn())
 vi.mock('@/services/errorAlerts', () => ({ showErrorAlert: errorAlert }))
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'test-id' }))
+vi.mock('expo-file-system', () => ({ File: class {} }))
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 let renderer: ReactTestRenderer | undefined
 afterEach(async () => {
@@ -202,111 +208,10 @@ vi.mock('expo-notifications', () => ({
   addNotificationResponseReceivedListener: native.listen,
 }))
 
-const phone = { taskId: 'shared', deviceId: 'mobile-local:phone' }
-const remote = { taskId: 'shared', deviceId: 'remote' }
-const question = {
-  block: {
-    id: 'input',
-    type: 'tool',
-    tool_name: 'request_user_input',
-    status: 'pending',
-    render_payload: {
-      kind: 'request_user_input',
-      interactionScope: 'turn',
-      requestId: 0,
-      questions: [{ id: 'color', question: 'Private content' }],
-    },
-  },
-}
-const result = { taskId: remote.taskId, runtime: 'codex', title: 'task', workspacePath: '/work' }
-const response = (data: object, identifier: string) => ({
-  actionIdentifier: 'open',
-  notification: { request: { identifier, content: { data } } },
-})
-
-async function mountNotifications() {
-  let receive!: Parameters<RuntimeStream['subscribeLifecycle']>[0]
-  const stream = {
-    subscribeLifecycle: (callback: typeof receive) => {
-      receive = callback
-      return () => {}
-    },
-  } as unknown as RuntimeStream
-  const work: Record<string, ReturnType<typeof adaptRuntimeWorkListResponse>> = {}
-  const lifecycle = new RuntimeTaskLifecycleProjection(id => work[id])
-  const pendingSignals = createPendingSignals(lifecycle)
-  const api = {
-    collaborationTask: vi.fn().mockResolvedValue(result),
-    collaborationTransport: () => ({
-      get: vi.fn().mockResolvedValue({ tasks: { system: true } }),
-      put: vi
-        .fn()
-        .mockImplementation((_path, input) =>
-          Promise.resolve({ tasks: { system: input.enabled } })
-        ),
-    }),
-  }
-  const hasQueued = vi.fn(() => false)
-  const open = vi.fn()
-  const revocations = new Set<(ids: ReadonlySet<string>) => void>()
-  const runtime = {
-    devices: [phone, remote].map(({ deviceId }) => ({
-      device_id: deviceId,
-      status: 'online',
-      name: deviceId,
-    })),
-    api,
-    pendingSignals,
-    loading: false,
-    cloudConnected: true,
-    subscribeRevocations: (listener: (ids: ReadonlySet<string>) => void) => {
-      revocations.add(listener)
-      return () => revocations.delete(listener)
-    },
-  } as unknown as MobileRuntimeState
-  let state!: ReturnType<typeof useTaskNotifications>
-  function Harness({ account }: { account?: string }) {
-    useRuntimeLifecycleEvents({
-      stream,
-      lifecycle,
-      pendingSignals,
-      hasQueued,
-      currentAddressRef: { current: null },
-      workByDeviceRef: { current: work },
-      setCurrentAddress: vi.fn(),
-      commitDeviceWork: vi.fn(),
-      publishTaskLifecycle: vi.fn(),
-      reloadTranscript: vi.fn(),
-    })
-    state = useTaskNotifications({
-      runtime,
-      open,
-      phoneIdentity: 'phone',
-      backendIdentity: account,
-      restoring: false,
-    })
-    return null
-  }
-  await act(async () => {
-    renderer = create(<Harness account="first" />)
-  })
-  return {
-    api,
-    lifecycle,
-    pendingSignals,
-    work,
-    revoke: (id: string) => revocations.forEach(listener => listener(new Set([id]))),
-    hasQueued,
-    open,
-    state: () => state,
-    switchTo: (account?: string) =>
-      act(async () => {
-        renderer!.update(<Harness account={account} />)
-      }),
-    emit(address: RuntimeTaskAddress, name: string, data = {}, subtaskId = 'turn') {
-      receive(address, { name, payload: { ...address, subtaskId, data } })
-    },
-  }
+async function mountNotifications(enabled = true) {
+  const mounted = await renderNotifications(enabled)
+  renderer = mounted.renderer
+  return mounted
 }
 
 describe('task notifications through live runtime events', () => {
@@ -445,6 +350,46 @@ describe('task notifications through live runtime events', () => {
     expect(native.schedule).toHaveBeenCalledOnce()
     await act(async () => goal('complete', 4000))
     expect(native.schedule).toHaveBeenCalledTimes(2)
+  })
+
+  it('orders clears and same-second goal changes before settlement and during review', async () => {
+    const { emit } = await mountNotifications()
+    const active = (updatedAt: number, seq?: number) =>
+      emit(remote, 'runtime.goal.updated', { goal: { status: 'active', updatedAt } }, 'turn', seq)
+    const clear = (seq?: number) => emit(remote, 'runtime.goal.cleared', {}, 'turn', seq)
+    const review = (pending: boolean) => ({
+      task: { taskId: remote.taskId, supervisorCompletionPending: pending },
+    })
+    await act(async () => {
+      emit(remote, 'response.created')
+      active(2000)
+      clear()
+      active(1000)
+      emit(remote, 'response.completed')
+    })
+    expect(native.schedule).toHaveBeenCalledOnce()
+    await act(async () => {
+      emit(remote, 'response.created')
+      active(3000, 10)
+      emit(remote, 'response.completed', review(true))
+      emit(remote, 'runtime.goal.updated', { goal: null }, 'turn', 12)
+      active(3000, 11)
+      active(2000, 13)
+    })
+    expect(native.schedule).toHaveBeenCalledOnce()
+    await act(async () => emit(remote, 'runtime.supervisor.updated', review(false), 'review'))
+    expect(native.schedule).toHaveBeenCalledTimes(2)
+    await act(async () => {
+      emit(remote, 'response.created')
+      active(1000, 1)
+      clear(2)
+      active(1000, 3)
+      clear(2)
+      emit(remote, 'response.completed')
+    })
+    expect(native.schedule).toHaveBeenCalledTimes(2)
+    await act(async () => clear())
+    expect(native.schedule).toHaveBeenCalledTimes(3)
   })
 
   it('honors a goal from an already running list task without admitting a guidance turn', async () => {
@@ -752,6 +697,43 @@ describe('task notifications through live runtime events', () => {
     expect(native.permission).toHaveBeenCalledTimes(reads)
   })
 
+  it('opens a delivered notification only for its original account on a shared cloud device', async () => {
+    const { api, emit, open, state, switchTo } = await mountNotifications()
+    const request = vi.fn().mockResolvedValue({ success: true, task: result })
+    const client = new RuntimeApi(null, undefined, undefined, { request, executeCommand: vi.fn() })
+    api.collaborationTask.mockImplementation(client.collaborationTask.bind(client))
+    await act(async () => state().onReady())
+    const tap = native.listen.mock.calls[0]![0]
+    for (const [i, owner] of ['first', 'second', 'first', 'second'].entries()) {
+      if (i > 0) {
+        await switchTo(owner)
+        const previous = native.schedule.mock.calls[i - 1]![0].content.data
+        await act(async () => tap(response(previous, 'other-' + i)))
+        expect(request).toHaveBeenCalledTimes(i)
+        expect(open).toHaveBeenCalledTimes(i)
+      }
+      await act(async () => {
+        emit(remote, 'response.created', {}, String(i))
+        emit(remote, 'response.completed', {}, String(i))
+      })
+      expect(native.schedule).toHaveBeenCalledTimes(i + 1)
+      const delivered = native.schedule.mock.calls[i]![0].content.data
+      await act(async () => tap(response(delivered, 'own-' + i)))
+      expect(request).toHaveBeenCalledTimes(i + 1)
+      expect(request.mock.lastCall?.slice(0, 3)).toEqual([
+        'runtime.tasks.get',
+        { taskId: remote.taskId },
+        remote.deviceId,
+      ])
+      expect(open).toHaveBeenCalledTimes(i + 1)
+      expect(open).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          address: expect.objectContaining({ ...remote, workspacePath: result.workspacePath }),
+        })
+      )
+    }
+  })
+
   it('consumes a cold tap once and cancels a pending task lookup when the account changes', async () => {
     native.platform.OS = 'ios'
     native.permission.mockResolvedValue({ granted: true })
@@ -778,5 +760,165 @@ describe('task notifications through live runtime events', () => {
     await act(async () => respond(response(target, 'old')))
     expect(api.collaborationTask).toHaveBeenCalledTimes(2)
     expect(open).toHaveBeenCalledOnce()
+  })
+
+  it('rechecks the account preference once per background burst without delaying phone tasks', async () => {
+    const { emit, state, get } = await mountNotifications()
+    const read = Promise.withResolvers<unknown>()
+    get.mockReturnValueOnce(read.promise)
+    const finish = (taskId: string) => {
+      const address = { ...remote, taskId }
+      emit(address, 'response.created')
+      emit(address, 'response.completed')
+    }
+    await act(async () => {
+      for (let i = 0; i < 50; i++) finish(String(i))
+      emit(phone, 'response.created')
+      emit(phone, 'response.completed')
+    })
+    expect(native.schedule).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        content: expect.objectContaining({ data: expect.objectContaining(phone) }),
+      })
+    )
+    expect(get).toHaveBeenCalledTimes(2)
+    await act(async () => read.resolve({ tasks: { system: false } }))
+    expect(state().settings.remote?.enabled).toBe(false)
+    expect(native.schedule).toHaveBeenCalledOnce()
+    for (const system of [true, false, true, false]) {
+      get.mockResolvedValue({ tasks: { system } })
+      await act(async () => finish('next'))
+      expect(state().settings.remote?.enabled).toBe(system)
+    }
+    expect(native.schedule).toHaveBeenCalledTimes(3)
+    expect(native.read).toHaveBeenCalledOnce()
+  })
+
+  it('refreshes disabled accounts on foreground and suppresses invalid or failed remote reads', async () => {
+    native.read.mockResolvedValue('false')
+    const listeners = new Set<(state: string) => void>()
+    native.app.addEventListener.mockImplementation((_event, listener) => {
+      listeners.add(listener)
+      return { remove: () => listeners.delete(listener) }
+    })
+    const appState = (state: string) => {
+      native.app.currentState = state
+      listeners.forEach(listener => listener(state))
+    }
+    const { emit, get, state } = await mountNotifications(false)
+    expect(native.permission).not.toHaveBeenCalled()
+    get.mockResolvedValue({ tasks: { system: true } })
+    await act(async () => appState('active'))
+    expect(state().settings.remote?.enabled).toBe(true)
+    expect(state().settings.permission).toBe('granted')
+    expect(native.request).not.toHaveBeenCalled()
+    await act(async () => {
+      appState('active')
+      emit(remote, 'response.created')
+      emit(remote, 'response.completed')
+      appState('background')
+    })
+    expect(get).toHaveBeenCalledTimes(2)
+    const finish = () => {
+      emit(remote, 'response.created')
+      emit(remote, 'response.failed')
+    }
+    const stale = Promise.withResolvers<unknown>()
+    get.mockReturnValueOnce(stale.promise).mockResolvedValueOnce({ tasks: { system: false } })
+    await act(async () => appState('active'))
+    await act(async () => {
+      appState('background')
+      finish()
+      finish()
+    })
+    expect(get).toHaveBeenCalledTimes(3)
+    await act(async () => stale.resolve({ tasks: { system: true } }))
+    expect(get).toHaveBeenCalledTimes(4)
+    expect(state().settings.remote?.enabled).toBe(false)
+    expect(native.schedule).not.toHaveBeenCalled()
+    const failure = new Error('read failed')
+    get.mockRejectedValueOnce(failure).mockResolvedValueOnce({ tasks: { system: 'true' } })
+    await act(async () => finish())
+    expect(state().settings.remote?.error).toBe(failure)
+    await act(async () => finish())
+    expect(state().settings.remote?.error).toBeInstanceOf(Error)
+    expect(native.schedule).not.toHaveBeenCalled()
+    await act(async () => finish())
+    expect(state().settings.remote?.error).toBeUndefined()
+    expect(native.schedule).toHaveBeenCalledOnce()
+    const waiting = { ...remote, taskId: 'waiting' }
+    await act(async () => {
+      emit(waiting, 'response.created')
+      emit(waiting, 'response.block.created', question)
+    })
+    expect(native.schedule).toHaveBeenCalledTimes(2)
+    get.mockRejectedValueOnce(failure)
+    await act(async () => finish())
+    await act(async () => state().settings.remote!.retry())
+    await act(async () => emit(waiting, 'response.block.created', question))
+    expect(native.schedule).toHaveBeenCalledTimes(2)
+  })
+
+  it('invalidates pending preference checks on writes and account changes', async () => {
+    const { emit, get, put, switchTo, state } = await mountNotifications()
+    const hold = async () => {
+      const read = Promise.withResolvers<unknown>()
+      get.mockReturnValueOnce(read.promise)
+      await act(async () => {
+        emit(remote, 'response.created')
+        emit(remote, 'response.completed')
+      })
+      const { signal } = get.mock.lastCall![1]
+      return { signal, complete: () => read.resolve({ tasks: { system: true } }) }
+    }
+    const beforeWrite = await hold()
+    const failure = new Error('write failed')
+    put.mockRejectedValueOnce(failure)
+    await act(async () => state().settings.remote!.save(false))
+    expect(beforeWrite.signal.aborted).toBe(true)
+    await act(async () => beforeWrite.complete())
+    expect(state().settings.remote?.error).toBe(failure)
+    await act(async () => state().settings.remote!.retry())
+    expect(state().settings.remote?.enabled).toBe(false)
+    expect(put).toHaveBeenLastCalledWith(
+      '/v1/wework-notifications/preferences',
+      { category: 'tasks', channel: 'system', enabled: false },
+      expect.any(AbortSignal)
+    )
+    await act(async () => state().settings.remote!.save(true))
+    const beforeSwitch = await hold()
+    get.mockResolvedValue({ tasks: { system: false } })
+    await switchTo('second')
+    expect(beforeSwitch.signal.aborted).toBe(true)
+    await act(async () => beforeSwitch.complete())
+    expect(state().settings.remote?.enabled).toBe(false)
+    expect(native.schedule).not.toHaveBeenCalled()
+  })
+
+  it('releases a hung background read and passively checks permission on desktop opt-in', async () => {
+    native.read.mockResolvedValue(null)
+    const { emit, state, get } = await mountNotifications(false)
+    const finish = () => {
+      emit(remote, 'response.created')
+      emit(remote, 'response.completed')
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      get.mockReturnValueOnce(new Promise(() => {})).mockResolvedValue({ tasks: { system: true } })
+      await act(async () => finish())
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(7000)
+      })
+      expect(get.mock.lastCall![1].signal.aborted).toBe(true)
+      expect(state().settings.remote?.error).toBeInstanceOf(Error)
+      expect(native.schedule).not.toHaveBeenCalled()
+      await act(async () => finish())
+      expect(state().settings.remote?.enabled).toBe(true)
+      expect(native.permission).toHaveBeenCalledOnce()
+      expect(native.request).not.toHaveBeenCalled()
+      expect(native.schedule).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

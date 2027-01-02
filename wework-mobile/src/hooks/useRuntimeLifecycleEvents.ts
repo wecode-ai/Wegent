@@ -146,7 +146,7 @@ export function useRuntimeLifecycleEvents({
                 event.name !== 'runtime.supervisor.updated' &&
                 !lifecycle.isOtherTurn(address, turnId)
               ) {
-                const goal = reminderGoal(event, lifecycle.turnGoal(address, turnId)?.updatedAt)
+                const goal = reminderGoal(event, lifecycle.turnGoal(address, turnId))
                 if (goal) lifecycle.observeTurnGoal(address, goal, turnId)
               }
             } else {

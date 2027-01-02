@@ -4,68 +4,125 @@ import type { TaskReminderReceipts } from '@/domain/taskReminder'
 import { notificationScope, taskSystemPreference } from '@/services/taskNotifications'
 
 type State = { enabled?: boolean; busy?: boolean; error?: unknown; retryValue?: boolean }
+type Owner = {
+  scope: string
+  transport?: ReturnType<RuntimeApi['collaborationTransport']>
+  devices: Map<string, TaskReminderReceipts>
+  state: State
+  request?: AbortController
+  reading?: Promise<boolean>
+  queued?: Promise<boolean>
+}
+
+function invalidate(owner: Owner) {
+  owner.queued = undefined
+  owner.reading = undefined
+  owner.request?.abort()
+  owner.request = undefined
+  owner.devices.clear()
+}
 
 export function useTaskNotificationPreference(
   identity: string | undefined,
   authorize: () => Promise<boolean>,
   api?: RuntimeApi
 ) {
-  const owner = useMemo(() => {
+  const owner = useMemo<Owner | undefined>(() => {
     if (!identity) return
     return {
       scope: notificationScope(api ? 'backend' : 'phone', identity),
       transport: api?.collaborationTransport(),
-      devices: new Map<string, TaskReminderReceipts>(),
+      devices: new Map(),
+      state: {},
     }
   }, [identity, api])
-  const [snapshot, setSnapshot] = useState<State & { owner?: typeof owner }>({})
-  const [delivery, setDelivery] = useState<{ owner: typeof owner; error: unknown }>()
-  const state: State = snapshot.owner === owner ? snapshot : {}
-  useLayoutEffect(() => {
-    if (!state.enabled) owner?.devices.clear()
-  }, [owner, state.enabled])
-  const pending = useRef<AbortController | null>(null)
+  const [snapshot, setSnapshot] = useState<{ state: State; owner: Owner }>()
+  const [delivery, setDelivery] = useState<{ owner: Owner; error: unknown }>()
   const current = useRef(owner)
   useLayoutEffect(() => {
     current.current = owner
     setDelivery(undefined)
     return () => {
       current.current = undefined
-      pending.current?.abort()
-      pending.current = null
+      if (owner) invalidate(owner)
     }
   }, [owner])
 
   async function update(enabled?: boolean) {
-    if (!owner || current.current !== owner || pending.current) return
-    const controller = new AbortController()
-    const { signal } = controller
-    pending.current = controller
-    setSnapshot({ owner, enabled: state.enabled, busy: true })
+    if (!owner || current.current !== owner || owner.state.busy) return false
+    if (enabled !== undefined) invalidate(owner)
+    const request = new AbortController()
+    owner.request = request
+    const previous = owner.state.enabled
+    const publish = (next: State) => {
+      const last = owner.state
+      if (last.enabled === next.enabled && !last.busy && !next.busy && last.error === next.error)
+        return
+      // A failed GET closes delivery without forgetting previously answered or delivered questions.
+      if (next.enabled === false) owner.devices.clear()
+      owner.state = next
+      setSnapshot({ owner, state: next })
+    }
+    let timeout: ReturnType<typeof setTimeout> | undefined
+    if (enabled !== undefined || !owner.transport) publish({ enabled: previous, busy: true })
     try {
       if (enabled && !(await authorize())) {
-        if (!signal.aborted) setSnapshot({ owner, enabled: state.enabled })
-        return
+        if (!request.signal.aborted) publish({ enabled: previous })
+        return false
       }
-      if (signal.aborted) return
-      const value = await taskSystemPreference(owner.scope, owner.transport, signal, enabled)
-      if (!signal.aborted) setSnapshot({ owner, enabled: value })
-    } catch (error) {
-      if (!signal.aborted)
-        setSnapshot({ owner, enabled: state.enabled, error, retryValue: enabled })
+      if (request.signal.aborted) return false
+      if (owner.transport) timeout = setTimeout(() => request.abort(), 7000)
+      const value = await taskSystemPreference(
+        owner.scope,
+        owner.transport,
+        request.signal,
+        enabled
+      )
+      if (owner.request !== request) return false
+      publish({ enabled: value })
+      return value
+    } catch (cause) {
+      if (owner.request !== request) return false
+      const error = request.signal.aborted ? new Error('任务通知设置请求超时') : cause
+      publish({ enabled: enabled === undefined ? undefined : previous, error, retryValue: enabled })
+      return false
     } finally {
-      if (pending.current === controller) pending.current = null
+      clearTimeout(timeout)
+      if (owner.request === request) owner.request = undefined
     }
   }
+
+  // A GET already in flight can predate a desktop opt-out. Batch new candidates
+  // behind it so they share one subsequent read, never its stale grant.
+  function refresh() {
+    if (
+      !owner ||
+      current.current !== owner ||
+      owner.state.busy ||
+      owner.state.retryValue !== undefined
+    )
+      return
+    if (owner.queued) return owner.queued
+    const queued: Promise<boolean> = Promise.resolve(owner.reading).then(() => {
+      if (owner.queued !== queued) return false
+      owner.queued = undefined
+      owner.reading = update()
+      return owner.reading
+    })
+    owner.queued = queued
+    return queued
+  }
   useEffect(() => {
-    void update()
+    void refresh()
   }, [owner])
   if (!owner) return
+  const state: State = snapshot?.owner === owner ? snapshot.state : {}
   return {
     ...state,
     owner,
+    refresh,
     save: (value: boolean) => void update(value),
-    retry: () => void update(state.retryValue),
+    retry: () => void (state.retryValue === undefined ? refresh() : update(state.retryValue)),
     reportDeliveryFailure: (error: unknown) => {
       if (current.current === owner) setDelivery({ owner, error })
     },
