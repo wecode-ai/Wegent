@@ -146,6 +146,7 @@ impl Transport {
         let message = match code {
             -32602 => "Invalid params",
             -32800 => "Request cancelled",
+            -32000 => "Host resource busy",
             -32001 => "Operation denied",
             -32002 => "Resource not found",
             -32603 => "Host operation failed",

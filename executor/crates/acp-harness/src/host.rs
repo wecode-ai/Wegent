@@ -67,6 +67,8 @@ async fn blocking<T: Send + 'static>(
 }
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
+// Bound retained write bodies across sessions, from approval through blocking I/O.
+static WRITE_BYTES: Semaphore = Semaphore::const_new(8 * MAX_BYTES);
 const MAX_TERMINALS: usize = 16;
 // Keep untrusted input to a single approval within the tool argument budget.
 const MAX_APPROVAL_BYTES: usize = 32 * 1024;
@@ -104,7 +106,12 @@ pub(super) enum Action {
         limit: Option<u32>,
     },
     #[serde(rename = "fs/write_text_file")]
-    Write { path: PathBuf, content: String },
+    Write {
+        path: PathBuf,
+        content: String,
+        #[serde(skip)]
+        reservation: Option<tokio::sync::SemaphorePermit<'static>>,
+    },
     #[serde(rename = "terminal/create")]
     Create {
         command: String,
@@ -190,7 +197,7 @@ impl Action {
             .as_object_mut()
             .ok_or(-32602i64)?
             .insert("method".into(), frame["method"].take());
-        let action: Self = serde_json::from_value(params).map_err(|_| -32602i64)?;
+        let mut action: Self = serde_json::from_value(params).map_err(|_| -32602i64)?;
         let path = match &action {
             Self::Read { path, .. } | Self::Write { path, .. } => Some(path),
             Self::Create { cwd, .. } => cwd.as_ref(),
@@ -206,14 +213,22 @@ impl Action {
                 format!("fs/read_text_file {path:?}"),
                 json!({"path":path,"line":line,"limit":limit}),
             ),
-            Self::Write { path, content } => {
-                if content.len() > MAX_APPROVAL_BYTES {
+            Self::Write { path, content, .. } => {
+                if content.len() > MAX_BYTES {
                     return Err(-32602);
                 }
+                let preview = &content[..content.floor_char_boundary(MAX_APPROVAL_BYTES)];
+                let bytes = content.len();
+                let truncated = preview.len() < bytes;
+                let title = if truncated {
+                    format!("fs/write_text_file ({bytes} bytes, truncated preview) {path:?}")
+                } else {
+                    format!("fs/write_text_file {path:?}")
+                };
                 (
                     "edit",
-                    format!("fs/write_text_file {path:?}"),
-                    json!({"path":path,"content":content}),
+                    title,
+                    json!({"path":path,"bytes":bytes,"truncated":truncated,"content":preview}),
                 )
             }
             Self::Create {
@@ -248,6 +263,18 @@ impl Action {
             }
             _ => return Ok((action, None)),
         };
+        if let Self::Write {
+            content,
+            reservation,
+            ..
+        } = &mut action
+        {
+            *reservation = Some(
+                WRITE_BYTES
+                    .try_acquire_many(content.len() as u32)
+                    .map_err(|_| -32000i64)?,
+            );
+        }
         let event = Event::Permission {
             host_request: true,
             request_id,

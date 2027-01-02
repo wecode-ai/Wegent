@@ -5,6 +5,33 @@
 use super::*;
 
 #[tokio::test]
+async fn approval_preview_does_not_truncate_the_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("note");
+    let mut host = Host::new(dir.path(), &[]).await.unwrap();
+    let text = format!("{}中文", "a".repeat(MAX_APPROVAL_BYTES - 1));
+    let frame = |content: &str| json!({"method":"fs/write_text_file","params":{"path":path,"content":content}});
+    let (action, Some(Event::Permission { tool_call, .. })) =
+        Action::parse(frame(&text), 0).unwrap()
+    else {
+        panic!("missing approval")
+    };
+    assert_eq!(tool_call["rawInput"]["truncated"], true);
+    assert_eq!(tool_call["rawInput"]["bytes"], text.len());
+    assert_eq!(
+        tool_call["rawInput"]["content"].as_str().unwrap().len(),
+        MAX_APPROVAL_BYTES - 1
+    );
+    let (_guard, write) = host.start(0, action).unwrap();
+    write.await.unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    assert!(matches!(
+        Action::parse(frame(&"x".repeat(MAX_BYTES + 1)), 1),
+        Err(-32602)
+    ));
+}
+
+#[tokio::test]
 async fn file_grant_cannot_follow_a_link_out_of_the_workspace_or_truncate_a_shared_inode() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("root");
@@ -23,6 +50,7 @@ async fn file_grant_cannot_follow_a_link_out_of_the_workspace_or_truncate_a_shar
     ];
     for path in paths {
         let write = Action::Write {
+            reservation: None,
             path: path.clone(),
             content: "changed".into(),
         };
@@ -195,6 +223,7 @@ async fn only_explicit_workspace_roots_grant_access_to_siblings() {
         matches!(host.resolve(&unavailable.join("note")),Err(e) if e.kind()==io::ErrorKind::NotFound)
     );
     let write = Action::Write {
+        reservation: None,
         path: granted.clone(),
         content: "scoped".into(),
     };
@@ -258,6 +287,7 @@ async fn revoked_writes_neither_create_directories_nor_truncate_files() {
             .start(
                 1,
                 Action::Write {
+                    reservation: None,
                     path,
                     content: "written".into(),
                 },

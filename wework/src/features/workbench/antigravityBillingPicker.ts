@@ -56,12 +56,18 @@ function personalSession(address: RuntimeTaskAddress, handle: Record<string, unk
 }
 
 export function canForkNativeSession(source: RuntimeTaskAddress, handle = source.runtimeHandle) {
-  const session = handle?.executorSession as { canFork?: boolean } | undefined
-  return Boolean(
-    handle &&
-    typeof handle.providerInstanceId === 'string' &&
-    session?.canFork === true &&
-    personalSession(source, handle)
+  const owner = handle?.providerInstanceId
+  if (!handle || typeof owner !== 'string') return false
+  const session = handle.executorSession as
+    | { canFork?: boolean; bound?: boolean; sessionId?: string }
+    | undefined
+  if (session?.canFork !== undefined)
+    return session.canFork === true && personalSession(source, handle)
+  // Preserve the original side-chat policy only for a bound session with
+  // unknown capabilities. The executor negotiates fork before opening it.
+  return (
+    Boolean(session?.bound || session?.sessionId) &&
+    followsAntigravityBilling(providerExecutionToolId(owner), source, handle)
   )
 }
 

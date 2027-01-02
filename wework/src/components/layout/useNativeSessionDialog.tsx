@@ -52,10 +52,6 @@ export function useNativeSessionDialog(task?: RuntimeTaskAddress) {
   ) {
     if (!request || busy) return
     const pending = { ...state, key, busy: { action }, error: false }
-    // Keep a read in flight across dismissal prompts. A late response can only
-    // release its own busy state once the user has moved to another view.
-    const settleRead = (previous?: State) =>
-      previous?.busy === pending.busy ? { ...previous, busy: undefined } : previous
     setCurrent(pending)
     try {
       const result = await request({
@@ -69,7 +65,7 @@ export function useNativeSessionDialog(task?: RuntimeTaskAddress) {
         ...(action === 'rename' && { title: title.trim() }),
       })
       setCurrent(previous => {
-        if (previous !== pending) return settleRead(previous)
+        if (previous?.busy !== pending.busy) return previous
         if (action === 'delete') return { key, deleted: true }
         if (action === 'rename') {
           return {
@@ -85,20 +81,22 @@ export function useNativeSessionDialog(task?: RuntimeTaskAddress) {
               cursor && sameSession
                 ? { ...result, session: page?.session ?? result.session }
                 : result,
-            title: sameSession ? state?.title : undefined,
+            title: sameSession ? previous.title : undefined,
+            confirm: sameSession ? previous.confirm : undefined,
           }
         }
         return {
           key,
           page,
-          title: state?.title,
+          title: previous.title,
+          confirm: previous.confirm,
           detail: result,
           viewing: owner?.title || owner?.sessionId,
         }
       })
     } catch {
       setCurrent(previous =>
-        previous === pending ? { ...state, key, error: true } : settleRead(previous)
+        previous?.busy === pending.busy ? { ...previous, busy: undefined, error: true } : previous
       )
     }
   }

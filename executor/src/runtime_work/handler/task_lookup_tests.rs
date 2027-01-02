@@ -178,6 +178,20 @@ async fn task_lookup_projects_acp_fork_capability_without_native_session_data() 
         );
         assert!(!result.to_string().contains("private-"));
     }
+    handler.store.update_task("task", |link| {
+        link.runtime_handle["executorSession"]
+            .as_object_mut()
+            .unwrap()
+            .remove("canFork");
+    });
+    let legacy = handler
+        .dispatch("runtime.tasks.get", json!({"taskId":"task"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        legacy["task"]["runtimeHandle"]["executorSession"],
+        json!({"bound":true})
+    );
     fs::remove_dir_all(root).unwrap();
 }
 

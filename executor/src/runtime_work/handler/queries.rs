@@ -117,12 +117,17 @@ impl RuntimeWorkRpcHandler {
         // expose the edit identity, never the native session or journal details.
         let acp_capabilities = (link.runtime == "acp").then(|| {
             let session = &link.runtime_handle["executorSession"];
-            let can_fork = super::native_sessions::personal_session(&link)
+            let bound = super::native_sessions::personal_session(&link)
                 && session["sessionId"]
                     .as_str()
-                    .is_some_and(|id| !id.is_empty())
-                && session["canFork"] == true;
-            json!({"canFork":can_fork})
+                    .is_some_and(|id| !id.is_empty());
+            // Older sessions predate capability persistence. Preserve unknown
+            // separately from an explicit denial, without exposing the native ID.
+            if bound && session.get("canFork").is_none() {
+                json!({"bound":true})
+            } else {
+                json!({"canFork":bound && session["canFork"] == true})
+            }
         });
         let claude_edit = (include_permissions && is_claude_runtime(&link.runtime)).then(|| {
             link.claude_edit_turn_id().map_or(
