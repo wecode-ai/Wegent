@@ -65,7 +65,9 @@ vi.mock('@/features/auth/useAuth', async importOriginal => ({
   ...(await importOriginal<typeof import('@/features/auth/useAuth')>()),
   useAuth: () => ({ logout: vi.fn() }),
 }))
-vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => ({ t: harness.t }) }))
+vi.mock('@/hooks/useTranslation', () => ({
+  useTranslation: () => ({ t: harness.t, i18n: { language: 'en' } }),
+}))
 vi.mock('@/features/workspace-tabs/workspaceTabsContextValue', async importOriginal => ({
   ...(await importOriginal<typeof import('@/features/workspace-tabs/workspaceTabsContextValue')>()),
   useWorkspaceTabs: () => harness.tabs,
@@ -183,7 +185,7 @@ afterEach(() => {
   Reflect.deleteProperty(navigator, 'locks')
 })
 
-export async function openStandInQuestion(createdAt?: string) {
+export async function openStandInQuestion(createdAt?: string, local = false) {
   const { taskSource, rerenderSource } = view(undefined, undefined, false, undefined, false)
   await waitFor(() => expect(context!.loading).toBe(false))
   const origin = {
@@ -192,9 +194,9 @@ export async function openStandInQuestion(createdAt?: string) {
     publicConversation: true,
     runtimeTaskId: interactionTask.address.taskId,
     deviceId: interactionTask.address.deviceId,
-    userId: 7,
+    userId: local ? 0 : 7,
     standInId: 'reviewer',
-    projectStore: 'cloud',
+    projectStore: local ? 'local' : 'cloud',
     cloudProjectId: '22',
     loopItemId: 'issue',
     triggerCommentId: 'mention',
@@ -206,11 +208,18 @@ export async function openStandInQuestion(createdAt?: string) {
   harness.transcript.mockResolvedValue(transcript)
   rerenderSource({
     ...taskSource,
-    userId: 7,
+    userId: local ? undefined : 7,
     items: [interactionTask],
     services: {
       ...taskSource.services,
-      issueHumanRequestsApi: { inbox: async () => ({ items: [] }), list, assign: vi.fn() },
+      localParticipationIdentity: local
+        ? { currentUser: { id: 0, user_name: 'Local' }, nativeOwnerUserId: 0, viewerUserIds: [0] }
+        : undefined,
+      [local ? 'localIssueHumanRequestsApi' : 'issueHumanRequestsApi']: {
+        inbox: async () => ({ items: [] }),
+        list,
+        assign: vi.fn(),
+      },
     } as WorkbenchServices,
   })
   await waitFor(() => expect(context!.pending).toHaveLength(1))

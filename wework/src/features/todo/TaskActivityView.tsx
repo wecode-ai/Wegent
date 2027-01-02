@@ -1,3 +1,4 @@
+import type { TaskReplyCard } from '@wegent/collaboration/execution/taskCardReply'
 import { LOCAL_USER } from '@/api/local/localSession'
 import { CloudConnectionContext } from '@/features/cloud-connection/CloudConnectionContext'
 import { useWorkbenchPaneContext } from '@/features/workbench/useWorkbench'
@@ -30,6 +31,7 @@ import {
   IssueActivityItems,
   isManagerDiscussionAnchor,
   issueActivitySender,
+  issueTaskBinding,
   isIssueExecutionRecord,
   IssueActivityThread,
   IssueActivityTimelineRows,
@@ -141,6 +143,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
     services,
     setExecutionDetail,
     expandActivity,
+    anchorActivityMessageIds,
     locateQuestion,
     replyById,
     threadMessageById,
@@ -292,14 +295,15 @@ function TaskActivityContent(props: TaskActivityViewProps) {
         }}
       />
     ) : null
-  function renderChatMessage(message: ProjectChatMessage, eventOnly = false) {
+  function renderChatMessage(
+    message: ProjectChatMessage,
+    mode: 'message' | 'event' | 'execution' = 'message'
+  ) {
     const discussionMessage = separateHistory && !isIssueExecutionRecord(message)
     const address = messageRuntimeAddress(message)
     const binding =
       linear && issueTimeline && address && !onOpenRuntimeTask
-        ? taskBindings.find(
-            item => item.device_id === address.deviceId && item.task_id === address.taskId
-          )
+        ? issueTaskBinding(taskBindings, address)
         : undefined
     return (
       <ChatMessage
@@ -322,7 +326,8 @@ function TaskActivityContent(props: TaskActivityViewProps) {
             (!discussionMessage || (message.type === 'agent_status' && !message.content)),
           agentRole: issueActivityRole(message),
           allowBackendExecutionFallback: !issueTimeline,
-          eventOnly,
+          eventOnly: mode === 'event',
+          inlineExecution: mode === 'execution',
         })}
         taskAiState={task.ai_state}
         executionDeviceName={discussionMessage ? undefined : deviceNameForMessage(message)}
@@ -386,7 +391,7 @@ function TaskActivityContent(props: TaskActivityViewProps) {
       : null
     return (
       <div key={message.messageId}>
-        {renderChatMessage(message, eventOnly)}
+        {renderChatMessage(message, eventOnly ? 'event' : 'message')}
         {actionLayout.showInlineActions &&
         (reply || actionLayout.showInlineCopy || childAction || deleteAction) ? (
           <IssueTimelineActions
@@ -411,6 +416,28 @@ function TaskActivityContent(props: TaskActivityViewProps) {
       </div>
     )
   }
+  function replyActionFor(target: TaskReplyCard, managerEvent = false) {
+    const humanDispatch = issueTimeline && Boolean(humanDispatchForCard(target))
+    return issueTimeline && (!managerEvent || (onStartHumanTaskFromReply && humanDispatch))
+      ? {
+          label: cardReplyLabel(target, humanDispatch),
+          active: replyTarget?.root.messageId === target.root.messageId,
+          onClick: () => {
+            openDiscussion?.()
+            beginReply(target)
+          },
+        }
+      : undefined
+  }
+  const renderQueue = (rootId: string) => (
+    <div data-testid={`cloud-task-activity-card-queue-${rootId}`}>
+      <ConversationQueuePanel
+        queuedMessages={replyQueue.messages(rootId)}
+        guidanceMessages={[]}
+        onCancelQueuedMessage={id => replyQueue.cancel(rootId, id)}
+      />
+    </div>
+  )
   const renderTimeline = () => (
     <IssueActivityTimelineRows
       rows={visibleActivity}
@@ -448,27 +475,11 @@ function TaskActivityContent(props: TaskActivityViewProps) {
           role === 'manager' &&
           !isManagerDiscussionAnchor(card.root.metadata) &&
           typeof card.root.metadata.public_execution_reply !== 'string'
-        const target = card.replyContext ?? card
-        const humanDispatch = issueTimeline && Boolean(humanDispatchForCard(target))
-        const replyAction =
-          issueTimeline && (!managerEvent || (onStartHumanTaskFromReply && humanDispatch))
-            ? {
-                label: cardReplyLabel(target, humanDispatch),
-                active: replyTarget?.root.messageId === rootId,
-                onClick: () => {
-                  openDiscussion?.()
-                  beginReply(target)
-                },
-              }
-            : undefined
+        const replyAction = replyActionFor(card.replyContext ?? card, managerEvent)
         let managerMessage = null
         if (managerEvent) {
           const address = messageRuntimeAddress(card.root)
-          const binding = address
-            ? taskBindings.find(
-                item => item.device_id === address.deviceId && item.task_id === address.taskId
-              )
-            : undefined
+          const binding = address ? issueTaskBinding(taskBindings, address) : undefined
           managerMessage = (
             <IssueManagerEvent
               message={card.root}
@@ -523,18 +534,30 @@ function TaskActivityContent(props: TaskActivityViewProps) {
                     reply: isRoot ? undefined : replyAction,
                   })
             }
+            executionList={{
+              anchors: anchorActivityMessageIds,
+              expandLabel: count => t('personalHome.expandActivity', { count }),
+              render: run => (
+                <div
+                  className="issue-execution-attribute"
+                  key={run.root.messageId}
+                  data-testid={`cloud-task-activity-card-${run.root.messageId}`}
+                >
+                  {renderChatMessage(run.root, 'execution')}
+                  <IssueTimelineActions
+                    rootId={run.root.messageId}
+                    reply={replyActionFor(run.replyContext ?? run)}
+                  />
+                  {renderQueue(run.root.messageId)}
+                </div>
+              ),
+            }}
             rootActions={rootActionsNode}
             variant={issueTimeline ? 'timeline' : 'card'}
             composer={
               managerEvent ? null : (
                 <>
-                  <div data-testid={`cloud-task-activity-card-queue-${rootId}`}>
-                    <ConversationQueuePanel
-                      queuedMessages={replyQueue.messages(rootId)}
-                      guidanceMessages={[]}
-                      onCancelQueuedMessage={id => replyQueue.cancel(rootId, id)}
-                    />
-                  </div>
+                  {renderQueue(rootId)}
                   {issueTimeline ? null : (
                     <CardCommentComposer
                       predictionAddress={boundCardSessionAddress(card, taskBindings)}

@@ -1,3 +1,5 @@
+import { RequestUserInputCard } from '@/components/chat/RequestUserInputCard'
+import { requestUserInputResponseText } from '@wegent/chat-core/runtime-user-input'
 import { subscribeIdleResource } from '@wegent/chat-core/async-resource'
 import { Check, Circle, LoaderCircle } from 'lucide-react'
 import { useMemo, useSyncExternalStore } from 'react'
@@ -11,10 +13,31 @@ import {
   canReplyToInteraction,
   canRetryOwnerReply,
   type RuntimeInteraction,
+  hasMultipleQuestions,
 } from './runtimeInteractions'
 
-/** Picking a suggested answer never submits a business decision. */
 export function PendingAnswer({ item }: { item: RuntimeInteraction }) {
+  const interactions = useRuntimeInteractions()
+  if (!interactions) return null
+  if (!hasMultipleQuestions(item)) return <SingleAnswer item={item} />
+  return (
+    <RequestUserInputCard
+      compact
+      source={item.task.address}
+      showDiscussionAction={false}
+      allowSkip={false}
+      payload={item.payload}
+      error={interactions.errors[item.id]}
+      disabled={interactions.busy.has(item.id)}
+      onSubmit={response =>
+        interactions.respond(item, requestUserInputResponseText(response), { response })
+      }
+    />
+  )
+}
+
+/** Picking a suggested answer never submits a business decision. */
+function SingleAnswer({ item }: { item: RuntimeInteraction }) {
   const { t } = useTranslation('common')
   const interactions = useRuntimeInteractions()
   const { copy, status } = useCopyFeedback(copyTextToClipboard)

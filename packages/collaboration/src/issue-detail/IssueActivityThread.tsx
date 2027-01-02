@@ -1,6 +1,8 @@
 import { CollapsibleRoot, CollapsibleTrigger, CollapsiblePanel } from '../controls/Collapsible'
-import type { HTMLAttributes, ReactNode } from 'react'
+import { useState, type HTMLAttributes, type ReactNode } from 'react'
 import type { ProjectChatMessage } from '@wegent/chat-core'
+import { collapsedIssueActivity } from './issueActivityTimeline'
+import { IssueCollapsedActivity } from './IssueActivityFeed'
 import { IssueActivityCard } from './IssueActivityPresentation'
 import type { IssueActivityThreadModel } from './issueThreads'
 import { IssueDiscussionRowContext, type IssueDiscussionRow } from './IssueDiscussionRow'
@@ -10,6 +12,7 @@ export function IssueActivityThread({
   thread,
   navigation,
   renderMessage,
+  executionList,
   rootActions,
   composer,
   variant = 'card',
@@ -21,6 +24,11 @@ export function IssueActivityThread({
 }: {
   thread: IssueActivityThreadModel<ProjectChatMessage>
   navigation?: IssueDiscussionRow['navigation']
+  executionList?: {
+    render(run: IssueActivityThreadModel<ProjectChatMessage>): ReactNode
+    anchors: readonly string[]
+    expandLabel(count: number): string
+  }
   renderMessage(message: ProjectChatMessage, root: boolean): ReactNode
   rootActions?: ReactNode
   composer?: ReactNode
@@ -34,6 +42,7 @@ export function IssueActivityThread({
     'data-activity-at'?: string
   }
 }) {
+  const [expanded, setExpanded] = useState(false)
   const replies = thread.displayReplies ?? thread.replies
   const rootId = thread.root.messageId
   const row =
@@ -46,7 +55,7 @@ export function IssueActivityThread({
         className="task-detail-comment-replies"
         data-testid={repliesTestId ?? `cloud-task-activity-replies-${rootId}`}
       >
-        {replies.map(reply => renderMessage(reply, false))}
+        {replies.map((reply) => renderMessage(reply, false))}
       </div>
     ) : null
   return (
@@ -84,6 +93,23 @@ export function IssueActivityThread({
             </>
           )}
         </div>
+        {executionList &&
+          thread.executions &&
+          collapsedIssueActivity(thread.executions, expanded, executionList.anchors).map(
+            (row, index) =>
+              row.kind === 'collapsed' ? (
+                <IssueCollapsedActivity
+                  key={index}
+                  testIdSuffix={`-executions-${rootId}-${index}`}
+                  firstSequence={row.firstSequence}
+                  lastSequence={row.lastSequence}
+                  label={executionList.expandLabel(row.count)}
+                  onExpand={() => setExpanded(true)}
+                />
+              ) : row.activity.kind === 'comment' ? (
+                executionList.render(row.activity.card)
+              ) : null
+          )}
         {replyRows}
         {composer}
       </IssueActivityCard>

@@ -7932,7 +7932,11 @@
     "lookup_retry_failed": "原讨论加载失败，回复未发送。请稍后重试。",
     "reply_unavailable": "此事项目前无法直接回复。",
     "structured_input": "这项请求需要使用完整表单。",
-    "needs_action": "此问题暂不支持快捷回复，请在完整上下文中处理。",
+    "incomplete_answers": "请逐题回答或添加附件后再提交。",
+    "assignment_required": "请在事项中确认当前接收人和回复权限。",
+    "original_turn": "这个问题需要在原会话中回答，才能继续当前操作。",
+    "owner_unverified": "无法确认助理私聊的归属，请打开原会话核对账号和设备。",
+    "needs_action": "无法确定回复应发到哪个会话，请打开完整上下文处理。",
     "title_with_count": "待你处理，{{count}} 项",
     "cached": "这是上次待处理的问题，正在同步最新状态；设备恢复连接后可以继续回应。",
     "entity_unavailable": "暂时无法显示此对象，请打开原位置查看。"

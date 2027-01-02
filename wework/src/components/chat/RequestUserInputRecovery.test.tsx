@@ -129,7 +129,7 @@ describe('question answer recovery', () => {
     await waitFor(() => expect(submit()).toBeEnabled())
   })
 
-  test('restores non-default preset selections after remount without replacing custom text', async () => {
+  test.each([true, false])('restores drafts with discussion: %s', async enabled => {
     const send = vi.fn().mockResolvedValue(false)
     const question = {
       ...payload,
@@ -157,7 +157,7 @@ describe('question answer recovery', () => {
         create: vi.fn(),
       }
       return (
-        <QuestionDiscussionContext.Provider value={{ open: vi.fn() }}>
+        <QuestionDiscussionContext.Provider value={enabled ? { open: vi.fn() } : null}>
           <QuestionDiscussionStoreContext.Provider value={store}>
             <button onClick={() => setShow(value => !value)}>Toggle</button>
             {show && (

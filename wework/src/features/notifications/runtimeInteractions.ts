@@ -120,8 +120,12 @@ export function isBusinessQuestion(payload: RequestUserInputPayload): boolean {
   )
 }
 
-/** Only ordinary single-question business input is eligible for quick replies. */
-export function canQuickReply(payload: RequestUserInputPayload): boolean {
+export function hasMultipleQuestions(item?: RuntimeInteraction | null) {
+  return (item?.payload.questions?.length ?? 0) > 1
+}
+
+/** Text-only channels cannot preserve multiple question IDs. */
+export function canReplyWithText(payload: RequestUserInputPayload): boolean {
   return payload.questions?.length === 1 && isBusinessQuestion(payload)
 }
 
@@ -138,7 +142,7 @@ export function interactionResponse(
 }
 
 export function interactionAllowsNativeReply(payload: RequestUserInputPayload): boolean {
-  return canQuickReply(payload) && isAsyncRequestUserInputPayload(payload)
+  return canReplyWithText(payload) && isAsyncRequestUserInputPayload(payload)
 }
 
 /** Only the executor's current conversation binding can address a private owner answer. */
@@ -147,7 +151,9 @@ function standInOwner(
   task: RuntimeTaskReminderItem,
   source: TaskSource
 ): RuntimeInteraction['standInOwner'] {
-  const { userId, services, devices } = source
+  const { services, devices } = source
+  const userId = origin?.userId
+  const local = services?.localParticipationIdentity
   if (
     origin?.type !== 'issue_dispatch' ||
     origin.initiatedBy !== 'stand_in' ||
@@ -160,8 +166,11 @@ function standInOwner(
     !origin.loopItemId ||
     typeof origin.standInId !== 'string' ||
     !origin.standInId ||
-    userId == null ||
-    origin.userId !== userId ||
+    typeof userId !== 'number' ||
+    (origin.projectStore === 'local'
+      ? !local?.viewerUserIds.includes(userId) ||
+        (source.userId != null && local.currentUser.id !== source.userId)
+      : userId !== source.userId) ||
     typeof origin.deviceId !== 'string' ||
     !origin.deviceId
   )
@@ -184,11 +193,12 @@ function standInOwner(
 export function interactionReplyTarget(
   item: RuntimeInteraction
 ): 'shared' | 'thread' | 'owner' | 'task' | null {
-  if (item.replyUnavailable || item.cached || item.answered || !canQuickReply(item.payload))
+  if (item.replyUnavailable || item.cached || item.answered || !isBusinessQuestion(item.payload))
     return null
   if (item.sharedRequest)
     return item.sharedRequest.can_reply !== false &&
       item.sharedRequest.status === 'pending' &&
+      item.sharedRequest.delivery_error !== 'uncertain' &&
       item.sharedRequest.recipient_user_id !== null
       ? 'shared'
       : null

@@ -15,14 +15,13 @@ import {
   issueQuestionIdentities,
   issueQuestionIdentity,
 } from './issueHumanInteractions'
-import { canQuickReply, isBusinessQuestion, type RuntimeInteraction } from './runtimeInteractions'
+import { isBusinessQuestion, type RuntimeInteraction } from './runtimeInteractions'
 import { logInteractionLoadFailure } from './interactionDiagnostics'
 
 function canRetire(item: RuntimeInteraction) {
   return (
     item.source === 'stand_in' &&
     isAsyncRequestUserInputPayload(item.payload) &&
-    isBusinessQuestion(item.payload) &&
     !isImplementationPlanRequestUserInput(item.payload)
   )
 }
@@ -111,9 +110,10 @@ export function createIssueQuestionEnricher(
   const enrich = async (question: RuntimeInteraction): Promise<RuntimeInteraction | null> => {
     const project = question.project
     if (!project || question.answered || question.cached) return question
+    if (!isBusinessQuestion(question.payload)) return question
     const assistantQuestion = canRetire(question)
-    const quick = canQuickReply(question.payload)
-    if (!assistantQuestion && !quick) return question
+    const itemId = question.payload.itemId ?? question.payload.item_id
+    if (!assistantQuestion && !itemId) return question
     const lookup = read(question)
     if (!lookup) return question
     const listed = await lookup
@@ -122,7 +122,6 @@ export function createIssueQuestionEnricher(
       if (identity && issueQuestionIdentities(inbox()).has(identity)) return null
       return { ...question, replyUnavailable: true, replyLookupFailed: true }
     }
-    const itemId = question.payload.itemId ?? question.payload.item_id
     const shared = listed.byRequest.get(JSON.stringify([question.task.address.taskId, itemId]))
     if (shared) {
       const viewers =
@@ -143,11 +142,11 @@ export function createIssueQuestionEnricher(
     if (!shared) return question
     // Terminal Issues leave the shared inbox even when an addressed question is
     // still pending. Preserve the native reminder without granting a private reply.
-    if (!quick || (assistantQuestion && isTerminalIssueStatus(listed.issue?.status)))
-      return { ...question, replyUnavailable: true }
+    if (isTerminalIssueStatus(listed.issue?.status)) return { ...question, replyUnavailable: true }
     return {
       ...question,
       id: issueHumanInteraction(shared, project.store).id,
+      project: { ...project, rootCommentId: shared.root_comment_id },
       sharedRequest: shared,
     }
   }

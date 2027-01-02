@@ -66,6 +66,7 @@ import {
   interactionReplyTarget,
   interactionSource,
   isInteractionApproval,
+  hasMultipleQuestions,
 } from './runtimeInteractions'
 import { pendingDetailOrigin, useRuntimeInteractions } from './RuntimeInteractionsContext'
 import { WORKSPACE_NAVIGATION_EVENT, type WorkspaceNavigationDetail } from '@/lib/navigation'
@@ -878,7 +879,7 @@ export function RuntimeInteractionsPage({
                       {!showContext && quickReply && (
                         <InteractionPrompt item={quickReply} target={replyTarget} />
                       )}
-                      {showProcessing && (
+                      {showProcessing && (showContext || !hasMultipleQuestions(quickReply)) && (
                         <InteractionQuestion
                           testId="interaction-question"
                           className={showContext ? 'interaction-comparison-question' : undefined}

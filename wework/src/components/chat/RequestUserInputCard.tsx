@@ -93,10 +93,12 @@ function nativeGitApproval(payload: RequestUserInputPayload) {
 export function RequestUserInputCard({
   messages,
   source,
+  showDiscussionAction = true,
   ...props
 }: ComponentProps<typeof SharedRequestUserInputCard> & {
   messages?: WorkbenchMessage[]
   source?: RuntimeTaskAddress | null
+  showDiscussionAction?: boolean
 }) {
   const { t } = useTranslation('common')
   const pane = useContext(WorkbenchContext)
@@ -115,9 +117,8 @@ export function RequestUserInputCard({
           ...questionDiscussionDrafts(store.sessions, address, props.payload),
         }
       : props.draftAnswers
-  const canDiscuss = Boolean(
-    discussion && address && props.onSubmit && canDiscussQuestion(props.payload)
-  )
+  const businessQuestion = canDiscussQuestion(props.payload)
+  const canDiscuss = Boolean(discussion && address && props.onSubmit && businessQuestion)
   const question = props.payload.questions?.[0]
   const composerServices = useMemo(
     () => ({
@@ -266,7 +267,7 @@ export function RequestUserInputCard({
     <DesktopConversationTranslation>
       <SharedRequestUserInputCard
         {...props}
-        allowSkip={canDiscussQuestion(props.payload)}
+        allowSkip={props.allowSkip ?? businessQuestion}
         composerServices={props.composerServices ?? composerServices}
         draftAttachments={savedAttachments}
         draftOptionAnswers={
@@ -359,23 +360,24 @@ export function RequestUserInputCard({
             : payload
         }
         draftAnswers={draftAnswers}
-        onDraftAnswersChange={answers => {
-          props.onDraftAnswersChange?.(answers)
-          if (store && address && discussionKey && canDiscuss) {
-            for (const [questionId, answer] of Object.entries(answers)) {
-              const target = requestUserInputQuestionTarget(props.payload, questionId)
-              store.update(questionDiscussionKey(address, target.payload), current => ({
-                ...current,
-                source: address,
-                payload: current?.payload ?? target.payload,
-                address: current?.address ?? null,
-                answers: { ...current?.answers, [target.questionId]: answer },
-              }))
-            }
-          }
+        onDraftAnswersChange={(answers, questionId) => {
+          props.onDraftAnswersChange?.(answers, questionId)
+          if (!store || !address || !discussionKey || !businessQuestion) return
+          const target = requestUserInputQuestionTarget(props.payload, questionId)
+          const key =
+            target.payload === props.payload
+              ? discussionKey
+              : questionDiscussionKey(address, target.payload)
+          store.update(key, current => ({
+            ...current,
+            source: address,
+            payload: current?.payload ?? target.payload,
+            address: current?.address ?? null,
+            answers: { ...current?.answers, [target.questionId]: answers[questionId] },
+          }))
         }}
         additionalActions={
-          canDiscuss ? (
+          showDiscussionAction && canDiscuss ? (
             <ControlButton
               variant="unstyled"
               type="button"
