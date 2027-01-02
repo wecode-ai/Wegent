@@ -91,6 +91,7 @@ function ScrollableMessagePaneContent({
   onFillSelectionToAnswer,
   autoScrollSuspended = false,
   searchTarget,
+  followSentMessageId,
   messageTarget,
   searchNavigationPaused = false,
   onSearchNavigationFailure,
@@ -146,6 +147,7 @@ function ScrollableMessagePaneContent({
     loadedTranscriptRanges,
     autoScrollSuspended,
     initialScrollPosition,
+    followSentMessageId,
     messageTarget,
   })
   const hasMessages = messages.length > 0

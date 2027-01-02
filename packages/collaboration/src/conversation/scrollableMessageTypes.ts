@@ -121,6 +121,7 @@ export interface ScrollableMessageAreaProps extends Pick<
   autoScrollSuspended?: boolean
   searchTarget?: ConversationSearchTarget | null
   /** An explicit destination takes priority over inferred follow intent during history loading. */
+  followSentMessageId?: string
   messageTarget?: ConversationMessageTarget | 'latest'
   searchNavigationPaused?: boolean
   onSearchNavigationFailure?: (target: ConversationSearchTarget) => void

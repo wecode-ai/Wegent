@@ -7,6 +7,7 @@ import {
   sendTemporaryChatMessage,
 } from '@/components/layout/workspace-panels/temporaryChatSend'
 import { createTemporaryChatSession } from '@/components/layout/workspace-panels/temporaryChatSession'
+import { sendTemporaryConversationMessage } from '@/components/layout/workspace-panels/temporaryChatConversationSend'
 import {
   encodeMessageQuote,
   readMessageQuote,
@@ -1352,6 +1353,80 @@ function messagingFixture(
     messaging: result.current,
   }
 }
+
+test('a temporary send follows an already synced prompt only on local acceptance', async () => {
+  const { address, store, send, messaging, prepare } = messagingFixture()
+  const context = temporarySendContext({
+    instanceId: 'receipt-order',
+    sendRuntimePaneMessage: messaging.sendRuntimePaneMessage,
+  })
+  const follow = vi.fn()
+  context.sessionCommands.followSentMessage = follow
+  const message: RuntimePaneQueuedMessage = {
+    id: 'local-send',
+    content: 'Continue',
+    status: 'sending',
+    createdAt: '',
+    modelId: 'test-model',
+  }
+  const submit = (interrupt = false) =>
+    sendTemporaryConversationMessage(
+      {
+        ...context,
+        address,
+        nativeConversation: true,
+        lifecycleStore: store,
+        interruptAndSendRuntimePaneMessage: messaging.interruptAndSendRuntimePaneMessage,
+        failureText: 'failed',
+      },
+      message,
+      interrupt
+    )
+  try {
+    send.mockResolvedValueOnce({ accepted: false, code: 'cancelled' })
+    await submit()
+    send.mockResolvedValueOnce({ accepted: true, status: 'queued' })
+    await submit()
+    send.mockResolvedValueOnce({ accepted: true, guided: true })
+    await submit()
+    expect(follow).not.toHaveBeenCalled()
+    expect(getRuntimeConversationTurns(address)).toHaveLength(0)
+    send.mockImplementationOnce(async () => {
+      reconcileRuntimeConversationSnapshot(address, [
+        {
+          id: 'reply',
+          status: 'done',
+          clientUserMessageId: message.id,
+          items: [
+            {
+              id: message.id,
+              type: 'user_message',
+              message: { ...message, role: 'user', status: 'done' },
+            },
+            { id: 'answer', type: 'assistant_text', content: 'Reply', createdAt: '' },
+          ],
+        },
+      ])
+      expect(follow).not.toHaveBeenCalled()
+      return { accepted: true, taskId: address.taskId }
+    })
+    await submit()
+    expect(follow).toHaveBeenCalledExactlyOnceWith(message.id)
+    expect(getRuntimeConversationTurns(address)).toHaveLength(1)
+    send.mockResolvedValueOnce({ accepted: true, replayed: true })
+    await submit()
+    expect(follow).toHaveBeenCalledTimes(1)
+    message.id = 'interrupted'
+    await expect(submit(true)).resolves.toMatchObject({ sent: false })
+    expect(follow).toHaveBeenCalledTimes(1)
+    prepare.mockResolvedValueOnce(true)
+    await expect(submit(true)).resolves.toMatchObject({ sent: true })
+    expect(follow).toHaveBeenLastCalledWith(message.id)
+  } finally {
+    store.remove(address)
+    clearRuntimeConversationCacheForTests()
+  }
+})
 
 test('pairs model preparation cancellation with the new conversation submission', async () => {
   const { messaging, prepare } = messagingFixture(

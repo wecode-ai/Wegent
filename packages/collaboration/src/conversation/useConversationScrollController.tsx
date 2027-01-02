@@ -35,6 +35,7 @@ type Options = Pick<
   | 'loadedTranscriptRanges'
   | 'autoScrollSuspended'
   | 'initialScrollPosition'
+  | 'followSentMessageId'
   | 'messageTarget'
 >
 
@@ -51,6 +52,7 @@ export function useConversationScrollController(options: Options) {
     loadedTranscriptRanges,
     autoScrollSuspended,
     initialScrollPosition,
+    followSentMessageId,
     messageTarget,
   } = options
   const internalScrollRef = useRef<HTMLDivElement>(null)
@@ -84,6 +86,7 @@ export function useConversationScrollController(options: Options) {
       onLoadTranscriptGap,
       autoScrollSuspended,
       initialScrollPosition,
+      followSentMessageId,
       messageTarget,
     }),
     [
@@ -95,6 +98,7 @@ export function useConversationScrollController(options: Options) {
       onLoadTranscriptGap,
       autoScrollSuspended,
       initialScrollPosition,
+      followSentMessageId,
       messageTarget,
     ]
   )
@@ -105,6 +109,7 @@ export function useConversationScrollController(options: Options) {
     onLoadTranscriptGap,
     autoScrollSuspended,
     initialScrollPosition,
+    followSentMessageId,
     messageTarget,
   }
   const [owner, setOwner] = useState(() => ({

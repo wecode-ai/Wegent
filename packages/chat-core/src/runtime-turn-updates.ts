@@ -20,7 +20,7 @@ import {
   mergeRuntimeConversationTurn,
 } from "./runtime-turn-merge";
 import type { RuntimePaneMessageAction } from "./runtime-conversation";
-import { retainLivePrefix } from './runtime-turn-projection'
+import { markAcceptedPrompt, retainLivePrefix } from './runtime-turn-projection'
 import {
   appendHistory,
   createLastHistoryIndex,
@@ -102,11 +102,9 @@ export function appendAcceptedRuntimeConversationUser(
   const acceptedTurn = turns[acceptedTurnIndex];
   const acceptedTurnId = acceptedTurn.id;
   if (!acceptedTurnId) return appendOptimisticUser(turns, message);
-  return replaceTurn(
-    turns,
-    acceptedTurnIndex,
-    withBoundUser(acceptedTurn, acceptedTurnId, message),
-  );
+  const bound = withBoundUser(acceptedTurn, acceptedTurnId, message)
+  markAcceptedPrompt(bound.items[0])
+  return replaceTurn(turns, acceptedTurnIndex, bound)
 }
 
 function withBoundUser(

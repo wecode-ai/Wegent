@@ -41,6 +41,18 @@ function carryDetached(messages: WorkbenchMessage[], previous: WorkbenchMessage[
 
 const displayBlocks = new WeakMap<BlockItem, DisplayBlock>();
 
+// A local receipt can insert a prompt before an already rendered reply.
+// Keep this distinction out of serialized history and scoped to the item.
+const acceptedPrompts = new WeakSet<RuntimeConversationItem | WorkbenchMessage>()
+
+export function markAcceptedPrompt(item: RuntimeConversationItem) {
+  acceptedPrompts.add(item)
+}
+
+export function isAcceptedPrompt(message: WorkbenchMessage) {
+  return acceptedPrompts.has(message)
+}
+
 const userProjections = new WeakMap<
   UserItem,
   { turnId: string | null; message: WorkbenchMessage }
@@ -478,6 +490,7 @@ function projectUserItem(
         }
       : {}),
   };
+  if (acceptedPrompts.has(item)) acceptedPrompts.add(message)
   userProjections.set(item, { turnId, message });
   return message;
 }

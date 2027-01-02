@@ -10,6 +10,8 @@ import { expect, test } from 'vitest'
 import {
   appendHistory,
   createLastHistoryIndex,
+  historyPrefix,
+  prependHistory,
   replaceHistoryRow,
 } from './runtime-history-pages'
 import type { RuntimeConversationTurn } from './runtime-conversation'
@@ -339,6 +341,28 @@ test.each(['snapshot', 'delta'] as const)(
     expect(projectRuntimeConversationTurns(observed)[0].content).toBe(content)
   }
 )
+
+test('paging reuses retained matches and misses without including replaced rows', () => {
+  let visits = 0
+  const latest = createLastHistoryIndex<number>(row => {
+    visits++
+    return row === 1
+  })
+  const page = [1, ...Array<number>(1000).fill(0)]
+  expect(latest(page)).toBe(0)
+  visits = 0
+  const withoutMatch = prependHistory([0, 0], page, 1)
+  expect(latest(withoutMatch)).toBe(-1)
+  expect(visits).toBe(2)
+  visits = 0
+  const withMatch = prependHistory([1, 0], withoutMatch, 1)
+  expect(latest(withMatch)).toBe(0)
+  expect(visits).toBe(2)
+  expect(latest(prependHistory([0], withMatch, 0))).toBe(1)
+  const twoMatches = [0, 1, 0, 1]
+  expect(latest(twoMatches)).toBe(3)
+  expect(latest(historyPrefix(twoMatches, 3))).toBe(1)
+})
 
 test('streaming after an earlier tool update reuses the corrected history index', () => {
   let reads = 0

@@ -34,6 +34,7 @@ import type {
   Attachment,
   ProjectWithTasks,
   RuntimeSendRequest,
+  RuntimeSendResponse,
   RuntimeTaskAddress,
 } from '@/types/api'
 import type { RuntimePaneQueuedMessage } from '@/types/workbench'
@@ -513,6 +514,7 @@ export async function sendTemporaryChatMessage(
     setMessages(getRuntimeConversationMessages(targetAddress))
   }
   let queued = false
+  let receipt: RuntimeSendResponse | undefined
   const sendMessage =
     busy && options.interruptWhenBusy ? interruptAndSendRuntimePaneMessage : sendRuntimePaneMessage
   const lifecycleBeforeSend = lifecycleStore.getTaskRevision(targetAddress)
@@ -528,6 +530,9 @@ export async function sendTemporaryChatMessage(
       ...submissionContext,
     },
     {
+      onAccepted: response => {
+        receipt = response
+      },
       onError: errorMessage => {
         sendError = errorMessage
       },
@@ -537,7 +542,7 @@ export async function sendTemporaryChatMessage(
     }
   )
   if (sent) {
-    if (turnIdsBeforeSend && !queued) {
+    if (turnIdsBeforeSend && receipt && !queued) {
       setMessages(
         appendAcceptedRuntimeConversationMessage(
           targetAddress,
@@ -546,6 +551,7 @@ export async function sendTemporaryChatMessage(
           turnIdsBeforeSend
         )
       )
+      if (!receipt.replayed) sessionCommands.followSentMessage(queuedMessage.id)
     }
     setSending(false)
     return true

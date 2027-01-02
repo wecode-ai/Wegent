@@ -2,6 +2,7 @@ import type {
   RuntimeConversationTurn,
   WorkbenchMessage,
 } from '@wegent/chat-core/runtime-conversation'
+import { isAutomatedRuntimeUserMessage } from '@wegent/chat-core/runtime-user-input'
 import { stripPluginWorkspaceResultMarkers } from '@wegent/chat-core/plugin-workspace-result'
 import {
   createHistoryFold,
@@ -10,6 +11,8 @@ import {
   createLastHistoryIndex,
   historyIdentity,
   historyParts,
+  historyPrependOffset,
+  isAcceptedPrompt,
   SnapshotMap,
 } from '@wegent/chat-core/runtime-conversation-turns'
 import {
@@ -41,11 +44,81 @@ export function findMessageIndex(messages: WorkbenchMessage[], id: string) {
   return live < 0 ? -1 : history.length + live
 }
 
+function retainedScrollBoundary(
+  previous: WorkbenchMessage[],
+  messages: WorkbenchMessage[],
+  shift: number
+) {
+  const last = previous.length - 1
+  const tail = previous[last]
+  const shifted = last + shift
+  if (messages[shifted]?.id === tail.id) return shifted
+  if (messages.at(-1)?.id === tail.id) return messages.length - 1
+
+  // Guidance or completion can remove an empty assistant, even in a turn
+  // without a prompt. The preceding row still separates history from sends.
+  const predecessor =
+    tail.role === 'assistant' && !tail.content && tail.turnId ? previous[last - 1] : undefined
+  if (predecessor && messages[shifted - 1]?.id === predecessor.id) return shifted - 1
+
+  // A rebuilt projection may have a different origin.
+  const position = findMessageIndex(messages, tail.id)
+  return position < 0 && predecessor ? findMessageIndex(messages, predecessor.id) : position
+}
+
+export function hasNewScrollPrompt(
+  previous: { messages: WorkbenchMessage[]; user: string | null; guidance: string | null },
+  messages: WorkbenchMessage[],
+  userIndex: number,
+  guidanceIndex: number
+): boolean {
+  const user = messages[userIndex]
+  const guidance = messages[guidanceIndex]
+  const userChanged = user !== undefined && user.id !== previous.user
+  const guidanceChanged = guidance !== undefined && guidance.id !== previous.guidance
+  if (!userChanged && !guidanceChanged) return false
+
+  const shift = historyPrependOffset(messages) - historyPrependOffset(previous.messages)
+  // A failed send exposes the preceding prompt. Check both positions because
+  // rebuilding the transcript on rollback can reset the page offset.
+  function retained(index: number, id: string) {
+    return (
+      previous.messages[index - shift]?.id === id ||
+      (shift !== 0 && previous.messages[index]?.id === id)
+    )
+  }
+  let newUser = userChanged && (previous.user === null || !retained(userIndex, user.id))
+  if (newUser && isAcceptedPrompt(user)) {
+    if (previous.user === null) return true
+    const accepted = messageScrollState(previous.messages).lastAcceptedPromptIndex
+    if (previous.messages[accepted]?.id !== user.id) return true
+    newUser = false
+  }
+  const newGuidance = guidanceChanged && !retained(guidanceIndex, guidance.id)
+  if (!newUser && !newGuidance) return false
+
+  // Paging and rollback may land together. A retained tail still separates
+  // restored history from new sends even if the page offset was reset.
+  const tail = previous.messages.at(-1)
+  if (!tail) return newUser && userIndex === messages.length - 1
+  const position = retainedScrollBoundary(previous.messages, messages, shift)
+  if (position < 0) {
+    return (
+      (newUser && previous.user !== null) ||
+      (newGuidance && Date.parse(guidance.createdAt) > Date.parse(tail.createdAt))
+    )
+  }
+  return (newUser && userIndex > position) || (newGuidance && guidanceIndex > position)
+}
+
 // A streaming item can be anywhere in the transcript, including before a later prompt.
 const visitScrollUpdates = createHistorySelection<WorkbenchMessage>(
-  message => message.status === 'streaming'
+  message => message.status === 'streaming',
+  // A pending send can hide an earlier receipt until a paged rollback.
+  message => isAcceptedPrompt(message) && !isAutomatedRuntimeUserMessage(message)
 )
 interface MessageScrollState {
+  lastAcceptedPromptIndex: number
   lastStreamingIndex: number
   streaming: WorkbenchMessage[]
 }
@@ -55,10 +128,11 @@ export function messageScrollState(messages: WorkbenchMessage[]): MessageScrollS
   const cached = scrollStates.get(messages)
   if (cached) return cached
   const state: MessageScrollState = {
+    lastAcceptedPromptIndex: -1,
     lastStreamingIndex: -1,
     streaming: [],
   }
-  visitScrollUpdates(messages, (message, index) => {
+  state.lastAcceptedPromptIndex = visitScrollUpdates(messages, (message, index) => {
     state.lastStreamingIndex = index
     state.streaming.push(message)
   })

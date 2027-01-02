@@ -7,6 +7,7 @@ type Chunk<T> =
 interface Pages<T> {
   front: T[]
   suffix: Chunk<T>[]
+  offset: number
 }
 
 const snapshots = new WeakMap<unknown[], Pages<unknown>>()
@@ -25,6 +26,13 @@ export function historyIdentity(rows: unknown[]): object {
     identities.set(key, identity)
   }
   return identity
+}
+
+/** Net shift of retained rows from prepends, independent of live appends.
+ * A rebuilt projection can start a new origin, so callers must verify row identity.
+ */
+export function historyPrependOffset(rows: unknown[]): number {
+  return snapshots.get(rows)?.offset ?? 0
 }
 
 // Merge equal-size groups of pages like carries in a binary counter. At
@@ -183,8 +191,9 @@ function indexOfKey(key: string | symbol): number {
  */
 export function prependHistory<T>(front: T[], previous: T[], replaced: number): T[] {
   if (previous.length === replaced) return front
+  const offset = historyPrependOffset(previous) + front.length - replaced
   return historyView(
-    { front, suffix: retainSuffix(previous, replaced) },
+    { front, suffix: retainSuffix(previous, replaced), offset },
     front.length + previous.length - replaced
   )
 }
@@ -219,7 +228,7 @@ export function appendHistory<T>(previous: T[], rows: T[]): T[] {
     suffix.push(right, ...pages.suffix.slice(offset))
   }
   const view = historyView(
-    { front: pages?.front ?? previous, suffix },
+    { front: pages?.front ?? previous, suffix, offset: pages?.offset ?? 0 },
     previous.length + rows.length
   )
   appends.set(view, { base: pages ?? previous, tail: rows })
@@ -242,13 +251,54 @@ export function historyParts<T>(rows: T[]): { history: T[]; tail: T[] } {
 
 /** Keep both hits and misses for an immutable prefix, including assistant-only pages. */
 export function createLastHistoryIndex<T>(matches: (row: T) => boolean) {
-  // Multiple subscribers can inspect the same batch before it becomes history.
-  const batches = new WeakMap<T[], number>()
-  function latestIn(rows: T[]) {
+  return lastHistoryLookup(matches, new WeakMap())
+}
+
+function lastHistoryLookup<T>(
+  matches: (row: T) => boolean,
+  batches: WeakMap<T[] | Chunk<T>, number>
+) {
+  // Prepending replaces the front page but retains the suffix. Cache positions
+  // relative to each immutable chunk so offsets can change between pages.
+  function latestInChunk(chunk: Chunk<T>): number {
+    const cached = batches.get(chunk)
+    if (cached !== undefined) return cached
+    let index = -1
+    if ('rows' in chunk) {
+      const { rows, start, size } = chunk
+      const last = batches.get(rows)
+      if (last !== undefined && last < start + size) {
+        if (last >= start) index = last - start
+      } else {
+        for (let i = size - 1; i >= 0; i--) {
+          if (matches(rows[start + i])) {
+            index = i
+            break
+          }
+        }
+      }
+    } else {
+      const right = latestInChunk(chunk.right)
+      index = right >= 0 ? chunk.left.size + right : latestInChunk(chunk.left)
+    }
+    batches.set(chunk, index)
+    return index
+  }
+  function latestInPages(pages: Pages<T>, length: number): number {
+    for (const chunk of pages.suffix) {
+      length -= chunk.size
+      const index = latestInChunk(chunk)
+      if (index >= 0) return length + index
+    }
+    return latestIn(pages.front)
+  }
+  function latestIn(rows: T[]): number {
     if (rows.length <= 1) return rows.length && matches(rows[0]) ? 0 : -1
     const cached = batches.get(rows)
     if (cached !== undefined) return cached
-    const index = appends.has(rows) ? lookup(rows) : lastHistoryIndex(rows, matches)
+    const pages = snapshots.get(rows) as Pages<T> | undefined
+    const index = !pages ? lastHistoryIndex(rows, matches)
+      : appends.has(rows) ? lookup(rows) : latestInPages(pages, rows.length)
     batches.set(rows, index)
     return index
   }
@@ -350,7 +400,7 @@ export function historyPrefix<T>(rows: T[], count: number, firstTurn?: T[]): T[]
     const start = first.length
     if (count === start) return first
     const chunk = { rows: front, start, size: count - start, level: 0 }
-    return historyView({ front: first, suffix: [chunk] }, count)
+    return historyView({ front: first, suffix: [chunk], offset: pages?.offset ?? 0 }, count)
   }
   const suffix: Chunk<T>[] = []
   let remaining = count - front.length
@@ -367,7 +417,7 @@ export function historyPrefix<T>(rows: T[], count: number, firstTurn?: T[]): T[]
       break
     }
   }
-  return historyView({ front, suffix: suffix.reverse() }, count)
+  return historyView({ front, suffix: suffix.reverse(), offset: pages!.offset }, count)
 }
 
 export function replaceHistoryRow<T>(previous: T[], index: number, row: T) {
@@ -385,7 +435,7 @@ export function replaceHistoryRow<T>(previous: T[], index: number, row: T) {
   if (pages && prior?.tail.length === 1) {
     const suffix = pages.suffix.slice()
     suffix[0] = { rows: [row], start: 0, size: 1, level: 0 }
-    const view = historyView({ front: pages.front, suffix }, previous.length)
+    const view = historyView({ front: pages.front, suffix, offset: pages.offset }, previous.length)
     appends.set(view, { base: prior.base, tail: suffix[0].rows })
     return view
   }
@@ -427,7 +477,7 @@ function replaceEarlierRow<T>(items: T[], index: number, item: T, pages?: Pages<
     const chunk = suffix[i]
     if (offset < chunk.size) {
       suffix[i] = replaceChunkItem(chunk, offset, item)
-      return historyView({ front, suffix }, items.length)
+      return historyView({ front, suffix, offset: pages?.offset ?? 0 }, items.length)
     }
     offset -= chunk.size
   }
@@ -476,7 +526,14 @@ function historyView<T>(pages: Pages<T>, length: number): T[] {
 }
 
 /** Reuse immutable page selections when a streaming update replaces only the live tail. */
-export function createHistorySelection<T>(matches: (row: T) => boolean) {
+export function createHistorySelection<T>(
+  matches: (row: T) => boolean,
+  trackLast?: (row: T) => boolean
+) {
+  // Seed hits and misses while visiting each immutable batch. The last-match
+  // lookup can then reuse the same chunk offsets without another row scan.
+  const batches = trackLast && new WeakMap<T[] | Chunk<T>, number>()
+  const lastIndex = trackLast && batches && lastHistoryLookup(trackLast, batches)
   const selected = new WeakMap<T[], number[]>()
   const empty = new WeakSet<Chunk<T>>()
 
@@ -484,9 +541,12 @@ export function createHistorySelection<T>(matches: (row: T) => boolean) {
     const cached = selected.get(rows)
     if (cached) return cached
     const result: number[] = []
+    let last = -1
     rows.forEach((row, index) => {
       if (matches(row)) result.push(index)
+      if (trackLast?.(row)) last = index
     })
+    batches?.set(rows, last)
     selected.set(rows, result)
     return result
   }
@@ -529,6 +589,7 @@ export function createHistorySelection<T>(matches: (row: T) => boolean) {
     }
 
     visitRows(rows, 0)
+    return lastIndex?.(rows) ?? -1
   }
 }
 

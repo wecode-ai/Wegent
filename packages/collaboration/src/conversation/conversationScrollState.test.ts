@@ -1,5 +1,17 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, vi } from 'vitest'
+import { act, createElement } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { RuntimeConversationTurn } from '@wegent/chat-core/runtime-conversation'
+import { createRuntimeConversationSession } from '@wegent/chat-core/runtime-conversation-session'
+import {
+  appendAcceptedRuntimeConversationUser,
+  appendRuntimeConversationGuidance,
+  hydrateRuntimeConversationTurns,
+  projectRuntimeConversationTurns,
+  reduceRuntimeConversationTurns,
+} from '@wegent/chat-core/runtime-conversation-turns'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { useConversationScrollController } from './useConversationScrollController'
 import {
   CONVERSATION_SCROLL_WRITE_SOURCE,
   observeConversationScrollIntentReset,
@@ -77,6 +89,380 @@ it('keeps the opened message readable as a short transcript fills in, then follo
   } finally {
     dispose()
   }
+})
+
+describe('reading during streaming', () => {
+  const view = setupTestRoot('sync')
+
+  function setupReader() {
+    const viewport = view.container
+    const externalScrollRef = { current: viewport }
+    let height = 3600
+    Object.defineProperties(viewport, {
+      clientHeight: { value: 800 },
+      scrollHeight: { get: () => height },
+    })
+    type Messages = ConversationScrollInput['messages']
+    type Delivery = Pick<ConversationScrollInput, 'loading' | 'followSentMessageId'>
+    function Pane(props: Delivery & { messages: Messages }) {
+      const { bindContentRef } = useConversationScrollController({ ...props, externalScrollRef })
+      return createElement('div', { ref: bindContentRef })
+    }
+    const render = (messages: Messages, delivery?: Delivery) =>
+      view.renderSync(createElement(Pane, { messages, ...delivery }))
+    function scrollUp() {
+      expect(viewport.scrollTop).toBe(height - 800)
+      const reading = viewport.scrollTop - 640
+      act(() => {
+        viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -640 }))
+        viewport.scrollTop = reading
+        viewport.dispatchEvent(new Event('scroll'))
+      })
+      return reading
+    }
+    function grow(amount: number) {
+      height += amount
+    }
+    return { viewport, render, scrollUp, grow }
+  }
+
+  const prompt = {
+    id: 'prompt',
+    role: 'user',
+    content: 'Start',
+    status: 'done',
+    createdAt: '',
+  } as const
+  const source = { source: 'connection_event' }
+  const opening = { ...prompt, source, turnId: 'live' }
+
+  it.each([
+    { page: false, accepted: false },
+    { page: true, accepted: false },
+    { page: false, accepted: true },
+    { page: true, accepted: true },
+  ])('keeps reading on send rollback after a notice %j', async ({ page, accepted }) => {
+    const { viewport, render, scrollUp } = setupReader()
+    let deliverReply!: (subtaskId: string, clientUserMessageId: string) => void
+    const session = createRuntimeConversationSession(
+      {
+        async getTranscript({ beforeCursor }) {
+          const id = beforeCursor ? 'older' : 'first'
+          const messageIndex = beforeCursor ? 0 : 1
+          const message = { ...prompt, id, messageIndex, source: accepted ? source : undefined }
+          const item = { type: 'user_message' as const, id, message }
+          return {
+            workspacePath: '/workspace',
+            runtime: 'codex',
+            messages: [],
+            turns: [{ id, status: 'done', messageIndex, items: [item] }],
+            beforeCursor: beforeCursor ? null : 'offset:1',
+            hasMoreBefore: !beforeCursor,
+            rangeStart: messageIndex,
+            rangeEnd: messageIndex + 1,
+          }
+        },
+        async subscribe(_, handlers) {
+          deliverReply = (subtaskId, clientUserMessageId) => {
+            handlers.onMessageAction?.({ type: 'assistant_started', subtaskId, clientUserMessageId })
+            handlers.onMessageAction?.({
+              type: 'assistant_chunk',
+              subtaskId,
+              itemId: 'text',
+              content: 'Reply',
+            })
+          }
+          return () => {}
+        },
+        cancel: vi.fn(),
+        dispose: vi.fn(),
+      },
+      { deviceId: 'device', taskId: 'task' }
+    )
+    session.start()
+    await session.reload()
+    if (accepted) {
+      deliverReply('reply', prompt.id)
+      session.acceptUserMessage(prompt, new Set(['first']), 'reply')
+    }
+    session.addUserMessage({ ...prompt, id: 'pending' })
+    session.addUserMessage({ ...prompt, id: 'notice', source })
+    const initial = session.getSnapshot().messages
+    if (accepted) expect(initial[2]).toMatchObject({ role: 'assistant', content: 'Reply' })
+    const history = accepted ? ['first', prompt.id, initial[2].id] : ['first']
+    expect(initial.map(m => m.id)).toEqual([...history, 'pending', 'notice'])
+    render(initial)
+    const bottom = viewport.scrollTop
+    const reading = scrollUp()
+    if (page) await session.loadMoreBefore()
+    session.removeUserMessage('pending')
+    const messages = session.getSnapshot().messages
+    expect(messages.map(m => m.id)).toEqual([...(page ? ['older'] : []), ...history, 'notice'])
+    render(messages)
+    expect(viewport.scrollTop).toBe(reading)
+
+    const beforeSend = new Set(session.getSnapshot().turns.flatMap(turn => turn.id ?? []))
+    deliverReply('retry', 'retry-prompt')
+    render(session.getSnapshot().messages)
+    expect(viewport.scrollTop).toBe(reading)
+    session.acceptUserMessage({ ...prompt, id: 'retry-prompt' }, beforeSend, 'retry')
+    const retry = session.getSnapshot().messages
+    expect(retry.at(-2)?.id).toBe('retry-prompt')
+    render(retry)
+    expect(viewport.scrollTop).toBe(bottom)
+    session.stop()
+  })
+
+  it('follows a restored prompt only on a fresh matching local receipt', () => {
+    const { viewport, render, scrollUp } = setupReader()
+    const reply: RuntimeConversationTurn = {
+      id: 'reply',
+      clientUserMessageId: prompt.id,
+      status: 'done',
+      position: 0,
+      items: [{ type: 'assistant_text', id: 'text', position: 2, content: 'Reply', createdAt: '' }],
+    }
+    const turns = hydrateRuntimeConversationTurns([], [reply], [])
+    render(projectRuntimeConversationTurns(turns))
+    const bottom = viewport.scrollTop
+    const reading = scrollUp()
+    const user = { type: 'user_message' as const, id: prompt.id, position: 1, message: prompt }
+    const older = { ...reply, items: [user, ...reply.items] }
+    const page = hydrateRuntimeConversationTurns(turns, [older], [])
+    const messages = projectRuntimeConversationTurns(page)
+    expect(messages[0].id).toBe(prompt.id)
+    render(messages)
+    expect(viewport.scrollTop).toBe(reading)
+    render(messages, { followSentMessageId: 'older' })
+    expect(viewport.scrollTop).toBe(reading)
+    const accepted = appendAcceptedRuntimeConversationUser(page, prompt, 'reply', new Set())
+    expect(accepted).toBe(page)
+    render(messages, { followSentMessageId: prompt.id, loading: true })
+    expect(viewport.scrollTop).toBe(bottom)
+    scrollUp()
+    render(messages, { followSentMessageId: prompt.id })
+    expect(viewport.scrollTop).toBe(reading)
+    const next = [...messages, { ...prompt, id: 'next' }]
+    render(next, { followSentMessageId: prompt.id, loading: true })
+    expect(viewport.scrollTop).toBe(reading)
+    render(next, { followSentMessageId: 'next' })
+    expect(viewport.scrollTop).toBe(bottom)
+  })
+
+  it.each([0, 32, 2048])('follows a late send receipt without scanning %i older prompts', size => {
+    const { viewport, render, scrollUp } = setupReader()
+    const turnsBeforeSend = Array.from({ length: size }, (_, i): RuntimeConversationTurn => {
+      const id = String(i)
+      const message = { ...prompt, id }
+      return { id, status: 'done', items: [{ type: 'user_message', id, message }] }
+    })
+    const item = { type: 'user_message' as const, id: opening.id, message: opening }
+    turnsBeforeSend.push({ id: 'live', status: 'done', items: [item] })
+    const initial = hydrateRuntimeConversationTurns([], turnsBeforeSend, [])
+    const history = projectRuntimeConversationTurns(initial)
+    render(history)
+    let reads = 0
+    // Count row accesses even when a membership check never reads a message field.
+    for (let i = 1; i < size - 1; i++) {
+      const row = history[i]
+      Object.defineProperty(history, i, {
+        get() {
+          reads++
+          return row
+        },
+      })
+    }
+    const bottom = viewport.scrollTop
+    const reading = scrollUp()
+    const started = reduceRuntimeConversationTurns(initial, {
+      type: 'assistant_started',
+      subtaskId: 'reply',
+    })
+    const turns = reduceRuntimeConversationTurns(started, {
+      type: 'assistant_chunk',
+      subtaskId: 'reply',
+      itemId: 'text',
+      content: 'First words',
+    })
+    const streaming = projectRuntimeConversationTurns(turns)
+    expect(streaming.at(-1)?.content).toBe('First words')
+    render(streaming)
+    expect(viewport.scrollTop).toBe(reading)
+    expect(reads).toBe(0)
+    const accepted = appendAcceptedRuntimeConversationUser(
+      turns,
+      { ...prompt, id: 'manual' },
+      'reply',
+      new Set(turnsBeforeSend.flatMap(turn => turn.id ?? []))
+    )
+    render(projectRuntimeConversationTurns(accepted))
+    expect(viewport.scrollTop).toBe(bottom)
+    expect(reads).toBe(0)
+  })
+
+  it.each([
+    { size: 32 },
+    { size: 2048 },
+    { size: 2048, update: 'guidance' },
+    { size: 2048, update: 'completion' },
+    { size: 2048, send: true },
+    { size: 2048, send: true, notice: true },
+    { size: 2048, promptless: true, update: 'completion' },
+    { size: 2048, promptless: true, update: 'completion', send: true },
+    { size: 2048, promptless: true, update: 'guidance', send: true },
+  ])(
+    'pages through automated turns without scanning history %j',
+    ({ size, update, promptless, send, notice }) => {
+      const { viewport, render, scrollUp } = setupReader()
+      const livePosition = size + 2
+      function turn(position: number): RuntimeConversationTurn {
+        const id = String(position)
+        const message = {
+          ...prompt,
+          id,
+          source: position === 0 ? undefined : source,
+        }
+        return {
+          id,
+          position,
+          status: position === livePosition ? 'streaming' : 'done',
+          items:
+            position === livePosition && promptless ? [] : [{ type: 'user_message', id, message }],
+        }
+      }
+      const initial = Array.from({ length: size }, (_, i) => turn(i + 3))
+      const turns = hydrateRuntimeConversationTurns([], initial, [])
+      const messages = projectRuntimeConversationTurns(turns)
+      render(messages)
+      const bottom = viewport.scrollTop
+      const reading = scrollUp()
+      let reads = 0
+      // Allow the page boundary and live tail to be reconciled.
+      for (const row of messages.slice(1, -3)) {
+        for (const key of ['id', 'role', 'status', 'runtimeGuidance'] as const) {
+          const value = row[key]
+          Object.defineProperty(row, key, {
+            get() {
+              reads++
+              return value
+            },
+          })
+        }
+      }
+      const older = hydrateRuntimeConversationTurns(turns, [turn(2)], [])
+      render(projectRuntimeConversationTurns(older))
+      expect(viewport.scrollTop).toBe(reading)
+      expect(reads).toBe(0)
+
+      let next = hydrateRuntimeConversationTurns(older, [turn(0), turn(1)], [])
+      if (update === 'completion') {
+        next = reduceRuntimeConversationTurns(next, {
+          type: 'assistant_done',
+          subtaskId: String(livePosition),
+          content: '',
+        })
+      }
+      if (update === 'guidance') {
+        next = appendRuntimeConversationGuidance(
+          next,
+          String(livePosition),
+          { ...prompt, id: 'guidance', source, runtimeGuidance: true },
+          'steer'
+        )
+      }
+      if (send)
+        next = reduceRuntimeConversationTurns(next, {
+          type: 'user_added',
+          message: prompt,
+        })
+      if (notice) {
+        next = reduceRuntimeConversationTurns(next, {
+          type: 'user_added',
+          message: { ...prompt, id: 'notice', source },
+        })
+      }
+      const projected = projectRuntimeConversationTurns(next)
+      expect(projected[0].id).toBe('0')
+      render(projected)
+      expect(viewport.scrollTop).toBe(send ? bottom : reading)
+      expect(reads).toBe(0)
+    }
+  )
+
+  it.each(['append', 'prepend'] as const)(
+    'distinguishes a first manual %s when automated guidance replaces the empty reply',
+    placement => {
+      const { viewport, render, scrollUp } = setupReader()
+      const start = { type: 'user_message', id: opening.id, message: opening } as const
+      const live = { id: 'live', status: 'streaming' as const, items: [start] }
+      render(projectRuntimeConversationTurns([live]))
+      const bottom = viewport.scrollTop
+      const reading = scrollUp()
+      const notice = { ...opening, id: 'notice', runtimeGuidance: true }
+      const updated = {
+        ...live,
+        items: [start, { type: 'user_message' as const, id: notice.id, message: notice }],
+      }
+      const manual = { ...prompt, id: 'manual' }
+      const human = {
+        id: 'human',
+        status: 'done' as const,
+        items: [{ type: 'user_message' as const, id: manual.id, message: manual }],
+      }
+      const turns = placement === 'append' ? [updated, human] : [human, updated]
+      render(projectRuntimeConversationTurns(turns))
+      expect(viewport.scrollTop).toBe(placement === 'append' ? bottom : reading)
+    }
+  )
+
+  it('keeps the reader in place across automated prompts and guidance until a human sends', () => {
+    const { viewport, render, scrollUp, grow } = setupReader()
+    const reply = { ...prompt, id: 'reply', role: 'assistant', status: 'streaming' } as const
+    let messages: ConversationScrollInput['messages'] = [
+      opening,
+      { ...reply, id: 'empty', turnId: 'live', content: '' },
+    ]
+    render(messages)
+    // Paging shifts the prompt as the first guidance replaces the empty reply.
+    scrollUp()
+    messages = [
+      { ...reply, id: 'older', status: 'done' },
+      opening,
+      { ...prompt, id: 'first', turnId: 'live', runtimeGuidance: true },
+      reply,
+    ]
+    render(messages)
+    for (const runtimeGuidance of [false, true]) {
+      const reading = scrollUp()
+      const id = runtimeGuidance ? 'guidance' : 'send'
+      const event = {
+        ...prompt,
+        id: 'notice-' + id,
+        source,
+        runtimeGuidance,
+      }
+      grow(120)
+      render([...messages, event])
+      expect(viewport.scrollTop).toBe(reading)
+      act(() => {
+        viewport.dispatchEvent(new Event('scrollend'))
+      })
+      grow(300)
+      const continued = { ...reply, id: 'continued-' + id, content: 'More output' }
+      render([...messages, { ...event, id: 'replayed-' + id }, continued])
+      expect(viewport.scrollTop).toBe(reading)
+      // The next transcript can omit the temporary notice while output continues.
+      messages = [...messages, { ...continued, content: 'More output arrived' }]
+      render(messages)
+      expect(viewport.scrollTop).toBe(reading)
+      const manual = { ...prompt, id, runtimeGuidance }
+      messages = runtimeGuidance
+        ? [...messages, manual, { ...event, id: 'batched' }]
+        : [...messages, manual]
+      render(messages)
+      expect(viewport.scrollTop).toBe(viewport.scrollHeight - viewport.clientHeight)
+    }
+  })
 })
 
 it('offers a jump after restoring a reader and follows a growing bottom during the jump', () => {

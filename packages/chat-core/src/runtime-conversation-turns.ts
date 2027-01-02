@@ -6,7 +6,7 @@ export {
   projectRuntimeConversationTurns,
   appendRuntimeConversationGuidance,
 } from "./runtime-turns";
-export { detachedSubagents, retainProjectionForTailItem, runtimeTurnTailRevisionKey, sameTurnsBeforeLast } from "./runtime-turn-projection";
+export { detachedSubagents, isAcceptedPrompt, retainProjectionForTailItem, runtimeTurnTailRevisionKey, sameTurnsBeforeLast } from "./runtime-turn-projection";
 export { hasRuntimeRateLimitWait, appendAcceptedRuntimeConversationUser, hasVisibleAssistantText } from './runtime-turn-updates'
 export { findTurnItem, isKnownTextAppend } from './runtime-turn-item-index'
 export { assistantTextRepresentationContent } from "./runtime-turn-merge";
@@ -18,6 +18,7 @@ export {
   createLastHistoryIndex,
   historyIdentity,
   historyParts,
+  historyPrependOffset,
   lastHistoryIndex,
 } from './runtime-history-pages'
 export {
