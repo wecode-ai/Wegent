@@ -50,12 +50,14 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           FORCE_ALL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:all') }}
         run: |
+          paths="$RUNNER_TEMP/lint-changed-paths"
+          git diff --name-only "$BASE_SHA...$HEAD_SHA" --no-renames > "$paths"
+          node wework/scripts/check-home-tips.mjs "$HEAD_SHA" < "$paths"
+
           if [[ "$FORCE_ALL" == "true" ]]; then
             .github/scripts/classify-ci-changes.sh --all
             echo "mobile=true" >> "$GITHUB_OUTPUT"
           else
-            paths="$RUNNER_TEMP/lint-changed-paths"
-            git diff --name-only "$BASE_SHA...$HEAD_SHA" --no-renames > "$paths"
             .github/scripts/classify-ci-changes.sh < "$paths"
 
             # Mobile imports desktop and workspace sources directly.

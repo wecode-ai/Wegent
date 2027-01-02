@@ -277,5 +277,6 @@ leaves the outcome unclear.
 
 The app ships the catalogs with each release.
 Run `node scripts/check-home-tips.mjs` from `wework/` to check
-the working tree. Pre-push reminds authors about feature changes and validates
-changed catalogs in the pushed revision. Skipping the hook skips both checks.
+the working tree. Pre-push and PR lint run the same check against the pushed
+revision. Review warnings for source changes without tip updates or edits to
+only one language. Invalid or mismatched catalogs fail validation.
