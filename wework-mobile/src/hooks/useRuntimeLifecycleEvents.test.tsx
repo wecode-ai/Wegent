@@ -17,6 +17,7 @@ import {
   phone,
   remote,
   question,
+  reused,
   result,
   response,
   waitingForInput,
@@ -317,7 +318,7 @@ describe('task notifications through live runtime events', () => {
     }
   })
 
-  it.each(['patch', 'answer', 'cancel', 'pending'])(
+  it.each(['patch', 'answer', 'cancel', 'pending', 'nested'])(
     'rechecks a question after the executor goes idle during a preference read (%s)',
     async action => {
       const { emit, ask, update, pendingSignals, holdPreference } = await mountNotifications()
@@ -327,24 +328,28 @@ describe('task notifications through live runtime events', () => {
         ask(0)
       })
       await act(async () => {
-        emit(remote, 'response.completed', waitingForInput)
+        const exit = action === 'nested' ? { response: waitingForInput } : waitingForInput
+        emit(remote, 'response.completed', exit)
         ask(1)
         if (action === 'patch') update(0, 'answered')
         if (action === 'answer')
           pendingSignals.answered(remote, { requestId: 0, interactionScope: 'turn', answers: {} })
         if (action === 'cancel') emit(remote, 'runtime.task.cancelled')
         if (action === 'pending') {
+          emit(remote, 'response.incomplete', {}, 'older')
           update(0, 'answered', 'other')
           update(0, 'answered', 'turn', 'older')
         }
         allow()
       })
-      expect(native.schedule).toHaveBeenCalledTimes(action === 'pending' ? 1 : 0)
+      const expected = action === 'pending' || action === 'nested' ? 1 : 0
+      expect(native.schedule).toHaveBeenCalledTimes(expected)
+      if (expected) expect(native.schedule.mock.lastCall![0].content.title).toBe('任务需要你回复')
       await act(async () => {
         emit(remote, 'response.created', {}, 'next')
         emit(remote, 'response.block.created', question, 'next')
       })
-      expect(native.schedule).toHaveBeenCalledTimes(action === 'pending' ? 2 : 1)
+      expect(native.schedule).toHaveBeenCalledTimes(expected + 1)
     }
   )
 
@@ -359,7 +364,10 @@ describe('task notifications through live runtime events', () => {
       })
       await act(async () => {
         emit(remote, 'response.created', {}, 'next')
-        if (finished) emit(remote, 'response.completed', {}, 'next')
+        if (finished) {
+          emit(remote, 'response.completed', {}, 'next')
+          emit(remote, 'response.incomplete')
+        }
         allow()
       })
       const titles = native.schedule.mock.calls.map(([request]) => request.content.title)
@@ -470,22 +478,8 @@ describe('task notifications through live runtime events', () => {
   })
 
   it('honors a goal from an already running list task without admitting a guidance turn', async () => {
-    const { work, emit, lifecycle } = await mountNotifications()
-    const { deviceId, taskId } = remote
-    const list = (running?: boolean) => {
-      const read = lifecycle.workVersion(deviceId)
-      const task = { taskId, running, goalStatus: 'active' }
-      const tasks = running === undefined ? [] : [task]
-      const next = adaptRuntimeWorkListResponse(
-        { workspaces: [{ workspacePath: '/work', tasks }] },
-        deviceId,
-        undefined,
-        read.onListed
-      )
-      lifecycle.recordWork(next, read)
-      work[deviceId] = next
-      lifecycle.syncHiddenWork(next, read)
-    }
+    const { emit, lifecycle, readList } = await mountNotifications()
+    const list = (running?: boolean) => readList(true)(running, { goalStatus: 'active' })
     for (const name of ['runtime.goal.updated', 'runtime.goal.cleared']) {
       await act(async () => {
         list(true)
@@ -605,12 +599,6 @@ describe('task notifications through live runtime events', () => {
       const { emit, holdPreference, readList } = await mountNotifications()
       const { taskId } = remote
       const read = () => readList(hidden)
-      const reused = {
-        block: {
-          ...question.block,
-          render_payload: { ...question.block.render_payload, interactionScope: undefined },
-        },
-      }
       for (const n of [1, 2, 3]) {
         await act(async () => {
           read()(true)
@@ -651,6 +639,21 @@ describe('task notifications through live runtime events', () => {
       })
       expect(native.schedule).toHaveBeenCalledTimes(4)
       expect(native.schedule.mock.lastCall![0].content.title).toBe('任务已完成')
+      await act(async () => {
+        const waiting = { ...task, supervisorCompletionPending: false }
+        const executionState = { phase: 'running', latestTurnId: 'next' }
+        emit(remote, 'response.created')
+        emit(remote, 'response.completed', { task: waiting })
+        read()(false, { ...waiting, snapshotRevision: '12' })
+        read()(true, { ...waiting, snapshotRevision: '13', executionState })
+        read()(false, {
+          ...final,
+          snapshotRevision: '14',
+          executionState: { ...executionState, phase: 'idle' },
+        })
+        emit(remote, 'runtime.goal.cleared')
+      })
+      expect(native.schedule).toHaveBeenCalledTimes(4)
       const allow = holdPreference()
       await act(async () => {
         emit(remote, 'response.created')
@@ -666,25 +669,20 @@ describe('task notifications through live runtime events', () => {
     }
   )
 
-  it('releases question receipts on recovered idle and ignores late answers', async () => {
+  it('releases question receipts on recovered idle or a replacement turn and ignores late answers', async () => {
     const { emit, lifecycle, pendingSignals } = await mountNotifications()
-    const reused = {
-      block: {
-        ...question.block,
-        render_payload: { ...question.block.render_payload, interactionScope: undefined },
-      },
-    }
-    for (const turn of ['first', 'second', 'third']) {
+    for (const turn of ['first', 'second', 'third', 'fourth']) {
       await act(async () => {
         emit(phone, 'response.created', {}, turn)
         emit(phone, 'response.block.created', reused, turn)
         emit(phone, 'response.block.created', reused, turn)
       })
+      if (turn === 'third') continue // The next admission arrives without an idle event.
       if (turn === 'first') lifecycle.observeStatus(phone)(false, true)
       else lifecycle.transcriptReceived(lifecycle.transcriptRequested(phone), false)
       pendingSignals.answered(phone, { requestId: 0, answers: {} })
     }
-    expect(native.schedule).toHaveBeenCalledTimes(3)
+    expect(native.schedule).toHaveBeenCalledTimes(4)
   })
 
   it('retries a failed preference read or write with the original operation and value', async () => {

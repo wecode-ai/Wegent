@@ -31,6 +31,12 @@ export const question = {
     },
   },
 }
+export const reused = {
+  block: {
+    ...question.block,
+    render_payload: { ...question.block.render_payload, interactionScope: undefined },
+  },
+}
 export const result = {
   taskId: remote.taskId,
   runtime: 'codex',
@@ -170,9 +176,10 @@ export async function mountNotifications(remoteEnabled = true) {
     readList(hidden: boolean) {
       const { deviceId, taskId } = remote
       const version = lifecycle.workVersion(deviceId)
-      return (running: boolean, fields = {}) => {
+      return (running?: boolean, fields = {}) => {
+        const tasks = running === undefined ? [] : [{ taskId, running, ...fields }]
         const next = adaptRuntimeWorkListResponse(
-          { workspaces: [{ workspacePath: '/work', tasks: [{ taskId, running, ...fields }] }] },
+          { workspaces: [{ workspacePath: '/work', tasks }] },
           deviceId,
           undefined,
           version.onListed

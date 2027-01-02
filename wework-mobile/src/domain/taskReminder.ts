@@ -1,3 +1,4 @@
+import { isOtherRuntimeTurn } from '../../../packages/chat-core/src/conversation-queue'
 import { eventResult } from '../../../packages/chat-core/src/response-api-decoder'
 import { isRuntimeTaskQueued } from '../../../packages/chat-core/src/runtime-sidebar'
 import {
@@ -25,10 +26,10 @@ type DeferredResult = {
 }
 
 export type TaskReminder =
-  | { kind: ResultKind; deferred?: DeferredResult }
+  | { kind: ResultKind; subtaskId?: string; deferred?: DeferredResult }
   | { kind: 'question'; id: string; subtaskId?: string; expiresAtUnixMs?: number }
   | { kind: 'settled'; id: string; subtaskId?: string }
-  | { kind: 'cancelled' }
+  | { kind: 'cancelled'; subtaskId?: string }
   | { kind: 'update'; event: RuntimeStreamEvent }
 
 // Stand-in reports and project questions have their own notification categories.
@@ -164,7 +165,14 @@ export function liveTaskReminder(
     return
   if (question) return questionReminder(address, data, updated, admitted?.subtaskId)
   const snapshot = data.task == null ? record(listed) : task
-  if (data.silent_exit === true || snapshot.interactionStatus || queued(snapshot)) return
+  // Claude uses the response envelope, while Codex emits the flag on data.
+  if (
+    data.silent_exit === true ||
+    record(data.response).silent_exit === true ||
+    snapshot.interactionStatus ||
+    queued(snapshot)
+  )
+    return
   const kind = event.name.endsWith('.completed')
     ? 'completed'
     : event.name.endsWith('.failed') || event.name === 'error'
@@ -186,7 +194,7 @@ export function liveTaskReminder(
       ? task.goalStatus === 'active'
       : (observed?.active ?? snapshot.goalStatus === 'active')
   const supervisor = snapshot.supervisorCompletionPending === true
-  if (!goal && !supervisor) return { kind }
+  if (!goal && !supervisor) return { kind, subtaskId: admitted?.subtaskId }
   const identity = transcriptEventIdentity(event.payload, data)
   return {
     kind,
@@ -207,8 +215,10 @@ function updateSnapshot(pending: DeferredResult, task: Record<string, unknown>) 
   if (pending.threadId && task.threadId && task.threadId !== pending.threadId) return
   const state = record(task.executionState)
   const next = revision(task.snapshotRevision)
+  if (pending.revision != null && (next == null || next <= pending.revision)) return
+  // A newer running snapshot supersedes the result even if the turn ID has changed.
+  if (task.running === true) return 'cancelled'
   if (
-    (pending.revision != null && (next == null || next <= pending.revision)) ||
     (pending.turnId && state.latestTurnId && state.latestTurnId !== pending.turnId) ||
     (task.goalStatus != null &&
       task.goalStatus !== 'active' &&
@@ -219,7 +229,6 @@ function updateSnapshot(pending: DeferredResult, task: Record<string, unknown>) 
     return
   if (
     task.status === 'archived' ||
-    task.running === true ||
     task.interactionStatus ||
     (state.phase && state.phase !== 'idle') ||
     state.outcome === 'cancelled' ||
@@ -259,10 +268,12 @@ function updateResult(pending: DeferredResult, event: RuntimeStreamEvent) {
 
 type QuestionTurn = {
   version: number
+  subtaskId?: string
   idle: boolean
   inFlight: number
-  entries: Map<string, { answered: boolean; subtaskId?: string }>
+  entries: Map<string, { answered: boolean }>
 }
+type PendingResult = { version: number; subtaskId?: string; deferred?: DeferredResult }
 type Delivery = {
   kind: ResultKind | 'question'
   valid: () => boolean
@@ -274,10 +285,10 @@ type Delivery = {
 export class TaskReminderReceipts {
   private version = 0
   private readonly questions = new Map<string, QuestionTurn>()
-  private readonly results = new Map<string, { version: number; deferred?: DeferredResult }>()
+  private readonly results = new Map<string, PendingResult>()
 
   // Match only receipts that predate the read, including when a task ID is reused.
-  observeList(deliver: (taskId: string, kind: ResultKind) => void) {
+  observeList(deliver: (taskId: string, kind: ResultKind, subtaskId?: string) => void) {
     if (!this.questions.size && !this.results.size) return
     const version = this.version
     return {
@@ -294,7 +305,7 @@ export class TaskReminderReceipts {
         this.terminal(key, task.executionState?.outcome === 'cancelled')
         if (!kind || kind === 'waiting') return
         this.results.delete(key)
-        if (kind !== 'cancelled') deliver(key, kind)
+        if (kind !== 'cancelled') deliver(key, kind, pending?.subtaskId)
       },
     }
   }
@@ -305,36 +316,37 @@ export class TaskReminderReceipts {
     if (this.questions.get(key)?.idle) this.questions.delete(key)
   }
 
-  terminal(key: string, cancelled: boolean) {
+  terminal(key: string, cancelled: boolean, subtaskId?: string) {
+    if (cancelled && !isOtherRuntimeTurn(this.results.get(key)?.subtaskId, subtaskId))
+      this.results.delete(key)
     const turn = this.questions.get(key)
+    if (!turn || isOtherRuntimeTurn(turn.subtaskId, subtaskId)) return
     // Keep a waiting question reachable by its answer until the last check finishes.
-    if (turn?.inFlight && !cancelled) turn.idle = true
+    if (turn.inFlight && !cancelled) turn.idle = true
     else this.questions.delete(key)
-    if (cancelled) this.results.delete(key)
   }
 
-  private turn(key: string) {
+  private turn(key: string, subtaskId?: string) {
     let turn = this.questions.get(key)
-    if (!turn) {
-      turn = { version: this.version, idle: false, inFlight: 0, entries: new Map() }
+    if (!turn || isOtherRuntimeTurn(turn.subtaskId, subtaskId)) {
+      turn = { version: this.version, idle: false, inFlight: 0, entries: new Map(), subtaskId }
       this.questions.set(key, turn)
-    }
+    } else turn.subtaskId ??= subtaskId
     return turn
   }
 
   answered(key: string, id: string, running: boolean, subtaskId?: string) {
-    const turn = running ? this.turn(key) : this.questions.get(key)
-    if (!turn) return
+    const turn = running ? this.turn(key, subtaskId) : this.questions.get(key)
+    if (!turn || isOtherRuntimeTurn(turn.subtaskId, subtaskId)) return
     const receipt = turn.entries.get(id)
-    if (subtaskId && receipt?.subtaskId && receipt.subtaskId !== subtaskId) return
     if (receipt) receipt.answered = true
-    else if (running) turn.entries.set(id, { answered: true, subtaskId })
+    else if (running) turn.entries.set(id, { answered: true })
     else return
     turn.version = ++this.version
   }
 
-  private result(key: string, kind: ResultKind): Delivery {
-    const token = { version: ++this.version }
+  private result(key: string, kind: ResultKind, subtaskId?: string): Delivery {
+    const token = { version: ++this.version, subtaskId }
     this.results.set(key, token)
     const valid = () => this.results.get(key) === token
     return {
@@ -360,14 +372,14 @@ export class TaskReminderReceipts {
       }
       if (!kind) return
       this.results.delete(key)
-      if (kind !== 'cancelled') return this.result(key, kind)
+      if (kind !== 'cancelled') return this.result(key, kind, pending.subtaskId)
       return
     }
     if (reminder.kind === 'question') {
-      const turn = this.turn(key)
+      const turn = this.turn(key, reminder.subtaskId)
       if (turn.entries.has(reminder.id)) return
       turn.version = ++this.version
-      const receipt = { answered: false, subtaskId: reminder.subtaskId }
+      const receipt = { answered: false }
       turn.entries.set(reminder.id, receipt)
       turn.inFlight++
       return {
@@ -387,7 +399,11 @@ export class TaskReminderReceipts {
       }
     }
     if (reminder.deferred)
-      this.results.set(key, { version: ++this.version, deferred: reminder.deferred })
-    else return this.result(key, reminder.kind)
+      this.results.set(key, {
+        version: ++this.version,
+        subtaskId: reminder.deferred.subtaskId,
+        deferred: reminder.deferred,
+      })
+    else return this.result(key, reminder.kind, reminder.subtaskId)
   }
 }

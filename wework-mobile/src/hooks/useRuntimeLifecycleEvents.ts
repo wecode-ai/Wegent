@@ -82,7 +82,7 @@ export function useRuntimeLifecycleEvents({
       event.name.endsWith('cancelled') ||
       event.name === 'canceled'
     )
-      return { kind: 'cancelled' }
+      return { kind: 'cancelled', subtaskId }
     // Check the pre-stop projection without rebuilding an offscreen conversation list.
     const work = workByDeviceRef.current[address.deviceId]
     const task = work && listedTaskStatuses(work)?.get(address.taskId)

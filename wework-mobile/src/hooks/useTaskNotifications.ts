@@ -103,9 +103,9 @@ export function useTaskNotifications(options: Options) {
     })
     const stopListed = signals.subscribeListed(deviceId => {
       const receipts = preference(deviceId)?.owner.devices.get(deviceId)
-      return receipts?.observeList((taskId, kind) => {
+      return receipts?.observeList((taskId, kind, subtaskId) => {
         if (active && preference(deviceId)?.owner.devices.get(deviceId) === receipts)
-          signals.changed({ deviceId, taskId }, 'continuation', { kind })
+          signals.changed({ deviceId, taskId }, 'continuation', { kind, subtaskId })
       })
     })
     const stopRevocations = runtime.subscribeRevocations(ids => {
@@ -118,10 +118,11 @@ export function useTaskNotifications(options: Options) {
       if (!setting || (!setting.enabled && !setting.owner.transport)) return
       const { owner } = setting
       let receipts = owner.devices.get(deviceId)
-      if (event === 'terminal' || reminder?.kind === 'cancelled')
-        receipts?.terminal(taskId, reminder?.kind === 'cancelled' || reminder?.kind === 'failed')
+      if (reminder?.kind === 'cancelled')
+        return receipts?.terminal(taskId, true, reminder.subtaskId)
+      if (event === 'terminal') receipts?.terminal(taskId, reminder?.kind === 'failed')
       if (answered) reminder = { kind: 'settled', id: answered }
-      if (!reminder || reminder.kind === 'cancelled') return
+      if (!reminder) return
       const idleAnswer = reminder.kind === 'settled' && !signals.isRunning(address)
       if (!receipts) {
         // An executor settlement can arrive before the corresponding question.
@@ -145,9 +146,9 @@ export function useTaskNotifications(options: Options) {
         runtimeDeviceIndex(current.current.runtime.devices).onlineById.has(deviceId)
       const eligible = () =>
         relevant() && owner.state.enabled === true && currentPermission.current === 'granted'
+      if (!relevant() || (currentPermission.current && currentPermission.current !== 'granted'))
+        return delivery.finish()
       const deliver = async () => {
-        if (!relevant() || (currentPermission.current && currentPermission.current !== 'granted'))
-          return
         if (owner.transport && (!(await setting.refresh()) || !relevant())) return
         if (!currentPermission.current) await check(false)
         if (eligible())
