@@ -346,7 +346,8 @@ function RequestUserInputForm({
 
   const handleSubmit = (
     answersOverride?: Record<string, string>,
-    activeQuestionIdOverride?: string | null
+    activeQuestionIdOverride?: string | null,
+    customQuestionId?: string
   ): Promise<boolean> => {
     if (questions.length === 0 || !ready || (directApproval && !answersOverride))
       return Promise.resolve(false)
@@ -357,7 +358,12 @@ function RequestUserInputForm({
     )
     for (const question of questions) {
       const id = question.id
-      if (!question.multiple || !answers[id] || (customModes[id] ?? Boolean(draftAnswers?.[id]))) {
+      if (
+        !question.multiple ||
+        !answers[id] ||
+        id === customQuestionId ||
+        (customModes[id] ?? Boolean(draftAnswers?.[id]))
+      ) {
         continue
       }
       const flags = optionFlags(id)
@@ -695,7 +701,11 @@ function RequestUserInputForm({
                       }}
                       onSubmit={value => {
                         setActiveQuestionId(question.id)
-                        void handleSubmit({ ...selectedAnswers, [question.id]: value }, question.id)
+                        void handleSubmit(
+                          { ...selectedAnswers, [question.id]: value },
+                          question.id,
+                          question.id
+                        )
                       }}
                       onAttachmentsChange={attachments => {
                         const current = answerAttachmentsRef.current

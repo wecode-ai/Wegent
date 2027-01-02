@@ -883,7 +883,7 @@ export function createDesktopScenario({
           value: JSON.stringify(address),
         })
       )
-      verifyAnsweredAcpQuestions(readStoredConversation(executorHome, taskId))
+      await verifyAnsweredAcpQuestions(control, readStoredConversation(executorHome, taskId), uiTimeoutMs)
       const interrupted = restored.findLast(
         message => message.role === 'assistant' && message.content?.includes(partial)
       )

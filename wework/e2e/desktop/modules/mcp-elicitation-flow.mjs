@@ -333,7 +333,14 @@ async function verifyFollowUpElicitationRecovery(control, runtime, taskId, evide
 }
 
 async function revealElicitationSummary(control, round) {
-  const text = `${MCP_ELICITATION_COMPLETION_TEXT}:${round}`
+  return revealQuestionSummary(
+    control,
+    `${MCP_ELICITATION_COMPLETION_TEXT}:${round}`,
+    `mcp-elicitation-completion-${round}`
+  )
+}
+
+export async function revealQuestionSummary(control, text, anchorId) {
   await control.command('waitFor', '[data-testid="message-assistant"]', {
     text,
     visible: true,
@@ -341,7 +348,6 @@ async function revealElicitationSummary(control, round) {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   // Mark the rendered message after scrolling/rendering settles; reload calls this again.
-  const anchorId = `mcp-elicitation-completion-${round}`
   await control.command('markElementWithText', '[data-testid="message-assistant"]', {
     text,
     value: anchorId,

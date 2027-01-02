@@ -73,9 +73,14 @@ impl TaskApprovalAuthority {
     }
 }
 
+struct ShellAnswer {
+    answers: Value,
+    content: Option<Value>,
+}
+
 enum ShellInput {
     Approval { allow_once: bool },
-    Form,
+    Form(crate::agents::elicitation_form::Form),
 }
 
 pub(in crate::runtime_work::handler) struct PendingApproval {
@@ -86,7 +91,7 @@ pub(in crate::runtime_work::handler) struct PendingApproval {
     transcript: Arc<Mutex<TurnTranscript>>,
     revocation: Option<tokio::sync::watch::Receiver<bool>>,
     authority: Option<TaskApprovalAuthority>,
-    answer: Option<oneshot::Sender<Option<Value>>>,
+    answer: Option<oneshot::Sender<Option<ShellAnswer>>>,
 }
 
 impl RuntimeWorkRpcHandler {
@@ -160,7 +165,8 @@ impl RuntimeWorkRpcHandler {
         // Hold the lease observation through publishing the answer. Revocation
         // and releasing approval must have a single order.
         let revoked = pending.revocation.as_ref().map(|binding| binding.borrow());
-        if response["interactionScope"] != pending.turn
+        if pending.answer.is_none()
+            || response["interactionScope"] != pending.turn
             || now_ms() >= pending.deadline
             || pending.transcript.lock().unwrap().closed
             || revoked.as_deref() == Some(&true)
@@ -181,11 +187,19 @@ impl RuntimeWorkRpcHandler {
                     return Ok(rejected());
                 }
             }
-            Some(response["answers"].clone())
+            let content = if let ShellInput::Form(form) = &pending.input {
+                let Some(content) = form.content(&response["answers"]) else {
+                    return Ok(rejected());
+                };
+                Some(content)
+            } else {
+                None
+            };
+            Some(ShellAnswer {
+                answers: response["answers"].clone(),
+                content,
+            })
         };
-        if pending.answer.is_none() {
-            return Ok(rejected());
-        }
         let publish = |current: bool| -> Result<bool, AppIpcError> {
             if !current {
                 if let Some(answer) = pending.answer.take() {
@@ -460,18 +474,19 @@ impl ShellRuntimeEventSink {
         revocation: tokio::sync::watch::Receiver<bool>,
     ) -> Value {
         let schema = &params["requestedSchema"];
-        let questions = crate::agents::elicitation_form::questions(schema);
+        let mut questions = Vec::new();
+        let form = crate::agents::elicitation_form::Form::new(schema, Some(&mut questions));
         if questions.is_empty() || questions.iter().any(|q| q["id"] == "__mcp_approval") {
             return json!({"action":"cancel"});
         }
         let payload = json!({"message":params["message"], "questions":questions});
-        let Some(answers) = self
-            .request_shell_input(id, payload, ShellInput::Form, Some(revocation))
+        let Some(content) = self
+            .request_shell_input(id, payload, ShellInput::Form(form), Some(revocation))
             .await
         else {
             return json!({"action":"cancel"});
         };
-        json!({"action":"accept", "content":crate::agents::elicitation_form::content(schema, &answers)})
+        json!({"action":"accept", "content":content})
     }
 
     async fn request_shell_input(
@@ -531,11 +546,11 @@ impl ShellRuntimeEventSink {
             lease.publish(true);
         }
         match tokio::time::timeout(APPROVAL_TIMEOUT, receiver).await {
-            Ok(Ok(Some(answers))) => {
+            Ok(Ok(Some(ShellAnswer { answers, content }))) => {
                 lease.status = "answered";
                 lease.item["renderPayload"]["response"] =
                     json!({"requestId":lease.id,"interactionScope":turn,"answers":answers});
-                Some(answers)
+                Some(content.unwrap_or(answers))
             }
             Err(_) => {
                 lease.status = "expired";

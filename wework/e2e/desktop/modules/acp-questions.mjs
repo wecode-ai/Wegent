@@ -1,3 +1,4 @@
+import { revealQuestionSummary } from './mcp-elicitation-flow.mjs'
 import assert from 'node:assert/strict'
 import { testId } from './plugin-regression-fixture.mjs'
 import { ACTIVE_WORKBENCH_SELECTOR } from './shared.mjs'
@@ -15,7 +16,10 @@ export const questionCheck = {
   tool: 'ask_question',
   args: () => ({ questions }),
   verify(result) {
-    assert.equal(JSON.parse(result).output.trim(), 'A1: Bug fix\nA2: Desktop, API\nA3: Keyboard navigation')
+    assert.equal(
+      JSON.parse(result).output.trim(),
+      'A1: Bug fix\nA2: Desktop, API\nA3: Keyboard navigation'
+    )
   },
   completion: 'ACP_QUESTION_ANSWERS_RECEIVED',
 }
@@ -45,7 +49,17 @@ export async function answerAcpQuestions(control, send, timeoutMs) {
   await control.command('waitFor', testId('pause-response-button'), { visible: false, timeoutMs })
 }
 
-export function verifyAnsweredAcpQuestions(messages) {
+export async function verifyAnsweredAcpQuestions(control, messages, timeoutMs) {
+  const anchor = await revealQuestionSummary(
+    control,
+    questionCheck.completion,
+    'acp-question-answer'
+  )
+  const summary = anchor + ' ' + testId('request-user-input-summary')
+  for (const text of ['Bug fix', 'Desktop', 'API', 'Keyboard navigation']) {
+    await control.command('waitFor', summary, { text, visible: true, timeoutMs })
+  }
+
   const turn = messages.find(message => message.content === questionCheck.completion)
   assert.ok(turn, 'Reopening the task must restore the answer in the original turn')
   const forms = turn.blocks.filter(block => block.tool_name === 'request_user_input')

@@ -8726,7 +8726,7 @@ pub(crate) fn mcp_server_elicitation_request_user_input_params(params: &Value) -
             "options": options,
         }));
     } else {
-        questions = super::elicitation_form::questions(schema);
+        super::elicitation_form::Form::new(schema, Some(&mut questions));
     }
 
     let mut payload = json!({
@@ -8790,7 +8790,11 @@ fn mcp_server_elicitation_result(params: &Value, response: &Value) -> Value {
     }
 
     let schema = params.get("requestedSchema").unwrap_or(&Value::Null);
-    let content = super::elicitation_form::content(schema, &response["answers"]);
+    let Some(content) =
+        super::elicitation_form::Form::new(schema, None).content(&response["answers"])
+    else {
+        return mcp_server_elicitation_cancel_result();
+    };
     json!({"action": "accept", "content": content, "_meta": Value::Null})
 }
 
