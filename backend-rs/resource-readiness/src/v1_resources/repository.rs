@@ -66,7 +66,9 @@ pub async fn workspace_ids_for_resources(
     }
     #[derive(Debug, FromMysqlRow)]
     struct Row {
+        #[mysql(rename = "resource_members_resource_id")]
         resource_id: i64,
+        #[mysql(rename = "resource_members_entity_id")]
         entity_id: String,
     }
     let placeholders = wegent_backend_persistence::sql_support::placeholders(resource_ids.len());

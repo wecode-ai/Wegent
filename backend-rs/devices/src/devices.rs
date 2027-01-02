@@ -171,6 +171,8 @@ pub fn record_route_id(row: &DeviceKindRow, device_type: DeviceType) -> String {
 /// pydantic applies.
 #[derive(serde::Serialize)]
 pub struct DeviceItem {
+    #[serde(skip)]
+    pub(crate) reported_ids: [Option<String>; 2],
     id: i64,
     execution_target_id: Option<String>,
     device_id: String,
@@ -645,6 +647,10 @@ async fn list_mget_devices(
             _ => (None, None, None, None),
         };
         result.push(DeviceItem {
+            reported_ids: [
+                spec.device_id.clone(),
+                opaque_json_string(spec.app_device_id.as_ref()),
+            ],
             id: row.id,
             execution_target_id,
             device_id: row.name.clone(),

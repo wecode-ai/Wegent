@@ -543,7 +543,7 @@ In **Settings → Personal → Quick phrases**, choose **Add quick phrase** besi
 
 In the Runtime creation form, **Device** identifies where the task runs and **Model** selects the model it uses.
 
-Distinguish Runtimes with the same name by their ID, execution device and model. Last used shows the latest recorded execution start. Older runs without a record show “No usage recorded”. The count includes only visible projects where you selected this Runtime as your default. Check the target and references before confirming deletion. Reassign any project or Bot references first. A registered device may get a new default after its last configuration is removed.
+Distinguish Runtimes with the same name by their ID, execution device and model. Last used shows the latest recorded execution start. Older runs without a record show “No usage recorded”. The count includes only visible projects where you selected this Runtime as your default. Check the profile ID and visible projects in the confirmation dialog. It does not list Bots. If deletion is blocked, check the Bot settings in the relevant projects. Users with access can also inspect each Bot’s `defaultRuntimeProfileId` using `GET /api/v1/cloud-projects/{projectId}/chat-agents`. Reassign the project or Bot defaults first. A registered device may get a new default after its last configuration is removed.
 
 Runtime profiles, project defaults, and devices load independently; models load when you open the create dialog. Use Retry beside a failed section to reload that data while retaining other sections and form drafts. A successful save closes the create dialog; if the following list refresh fails, retrying only reloads data and does not create another Runtime.
 

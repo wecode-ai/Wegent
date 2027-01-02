@@ -78,6 +78,7 @@ fn update_available_matches_source_semantics() {
 
 fn app_item() -> DeviceItem {
     DeviceItem {
+        reported_ids: [None, None],
         id: 268602,
         execution_target_id: None,
         device_id: "local-device".to_string(),
@@ -106,6 +107,39 @@ fn app_item() -> DeviceItem {
         remote_config: None,
         bind_shell: "claudecode".to_string(),
     }
+}
+
+#[test]
+fn runtime_alias_collisions_preserve_record_routes() {
+    let mut a = app_item();
+    a.execution_target_id = Some("app-record-268602".into());
+    a.reported_ids = [Some(a.device_id.clone()), Some("shared".into())];
+    let mut b = app_item();
+    b.id += 1;
+    b.execution_target_id = Some("app-record-268603".into());
+    b.device_id = "second".into();
+    b.reported_ids = [Some(a.device_id.clone()), Some("shared".into())];
+    let inventory = [a, b];
+    let targets = crate::runtime_profiles::runtime_targets(&inventory);
+    assert!(targets["local-device"].preferred().is_none());
+    assert!(targets["shared"].preferred().is_none());
+    assert_eq!(targets["app-record-268602"].preferred().unwrap().id, 268602);
+    assert_eq!(targets["app-record-268603"].preferred().unwrap().id, 268603);
+    assert_eq!(targets["second"].preferred().unwrap().id, 268603);
+    assert_eq!(
+        crate::runtime_profiles::default_target(&inventory[0], &targets),
+        Some("app-record-268602")
+    );
+    let [mut local, app] = inventory;
+    local.device_type = DeviceType::Local;
+    local.execution_target_id = None;
+    let mixed = [local, app];
+    let targets = crate::runtime_profiles::runtime_targets(&mixed);
+    assert_eq!(targets["local-device"].preferred().unwrap().id, 268603);
+    assert_eq!(
+        crate::runtime_profiles::default_target(&mixed[0], &targets),
+        None
+    );
 }
 
 #[test]
@@ -445,6 +479,7 @@ fn connection_event_protocol_projection_is_explicit_and_preserves_denials() {
 #[test]
 fn deleted_remote_device_ids_collect_inactive_remote_aliases_and_exclude_active_or_local() {
     let active_item = DeviceItem {
+        reported_ids: [None, None],
         id: 10,
         execution_target_id: Some("app-record-10".to_string()),
         device_id: "active-cloud".to_string(),

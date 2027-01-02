@@ -451,7 +451,7 @@ fn runtime_routes(
     ids: Vec<String>,
 ) -> HashMap<String, RuntimeRouteIdentity> {
     let mut records = HashMap::new();
-    let mut aliases = HashMap::<String, DeviceCandidates>::new();
+    let mut aliases = HashMap::<String, DeviceCandidates<DeviceKindRow>>::new();
     for device in devices {
         let spec = device.spec();
         let kind = DeviceType::from_spec(&spec);
@@ -462,7 +462,10 @@ fn runtime_routes(
         names.sort_unstable();
         names.dedup();
         for name in names {
-            aliases.entry(name).or_default().add(device, kind);
+            aliases
+                .entry(name)
+                .or_default()
+                .add(device, kind == DeviceType::App);
         }
     }
     ids.into_iter()

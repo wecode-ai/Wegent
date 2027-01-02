@@ -16,10 +16,11 @@ use wegent_backend_persistence::sql_support::quote_sql_literal;
 
 use crate::DevicesState;
 use crate::auth::SessionUser;
-use crate::devices::{DeviceType, list_all_devices};
+use crate::devices::{DeviceItem, DeviceType, list_all_devices};
 use crate::http_compat::FastApiError;
 use brz_json::OpaqueJson;
 use wegent_backend_persistence::project_projection::LOOP_ITEMS_COLUMNS;
+use wegent_device_identity::{DeviceCandidates, record_id_from_route};
 
 /// Source `_numeric_id` (`app/models/delivery.py`): the `LoopNode.id` default
 /// `str(secrets.randbelow(9_000_000_000_000_000_000) + 1)` — a fresh
@@ -237,6 +238,43 @@ async fn list_runtime_profiles(
     runtime_profiles(state, user.0.id, request_id.as_deref()).await
 }
 
+type RuntimeTargets<'a> = HashMap<&'a str, DeviceCandidates<'a, DeviceItem>>;
+
+pub(crate) fn runtime_targets(devices: &[DeviceItem]) -> RuntimeTargets<'_> {
+    let mut aliases: HashMap<&str, DeviceCandidates<'_, DeviceItem>> = HashMap::new();
+    for device in devices {
+        let is_app = device.device_type() == DeviceType::App;
+        let route = device.execution_target_id();
+        let reported = device.reported_ids.iter().flatten().map(String::as_str);
+        for id in [device.device_id(), route]
+            .into_iter()
+            .chain(reported)
+            .map(str::trim)
+        {
+            if id.is_empty() || (record_id_from_route(id).is_some() && !(is_app && id == route)) {
+                continue;
+            }
+            aliases.entry(id).or_default().add(device, is_app);
+        }
+    }
+    aliases
+}
+
+/// Never materialize a default whose key resolves to a different installation.
+pub(crate) fn default_target<'a>(
+    device: &'a DeviceItem,
+    targets: &RuntimeTargets<'_>,
+) -> Option<&'a str> {
+    [device.device_id().trim(), device.execution_target_id()]
+        .into_iter()
+        .find(|id| {
+            targets
+                .get(id)
+                .and_then(DeviceCandidates::preferred)
+                .is_some_and(|target| std::ptr::eq(target, device))
+        })
+}
+
 /// Handler body for `GET /api/v1/runtime-profiles`.
 async fn runtime_profiles(
     state: &DevicesState,
@@ -248,17 +286,7 @@ async fn runtime_profiles(
     // The settings device picker can omit offline registrations and replace
     // an App's persisted name with its record route. Resolve both from the
     // owner's unfiltered inventory. A shared alias cannot identify a device.
-    let mut targets = HashMap::new();
-    for device in &devices {
-        for id in [device.device_id().trim(), device.execution_target_id()] {
-            if !id.is_empty() {
-                let entry = targets.entry(id).or_insert(Some(device));
-                if entry.is_some_and(|known| !std::ptr::eq(known, device)) {
-                    *entry = None;
-                }
-            }
-        }
-    }
+    let targets = runtime_targets(&devices);
     ensure_device_defaults(state, &devices, &targets, user_id).await?;
 
     // `runtime_profile_service.list`: visible active profiles, newest first.
@@ -272,7 +300,9 @@ async fn runtime_profiles(
         .filter(|row| catalog_visible(row.metadata.as_ref()))
         .map(|row| {
             let mut view = to_view(row);
-            let target = targets.get(view.execution_device_id.trim());
+            let target = targets
+                .get(view.execution_device_id.trim())
+                .map(DeviceCandidates::preferred);
             view.device_ambiguous = matches!(target, Some(None));
             if let Some(Some(device)) = target {
                 if !device.name().trim().is_empty() {
@@ -291,7 +321,7 @@ async fn runtime_profiles(
 async fn ensure_device_defaults(
     state: &DevicesState,
     devices: &[crate::devices::DeviceItem],
-    targets: &HashMap<&str, Option<&crate::devices::DeviceItem>>,
+    targets: &RuntimeTargets<'_>,
     user_id: i32,
 ) -> Result<(), FastApiError> {
     let existing: Vec<ExistingDefaultRow> = state
@@ -310,8 +340,7 @@ async fn ensure_device_defaults(
         if catalog_visible(row.metadata.as_ref()) {
             let canonical = targets
                 .get(device_id.trim())
-                .copied()
-                .flatten()
+                .and_then(DeviceCandidates::preferred)
                 .map(|device| device.device_id().trim())
                 .unwrap_or(device_id);
             existing_device_ids.insert(canonical.to_string());
@@ -324,6 +353,9 @@ async fn ensure_device_defaults(
         if device_id.is_empty() || existing_device_ids.contains(device_id) {
             continue;
         }
+        let Some(target_id) = default_target(device, targets) else {
+            continue;
+        };
         let name = match device.name().trim() {
             "" => device_id,
             reported => reported,
@@ -341,7 +373,7 @@ async fn ensure_device_defaults(
         existing_device_ids.insert(device_id.to_string());
         pending.push(NewProfile {
             name,
-            device_id,
+            device_id: target_id,
             metadata,
         });
     }

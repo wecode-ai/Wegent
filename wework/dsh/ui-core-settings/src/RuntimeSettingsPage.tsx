@@ -125,8 +125,7 @@ function RuntimeSettingsContent(
     creating ? resources.models.getSnapshot : getIdleResourceSnapshot
   )
   const profiles = snapshot.data ?? noProfiles
-  const { projects, projectDefaults } =
-    projectSnapshot.status === 'error' ? noProjects : (projectSnapshot.data ?? noProjects)
+  const { projects, projectDefaults } = projectSnapshot.data ?? noProjects
   const devices = deviceSnapshot.data ?? noDevices
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const pending = useRef(false)
@@ -406,7 +405,7 @@ function RuntimeSettingsContent(
                   onClick={() => {
                     setError(null)
                     // Another window may have reassigned a cached default.
-                    if (row.names.length > 0 && projectSnapshot.status === 'ready') {
+                    if (row.names.length > 0 && projectSnapshot.status !== 'loading') {
                       void resources.projects.reload()
                     }
                     setDeleting({ id: row.profile.id, version: row.profile.version })
@@ -431,7 +430,7 @@ function RuntimeSettingsContent(
               <br />
               {deleting.summary}
               <br />
-              {projectSnapshot.status === 'ready' && deleting.names.length > 0
+              {deleting.names.length > 0
                 ? t('workbench.runtime_reassign', { projects: deleting.names.join(', ') })
                 : t('workbench.runtime_delete_impact')}
             </span>

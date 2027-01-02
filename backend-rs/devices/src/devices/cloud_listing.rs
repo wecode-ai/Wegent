@@ -87,6 +87,10 @@ pub(super) async fn list_cloud_devices(
             is_update_available(executor_version.as_deref(), latest_version.as_deref());
         let status = online_status(online.as_ref());
         result.push(DeviceItem {
+            reported_ids: [
+                spec.device_id.clone(),
+                super::opaque_json_string(spec.app_device_id.as_ref()),
+            ],
             id: row.id,
             execution_target_id: None,
             device_id,

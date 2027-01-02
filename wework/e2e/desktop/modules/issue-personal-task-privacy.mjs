@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { waitForSelectorGone } from './harness-app-tabs.mjs'
 import { openIssueLinkedTasks } from './issue-linked-tasks.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 
@@ -10,6 +11,7 @@ export async function verifyIssuePersonalTaskPrivacy({
   request,
   requestJson,
   backendUrl,
+  executionTargetId,
   projectId,
   issueId,
   taskId,
@@ -107,20 +109,28 @@ export async function verifyIssuePersonalTaskPrivacy({
   await control.command('click', openTask)
   await control.command('waitFor', `${CONTENT} [data-testid="ai-chat-modal"]`)
   await verifyPersonalRuntimeReferences(
+    control,
     request,
     path => requestJson(login.access_token, path),
-    projectId
+    projectId,
+    executionTargetId
   )
 }
 
 // Reuse the checkpoint's accounts and registered App. Keep all writes in the
 // isolated project after its last task so defaults cannot affect dispatch.
-async function verifyPersonalRuntimeReferences(request, otherRequest, projectId) {
+async function verifyPersonalRuntimeReferences(
+  control,
+  request,
+  otherRequest,
+  projectId,
+  executionTargetId
+) {
   const profiles = '/api/v1/runtime-profiles'
   const catalog = '/api/v1/runtime-profile-projects'
   const resources = await request('/api/v1/resources')
   const app = resources.execution_environments.find(
-    device => device.device_key.startsWith('app-record-') && device.status === 'online'
+    device => device.device_key === executionTargetId && device.status === 'online'
   )
   assert.ok(app, 'Missing registered desktop execution target')
   const create = () =>
@@ -156,8 +166,35 @@ async function verifyPersonalRuntimeReferences(request, otherRequest, projectId)
     request(`${profiles}/${id}?version=${version}`, { method: 'DELETE' })
   await assert.rejects(remove(first.id, first.version), /HTTP 409/)
   await assert.rejects(remove(second.id, second.version + 1), /HTTP 409/)
-  await remove(second.id, second.version)
+  await confirmRuntimeDeletion(control, request, first.id, second.id)
   const remaining = await request(profiles)
   assert.ok(remaining.some(profile => profile.id === first.id))
   assert.ok(!remaining.some(profile => profile.id === second.id))
+}
+
+async function confirmRuntimeDeletion(control, request, kept, removed) {
+  const selector = testId => `[data-testid="${testId}"]`
+  const click = testId => control.command('clickWhenEnabled', selector(testId), { timeoutMs: 5000 })
+  const row = id => selector(`runtime-profile-${id}`)
+  const open = async () => {
+    await click(`runtime-profile-delete-${removed}`)
+    const dialog = '[role="alertdialog"]'
+    await control.command('waitFor', dialog, { timeoutMs: 3000 })
+    const text = await control.command('getText', dialog)
+    assert.ok(text.includes(removed.slice(-6)), 'Confirmation must identify the selected Runtime')
+  }
+  await click('ai-chat-modal-close')
+  await click('cloud-todo-detail-close')
+  await click('workbench-settings-button')
+  await click('settings-nav-runtimes')
+  await control.command('waitFor', row(kept), { timeoutMs: 8000 })
+  await open()
+  await click('runtime-profile-confirm-delete-cancel-button')
+  await waitForSelectorGone(control, '[role="alertdialog"]', 3000)
+  const afterCancel = await request('/api/v1/runtime-profiles')
+  for (const id of [kept, removed]) assert.ok(afterCancel.some(item => item.id === id))
+  await open()
+  await click('runtime-profile-confirm-delete')
+  await waitForSelectorGone(control, row(removed), 5000)
+  assert.equal(Number(await control.command('getElementCount', row(kept))), 1)
 }
