@@ -28,7 +28,7 @@ export default function CloudWorkSidebarNavigation(props: WeworkDshSidebarNaviga
     <SidebarDevicePopover
       devices={devices}
       count={deviceSummary.onlineCount}
-      statusBarCount={inStatusBar ? deviceSummary.onlineOtherDeviceCount : undefined}
+      inMenu={!inStatusBar}
       cloudWorkStatus={cloudWorkStatus}
       onAddDevice={props.onAddRemoteDevice}
       onOpenCloudWork={() => props.onNavigate(item.path)}

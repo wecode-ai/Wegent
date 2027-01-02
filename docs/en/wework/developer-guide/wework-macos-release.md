@@ -395,12 +395,13 @@ share the log consumer's lifecycle.
 
 ## Bundled sidecars and resources
 
-Prepare Codex and DWS before packaging:
+Run all commands in this section from the repository root. Only when upgrading Codex, first run `node wework/scripts/update-codex-lock.mjs` to refresh the lock from the npm `latest` tag, then run `pnpm --filter wework prepare:codex --all` to verify archives for all supported platforms.
+
+Before every build, prepare Codex and DWS for the host.
 
 ```bash
-cd wework
-pnpm run prepare:codex --materialize
-pnpm run prepare:dws
+pnpm --filter wework prepare:codex --materialize
+pnpm --filter wework prepare:dws
 ```
 
 The Codex package is pinned by `wework/codex-binaries.lock.json` and verified
@@ -409,7 +410,8 @@ with SHA-512. Prepared desktop resources live under `wework/resources/`.
 icons, and runtime descriptors into the application resources. Do not maintain
 a second desktop resource tree or manifest.
 
-The current pin is Codex `0.177.3`, whose bundled catalog includes `gpt-6.3-astra`. Codex `0.152` disables
+Choose the host `<target>` and its `<binaryPath>` from the lockfile.
+Run `wework/resources/binaries/codex/<target>/<binaryPath> debug models --bundled` to confirm the catalog includes `gpt-6.3-astra`. Codex `0.152` disables
 `tools.update_plan.enabled` by default, while Wework consumes the corresponding
 plan events to render plan blocks, so the Executor must enable the tool
 explicitly when launching Codex. Desktop E2E verifies the lockfile binary by
