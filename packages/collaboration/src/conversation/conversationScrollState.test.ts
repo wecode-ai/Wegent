@@ -2,7 +2,9 @@
 import { act, createElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RuntimeConversationTurn } from '@wegent/chat-core/runtime-conversation'
+import { createRuntimeConversationSession } from '@wegent/chat-core/runtime-conversation-session'
 import {
+  appendAcceptedRuntimeConversationUser,
   appendRuntimeConversationGuidance,
   hydrateRuntimeConversationTurns,
   projectRuntimeConversationTurns,
@@ -131,6 +133,101 @@ describe('reading during streaming', () => {
   } as const
   const source = { source: 'connection_event' }
   const opening = { ...prompt, source, turnId: 'live' }
+
+  it.each([false, true])('keeps reading on send rollback after a notice (page: %s)', async page => {
+    const { viewport, render, scrollUp } = setupReader()
+    const session = createRuntimeConversationSession(
+      {
+        async getTranscript({ beforeCursor }) {
+          const id = beforeCursor ? 'older' : 'first'
+          const messageIndex = beforeCursor ? 0 : 1
+          const message = { ...prompt, id, messageIndex }
+          const item = { type: 'user_message' as const, id, message }
+          return {
+            workspacePath: '/workspace',
+            runtime: 'codex',
+            messages: [],
+            turns: [{ id, status: 'done', messageIndex, items: [item] }],
+            beforeCursor: beforeCursor ? null : 'offset:1',
+            hasMoreBefore: !beforeCursor,
+            rangeStart: messageIndex,
+            rangeEnd: messageIndex + 1,
+          }
+        },
+        subscribe: async () => () => {},
+        cancel: vi.fn(),
+        dispose: vi.fn(),
+      },
+      { deviceId: 'device', taskId: 'task' }
+    )
+    session.start()
+    await session.reload()
+    session.addUserMessage({ ...prompt, id: 'pending' })
+    session.addUserMessage({ ...prompt, id: 'notice', source })
+    render(session.getSnapshot().messages)
+    const reading = scrollUp()
+    if (page) await session.loadMoreBefore()
+    session.removeUserMessage('pending')
+    const messages = session.getSnapshot().messages
+    expect(messages.map(m => m.id)).toEqual(
+      page ? ['older', 'first', 'notice'] : ['first', 'notice']
+    )
+    render(messages)
+    expect(viewport.scrollTop).toBe(reading)
+    session.stop()
+  })
+
+  it('does not follow when paging restores the prompt of a visible reply', () => {
+    const { viewport, render, scrollUp } = setupReader()
+    const reply: RuntimeConversationTurn = {
+      id: 'reply',
+      clientUserMessageId: prompt.id,
+      status: 'done',
+      position: 0,
+      items: [{ type: 'assistant_text', id: 'text', position: 2, content: 'Reply', createdAt: '' }],
+    }
+    const turns = hydrateRuntimeConversationTurns([], [reply], [])
+    render(projectRuntimeConversationTurns(turns))
+    const reading = scrollUp()
+    const user = { type: 'user_message' as const, id: prompt.id, position: 1, message: prompt }
+    const older = { ...reply, items: [user, ...reply.items] }
+    const page = hydrateRuntimeConversationTurns(turns, [older], [])
+    const messages = projectRuntimeConversationTurns(page)
+    expect(messages[0].id).toBe(prompt.id)
+    render(messages)
+    expect(viewport.scrollTop).toBe(reading)
+  })
+
+  it('follows the first manual send accepted after its reply starts streaming', () => {
+    const { viewport, render, scrollUp } = setupReader()
+    const item = { type: 'user_message' as const, id: opening.id, message: opening }
+    const initial: RuntimeConversationTurn[] = [{ id: 'live', status: 'done', items: [item] }]
+    render(projectRuntimeConversationTurns(initial))
+    const bottom = viewport.scrollTop
+    const reading = scrollUp()
+    const started = reduceRuntimeConversationTurns(initial, {
+      type: 'assistant_started',
+      subtaskId: 'reply',
+    })
+    const turns = reduceRuntimeConversationTurns(started, {
+      type: 'assistant_chunk',
+      subtaskId: 'reply',
+      itemId: 'text',
+      content: 'First words',
+    })
+    const streaming = projectRuntimeConversationTurns(turns)
+    expect(streaming.at(-1)?.content).toBe('First words')
+    render(streaming)
+    expect(viewport.scrollTop).toBe(reading)
+    const accepted = appendAcceptedRuntimeConversationUser(
+      turns,
+      { ...prompt, id: 'manual' },
+      'reply',
+      new Set(['live'])
+    )
+    render(projectRuntimeConversationTurns(accepted))
+    expect(viewport.scrollTop).toBe(bottom)
+  })
 
   it.each([
     { size: 32 },

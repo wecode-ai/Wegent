@@ -11,6 +11,7 @@ import {
   historyIdentity,
   historyParts,
   historyPrependOffset,
+  isAcceptedPrompt,
   SnapshotMap,
 } from '@wegent/chat-core/runtime-conversation-turns'
 import {
@@ -42,11 +43,16 @@ export function findMessageIndex(messages: WorkbenchMessage[], id: string) {
   return live < 0 ? -1 : history.length + live
 }
 
-function retainedScrollBoundary(previous: WorkbenchMessage[], messages: WorkbenchMessage[]) {
+function retainedScrollBoundary(
+  previous: WorkbenchMessage[],
+  messages: WorkbenchMessage[],
+  shift: number
+) {
   const last = previous.length - 1
   const tail = previous[last]
-  const shifted = last + historyPrependOffset(messages) - historyPrependOffset(previous)
+  const shifted = last + shift
   if (messages[shifted]?.id === tail.id) return shifted
+  if (messages.at(-1)?.id === tail.id) return messages.length - 1
 
   // Guidance or completion can remove an empty assistant, even in a turn
   // without a prompt. The preceding row still separates history from sends.
@@ -67,18 +73,35 @@ export function hasNewScrollPrompt(
 ): boolean {
   const user = messages[userIndex]
   const guidance = messages[guidanceIndex]
-  const newUser = user !== undefined && user.id !== previous.user
-  if (newUser && previous.user !== null) return true
-  const newGuidance = guidance !== undefined && guidance.id !== previous.guidance
+  const userChanged = user !== undefined && user.id !== previous.user
+  const guidanceChanged = guidance !== undefined && guidance.id !== previous.guidance
+  if (!userChanged && !guidanceChanged) return false
+
+  const shift = historyPrependOffset(messages) - historyPrependOffset(previous.messages)
+  // A failed send exposes the preceding prompt. Check both positions because
+  // rebuilding the transcript on rollback can reset the page offset.
+  function retained(index: number, id: string) {
+    return (
+      previous.messages[index - shift]?.id === id ||
+      (shift !== 0 && previous.messages[index]?.id === id)
+    )
+  }
+  const newUser = userChanged && (previous.user === null || !retained(userIndex, user.id))
+  if (newUser && isAcceptedPrompt(user)) return true
+  const newGuidance = guidanceChanged && !retained(guidanceIndex, guidance.id)
   if (!newUser && !newGuidance) return false
 
-  // Assistant-only and automated history can acquire an older prompt by paging.
-  // Only a prompt after the previous tail should resume following.
+  // Paging and rollback may land together. A retained tail still separates
+  // restored history from new sends even if the page offset was reset.
   const tail = previous.messages.at(-1)
   if (!tail) return newUser && userIndex === messages.length - 1
-  const position = retainedScrollBoundary(previous.messages, messages)
-  if (position < 0)
-    return newGuidance && Date.parse(guidance.createdAt) > Date.parse(tail.createdAt)
+  const position = retainedScrollBoundary(previous.messages, messages, shift)
+  if (position < 0) {
+    return (
+      (newUser && previous.user !== null) ||
+      (newGuidance && Date.parse(guidance.createdAt) > Date.parse(tail.createdAt))
+    )
+  }
   return (newUser && userIndex > position) || (newGuidance && guidanceIndex > position)
 }
 
