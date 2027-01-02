@@ -4,6 +4,7 @@
 import { expect, type APIRequestContext, type Page, type TestInfo } from '@playwright/test'
 import { createApiClient, type ApiClient } from './api-client'
 import { startArtifactDevice, type ArtifactDevice } from './artifact-device-fixture'
+import { exerciseSharedDeliveries } from './issue-dispatch-deliveries'
 import {
   configureIssueDispatchModelScenario,
   confirmDispatchRunner,
@@ -207,7 +208,7 @@ export async function exerciseDispatchRecovery(
       version: checkpoint.version,
       coordination: { canResume: true, dispatchId: resume.resume_dispatch_id },
     })
-    await second.enableRemoteTaskAccess()
+    await second.setRemoteTaskAccess(true)
     const result = await owner.patch<Issue>(issue, resume)
     expect(result.status, 'Resume after the held manager confirms termination').toBe(200)
     expect((await executions()).find(row => row.id === leader!.id)?.status).toBe('cancelled')
@@ -258,7 +259,23 @@ export async function exerciseDispatchRecovery(
     }
     expect(await environments()).toContain(second.recordId)
     expect((await member.get(issue)).status).toBe(200)
-    expect((await owner.delete(workspace + '/members/' + user.id)).status).toBe(204)
+    // Reverse the routes for formal delivery. The member now publishes from
+    // the other account's device and the original device reads the attachment.
+    await bindMember(owner, project, agent.id, second.recordId)
+    await exerciseSharedDeliveries({
+      page,
+      request,
+      owner,
+      member,
+      fixture,
+      group,
+      agentId: agent.id,
+      second,
+      primaryId,
+      primaryRoute,
+      modelName: model.modelName,
+      userId: user.id,
+    })
     expect((await member.get(issue)).status).toBe(404)
     expect((await member.patch(issue, { ...resume, version: (await read()).version })).status).toBe(
       404

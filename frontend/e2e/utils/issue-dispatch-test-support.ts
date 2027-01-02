@@ -141,6 +141,11 @@ export async function createProjectFixture(
   )}`
 
   await initializeProjectExecutionEnvironment(page)
+  const issueId = await createDispatchIssue(page, projectPath, issueTitle)
+  return { issueId, projectId, projectPath, workspaceId }
+}
+
+export async function createDispatchIssue(page: Page, projectPath: string, issueTitle: string) {
   await page.getByTestId('collaboration-issue-create').click()
   await page.getByTestId('cloud-todo-title').fill(issueTitle)
   await page.getByTestId('cloud-todo-detail-description').fill(ISSUE_DESCRIPTION)
@@ -149,7 +154,7 @@ export async function createProjectFixture(
   const issueId = decodeURIComponent(new URL(page.url()).pathname.split('/').at(-1) ?? '')
   expect(issueId).not.toBe('')
   await expect(page.getByTestId('collaboration-issue-detail')).toBeVisible()
-  return { issueId, projectId, projectPath, workspaceId }
+  return issueId
 }
 
 export async function initializeProjectExecutionEnvironment(page: Page): Promise<string> {

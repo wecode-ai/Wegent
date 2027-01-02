@@ -29,7 +29,7 @@ export type ArtifactDevice = {
   targetId: string
   workbenchHome: string
   logPath: string
-  enableRemoteTaskAccess(): Promise<void>
+  setRemoteTaskAccess(enabled: boolean): Promise<void>
   stop(): Promise<void>
   close(): Promise<void>
 }
@@ -256,19 +256,17 @@ async function startExecutorDevice(
       recordId = Number(targetId.slice('app-record-'.length))
     }
     if (!recordId) throw new Error(`The online executor did not return a device record: ${id}`)
-    // The App reads its local consent file on each RPC. Never change the
-    // shared runner's settings or overwrite a pre-existing preference.
-    const enableRemoteTaskAccess = () =>
-      writeFile(join(root, 'home', 'remote-task-access.json'), JSON.stringify({ enabled: true }), {
-        flag: 'wx',
-      })
+    // This App reads its isolated local consent file on each RPC.
+    const consent = join(root, 'home', 'remote-task-access.json')
+    const setRemoteTaskAccess = (enabled: boolean) =>
+      enabled ? writeFile(consent, JSON.stringify({ enabled }), { flag: 'wx' }) : rm(consent)
     return {
       id,
       recordId,
       targetId: targetId || id,
       workbenchHome,
       logPath,
-      enableRemoteTaskAccess,
+      setRemoteTaskAccess,
       stop,
       close,
     }
