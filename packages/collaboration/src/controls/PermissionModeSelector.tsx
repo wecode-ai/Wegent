@@ -9,7 +9,7 @@ import {
   type RuntimeCommandApprovalMode,
   type RuntimePermissionMode,
 } from '@wegent/chat-core/runtime-permission'
-import { ChevronDown, Eye, FolderPen, ShieldAlert } from 'lucide-react'
+import { ChevronDown, Eye, FolderPen, ShieldAlert, TriangleAlert } from 'lucide-react'
 import { useCallback, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { CollaborationTranslate } from '../i18n'
@@ -112,8 +112,10 @@ export function PermissionModeSelector({
     : labels[value]
   const ariaLabel = `${t('workbench.permission_mode', '权限模式')}: ${label}`
   const ModeIcon = value === 'read-only' ? Eye : value === 'full-access' ? ShieldAlert : FolderPen
+  const autoRun = showCommandApproval && commandApproval === 'automatic'
+  const SummaryIcon = autoRun ? TriangleAlert : ModeIcon
   const summary =
-    showCommandApproval && (showSummary || showChevron)
+    showCommandApproval && showChevron
       ? `${labels[value]} · ${t(`workbench.command_approval_${commandApproval}_short`)}`
       : labels[value]
   const triggerLabel = iconOnly ? undefined : summary
@@ -152,9 +154,16 @@ export function PermissionModeSelector({
           triggerLabel={
             showSummary ? (
               <>
-                <ModeIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span data-permission-summary="" className="hidden truncate">
-                  {summary}
+                <SummaryIcon
+                  className={`h-4 w-4 shrink-0${autoRun ? ' text-warning' : ''}`}
+                  aria-hidden="true"
+                />
+                <span className="min-w-0 [overflow-wrap:anywhere]">
+                  <span data-permission-summary="" className="hidden">
+                    {labels[value]}
+                    {showCommandApproval && ' · '}
+                  </span>
+                  {showCommandApproval && approvalLabels[commandApproval]}
                 </span>
               </>
             ) : triggerLabel && showChevron ? (
@@ -170,7 +179,7 @@ export function PermissionModeSelector({
           placement="bottom-end"
           triggerClassName={
             showSummary
-              ? 'max-w-44 shrink-0 rounded-full px-1.5 text-xs text-text-secondary hover:text-text-primary'
+              ? '!h-auto max-w-full shrink-0 rounded-full px-1.5 text-xs text-text-secondary hover:text-text-primary'
               : iconOnly
                 ? 'flex items-center justify-center rounded-full text-text-secondary transition-colors hover:bg-muted hover:text-text-primary'
                 : `flex ${showChevron && showCommandApproval ? 'max-w-48' : 'max-w-32'} items-center gap-1.5 rounded-lg px-2 text-xs text-text-secondary transition-colors hover:bg-muted hover:text-text-primary`
