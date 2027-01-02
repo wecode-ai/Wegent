@@ -16,6 +16,7 @@ import {
   DEFAULT_STEP_TIMEOUT_MS,
   IMAGE_ARTIFACT_BASE64,
   createSingleRootLocalProject,
+  openTaskReasoning,
   selectE2EModel,
 } from '../modules/shared.mjs'
 
@@ -417,11 +418,7 @@ export function createDesktopScenario({
       // Switch both the model and reasoning effort inside the RIGHT blank pane while leftTask is active.
       // This must bind only to the blank pane's own scope and never mutate leftTask's model or options.
       await selectE2EModel(control, RIGHT_BLANK_MODEL_ID, RIGHT_BLANK_MODEL_LABEL, rightBlankPane)
-      await control.command(
-        'clickWhenEnabled',
-        `${rightBlankPane} [data-testid="model-selector-button"]`,
-        { timeoutMs: uiTimeoutMs, visible: true }
-      )
+      await openTaskReasoning(control, `${rightBlankPane} [data-testid="model-selector-button"]`)
       await control.command(
         'waitFor',
         `[data-testid="model-control-reasoning-${RIGHT_BLANK_REASONING_EFFORT}"]`,
