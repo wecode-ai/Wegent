@@ -1466,6 +1466,16 @@
       "id": "resumeIssueGroup",
       "module": "collab",
       "text": "If an issue shows Resume collaboration after a group stops, review the previous round. Once external operations have stopped, choose Confirm and resume to hand work back to the lead."
+    },
+    {
+      "id": "reorderQuickPhrases",
+      "module": "settings",
+      "text": "Open Settings → Personal → Quick phrases. Drag a handle or use the up and down arrows to move your favorite phrases to the top."
+    },
+    {
+      "id": "issueReplyExecution",
+      "module": "collab",
+      "text": "In an issue discussion, click the execution status on an agent’s reply to see the details of that run."
     }
   ]
 }
