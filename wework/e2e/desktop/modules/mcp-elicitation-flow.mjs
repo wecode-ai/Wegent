@@ -341,14 +341,21 @@ async function revealElicitationSummary(control, round) {
 }
 
 export async function revealQuestionSummary(control, text, anchorId) {
-  await control.command('waitFor', '[data-testid="message-assistant"]', {
+  const assistant = '[data-testid="message-assistant"]'
+  // Reopening a conversation positions the viewport at its latest turn.
+  await control.command('scrollIntoViewAsUser', assistant, {
+    text,
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  await control.command('waitFor', assistant, {
     text,
     visible: true,
     stableMs: COMPOSER_READY_STABILITY_MS,
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
   })
   // Mark the rendered message after scrolling/rendering settles; reload calls this again.
-  await control.command('markElementWithText', '[data-testid="message-assistant"]', {
+  await control.command('markElementWithText', assistant, {
     text,
     value: anchorId,
     visible: true,
