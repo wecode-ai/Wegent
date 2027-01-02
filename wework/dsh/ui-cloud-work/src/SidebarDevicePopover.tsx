@@ -139,7 +139,7 @@ function DeviceList({
 export function SidebarDevicePopover({
   devices,
   count,
-  statusBarCount,
+  inMenu,
   cloudWorkStatus,
   onAddDevice,
   onOpenCloudWork,
@@ -147,7 +147,7 @@ export function SidebarDevicePopover({
 }: {
   devices: DeviceInfo[]
   count: number
-  statusBarCount?: number
+  inMenu: boolean
   cloudWorkStatus?: CloudWorkStatus
   onAddDevice: () => void
   onOpenCloudWork: () => void
@@ -157,20 +157,15 @@ export function SidebarDevicePopover({
   const cloud = useOptionalCloudConnection()
   const [open, setOpen] = useState(false)
   const label = t('workbench.sidebar_devices_online', { count })
-  const inMenu = statusBarCount === undefined
   const inventory = cloudWorkStatus?.deviceInventory
   const syncing = inventory === 'syncing'
   const syncFailed = inventory === 'unavailable'
-  const statusLabel = inMenu
-    ? label
-    : t('workbench.sidebar_other_devices_online', { count: statusBarCount })
-  const title = inMenu
-    ? label
-    : syncFailed
-      ? statusLabel + ' · ' + t('workbench.sidebar_devices_sync_failed')
-      : syncing
-        ? statusLabel + ' · ' + t('workbench.cloud_work_syncing')
-        : statusLabel
+  const syncLabel = syncFailed
+    ? t('workbench.sidebar_devices_sync_failed')
+    : syncing
+      ? t('workbench.cloud_work_syncing')
+      : undefined
+  const title = !inMenu && syncLabel ? label + ' · ' + syncLabel : label
   const openDevice = (device: DeviceInfo) => {
     setOpen(false)
     requestCloudDevice(cloud.serviceKey, device)
@@ -210,7 +205,7 @@ export function SidebarDevicePopover({
                 syncing && 'motion-safe:animate-pulse'
               )}
             />
-            <span className="leading-4">{statusBarCount}</span>
+            <span className="leading-4">{count}</span>
           </>
         )}
       </PopoverTrigger>

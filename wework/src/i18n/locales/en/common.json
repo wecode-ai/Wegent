@@ -1301,7 +1301,6 @@
     "cloud_work_desc": "Choose the directory that contains the project code. Future tasks run on the selected cloud device.",
     "cloud_work_entry": "Cloud work",
     "sidebar_devices_online": "My devices · {{count}} online",
-    "sidebar_other_devices_online": "Other devices · {{count}} online (excluding this computer)",
     "sidebar_devices_sync_failed": "Couldn’t sync devices. The online count may be out of date. Check your cloud connection.",
     "sidebar_devices_opened": "Already open",
     "portable_history_title": "Cross-device history",

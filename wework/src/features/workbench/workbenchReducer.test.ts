@@ -956,18 +956,15 @@ describe('workbenchReducer', () => {
     expect(workbenchDeviceSummary([local])).toMatchObject({
       hasOtherDevices: false,
       onlineCount: 1,
-      onlineOtherDeviceCount: 0,
     })
     expect(workbenchDeviceSummary([{ ...remote, status: 'offline' }]).hasOtherDevices).toBe(true)
     const computer: DeviceInfo = { ...remote, device_type: 'app' }
     expect(workbenchDeviceSummary([local, { ...computer, status: 'offline' }])).toMatchObject({
       hasOtherDevices: true,
       onlineCount: 1,
-      onlineOtherDeviceCount: 0,
     })
     expect(workbenchDeviceSummary([{ ...local, status: 'offline' }, computer])).toMatchObject({
       onlineCount: 1,
-      onlineOtherDeviceCount: 1,
       onlineCloudDeviceCount: 0,
     })
     const devices: DeviceInfo[] = [
@@ -981,7 +978,6 @@ describe('workbenchReducer', () => {
     expect(initial).toEqual({
       hasOtherDevices: true,
       onlineCount: 4,
-      onlineOtherDeviceCount: 3,
       onlineCloudDeviceCount: 2,
       preferredCloudDeviceId: 'cloud',
     })
@@ -1002,7 +998,6 @@ describe('workbenchReducer', () => {
     expect(workbenchDeviceSummary(busy.devices)).toEqual({
       hasOtherDevices: true,
       onlineCount: 4,
-      onlineOtherDeviceCount: 3,
       onlineCloudDeviceCount: 1,
       preferredCloudDeviceId: 'remote',
     })
@@ -1015,7 +1010,6 @@ describe('workbenchReducer', () => {
     expect(workbenchDeviceSummary(offline.devices)).toEqual({
       hasOtherDevices: true,
       onlineCount: 3,
-      onlineOtherDeviceCount: 2,
       onlineCloudDeviceCount: 1,
       preferredCloudDeviceId: 'cloud',
     })
