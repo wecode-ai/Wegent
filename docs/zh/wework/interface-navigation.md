@@ -74,6 +74,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 当前对话内查找 | 任务、临时聊天或助理对话 → 按 `⌘F`（Windows / Linux 为 `Ctrl+F`）；内置浏览器 → 工具栏 … → 查找 | 焦点决定查找目标，但内置浏览器全宽展开时，即使焦点不在浏览器内也会由 `⌘F` / `Ctrl+F` 打开页内查找；浏览器内 macOS 用 `⌘G` / `Shift+⌘G`，Windows / Linux 用 `Ctrl+G` / `Shift+Ctrl+G` 或 `F3` / `Shift+F3` 切换匹配项，按 `Esc` 关闭。见[工作台](./workbench.md)、[内置浏览器](./browser.md)和[个人助理](./personal-stand-in.md)。 |
 | 编辑最近发送的消息 | 会话 → 悬停最后一条可编辑的普通用户消息 → 铅笔 → 修改后点向上箭头发送 | 按 Esc 取消，见[消息操作](./workbench.md#message-actions)。 |
 | 修正已发送的引导 | 会话 → 回复结束后悬停最后一条引导 → 修改后继续 → 向上箭头发送修正 | [消息操作](./workbench.md#message-actions) |
+| 原生会话 | 本地个人 ACP 任务 → 右上角更多 → 原生会话 | 查看执行工具保存的会话，见[原生会话](./workbench.md#native-session)。 |
 | 转发侧聊文字 | 右侧工作区 → 临时聊天 → 消息底部或选中文字 → 添加到主对话输入框 | 主对话可输入时可用，见[临时聊天](./workbench.md#temporary-chat)。 |
 | 按编号打开 Issue | 协作 → 左侧栏 WeWork 标题右侧的放大镜，或我的工作 → 查找事项 | 输入编号后回车。也可按 ⌘K / Ctrl+K。见[按编号打开 Issue](./projects.md#open-issue-by-reference) |
 | 复制任务信息 | 左侧栏 → 悬停任务 → 信息卡片 → 对应行的复制按钮 | 见[左侧栏任务管理](./tasks.md#sidebar-task-management) |
@@ -197,6 +198,7 @@ iPhone 和 Android 的主页、搜索、设备筛选与会话入口见 [Wework �
 | 接收钉钉群聊的每条新消息 | 我的助理 → 助理详情 → 管理助理 → 连接 → 钉钉 → 添加接收范围 → 群聊 | 选好群聊范围后，在触发条件中选「每条新消息」，再保存。见[群消息接收范围](./personal-stand-in.md#dingtalk-group-message-scope)。 |
 | 排除钉钉群聊或联系人 | 我的助理 → 助理详情 → 管理助理 → 连接 → 钉钉 → 添加接收范围 → 群聊或私聊 | 在范围规则中选择「排除所选」，勾选要排除的来源，再保存。见[排除钉钉来源](./personal-stand-in.md#dingtalk-blacklist)。 |
 | 选择列表型连接来源的资源 | 我的助理 → 选择助理 → 助理详情 → 管理助理 → 连接 → 对应来源 | 授权完成后打开即自动加载可用资源（无关键词搜索框）；多类型来源切换资源类型时自动重新加载；首次加载或 **加载更多** 失败时显示 **重试** 并保留失败分页游标。见[列表选择与加载重试](./personal-stand-in.md#stand-in-list-resource-selection)。 |
+| 调整 ACP 会话设置 | 已有普通 ACP 任务 → 输入框工具栏 → ACP 会话设置 | 当前回复结束后可用。见[调整 ACP 会话设置](./tasks.md#acp-session-settings)。 |
 | 换模型 / 调推理等级 | 任务输入框右下角 → 模型选择器 → 模型或推理强度 | 先选执行器，再选模型和推理强度。可调选项随模型变化。见[选择模型和设备](./tasks.md#task-execution-tool)。 |
 | 开关持续模式 | 先在 **设置 → 个人 → 通用 → AI 辅助** 中打开 **持续模式**（默认关闭）。再到任务输入区 → 模型选择器 → 点击推理滑杆右侧的 **∞**，或向右拉过最高档，等 **∞** 填满后松手。再次点击 **∞** 恢复原档位，或向左拖动选择档位 | 有可用模型时，打开总开关后也可选 `/persistent` 或 `/goal`。**＋ → 目标** 仍独立，见[输入区逐项操作](./tasks.md#task-controls) |
 | 选择或置顶执行器 | 新建任务或已有对话 → 输入框右下角 → 模型选择器 → 执行器列表 | 普通本机任务空闲时可[在同一对话中接力](./tasks.md#portable-handoff)。见[选择模型和设备](./tasks.md#task-execution-tool)。 |
@@ -373,7 +375,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 集成 → 浏览器       | 链接目标、下载记录、浏览历史、权限、书签、导入、扩展与后台休眠                                                            | `/settings/browser`                     |
 | 编码 → 执行环境     | Node.js 等执行环境配置，见[设置与数据](./settings.md)                                 | `/settings/execution-environments`      |
 | 编码 → 打开方式     | 管理本机已检测应用的显示、隐藏、顺序和刷新；仅桌面，见[工作台操作](./workbench.md#文件树路径菜单与-ide) | `/settings/coding/openers`              |
-| 编码 → 编码工具     | 配置[会话执行工具与旧终端会话](./settings.md#local-coding-harnesses)，可在 macOS 上切换 Antigravity 计费方式 | `/settings/harnesses`                   |
+| 编码 → 编码工具     | 配置[会话执行工具、ACP 账户与旧终端会话](./settings.md#local-coding-harnesses)，可在 macOS 上切换 Antigravity 计费方式 | `/settings/harnesses`                   |
 | 编码 → Hooks        | 配置工具与异步生命周期钩子；见[设置说明](./settings.md#hooks-controls)                | `/settings/hooks`                       |
 | 编码 → 代码托管     | GitHub / GitLab 等连接；开发者模式的 Git 插件入口，见[Git 连接](./git-connections.md) | `/settings/git-hosting`                 |
 | 编码 → 工作树       | Worktree 位置、保留与清理；开发者模式的 Git 插件入口                                  | `/settings/worktrees`                   |

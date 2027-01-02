@@ -3,7 +3,7 @@ import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { WorkbenchHarnessSelector } from '@/components/layout/WorkbenchHarnessSelector'
 import { useOptionalCloudConnection } from '@/features/cloud-connection/useCloudConnection'
 import {
-  antigravitySideDraft,
+  nativeSessionSideDraft,
   followsAntigravityBilling,
   useAntigravityBillingPicker,
 } from '@/features/workbench/antigravityBillingPicker'
@@ -176,10 +176,10 @@ interface ConversationSessionConfirmation {
 function useSideDraft(
   source: RuntimeTaskAddress | null,
   work: WorkbenchState['runtimeWork'],
-  resolve: Parameters<typeof antigravitySideDraft>[2]
+  resolve: Parameters<typeof nativeSessionSideDraft>[2]
 ) {
   const summary = useRuntimeTaskSummaryResolver(work)
-  return source ? antigravitySideDraft(source, summary(source), resolve) : null
+  return source ? nativeSessionSideDraft(source, summary(source), resolve) : null
 }
 
 const emptyProviderInstances: ConversationToolInstance[] = []
@@ -1173,6 +1173,7 @@ export function TemporaryChatPanel({
         queuePort,
         instanceId,
         selectedModelFields,
+        nativeFork: Boolean(sideDraft),
         temporaryExecutionModel:
           sideDraft || draftModel || modelControls ? selectedModelFields : undefined,
         runtimeContext,

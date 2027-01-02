@@ -14,11 +14,43 @@ export interface RuntimeComposerPluginImage {
   bytesBase64: string
 }
 
+export interface AcpSessionOption {
+  id: string
+  mode: boolean
+  name?: string
+  description?: string | null
+  current: string | boolean
+  choices: Record<
+    string,
+    {
+      value: string
+      name: string
+      description?: string | null
+      group?: string | null
+    }
+  >
+}
+
+export type AcpConfigValues = Record<string, string | boolean>
+export type AcpConfigChange = { revision: string; changes: AcpConfigValues }
+
+export interface AcpSessionConfig {
+  revision: string | null
+  options: Record<string, AcpSessionOption> | null
+  pending: AcpConfigValues | null
+}
+
 export function createRuntimeComposerApi(
   ipc: Pick<CloudRuntimeIpcClient, 'request'>,
   listCloudInstalledPlugins: (deviceId: string) => Promise<InstalledPlugin[]>
 ) {
   return {
+    sessionConfig: (deviceId: string, taskId: string, change?: AcpConfigChange) =>
+      ipc.request<AcpSessionConfig>(
+        'runtime.tasks.acp_config',
+        { deviceId, taskId, ...change },
+        deviceId
+      ),
     readCatalog: async (
       address: RuntimeComposerCatalogTarget,
       forceRefresh = false,

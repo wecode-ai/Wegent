@@ -57,6 +57,7 @@ interface TemporaryChatSendContext extends Pick<
   address: RuntimeTaskAddress | null
   opening?: boolean
   source: RuntimeTaskAddress | null
+  nativeFork?: boolean
   active: boolean
   readOnly: boolean
   nativeConversation: boolean
@@ -463,6 +464,7 @@ export async function sendTemporaryChatMessage(
         : await createTemporaryRuntimeTask(message, {
             project: currentProject,
             source,
+            nativeFork: context.nativeFork,
             executionModel: temporaryExecutionModel,
             attachments: messageAttachments,
             ...(additionalContext ? { additionalContext } : {}),

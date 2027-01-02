@@ -886,6 +886,26 @@ impl TaskDatabase {
         .map(|_| ())
     }
 
+    pub(super) fn other_account_tasks(
+        &self,
+        candidates: &BTreeMap<String, String>,
+        account: Option<&str>,
+    ) -> io::Result<HashSet<String>> {
+        let mut stmt = self
+            .connection
+            .prepare_cached(
+                "SELECT candidate.value FROM json_each(?1) candidate
+             WHERE EXISTS (SELECT 1 FROM runtime_work_sync_enrollments
+                           WHERE task_id = candidate.value AND account_scope IS NOT ?2)",
+            )
+            .map_err(io::Error::other)?;
+        let ids = serde_json::to_string(candidates).map_err(io::Error::other)?;
+        let rows = stmt
+            .query_map(params![ids, account], |row| row.get(0))
+            .map_err(io::Error::other)?;
+        rows.collect::<Result<_, _>>().map_err(io::Error::other)
+    }
+
     pub(super) fn sync_enrollment(&self, task_id: &str) -> io::Result<Option<String>> {
         Self::enrollment_on(&self.connection, task_id)
     }

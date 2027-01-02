@@ -344,6 +344,8 @@ Open **Settings → Coding → Coding tools → Conversation tools**. Wework aut
 Claude Code, Antigravity, OpenCode, Kimi Code, Gemini CLI, GitHub Copilot, Qwen Code, Cursor, and Grok on this device. The desktop app uses its bundled Codex by default.
 For other tools, install them in a standard location or add them to the `PATH` available to Wework.
 
+In **Conversation tools**, choose **Account** for an installed ACP preset. For a custom tool, choose **Add ACP tool** or **Edit**, enter the name, executable and arguments, then choose **Account**. This starts the selected program locally to show the sign-in state and methods it reports. Choose a method and follow its prompts. If prompted to **Start sign-in terminal**, review the program, appended arguments and environment variable names. Continue only if you trust the tool. Closing the panel stops a pending login. After signing in, close the panel and choose **Save**, **Connect**, or **Refresh models** to update available models. If supported, choose **Sign out** and confirm. This may affect other sessions using the tool.
+
 If you see “Not detected” or “Executable not detected,” check the buttons in the tool’s row. Reopening this page runs
 detection again and preserves any path you set manually.
 

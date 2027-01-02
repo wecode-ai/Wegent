@@ -461,6 +461,14 @@ To diagnose `[Terminal connection failed]`, correlate `Local terminal start`, `L
 
 When the conversation and right workspace are side by side, drag the divider or focus it with Tab and use the Left and Right Arrow keys to resize the right workspace. Home and End reach the current minimum and maximum widths.
 
+<a id="native-session"></a>
+
+### Manage a native session
+
+After a reply in a local personal ACP task, choose **More → Native session** in the upper right. This view shows the session bound to this task. If the tool supports listing and replay, select another personal session in the same workspace to view its history. Choose **Next page** for more sessions. Choose **View history** to read messages saved by the tool or **View startup options** to inspect its settings. Available actions depend on the tool.
+
+**Rename** changes the title in the tool only. When the task is idle, choose **Delete native session** and confirm to permanently remove the tool’s session. Task messages remain visible. The next message starts a new session. To branch from the current context with a tool that supports forks, open **Temporary chat** on the right and send a new question.
+
 <a id="temporary-chat"></a>
 
 ### Create a temporary chat directly

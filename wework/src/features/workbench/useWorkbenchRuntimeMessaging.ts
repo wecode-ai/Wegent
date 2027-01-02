@@ -115,6 +115,7 @@ import {
   mergeRuntimeTaskHandles,
   workspaceOnDevice,
 } from './workbenchRuntimeHelpers'
+import { canForkNativeSession } from './antigravityBillingPicker'
 import type { WorkbenchRuntimeTasks } from './useWorkbenchRuntimeTasks'
 import {
   applyRuntimeConversationAction,
@@ -361,15 +362,20 @@ export function runtimeThreadId(address?: RuntimeTaskAddress | null): string | n
   return typeof threadId === 'string' && threadId.trim() ? threadId : null
 }
 
-function temporaryChatSideSource(source?: RuntimeTaskAddress | null): RuntimeTaskAddress | null {
+// Workspace placement and native context inheritance are independent. In
+// particular, a tool without session/fork can still run a temporary task.
+function temporaryChatTarget(source?: RuntimeTaskAddress | null, nativeFork = true) {
   if (!source) return null
   const { deviceId, taskId, workspacePath } = source
   if (!deviceId?.trim() || !taskId?.trim() || !workspacePath?.trim()) return null
-  // The owning executor resolves the ACP session from its saved provider binding.
   if (findRuntimeProvider(source.runtime)?.id === 'acp') {
-    return { deviceId, taskId, workspacePath, runtime: 'acp' }
+    const sideSource =
+      nativeFork && canForkNativeSession(source)
+        ? { deviceId, taskId, workspacePath, runtime: 'acp' }
+        : undefined
+    return { deviceId, workspacePath, sideSource }
   }
-  return runtimeThreadId(source) ? source : null
+  return runtimeThreadId(source) ? { deviceId, workspacePath, sideSource: source } : null
 }
 
 export function resolveTemporaryChatSource(
@@ -419,7 +425,7 @@ export async function loadTemporaryChatSource(
   listRuntimeWork: () => Promise<RuntimeWorkListResponse>
 ): Promise<RuntimeTaskAddress | null> {
   const cachedSource = resolveTemporaryChatSource(source, runtimeWork)
-  if (!cachedSource || temporaryChatSideSource(cachedSource)) return cachedSource
+  if (!cachedSource || temporaryChatTarget(cachedSource)) return cachedSource
   return resolveTemporaryChatSource(cachedSource, await listRuntimeWork())
 }
 
@@ -1387,7 +1393,7 @@ export function useWorkbenchRuntimeMessaging({
         ephemeral?: boolean
         openInMainPane?: boolean
         refreshWorkListsOnResolve?: boolean
-        sideSource?: RuntimeTaskAddress | null
+        temporaryTarget?: ReturnType<typeof temporaryChatTarget>
         executionModel?: CreateTemporaryRuntimeTaskOptions['executionModel']
         preserveAttachments?: boolean
         hasSelectedAttachments?: boolean
@@ -1399,7 +1405,7 @@ export function useWorkbenchRuntimeMessaging({
       const launchStartedAt = options?.launchStartedAt ?? runtimeLaunchNowMs()
       const sourceBlankChatKey = state.currentRuntimeTask ? null : state.standaloneChatKey
       const projectId = intent.projectId
-      const workspaceExecution = options?.sideSource ? undefined : intent.execution
+      const workspaceExecution = options.temporaryTarget ? undefined : intent.execution
       const requestedManagedWorkspace = Boolean(workspaceExecution?.workspace)
       const hasOverrideSelection = Boolean(options && options.modelSelection !== undefined)
       const overrideSelection = options?.modelSelection ?? null
@@ -1450,8 +1456,8 @@ export function useWorkbenchRuntimeMessaging({
         intent.attachmentIds?.length || intent.attachments?.length
       )
       const mainSurface = options.openInMainPane !== false
-      const sourcePosition = options.sideSource
-        ? getWorkbenchDeviceAliasIndex(state.devices).get(options.sideSource.deviceId)
+      const sourcePosition = options.temporaryTarget
+        ? getWorkbenchDeviceAliasIndex(state.devices).get(options.temporaryTarget.deviceId)
         : undefined
       const sourceDevice = sourcePosition == null ? undefined : state.devices[sourcePosition]
       const targetDevices = sourceDevice ? [sourceDevice] : state.devices
@@ -1459,7 +1465,7 @@ export function useWorkbenchRuntimeMessaging({
         entry_point: options.origin?.type ?? options.entryPoint,
         launch_id: crypto.randomUUID(),
         execution_target: telemetryExecutionTarget(
-          options.sideSource?.deviceId ?? activeDeviceId ?? '',
+          options.temporaryTarget?.deviceId ?? activeDeviceId ?? '',
           targetDevices
         ),
         mode: launchMode(options.initialGoal, modelOptions),
@@ -1472,7 +1478,7 @@ export function useWorkbenchRuntimeMessaging({
 
       // The peer App HTTP contract cannot inherit an ACP session. Reject before uploading files.
       if (
-        options.sideSource?.runtime === 'acp' &&
+        options.temporaryTarget?.sideSource?.runtime === 'acp' &&
         sourceDevice?.device_type === 'app' &&
         isRemoteTaskDevice(sourceDevice)
       ) {
@@ -1551,7 +1557,7 @@ export function useWorkbenchRuntimeMessaging({
         runtime,
       })
       const selectedProjectWorkspace =
-        options.sideSource || !projectId
+        options.temporaryTarget || !projectId
           ? null
           : findProjectDeviceWorkspace(
               state.runtimeWork,
@@ -1562,7 +1568,7 @@ export function useWorkbenchRuntimeMessaging({
             )
       const selectedProjectDeviceId = worktreeWorkspaceDeviceId(selectedProjectWorkspace)
       const selectedRuntimeProject = projectId
-        ? options.sideSource
+        ? options.temporaryTarget
           ? findRuntimeProjectWorkByUiId(state.runtimeWork, projectId)?.project
           : state.runtimeWork?.projects.find(item => runtimeProjectUiId(item.project) === projectId)
               ?.project
@@ -1584,11 +1590,11 @@ export function useWorkbenchRuntimeMessaging({
         | 'runtimeWorkspaceRoots'
       >
       let optimisticDeviceId: string
-      if (options?.sideSource?.deviceId && options.sideSource.workspacePath) {
-        optimisticDeviceId = options.sideSource.deviceId
+      if (options.temporaryTarget?.deviceId && options.temporaryTarget.workspacePath) {
+        optimisticDeviceId = options.temporaryTarget.deviceId
         runtimeTaskTarget = {
-          deviceId: options.sideSource.deviceId,
-          workspacePath: options.sideSource.workspacePath,
+          deviceId: options.temporaryTarget.deviceId,
+          workspacePath: options.temporaryTarget.workspacePath,
         }
       } else if (
         options?.taskCreateRequest?.deviceId?.trim() &&
@@ -1792,7 +1798,9 @@ export function useWorkbenchRuntimeMessaging({
             }
           : {}),
         ...(options?.ephemeral ? { ephemeral: true } : {}),
-        ...(options?.sideSource ? { sideSource: options.sideSource } : {}),
+        ...(options.temporaryTarget?.sideSource
+          ? { sideSource: options.temporaryTarget.sideSource }
+          : {}),
         ...(options?.initialGoal ? { initialGoal: options.initialGoal } : {}),
         ...(sequence
           ? {
@@ -2440,14 +2448,14 @@ export function useWorkbenchRuntimeMessaging({
         reportSendBlocked('请输入内容或添加附件后再发送', undefined, options)
         return false
       }
-      const sideSource = temporaryChatSideSource(options?.source)
+      const temporaryTarget = temporaryChatTarget(options?.source, options?.nativeFork)
       const prepared = buildSendPayload(
         message,
         options?.attachments,
         options?.project,
         undefined,
         undefined,
-        sideSource?.deviceId
+        temporaryTarget?.deviceId
       )
       const executionModel = options?.executionModel
       return sendPreparedRuntimeMessage(message, prepared.intent, prepared.activeDeviceId, {
@@ -2461,7 +2469,7 @@ export function useWorkbenchRuntimeMessaging({
         modelSelection: executionModel?.modelId
           ? modelSelectionFromCreateRequest(executionModel)
           : undefined,
-        sideSource,
+        temporaryTarget,
         openInMainPane: false,
         refreshWorkListsOnResolve: false,
         preserveAttachments: true,
@@ -2480,7 +2488,7 @@ export function useWorkbenchRuntimeMessaging({
         state.runtimeWork,
         executorClient.runtime.listRuntimeWork
       ).catch(() => resolveTemporaryChatSource(options?.source, state.runtimeWork))
-      if (!temporaryChatSideSource(source)) {
+      if (!temporaryChatTarget(source)) {
         reportSendBlocked('请先打开一个已有对话后再开始临时聊天', undefined, options)
         return false
       }

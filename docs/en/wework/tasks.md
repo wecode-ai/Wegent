@@ -354,6 +354,22 @@ Choose an execution tool, for example **Claude Code**. The picker lists only its
 2. Open the model picker at the bottom right of the composer and select a tool and model. You can [add a tool](#add-local-tool) here if needed.
 3. Type a request such as “Summarize how to start this project” and send it. The reply appears in the conversation. Reopen the task from the sidebar to follow up.
 
+<a id="acp-session-settings"></a>
+
+### Adjust ACP session settings
+
+In an existing regular ACP task, wait for the current reply to finish and select **ACP session settings** on the composer toolbar. Choose a mode, change a selection or toggle a switch, then select **Save**. Changes apply only to this task at the start of the next turn. Reopen the dialog to check saved selections.
+
+Options depend on the agent. Use the existing composer controls for the model and managed approval modes. If settings change, reopen the dialog, review the latest options and save again.
+
+### Use attachments and local tools in an ACP task
+
+Attach a screenshot or audio file in the composer and send your question. When the runner supports the format, Wework includes the content in the message. Each turn has an 8 MiB total budget for inline attachments. Local files beyond that budget are sent as resource links and require file access on the runner.
+
+In an interactive personal task with full access, a runner can ask Wework to read or write workspace files or start a terminal command. Review the path, proposed contents or command arguments in the approval card. Approval applies to one request. A terminal must start in a task workspace, but the approved program runs with your user permissions and may access resources outside that directory.
+
+For web authorization, check the destination before opening it, then follow the instructions on the site. Cancelling the task withdraws pending approvals and stops managed terminals for that turn.
+
 <a id="add-local-tool"></a>
 
 ### Connect a local execution tool

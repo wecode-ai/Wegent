@@ -18,6 +18,16 @@
   },
   "items": [
     {
+      "id": "acp-account",
+      "module": "settings",
+      "text": "在「设置 → 编码 → 编码工具」点击 ACP 工具的「账户」，查看工具提供的登录方式。自定义工具请先打开编辑表单。"
+    },
+    {
+      "id": "native-session",
+      "module": "chat",
+      "text": "本地 ACP 任务中，点击右上角「更多」→「原生会话」。如果执行工具支持历史回放，点击「查看历史」可查看工具保存的消息。"
+    },
+    {
       "id": "mention",
       "module": "composer",
       "text": "在输入框输入 @，选中已有对话或协作事项（Issue）再提问。AI 可以参考原来的讨论，你不用把内容重新贴一遍。"
@@ -1476,6 +1486,16 @@
       "id": "issueReplyExecution",
       "module": "collab",
       "text": "在事项讨论里，点智能体回复上的执行状态，就能查看这次执行的详情。"
+    },
+    {
+      "id": "acp-session-settings",
+      "module": "composer",
+      "text": "在普通 ACP 任务中，等回复结束，点输入框工具栏的「ACP 会话设置」查看执行器提供的选项。保存的更改会在下一轮生效。"
+    },
+    {
+      "id": "acpImageInput",
+      "module": "composer",
+      "text": "在本机任务中选择支持图片的 ACP 执行器，添加截图并提问。执行器会直接收到图片，可以根据截图中的细节作答。"
     }
   ]
 }

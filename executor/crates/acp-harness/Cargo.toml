@@ -6,12 +6,19 @@ rust-version.workspace = true
 license = "Apache-2.0"
 
 [dependencies]
+cap-std = "4.0.3"
 wegent-subprocess = { path = "../subprocess" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-tokio = { version = "1.48", features = ["io-util", "macros", "process", "sync", "time"] }
+tokio = { version = "1.48", features = ["io-util", "macros", "process", "rt", "sync", "time"] }
 
 [dev-dependencies]
 tokio = { version = "1.48", features = ["rt", "test-util"] }
 tempfile = "3.23"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

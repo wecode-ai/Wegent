@@ -14,6 +14,7 @@ import type {
   RuntimeTaskSummary,
   UnifiedModel,
 } from '@/types/api'
+import { mergeRuntimeTaskHandles } from './workbenchRuntimeHelpers'
 import type { RuntimeTaskModelSelectionControls } from './workbenchContextTypes'
 
 const subscription = providerExecutionToolId('antigravity')
@@ -35,6 +36,11 @@ export function followsAntigravityBilling(
     options?.weworkAntigravityModel
   )
     return false
+  return personalSession(address, handle)
+}
+
+function personalSession(address: RuntimeTaskAddress, handle: Record<string, unknown>) {
+  if (address.projectSession || address.issueExecution) return false
   const request = handle.executionRequest as Record<string, unknown> | undefined
   const origin = handle.origin ?? request?.origin
   if (origin && (typeof origin !== 'object' || Object.keys(origin).length)) return false
@@ -49,9 +55,20 @@ export function followsAntigravityBilling(
   ].some(key => handle[key] != null || request?.[key] != null)
 }
 
+export function canForkNativeSession(source: RuntimeTaskAddress, handle = source.runtimeHandle) {
+  const session = handle?.executorSession as { canFork?: boolean; sessionId?: string } | undefined
+  return Boolean(
+    handle &&
+    typeof handle.providerInstanceId === 'string' &&
+    session?.canFork === true &&
+    session.sessionId &&
+    personalSession(source, handle)
+  )
+}
+
 // Before a side chat has an address, its first turn must use the source
 // instance. A draft model choice belongs to the side chat alone.
-export function antigravitySideDraft(
+export function nativeSessionSideDraft(
   source: RuntimeTaskAddress,
   task: RuntimeTaskSummary | null,
   resolve: (
@@ -59,11 +76,11 @@ export function antigravitySideDraft(
     task: RuntimeTaskSummary | null
   ) => RuntimeTaskModelSelectionControls
 ) {
-  const handle = task?.runtimeHandle ?? source.runtimeHandle
+  const handle = mergeRuntimeTaskHandles(source.runtimeHandle, task?.runtimeHandle)
   const owner = handle?.providerInstanceId
   if (typeof owner !== 'string') return null
   const tool = providerExecutionToolId(owner)
-  if (!followsAntigravityBilling(tool, source, handle)) return null
+  if (!canForkNativeSession(source, handle)) return null
   const selection = resolve(source, task)
   if (
     selection.fixedModelName ||

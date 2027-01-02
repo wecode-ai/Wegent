@@ -13,6 +13,8 @@ use wegent_runtime_config::executables::{AcpPreset, ACP_PRESETS, ANTIGRAVITY};
 
 use super::*;
 
+#[path = "acp_providers/account.rs"]
+mod account;
 #[path = "../antigravity/app_key.rs"]
 pub(in crate::runtime_work::handler) mod app_key;
 #[path = "acp_providers/catalog.rs"]

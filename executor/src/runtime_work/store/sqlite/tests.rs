@@ -617,7 +617,15 @@ fn scoped_personal_admission_is_durable_and_never_relabels_existing_task() {
     let legacy = home.path().join("index.json");
     let path = home.path().join("tasks.sqlite");
     let task = |id: &str| {
-        RuntimeTaskLink::new_pending_with_runtime(id.into(), "/tmp".into(), "Task".into(), "acp")
+        let mut task = RuntimeTaskLink::new_pending_with_runtime(
+            id.into(),
+            "/tmp".into(),
+            "Task".into(),
+            "acp",
+        );
+        task.runtime_handle["executorSession"] =
+            serde_json::json!({"sessionId":format!("native-{id}")});
+        task
     };
     let account_a = "a".repeat(64);
     let account_b = "b".repeat(64);
@@ -644,6 +652,19 @@ fn scoped_personal_admission_is_durable_and_never_relabels_existing_task() {
         Some(account_a.clone())
     );
     assert_eq!(reopened.sync_enrollment("unbound").unwrap(), None);
+    let ids = ["native-enrolled", "native-unbound", "unknown"];
+    let owners = |account| {
+        reopened
+            .native_catalog_owners(&ids, account, |_, _, _| true)
+            .unwrap()
+    };
+    assert_eq!(owners(Some(&account_a)).len(), 2);
+    for scope in [None, Some(account_b.as_str())] {
+        assert_eq!(
+            owners(scope),
+            BTreeMap::from([("native-unbound".into(), "unbound".into())])
+        );
+    }
     assert_eq!(
         reopened
             .sync_initial_turn_scope("enrolled", "first-turn", true)

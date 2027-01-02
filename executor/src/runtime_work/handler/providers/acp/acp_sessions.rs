@@ -18,12 +18,14 @@ type AcpBindings<T> = BTreeMap<(String, String), Arc<AcpBinding<T>>>;
 /// Non-resumable sessions retain a live process while their task and provider binding exist.
 pub(super) struct AcpSessions<T> {
     by_binding: Mutex<AcpBindings<T>>,
+    pub(super) catalog: super::native_sessions::CatalogCache,
 }
 
 impl<T> Default for AcpSessions<T> {
     fn default() -> Self {
         Self {
             by_binding: Mutex::default(),
+            catalog: Default::default(),
         }
     }
 }

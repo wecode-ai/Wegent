@@ -29,6 +29,10 @@ export const acpInstanceManagementService: RuntimeProviderInstanceManagementServ
     }>('runtime.runner.acp_provider.list', { connectKind })
   },
 
+  accountRequest<T>(params: Record<string, unknown>) {
+    return requestLocalExecutor<T>('runtime.runner.acp_provider.account', params)
+  },
+
   saveInstance(input: ManagedProviderSaveInput) {
     const capabilities = findAcpSubAdapter(input.kind)?.managedCapabilities ?? {}
     return requestLocalExecutor<ManagedProviderInstance>(

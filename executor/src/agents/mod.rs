@@ -9,6 +9,7 @@ use serde_json::Value;
 mod agno;
 pub(crate) mod backend_url;
 pub(crate) mod elicitation_form;
+pub(crate) mod elicitation_url;
 use wegent_workspace::cargo_cache;
 mod claude_code;
 pub(crate) mod claude_model_proxy;

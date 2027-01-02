@@ -123,8 +123,7 @@ fn validate_grant(name: &str, raw: &Value) -> Result<(), String> {
             Value::Object(values) => !values.is_empty(),
             _ => true,
         })
-    }) || raw["type"] == "sse"
-    {
+    }) {
         return Err(format!(
             "ACP cannot represent the configured MCP transport for {name}"
         ));
@@ -146,11 +145,6 @@ fn bind_transport(
     validate_mcp_server_definition(&raw)
         .map_err(|_| format!("Invalid ACP MCP transport for {name}"))?;
     node_resolver.apply(&mut raw);
-    if raw["type"] == "sse" {
-        return Err(format!(
-            "ACP cannot represent the configured MCP transport for {name}"
-        ));
-    }
     if is_stdio_mcp_server(&raw) {
         let command = raw["command"]
             .as_str()
@@ -182,7 +176,11 @@ fn bind_transport(
             return Err(format!("Invalid ACP MCP URL for {name}"));
         }
         let headers = string_map(raw.get("http_headers").or_else(|| raw.get("headers")))?;
-        launch.add_http_mcp_server(name, url.into(), headers);
+        if raw["type"] == "sse" {
+            launch.add_sse_mcp_server(name, url.into(), headers);
+        } else {
+            launch.add_http_mcp_server(name, url.into(), headers);
+        }
     }
     Ok(())
 }

@@ -83,6 +83,7 @@ async fn replacing_an_acp_binding_terminates_a_turn_waiting_for_approval() {
     let request_approval = root.path().join("request-approval");
     let script = r#"
         IFS= read -r init || exit 1
+        case "$init" in *'"readTextFile":true'*) ;; *) exit 7 ;; esac
         echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{}}}'
         IFS= read -r new || exit 2
         echo '{"jsonrpc":"2.0","id":1,"result":{"sessionId":"fixture"}}'
@@ -90,7 +91,11 @@ async fn replacing_an_acp_binding_terminates_a_turn_waiting_for_approval() {
         echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fixture","update":{"sessionUpdate":"available_commands_update","availableCommands":[]}}}'
         echo '{"jsonrpc":"2.0","id":"barrier","method":"fs/read_text_file","params":{"sessionId":"fixture","path":"unused"}}'
         IFS= read -r barrier || exit 5
-        case "$barrier" in *'"code":-32601'*) ;; *) exit 6 ;; esac
+        # An interactive client supports reads but must reject a relative path before approval.
+        case "$barrier" in *'"code":-32602'*) ;; *) exit 6 ;; esac
+        echo '{"jsonrpc":"2.0","id":"unknown","method":"_unknown","params":{"sessionId":"fixture"}}'
+        IFS= read -r unknown || exit 8
+        case "$unknown" in *'"code":-32601'*) ;; *) exit 9 ;; esac
         : > "$ACP_TEST_METADATA_RECEIVED"
         while [ ! -e "$ACP_TEST_REQUEST_APPROVAL" ]; do sleep 0.01; done
         echo '{"jsonrpc":"2.0","id":"action","method":"session/request_permission","params":{"sessionId":"fixture","toolCall":{"toolCallId":"tool","title":"Create fixture"},"options":[{"kind":"allow_once","optionId":"once","name":"Allow once"}]}}'
@@ -479,7 +484,7 @@ fn acp_approval_mode_routes_full_access_command_approval_choices() {
 #[test]
 fn project_update_normalizes_web_search_and_preserves_acp_tool_outputs() {
     let root = tempfile::tempdir().unwrap();
-    let (events, _receiver) = broadcast::channel(32);
+    let (events, mut receiver) = broadcast::channel(32);
     let handler = {
         let _lock = crate::test_env::lock();
         let _home =
@@ -500,7 +505,7 @@ fn project_update_normalizes_web_search_and_preserves_acp_tool_outputs() {
     let sink = ShellRuntimeEventSink::new(handler, "acp", "task".into(), generation, request);
     let mut output = String::new();
     let mut output_offset = 0;
-    let mut tool_calls = BTreeMap::new();
+    let mut projection = Projection::default();
 
     // Exact Antigravity ACP frames for search_web (no rawOutput/content on completion).
     project_update(
@@ -517,7 +522,7 @@ fn project_update_normalizes_web_search_and_preserves_acp_tool_outputs() {
         &sink,
         &mut output,
         &mut output_offset,
-        &mut tool_calls,
+        &mut projection,
     );
     project_update(
         &json!({
@@ -533,7 +538,7 @@ fn project_update_normalizes_web_search_and_preserves_acp_tool_outputs() {
         &sink,
         &mut output,
         &mut output_offset,
-        &mut tool_calls,
+        &mut projection,
     );
 
     // Local search must keep its title rather than being misclassified as web_search.
@@ -552,7 +557,7 @@ fn project_update_normalizes_web_search_and_preserves_acp_tool_outputs() {
         &sink,
         &mut output,
         &mut output_offset,
-        &mut tool_calls,
+        &mut projection,
     );
 
     // Multi-block content extracted while in_progress must survive a bare completed frame.
@@ -575,7 +580,7 @@ fn project_update_normalizes_web_search_and_preserves_acp_tool_outputs() {
         &sink,
         &mut output,
         &mut output_offset,
-        &mut tool_calls,
+        &mut projection,
     );
     project_update(
         &json!({
@@ -587,10 +592,53 @@ fn project_update_normalizes_web_search_and_preserves_acp_tool_outputs() {
         &sink,
         &mut output,
         &mut output_offset,
-        &mut tool_calls,
+        &mut projection,
     );
 
+    for event in [
+        json!({"sessionUpdate":"plan_update","plan":{"type":"items","planId":"primary","entries":[{"content":"Check results","priority":"high","status":"in_progress"}]}}),
+        json!({"sessionUpdate":"plan_removed","planId":"other"}),
+        json!({"sessionUpdate":"subagent_update","sessionId":"worker","title":"Verifier","state":{"state":"running"}}),
+        json!({"sessionUpdate":"_child_event","sender":"worker","event":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"child-only"}}}),
+        json!({"sessionUpdate":"_child_event","sender":"worker","event":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"🙂"}}}),
+        json!({"sessionUpdate":"_child_event","sender":"worker","event":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"current"}}}),
+        json!({"sessionUpdate":"subagent_update","sessionId":"worker","state":{"state":"idle"}}),
+        json!({"sessionUpdate":"session_message_chunk","messageId":"m","content":{"type":"text","text":"stale"}}),
+        json!({"sessionUpdate":"session_message","messageId":"m","content":[{"type":"text","text":"corrected"}]}),
+    ] {
+        project_update(
+            &event,
+            &builder,
+            &sink,
+            &mut output,
+            &mut output_offset,
+            &mut projection,
+        );
+    }
+    assert!(output.is_empty());
+    let mut plans = Vec::new();
+    let mut offsets = Vec::new();
+    while let Ok(event) = receiver.try_recv() {
+        let updates = &event["payload"]["data"]["updates"];
+        if updates["parent_tool_use_id"] == "acp:child:worker" {
+            offsets.push(updates["content_offset"].as_u64().unwrap());
+        }
+        if event["event"] == "runtime.plan.updated" {
+            plans.push(event);
+        }
+    }
+    assert_eq!(plans.len(), 1);
+    assert_eq!(offsets, [10, 11]);
     let blocks = sink.finish_transcript();
+    assert!(blocks
+        .iter()
+        .any(|block| block["content"] == "child-only🙂current"
+            && block["parent_tool_use_id"] == "acp:child:worker"));
+    assert!(blocks.iter().any(|block| block["id"] == "acp:child:worker"
+        && block["status"] == "done"
+        && block["title"] == "Verifier"));
+    assert!(blocks.iter().any(|block| block["content"] == "corrected"));
+    assert!(!blocks.iter().any(|block| block["content"] == "stale"));
     let web = blocks
         .iter()
         .find(|block| block["id"] == "web-1")

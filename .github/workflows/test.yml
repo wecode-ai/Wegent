@@ -72,7 +72,7 @@ jobs:
             if ! git diff --quiet "$BASE_SHA...$HEAD_SHA" -- \
               .github/scripts/run-executor-platform-tests.sh .github/scripts/prepare-antigravity-macos.sh \
               executor/src/runtime_work/handler/providers/antigravity/app_key{.rs,/} \
-              executor/src/runtime_work/handler/providers/acp/{acp_providers.rs,acp_turns.rs,acp_turns/launch.rs} \
+              executor/src/runtime_work/handler/providers/acp/{acp_providers.rs,acp_turns.rs,acp_turns/launch.rs,acp_turns/run.rs} \
               executor/crates/acp-harness/src/lib.rs \
               executor/crates/acp-harness/src/providers/antigravity \
               executor/crates/model-proxy/src/local_model_proxy/turn_listener{.rs,/}; then

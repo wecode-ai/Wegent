@@ -1,0 +1,13 @@
+{
+  "resourceBudget": "local",
+  "order": 199060,
+  "scenario": "./scenarios/acp-capabilities.scenario.mjs",
+  "scenarioOnly": true,
+  "ciHost": "acp-conversation",
+  "paths": [
+    "wework/src/components/chat/composer/AcpSessionSettings.tsx",
+    "wework/src/components/layout/useNativeSessionDialog.tsx",
+    "executor/src/runtime_work/handler/side_source.rs",
+    "packages/chat-core/src/providers/acp/**"
+  ]
+}
