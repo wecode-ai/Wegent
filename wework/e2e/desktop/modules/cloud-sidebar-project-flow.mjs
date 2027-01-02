@@ -82,6 +82,20 @@ export async function verifyCloudSidebarGitClone(control, workspacePath, homePat
   await control.command('fill', '[data-testid="remote-project-git-branch-input"]', {
     value: 'invalid..branch',
   })
+  await control.command('clickWhenEnabled', '[data-testid="project-create-location-back"]')
+  await control.command('clickWhenEnabled', '[data-testid="project-create-remote-option"]')
+  await control.command('waitFor', '[data-testid="remote-project-git-form"]', { visible: true })
+  for (const [field, expected] of [
+    ['url', workspacePath],
+    ['parent', parentPath],
+    ['branch', 'invalid..branch'],
+  ]) {
+    assert.equal(
+      await control.command('getValue', '[data-testid="remote-project-git-' + field + '-input"]'),
+      expected,
+      'Returning to the cloud project discarded the Git ' + field
+    )
+  }
   await control.command('clickWhenEnabled', '[data-testid="remote-project-git-submit"]')
   await control.command('waitFor', '[data-testid="remote-project-git-error"]', {
     text: '仓库访问检查通过，但克隆失败',

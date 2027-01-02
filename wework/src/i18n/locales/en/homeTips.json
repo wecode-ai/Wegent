@@ -1476,6 +1476,11 @@
       "id": "issueReplyExecution",
       "module": "collab",
       "text": "In an issue discussion, click the execution status on an agent’s reply to see the details of that run."
+    },
+    {
+      "id": "projectLocationBack",
+      "module": "sidebar",
+      "text": "In Cloud project, choose Back to location to switch to a local project. To continue your draft, choose Cloud project again on that screen."
     }
   ]
 }

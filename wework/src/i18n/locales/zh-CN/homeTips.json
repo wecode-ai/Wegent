@@ -1476,6 +1476,11 @@
       "id": "issueReplyExecution",
       "module": "collab",
       "text": "在事项讨论里，点智能体回复上的执行状态，就能查看这次执行的详情。"
+    },
+    {
+      "id": "projectLocationBack",
+      "module": "sidebar",
+      "text": "在「云端项目」中点「返回选择位置」，可以改选本地项目。想继续填写草稿，就在该页再次选择「云端项目」。"
     }
   ]
 }
