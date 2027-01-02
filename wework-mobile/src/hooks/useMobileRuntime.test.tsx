@@ -19,6 +19,7 @@ import { useMobileRuntime } from './useMobileRuntime'
 import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
 import { adaptRuntimeWorkListResponse } from '@/domain/runtimeWorkAdapter'
 import { runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
+import { openTaskNotification } from '@/domain/taskNotification'
 import { flattenConversations, fromTaskLookup } from '@/domain/work'
 import { assistantConversationItem } from '@/domain/mobileAssistant'
 import { readPendingRuntime } from '@/services/pendingRuntime'
@@ -42,8 +43,14 @@ describe('creating a conversation on the only computer', () => {
     device_id: 'cloud',
     execution_target_id: null,
   }
-  function Harness({ session = config }: { session?: RuntimeSessionConfig }) {
-    state = useMobileRuntime(session, 7, undefined, 'guide')
+  function Harness({
+    session = config,
+    userId = 7,
+  }: {
+    session?: RuntimeSessionConfig
+    userId?: number
+  }) {
+    state = useMobileRuntime(session, userId, undefined, 'guide')
     return null
   }
 
@@ -726,6 +733,10 @@ describe('creating a conversation on the only computer', () => {
     expect(state.followUp!.queue!.getSnapshot().map(m => m.content)).toEqual(['private'])
     await openProject()
     expect(state.followUp!.queue!.getSnapshot().map(m => m.content)).toEqual(['scoped'])
+    const results: string[] = []
+    const stop = state.pendingSignals.subscribe((_target, _event, _id, reminder) => {
+      if (reminder) results.push(reminder.kind)
+    })
     await act(() => state.startNewConversation())
     await act(complete)
     expect(mocks.sendMessage.mock.calls.map(([target, text]) => [target, text])).toEqual([
@@ -736,6 +747,10 @@ describe('creating a conversation on the only computer', () => {
       [address, 'private'],
       [project, 'scoped'],
     ])
+    expect(results).toEqual([])
+    await act(complete)
+    expect(results).toEqual(['completed'])
+    stop()
   })
 
   it.each([false, true])('orders queued prompts before replies (disconnect=%s)', async lost => {
@@ -951,13 +966,42 @@ describe('creating a conversation on the only computer', () => {
     expect(queue.getSnapshot()).toEqual([])
   })
 
+  it('releases completion notifications when a queued draft fails', async () => {
+    const { actions, address, complete } = await openRunning()
+    const results: string[] = []
+    const stop = state.pendingSignals.subscribe((_target, _event, _id, reminder) => {
+      if (reminder) results.push(reminder.kind)
+    })
+    const start = (subtaskId: string) =>
+      mocks.lifecycleSubscribe.mock.lastCall![0](address, {
+        name: 'response.created',
+        payload: { ...address, subtaskId },
+      })
+    mocks.randomUUID.mockReturnValueOnce('draft')
+    mocks.sendMessage.mockRejectedValueOnce(new Error('send failed'))
+    await actions.submit('queue', 'First', [])
+    await act(() => state.startNewConversation())
+    await act(complete)
+    expect(actions.queue!.getSnapshot()).toMatchObject([{ status: 'failed' }])
+    expect(results).toEqual([])
+    await act(() => start('independent'))
+    await act(complete)
+    expect(results).toEqual(['completed'])
+    stop()
+  })
+
   it('drains one follow-up per turn when a background completion precedes acceptance', async () => {
     const { actions, complete } = await openRunning()
+    const results: string[] = []
+    const stop = state.pendingSignals.subscribe((_target, _event, _id, reminder) => {
+      if (reminder) results.push(reminder.kind)
+    })
     mocks.randomUUID.mockReturnValueOnce('first').mockReturnValueOnce('second')
     await actions.submit('queue', 'One', [])
     await actions.submit('queue', 'Two', [])
     const receipt = deferred<{ accepted: boolean }>()
-    mocks.sendMessage.mockReturnValueOnce(receipt.promise)
+    const second = deferred<{ accepted: boolean }>()
+    mocks.sendMessage.mockReturnValueOnce(receipt.promise).mockReturnValueOnce(second.promise)
     await act(() => state.startNewConversation())
     await act(complete)
     expect(mocks.sendMessage).toHaveBeenCalledOnce()
@@ -965,7 +1009,12 @@ describe('creating a conversation on the only computer', () => {
     expect(mocks.sendMessage).toHaveBeenCalledOnce()
     await act(() => receipt.resolve({ accepted: true }))
     expect(mocks.sendMessage.mock.calls.map(call => call[1])).toEqual(['One', 'Two'])
+    expect(results).toEqual([])
+    await act(complete)
+    expect(results).toEqual(['completed'])
+    await act(() => second.resolve({ accepted: true }))
     expect(actions.queue!.getSnapshot()).toEqual([])
+    stop()
   })
 
   it('keeps a busy rejection queued until the executor finishes the intervening turn', async () => {
@@ -1925,6 +1974,72 @@ describe('creating a conversation on the only computer', () => {
     expect(mocks.listWork).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['empty', 'loading', 'moved', 'switch', 'switch-loading'])(
+    'opens a notification sharing the first device list read (%s)',
+    async scenario => {
+      const switching = scenario.startsWith('switch')
+      const deviceId = switching ? 'app-record-12' : 'app-record-11'
+      const work = workFor(deviceId)
+      const workspace = work.chats[0]!
+      const task = workspace.tasks[0]!
+      const initial = deferred<RuntimeWorkListResponse>()
+      const previous = deferred<RuntimeWorkListResponse>()
+      if (switching) {
+        const next = { ...computer, id: 12, device_id: 'other', execution_target_id: deviceId }
+        mocks.devices.mockResolvedValue({ items: [computer, next] })
+        mocks.listWork.mockImplementation((id: string) =>
+          id === deviceId ? initial.promise : previous.promise
+        )
+      }
+      if (scenario === 'loading') mocks.listWork.mockReturnValueOnce(initial.promise)
+      if (scenario === 'moved') {
+        const stale = workFor(deviceId)
+        stale.chats[0]!.tasks[0]!.workspacePath = '/previous'
+        mocks.listWork.mockResolvedValueOnce(stale)
+      }
+      await act(async () => {
+        renderer = create(<Harness />)
+      })
+      expect(state.selectedDeviceId).toBe('app-record-11')
+      if (scenario === 'switch-loading') {
+        await act(async () => {
+          void state.refreshWork(deviceId)
+        })
+      }
+      await act(async () => {
+        await openTaskNotification(
+          { deviceId, taskId: task.taskId, scope: 'current' },
+          {
+            scope: 'current',
+            deviceName: deviceId,
+            active: () => true,
+            readTask: async () => ({ ...task, title: '' }),
+            open: state.openConversation,
+          }
+        )
+      })
+      expect(state.currentAddress?.taskId).toBe(task.taskId)
+      expect(mocks.transcript).toHaveBeenCalledOnce()
+      expect(state.selectedDeviceId).toBe(deviceId)
+      expect(mocks.listWork.mock.calls.map(([id]) => id)).toEqual(
+        switching ? ['app-record-11', deviceId] : [deviceId]
+      )
+      expect(state.selectedWorkspace).toBeNull()
+      expect(state.currentTitle).toBe('会话')
+      if (switching) await act(async () => previous.resolve(emptyWork))
+      if (switching || scenario === 'loading') await act(async () => initial.resolve(work))
+      else {
+        mocks.listWork.mockResolvedValueOnce(work)
+        await act(async () => {
+          await state.refreshWork(deviceId)
+        })
+      }
+      expect(state.selectedWorkspace).toEqual(workspace)
+      expect(state.loading).toBe(false)
+      expect(state.currentTitle).toBe(task.title)
+    }
+  )
+
   function overviewProject(deviceId: string, key = 'source', extraRoot = '/extra') {
     const workspace = workFor(deviceId).chats[0]!
     workspace.tasks[0]!.runtimeHandle = { origin: { initiatedBy: 'stand_in', userId: 7 } }
@@ -2852,6 +2967,81 @@ describe('creating a conversation on the only computer', () => {
       }
       expect(stopped).toHaveBeenCalledWith(item.address, 'cancelled')
       unsubscribe()
+    }
+  )
+
+  it('can stop the same remote task again after changing accounts before confirmation', async () => {
+    const work = workFor('app-record-11')
+    work.chats[0]!.tasks[0]!.running = true
+    await openRunning(work)
+    for (const account of [8, 7, 8]) {
+      await act(async () => {
+        expect(await state.stop()).toBe(true)
+      })
+      expect(state.stopping).toBe(true)
+      expect(await state.stop()).toBe(false)
+      await act(() => renderer.update(<Harness userId={account} />))
+      await act(() => state.openConversation(state.conversations[0]!))
+      expect(state.running).toBe(true)
+      expect(state.stopping).toBe(false)
+    }
+    expect(mocks.cancelTask).toHaveBeenCalledTimes(3)
+  })
+
+  it.each(['listed', 'settled', 'started', 'unlisted'])(
+    'isolates %s goals across backend accounts',
+    async source => {
+      let running = true
+      let empty = false
+      mocks.listWork.mockImplementation(
+        async (id: string, name: string, onListed?: (id: string) => void) => {
+          if (empty) return adaptRuntimeWorkListResponse(emptyWork, id, name, onListed)
+          const work = workFor(id)
+          Object.assign(work.chats[0]!.tasks[0]!, { running, goalStatus: 'active' })
+          return adaptRuntimeWorkListResponse(work, id, name, onListed)
+        }
+      )
+      await mount()
+      const { address } = state.conversations[0]!
+      const emit = (name: string) =>
+        mocks.lifecycleSubscribe.mock.lastCall![0](address, {
+          name,
+          payload: { ...address, subtaskId: 'shared', data: {} },
+        })
+      for (const userId of [8, 7]) {
+        await act(() => {
+          if (source === 'started' || source === 'unlisted') emit('response.created')
+          emit('runtime.goal.cleared')
+        })
+        if (source === 'settled') {
+          running = false
+          await act(async () => {
+            await state.refreshWork(address.deviceId)
+          })
+          running = true
+        }
+        empty = source === 'unlisted'
+        const previous = state.taskRunningByKey
+        await act(() => renderer.update(<Harness userId={userId} />))
+        if (empty) {
+          expect(state.pendingSignals.isRunning(address)).toBe(false)
+          expect(state.taskRunningByKey.has(runtimeTaskKey(address))).toBe(false)
+          expect([...previous]).toEqual([[runtimeTaskKey(address), true]])
+          expect([...state.taskRunningByKey.keys()]).toEqual([])
+        }
+        const results: unknown[] = []
+        const stop = state.pendingSignals.subscribe((_target, event, _id, reminder) => {
+          if (event === 'terminal') results.push(reminder)
+        })
+        await act(() => emit('response.completed'))
+        stop()
+        if (empty) expect(results).toEqual([undefined])
+        else expect(results).toMatchObject([{ kind: 'completed', deferred: { goal: true } }])
+        empty = false
+        await act(async () => {
+          await state.refreshWork(address.deviceId)
+        })
+      }
     }
   )
 

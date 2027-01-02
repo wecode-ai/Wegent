@@ -52,6 +52,21 @@ describe('contextual error notice', () => {
     expect(vi.mocked(copyErrorDetails).mock.calls[0]![0]).not.toContain('private-token')
   })
 
+  it('offers dismissal without suggesting a retry for a one-time notification', async () => {
+    const onPress = vi.fn()
+    const message = '请打开对应会话查看任务进展。'
+    await act(() => {
+      renderer = create(<ErrorNotice error="delivery failed" dismiss={{ message, onPress }} />)
+    })
+    const json = JSON.stringify(renderer.toJSON())
+    expect(json).toContain(message)
+    expect(json).not.toContain('重试')
+    const button = renderer.root.findByProps({ testID: 'error-notice-dismiss' })
+    expect(button.props.style.minHeight).toBe(48)
+    await act(() => button.props.onPress())
+    expect(onPress).toHaveBeenCalledOnce()
+  })
+
   it('never automatically repeats an operation and makes retry failures visible', async () => {
     const retry = vi.fn().mockRejectedValue(new Error('permission denied'))
     await act(() => {

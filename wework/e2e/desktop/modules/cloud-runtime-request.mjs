@@ -38,7 +38,7 @@ export async function withCloudRuntimeRequest(cloudEnvironment, verify) {
       socket.once('connect_error', reject)
       socket.connect()
     })
-    return await verify(request, requestAck)
+    return await verify(request, requestAck, socket)
   } finally {
     socket.disconnect()
   }

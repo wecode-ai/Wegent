@@ -1,4 +1,6 @@
 PODS:
+  - EXApplication (57.0.3):
+    - ExpoModulesCore
   - EXConstants (57.0.24):
     - ExpoModulesCore
   - Expo (57.0.18):
@@ -90,6 +92,8 @@ PODS:
     - ExpoModulesJSI
     - ExpoModulesWorklets
     - RNWorklets
+  - ExpoNotifications (57.0.25):
+    - ExpoModulesCore
   - ExpoSecureStore (57.0.2):
     - ExpoModulesCore
   - ExpoSharing (57.0.26):
@@ -2403,6 +2407,7 @@ PODS:
   - Yoga (0.0.0)
 
 DEPENDENCIES:
+  - "EXApplication (from `../node_modules/.pnpm/expo-application@57.0.3_expo@57.0.18/node_modules/expo-application/ios`)"
   - "EXConstants (from `../node_modules/.pnpm/expo-constants@57.0.24_expo@57.0.18_react-native@0.86.3_@babel+core@7.29.7_@react-nativ_8f44c4dfac1f9b43813e37875a4c4793/node_modules/expo-constants/ios`)"
   - "Expo (from `../node_modules/.pnpm/expo@57.0.18_@babel+core@7.29.7_@expo+dom-webview@57.0.1_react-dom@19.2.3_react@19.2.3__cc1c50939574b8e5659825e42a52a93f/node_modules/expo`)"
   - "ExpoAsset (from `../node_modules/.pnpm/expo-asset@57.0.21_expo@57.0.18_react-native@0.86.3_@babel+core@7.29.7_@react-native+me_a1209246ade1f8bfc2b0a231f0351b14/node_modules/expo-asset/ios`)"
@@ -2423,6 +2428,7 @@ DEPENDENCIES:
   - "ExpoModulesJSI (from `../node_modules/.pnpm/expo-modules-jsi@57.0.6_react-native@0.86.3_@babel+core@7.29.7_@react-native+metro-conf_de5e022dc702c14f286a5034a84d414f/node_modules/expo-modules-jsi/apple`)"
   - "ExpoModulesWorklets (from `../node_modules/.pnpm/expo-modules-core@57.0.14_react-native-worklets@0.10.1_@babel+core@7.29.7_@react-native_17a2cad48a923d4842f382ddad174a3d/node_modules/expo-modules-core/ExpoModulesWorklets.podspec`)"
   - "ExpoModulesWorkletsAdapter (from `../node_modules/.pnpm/expo-modules-core@57.0.14_react-native-worklets@0.10.1_@babel+core@7.29.7_@react-native_17a2cad48a923d4842f382ddad174a3d/node_modules/expo-modules-core`)"
+  - "ExpoNotifications (from `../node_modules/.pnpm/expo-notifications@57.0.25_expo@57.0.18_react-native@0.86.3_@babel+core@7.29.7_@react-n_b2a6deba63c82cc2489d02d39dc653fa/node_modules/expo-notifications/ios`)"
   - "ExpoSecureStore (from `../node_modules/.pnpm/expo-secure-store@57.0.2_expo@57.0.18/node_modules/expo-secure-store/ios`)"
   - "ExpoSharing (from `../node_modules/.pnpm/expo-sharing@57.0.26_expo@57.0.18_react-native@0.86.3_@babel+core@7.29.7_@react-native+_c3ba0f1e994976bd18fbd740b8a691c9/node_modules/expo-sharing/ios`)"
   - "ExpoSpeechRecognition (from `../node_modules/.pnpm/expo-speech-recognition@57.1.1_patch_hash=f3c319cdbfe558f699d73fe19aecb1ea75bac1b838288_0ea3d568facd47234960dbda13f7bd5e/node_modules/expo-speech-recognition/ios`)"
@@ -2521,6 +2527,8 @@ DEPENDENCIES:
   - "Yoga (from `../node_modules/.pnpm/react-native@0.86.3_@babel+core@7.29.7_@react-native+metro-config@0.86.3_@babel+core@7._dcc1ba86c4f0f476b4029bc2604f6bbc/node_modules/react-native/ReactCommon/yoga`)"
 
 EXTERNAL SOURCES:
+  EXApplication:
+    :path: "../node_modules/.pnpm/expo-application@57.0.3_expo@57.0.18/node_modules/expo-application/ios"
   EXConstants:
     :path: "../node_modules/.pnpm/expo-constants@57.0.24_expo@57.0.18_react-native@0.86.3_@babel+core@7.29.7_@react-nativ_8f44c4dfac1f9b43813e37875a4c4793/node_modules/expo-constants/ios"
   Expo:
@@ -2561,6 +2569,8 @@ EXTERNAL SOURCES:
     :podspec: "../node_modules/.pnpm/expo-modules-core@57.0.14_react-native-worklets@0.10.1_@babel+core@7.29.7_@react-native_17a2cad48a923d4842f382ddad174a3d/node_modules/expo-modules-core/ExpoModulesWorklets.podspec"
   ExpoModulesWorkletsAdapter:
     :path: "../node_modules/.pnpm/expo-modules-core@57.0.14_react-native-worklets@0.10.1_@babel+core@7.29.7_@react-native_17a2cad48a923d4842f382ddad174a3d/node_modules/expo-modules-core"
+  ExpoNotifications:
+    :path: "../node_modules/.pnpm/expo-notifications@57.0.25_expo@57.0.18_react-native@0.86.3_@babel+core@7.29.7_@react-n_b2a6deba63c82cc2489d02d39dc653fa/node_modules/expo-notifications/ios"
   ExpoSecureStore:
     :path: "../node_modules/.pnpm/expo-secure-store@57.0.2_expo@57.0.18/node_modules/expo-secure-store/ios"
   ExpoSharing:
@@ -2754,6 +2764,7 @@ EXTERNAL SOURCES:
     :path: "../node_modules/.pnpm/react-native@0.86.3_@babel+core@7.29.7_@react-native+metro-config@0.86.3_@babel+core@7._dcc1ba86c4f0f476b4029bc2604f6bbc/node_modules/react-native/ReactCommon/yoga"
 
 SPEC CHECKSUMS:
+  EXApplication: a727f05eb8592f0bc764f6ab8d51eacc158652ec
   EXConstants: 3c072d540176acea8cf9b3c41730cc0d22a8b258
   Expo: b3509245f68fe53664ff17b31bb1eda11c24e684
   ExpoAsset: a936cb6daa7a1c1f03c9ecc90e2e8feec2c745eb
@@ -2774,6 +2785,7 @@ SPEC CHECKSUMS:
   ExpoModulesJSI: 1529d4289b9a3647d8901a27b41f1af173598b45
   ExpoModulesWorklets: 57a11e6ae984c2680e7967b785ded96199caed8c
   ExpoModulesWorkletsAdapter: 16dfa0c0242f837e41d3beec85169508e744e1ba
+  ExpoNotifications: f71076ad9c92d18814d432acc1e16eef27a91467
   ExpoSecureStore: cc7c4f560528e7a644b1342b0cc2790576e677e1
   ExpoSharing: 082c55b5fa86485659ef51d3dd21d5bbf4d8af16
   ExpoSpeechRecognition: 7884a8c8a8ecfaa493d7173740ecb9a835358edf

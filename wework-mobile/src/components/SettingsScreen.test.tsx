@@ -1,6 +1,7 @@
+import { createRequire, Module } from 'node:module'
 import React from 'react'
 import { act, create, type ReactTestRenderer } from 'react-test-renderer'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SettingsScreen, BackendLoginScreen, LocalExecutionScreen } from './SettingsScreen'
 import { CodexAccountScreen } from './CodexAccountScreen'
 import { PhoneStandaloneModelEditorScreen } from './PhoneStandaloneModelEditorScreen'
@@ -59,6 +60,7 @@ vi.mock('react-native', () => ({
     },
   },
   View: 'View',
+  Image: 'Image',
   FlatList: ({
     ListHeaderComponent,
     ListFooterComponent,
@@ -87,8 +89,10 @@ vi.mock('react-native', () => ({
   StyleSheet: { create: (value: unknown) => value, hairlineWidth: 0.5 },
 }))
 vi.mock('react-native-paper', () => ({
+  ActivityIndicator: 'ActivityIndicator',
   Button: 'Button',
   Text: 'Text',
+  TextInput: 'TextInput',
   useTheme: () => ({ colors: {} }),
 }))
 vi.mock('react-native-safe-area-context', () => ({
@@ -103,7 +107,6 @@ vi.mock('@react-navigation/native', () => ({
   useNavigation: () => ({}),
   usePreventRemove: vi.fn(),
 }))
-vi.mock('./AuthorizationScreen', () => ({ AuthorizationScreen: 'AuthorizationScreen' }))
 vi.mock('./LocalRuntimeSettings', () => ({ LocalRuntimeSettings: 'LocalRuntimeSettings' }))
 vi.mock('./DiagnosticsSettings', () => ({ DiagnosticsSettings: 'DiagnosticsSettings' }))
 vi.mock('./TelemetryPrivacySettings', () => ({
@@ -143,6 +146,18 @@ function auth(user: WegentAuthState['user'] = null): WegentAuthState {
 }
 describe('full-page local settings', () => {
   let renderer: ReactTestRenderer
+  beforeAll(() => {
+    // Node cannot load the native image asset required by the authorization screen.
+    const assets = createRequire(import.meta.url)
+    const logo = assets.resolve('../../assets/wework-logo-transparent.png')
+    if (assets.cache[logo]) return
+    const image = new Module(logo)
+    image.loaded = true
+    assets.cache[logo] = image
+    return () => {
+      delete assets.cache[logo]
+    }
+  })
   const control = (testID: string) =>
     renderer.root.findAll(node => typeof node.type === 'string' && node.props.testID === testID)[0]!
   beforeEach(() => {
@@ -334,6 +349,42 @@ describe('full-page local settings', () => {
       expect(onBack).toHaveBeenCalledOnce()
     }
   )
+
+  it('keeps the address field mounted while entering and replacing a first server URL', async () => {
+    const session = auth()
+    const onClose = vi.fn()
+    function Login() {
+      const [backendUrl, setBackendUrl] = React.useState('')
+      return (
+        <BackendLoginScreen auth={{ ...session, backendUrl, setBackendUrl }} onClose={onClose} />
+      )
+    }
+    await act(() => {
+      renderer = create(<Login />)
+    })
+    const field = control('backend-address')
+    for (const value of ['h', 'https://example.com', '', 'https://other.example.com/api']) {
+      await act(() => control('backend-address').props.onChangeText(value))
+      expect(control('backend-address')).toBe(field)
+      expect(field.props.value).toBe(value)
+    }
+    expect(session.login).not.toHaveBeenCalled()
+  })
+
+  it('summarizes a restored address until the user chooses to edit it', async () => {
+    const session = auth()
+    const onClose = vi.fn()
+    await act(() => {
+      renderer = create(
+        <BackendLoginScreen auth={{ ...session, status: 'initializing' }} onClose={onClose} />
+      )
+    })
+    const restored = { ...session, backendUrl: 'https://example.com' }
+    await act(() => renderer.update(<BackendLoginScreen auth={restored} onClose={onClose} />))
+    expect(control('backend-address')).toBeUndefined()
+    await act(() => control('authorization-server-change').props.onPress())
+    expect(control('backend-address').props.value).toBe(restored.backendUrl)
+  })
 
   it('closes optional Backend authorization by cancelling only that login', async () => {
     const session = auth()

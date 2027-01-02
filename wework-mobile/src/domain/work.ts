@@ -143,7 +143,8 @@ export function inboxWorkspace(
 
 export function fromTaskLookup(
   item: ConversationItem,
-  task: RuntimeTaskSummary | undefined
+  task: RuntimeTaskSummary | undefined,
+  source: NonNullable<ConversationItem['workspaceFromTask']> = 'lookup'
 ): ConversationItem {
   const { address } = item
   if (
@@ -157,7 +158,7 @@ export function fromTaskLookup(
     item.unlistedInboxTask
   )
     return item
-  return { ...item, workspaceFromTask: true }
+  return { ...item, workspaceFromTask: source }
 }
 
 export function resolveWorkspaceSelection(

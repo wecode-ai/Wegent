@@ -1,6 +1,6 @@
 import { ErrorNotice } from './errors/ErrorNotice'
 import Ionicons from '@expo/vector-icons/Ionicons'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Image, Platform, Pressable, StyleSheet, View } from 'react-native'
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller'
 import { ActivityIndicator, Text, TextInput, useTheme } from 'react-native-paper'
@@ -55,17 +55,8 @@ export function AuthorizationScreen(props: AuthorizationScreenProps) {
   const working = props.status === 'initializing' || props.status === 'authorizing'
   const authorizing = props.status === 'authorizing'
   const configured = Boolean(props.backendUrl.trim())
-  const [configurationVisible, setConfigurationVisible] = useState(!configured)
-  const [configurationTouched, setConfigurationTouched] = useState(false)
-
-  useEffect(() => {
-    if (!configurationTouched && configured) setConfigurationVisible(false)
-  }, [configurationTouched, configured])
-
-  const openConfiguration = () => {
-    setConfigurationTouched(true)
-    setConfigurationVisible(true)
-  }
+  const [configurationVisible, setConfigurationVisible] = useState(false)
+  const openConfiguration = () => setConfigurationVisible(true)
 
   const handleAuthorize = () => {
     if (!configured) {
@@ -194,7 +185,10 @@ export function AuthorizationScreen(props: AuthorizationScreenProps) {
                   keyboardType="url"
                   label="Wegent 服务地址"
                   mode="outlined"
-                  onChangeText={props.onBackendUrlChange}
+                  onChangeText={value => {
+                    openConfiguration()
+                    props.onBackendUrlChange(value)
+                  }}
                   onSubmitEditing={handleAuthorize}
                   outlineColor={tokens.cardBorder}
                   outlineStyle={styles.backendInputOutline}

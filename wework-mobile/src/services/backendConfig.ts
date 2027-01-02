@@ -10,6 +10,10 @@ export interface RuntimeSessionConfig extends BackendConfig {
   accessToken: string
 }
 
+export function backendAccountScope(config: BackendConfig, userId: number) {
+  return JSON.stringify([config.apiBaseUrl, userId])
+}
+
 interface BackendMetadata {
   web_url?: unknown
   socket_url?: unknown

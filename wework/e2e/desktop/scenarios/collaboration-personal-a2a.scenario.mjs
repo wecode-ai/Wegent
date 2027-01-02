@@ -10,6 +10,7 @@ import {
 } from '../modules/response-protocol.mjs'
 import { client, endpoint, waitForReceipt } from '../modules/a2a-client.mjs'
 import { withTimeout } from '../modules/wait.mjs'
+import { handleNotificationModel } from '../modules/mobile-task-notifications.mjs'
 import { createDesktopScenario as createIssues } from './collaboration-personal-issues.scenario.mjs'
 
 const agents = '/api/v1/collaboration-agents'
@@ -255,6 +256,7 @@ export function createDesktopScenario(options) {
       assert.ok(verified, 'The Issue story must exercise the published A2A agents')
     },
     async handleHttp(req, res, url) {
+      if (await handleNotificationModel(req, res, url)) return true
       if (req.method !== 'POST' || url.pathname !== modelPath) return false
       const body = await readRequestBody(req)
       assert.equal(body.model, 'a2a-review')

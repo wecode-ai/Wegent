@@ -12,6 +12,7 @@ import { LocalRuntimeApi } from '@/services/localRuntimeApi'
 import { RuntimeApi } from '@/services/runtimeApi'
 import type { RuntimeSessionConfig } from '@/services/backendConfig'
 import type { RuntimeCacheSnapshot } from '@/services/runtimeCache'
+import type { RuntimeStream } from '@/services/runtimeStream'
 import type { DeviceInfo, RuntimeDeviceWorkspace, RuntimeWorkListResponse } from '@/types/runtime'
 import { useMobileRuntime, type MobileRuntimeState } from './useMobileRuntime'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -28,6 +29,7 @@ const mocks = vi.hoisted(() => ({
   writeLocalCache: vi.fn(),
   devices: vi.fn(),
   listWork: vi.fn(),
+  subscribeLifecycle: vi.fn<RuntimeStream['subscribeLifecycle']>(() => () => undefined),
   unsubscribe: vi.fn(),
   send: vi.fn(),
   preferences: new Map<string, string>(),
@@ -89,9 +91,7 @@ vi.mock('@/services/runtimeStream', () => ({
     async subscribe() {
       return mocks.unsubscribe
     }
-    subscribeLifecycle() {
-      return () => undefined
-    }
+    subscribeLifecycle = mocks.subscribeLifecycle
     dispose() {}
   },
 }))
@@ -249,6 +249,7 @@ describe('native phone device inventory publication', () => {
         deviceId === cloud.device_id ? cloudWork : emptyWork
       )
     mocks.unsubscribe.mockClear()
+    mocks.subscribeLifecycle.mockClear()
     mocks.send.mockReset().mockResolvedValue({ accepted: true, taskId: 'cloud-task' })
     vi.stubGlobal(
       'fetch',
@@ -717,6 +718,32 @@ describe('native phone device inventory publication', () => {
       expect(state.selectedDeviceId).toBe(phoneId)
       expect(state.permissionMode).toBe('full-access')
       expect(state.commandApproval).toBeUndefined()
+    }
+  })
+
+  it('retains a phone task goal while cloud accounts change and sign out', async () => {
+    fixture.publish('running')
+    await mount()
+    const address = { deviceId: phoneId, taskId: 'phone-task' }
+    const emit = (name: string, data = {}) =>
+      mocks.subscribeLifecycle.mock.lastCall![0](address, {
+        name,
+        payload: { ...address, subtaskId: 'phone-turn', data },
+      })
+    for (const userId of [8, user.id]) {
+      await act(() => {
+        emit('response.created')
+        emit('runtime.goal.updated', { goal: { status: 'active' } })
+      })
+      await act(() => renderer!.update(<Harness backendUserId={userId} />))
+      await act(() => renderer!.update(<Harness session={null} />))
+      const results: unknown[] = []
+      const stop = state.pendingSignals.subscribe((_target, event, _id, reminder) => {
+        if (event === 'terminal') results.push(reminder)
+      })
+      await act(() => emit('response.completed'))
+      stop()
+      expect(results).toMatchObject([{ kind: 'completed', deferred: { goal: true } }])
     }
   })
 
