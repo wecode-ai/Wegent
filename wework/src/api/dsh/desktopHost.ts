@@ -100,7 +100,7 @@ export function invokeDesktopHost<Result>(
         capability,
         params,
         requestId,
-        priority === 'background',
+        priority !== 'foreground',
         signal
       ),
     signal,

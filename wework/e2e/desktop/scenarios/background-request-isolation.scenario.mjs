@@ -10,6 +10,7 @@ import {
   selectE2EModel,
   waitForLogPattern,
 } from '../modules/shared.mjs'
+import { findRuntimeWorkTask } from '../modules/runtime-task-evidence.mjs'
 import { runtimeTransportGates } from '../modules/runtime-transport-gates.mjs'
 import { currentRuntimeTaskFromDebugSnapshot } from '../modules/workspace-flows.mjs'
 
@@ -142,6 +143,7 @@ export function createDesktopScenario({ workspacePath, electronUserDataDirectory
           await control.command('waitForBackgroundRequestProbe', 'body', { timeoutMs: uiTimeoutMs })
         )
         assert.deepEqual(Object.values(completed), ['done', 'done', 'done', 'done'])
+        await verifyArchiveIsolation(control, gates, task.taskId, workspacePath, uiTimeoutMs)
       } finally {
         await gates.reset()
       }
@@ -227,4 +229,49 @@ async function verifyDshHttpFailures(control, serverLog, uiTimeoutMs) {
     requestId: 'e2e-http-sse',
   })
   await log('sse', '"reason":"client_disconnected"')
+}
+
+async function verifyArchiveIsolation(control, gates, firstId, workspacePath, timeoutMs) {
+  await control.command('click', '[data-testid="new-chat-button"]')
+  await selectE2EModel(control)
+  await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: CHECKPOINT_TASK_PROMPT })
+  await control.command('clickWhenEnabled', '[data-testid="send-message-button"]')
+  await control.command(
+    'waitFor',
+    ACTIVE_WORKBENCH_SELECTOR + ' [data-testid="message-assistant"]',
+    {
+      text: CHECKPOINT_TASK_COMPLETION_TEXT,
+      timeoutMs,
+    }
+  )
+  const snapshot = JSON.parse(await control.command('getWorkbenchDebugSnapshot', 'body'))
+  const secondId = currentRuntimeTaskFromDebugSnapshot(snapshot)?.taskId
+  assert.ok(secondId && secondId !== firstId)
+  const ids = [firstId, secondId]
+  for (const id of ids) {
+    await gates.arm({
+      id,
+      kind: 'request',
+      name: 'runtime.tasks.archive',
+      where: [{ path: 'params.taskId', equals: id }],
+    })
+  }
+  await control.command('startArchiveRequestProbe', 'body', { value: JSON.stringify(ids) })
+  await gates.wait(firstId)
+  const branch = await control.command('readBranchDuringArchive', 'body', {
+    value: workspacePath,
+    timeoutMs: 10_000,
+  })
+  assert.ok(branch, 'Git branch must resolve before the first archive is released')
+  const work = JSON.parse(
+    await control.command('getLocalRuntimeWork', 'body', { timeoutMs: 10_000 })
+  )
+  for (const id of ids)
+    assert.ok(findRuntimeWorkTask(work, id), 'Pending archives must still be listed')
+  assert.equal(await gates.read(secondId), null)
+  await gates.release(firstId)
+  await gates.wait(secondId)
+  await gates.release(secondId)
+  const completed = await control.command('waitForBackgroundRequestProbe', 'body', { timeoutMs })
+  assert.deepEqual(Object.values(JSON.parse(completed)), ['done', 'done'])
 }
