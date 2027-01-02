@@ -267,13 +267,15 @@ When you open a question that requires an answer in the issue, the view scrolls 
 
 An issue you created may need your attention even if it is not assigned to you. If you see **AI has been idle for** followed by a duration, check the latest result and decide whether to add instructions in the discussion. The duration starts when the last AI run ended.
 
-On a pending question card, choose an answer, review it and select **Send reply**. If the card allows text, you can write your own reply or add a note. If the issue is unavailable, the card may offer only **Copy reply**. Copying does not send a message.
+For a request with several questions, select or type each answer in the card. Check the recipient and select **Submit**. Replies to an issue discussion appear as one comment pairing each question with its answer.
+
+For a single question, choose an answer, review it and select **Send reply**. If the card allows text, you can write your own reply or add a note. If the issue is unavailable, the card may offer only **Copy reply**. Copying does not send a message.
 
 Press **Esc** to close the popover. Click the same row to reopen it. After a successful response, the next item opens automatically. Select **Back** in place of the WeWork title at the upper left to return to your previous page and close the temporary detail tab. Finishing the last item returns you automatically. An initially empty list or the **Handled** view stays open.
 
 Check the recipient before sending. Private replies stay in your original conversation with your assistant. Use **View conversation** to open the private chat or **View discussion** to check the issue thread.
 
-Only one input field appears at a time. Expand the issue and select **Join discussion** to leave a public comment. Public and private drafts are kept separate. Select **Back to question** to resume editing your unsent private draft. If the question calls for a reply in the issue discussion, use the original thread’s reply field. Select **View discussion** to check the thread before posting. Approvals still require the native approval card.
+Expand the issue and select **Join discussion** to leave a public comment. Public and private drafts are kept separate. Select **Back to question** to resume editing your unsent private draft. If a request requires the original conversation, select **View full context** to continue. Approvals still require the native approval card.
 
 Select **Move to Handled** to dismiss the reminder on this device without replying or approving anything. When sync confirms that an issue was completed, cancelled or archived, earlier asynchronous business questions from the assistant move to **Handled** with the reason. Later questions, questions with uncertain timing and approvals stay pending. Merging a linked PR alone does not archive a question.
 
