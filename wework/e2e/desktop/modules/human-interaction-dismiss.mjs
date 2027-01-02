@@ -15,6 +15,7 @@ import { reloadMainWindow } from './workspace-flows.mjs'
 import { requestExecutor } from './executor-rpc.mjs'
 
 const CASES = [
+  { mode: 'multiple', question: '需要完成什么任务？', followUp: '有哪些注意事项？' },
   { mode: 'external', question: '请确认原会话处理后自动归档。' },
   { mode: 'dismiss', question: '这条问题暂不处理。' },
 ]
@@ -38,7 +39,10 @@ export function handleArchiveInteractionModel(body, response) {
     output === null
       ? (() => {
           const tool = selectTool(body, 'request_user_input_async', {
-            questions: [{ title: current.question }],
+            questions: [
+              { title: current.question },
+              ...(current.followUp ? [{ title: current.followUp }] : []),
+            ],
           })
           return selectedToolCall(id, tool, 1)
         })()
@@ -77,7 +81,34 @@ export async function verifyInteractionArchiving(control, timeoutMs, taskId) {
       text: item.question,
     })
     await control.command('click', `${PAGE} [data-testid="interaction-list-item"]`)
-    if (item.mode === 'external') {
+    if (item.mode === 'multiple') {
+      const form = `${POPOVER} [data-testid="request-user-input-card"]`
+      await control.command('waitFor', form, {
+        text: item.followUp,
+        visible: true,
+        timeoutMs: 5000,
+      })
+      await control.command(
+        'fill',
+        `${form} [data-testid="request-user-input-custom-question_1"]`,
+        {
+          value: '整理会议纪要',
+        }
+      )
+      await control.command(
+        'fill',
+        `${form} [data-testid="request-user-input-custom-question_2"]`,
+        {
+          value: '标注负责人',
+        }
+      )
+      await control.command(
+        'clickWhenEnabled',
+        `${form} [data-testid="request-user-input-submit-button"]`,
+        { visible: true, timeoutMs: 5000 }
+      )
+      await reopenClearedInbox(control)
+    } else if (item.mode === 'external') {
       // Reviewing the evidence keeps the original task in place until the
       // user chooses to open it, even when that task also owns the question.
       await control.command('waitFor', `${POPOVER} [data-testid="interaction-reply"]`, {
@@ -166,7 +197,7 @@ export async function verifyInteractionArchiving(control, timeoutMs, taskId) {
       0,
       'Handled history must not expose dismissal again'
     )
-    if (item.mode === 'external') {
+    if (item.mode === 'external' || item.mode === 'multiple') {
       await control.command('waitFor', `${POPOVER} [data-testid="interaction-history-summary"]`, {
         text: item.question,
         visible: true,

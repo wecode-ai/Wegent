@@ -36,6 +36,7 @@ import {
   interactionAllowsNativeReply,
   readRuntimeInteractions,
   type RuntimeInteraction,
+  hasMultipleQuestions,
 } from './runtimeInteractions'
 import {
   INTERACTIONS_PATH,
@@ -521,11 +522,14 @@ export function createRuntimeInteractionsSource(
     const source = context.source
     if (!active() || !source?.services) return false
     const api = source.services.runtimeWorkApi
+    const target = interactionReplyTarget(item)
+    const ownerReply = target === 'owner' || canRetryOwnerReply(item)
     if (
       (!api && !item.sharedRequest) ||
+      (hasMultipleQuestions(item) && !options?.response) ||
       (!answer.trim() &&
         (!options?.response || !requestUserInputResponseAttachments(options.response).length)) ||
-      (!canReplyToInteraction(item) && !canRetryOwnerReply(item)) ||
+      (!target && !ownerReply) ||
       inFlight.has(item.id)
     )
       return false
@@ -549,7 +553,7 @@ export function createRuntimeInteractionsSource(
         inbox: () => issueDiscovery.items,
         active: () => {
           if (!active() || context.source?.services?.runtimeWorkApi !== api) return false
-          if (interactionReplyTarget(item) !== 'owner' && !canRetryOwnerReply(item)) return true
+          if (!ownerReply) return true
           const pending = pendingById.get(item.id)
           return Boolean(
             context.source?.services === source.services &&
@@ -617,12 +621,14 @@ export function createRuntimeInteractionsSource(
         setErrors(current => ({
           ...current,
           [item.id]:
-            error instanceof Error && error.message === context.t('interactions.expired')
-              ? context.t('interactions.expired')
-              : error instanceof Error &&
-                  error.message === context.t('interactions.lookup_retry_failed')
-                ? error.message
-                : context.t('interactions.failed'),
+            error instanceof Error &&
+            [
+              context.t('interactions.expired'),
+              context.t('interactions.lookup_retry_failed'),
+              context.t('interactions.incomplete_answers'),
+            ].includes(error.message)
+              ? error.message
+              : context.t('interactions.failed'),
         }))
       return false
     } finally {
