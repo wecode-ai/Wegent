@@ -20,16 +20,16 @@ import {
 } from './scrollableMessageTypes'
 import {
   createScrollSnapshot,
-  findLatestGuidanceMessageId,
-  findLatestUserMessageId,
   isConversationAnchorChunk,
+  lastHumanGuidanceIndex,
+  lastHumanMessageIndex,
   matchesAnchorText,
   restoreConversationAnchor,
   setConversationScrollSnapshot,
 } from './conversationScrollGeometry'
 import { createReaderViewportAnchor } from './readerViewportAnchor'
 import type { ConversationVirtualizer } from './useConversationVirtualizer'
-import { findMessageIndex, messageScrollState, streamingLayoutChanged } from './messageHistory'
+import { hasNewScrollPrompt, messageScrollState, streamingLayoutChanged } from './messageHistory'
 import { runtimeTranscriptGapKey } from './RuntimeTranscriptGapMarker'
 import { recordConversationScrollDiagnostic } from './conversationDiagnostics'
 import { notifyConversationScrollIntentReset } from './conversationScrollWrite'
@@ -616,41 +616,20 @@ export function createConversationScrollState(
   }
   function reconcile(followRequested: boolean) {
     const previous = previousCommit
-    const user = findLatestUserMessageId(messages)
-    const guidance = findLatestGuidanceMessageId(messages)
+    const userIndex = lastHumanMessageIndex(messages)
+    const user = messages[userIndex]?.id ?? null
+    const guidanceIndex = lastHumanGuidanceIndex(messages)
+    const guidance = messages[guidanceIndex]?.id ?? null
     const changed = !previous || previous.key !== currentScrollKey
     const loaded = previous?.count === 0 && messages.length > 0
     const resumed = previous?.suspended && !autoScrollSuspended
-    const guidanceChanged = guidance !== null && guidance !== previous?.guidance
-    const firstUserAfterHistory = user !== null && previous?.user === null
-    const previousTail =
-      guidanceChanged || firstUserAfterHistory ? previous?.messages.at(-1) : undefined
-    const previousTailIndex = previousTail ? findMessageIndex(messages, previousTail.id) : -1
-    const guidanceIndex = guidanceChanged ? findMessageIndex(messages, guidance) : -1
-    const latestGuidance = messages[guidanceIndex]
-    // Guidance can split and replace the tail message. In that case its creation
-    // time distinguishes a new instruction from an older hydrated instruction.
-    const newGuidance =
-      guidanceChanged &&
-      (previousTailIndex >= 0
-        ? guidanceIndex > previousTailIndex
-        : previousTail &&
-          latestGuidance &&
-          Date.parse(latestGuidance.createdAt) > Date.parse(previousTail.createdAt))
     const sent =
       !changed &&
       // A synced reply may arrive after opening a message. Local submission releases the target.
       (!input?.messageTarget || input.messageTarget === 'latest') &&
       !loading &&
       !previous.loading &&
-      // A paged Goal history can contain only assistant replies. Distinguish a
-      // new request after its tail from an older user prompt prepended by paging.
-      ((user !== null &&
-        user !== previous.user &&
-        (previous.user !== null ||
-          (previousTailIndex >= 0 && findMessageIndex(messages, user) > previousTailIndex))) ||
-        (previous.count === 0 && messages.at(-1)?.role === 'user') ||
-        newGuidance)
+      hasNewScrollPrompt(previous, messages, userIndex, guidanceIndex)
     // Opening/hydrating history establishes a position; only new content in an
     // already-loaded conversation requests streaming motion. Keep that intent
     // through the ResizeObserver measurements caused by the same content commit.

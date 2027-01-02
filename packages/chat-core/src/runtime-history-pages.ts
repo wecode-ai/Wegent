@@ -243,12 +243,48 @@ export function historyParts<T>(rows: T[]): { history: T[]; tail: T[] } {
 /** Keep both hits and misses for an immutable prefix, including assistant-only pages. */
 export function createLastHistoryIndex<T>(matches: (row: T) => boolean) {
   // Multiple subscribers can inspect the same batch before it becomes history.
-  const batches = new WeakMap<T[], number>()
-  function latestIn(rows: T[]) {
+  const batches = new WeakMap<T[] | Chunk<T>, number>()
+  // Prepending replaces the front page but retains the suffix. Cache positions
+  // relative to each immutable chunk so offsets can change between pages.
+  function latestInChunk(chunk: Chunk<T>): number {
+    const cached = batches.get(chunk)
+    if (cached !== undefined) return cached
+    let index = -1
+    if ('rows' in chunk) {
+      const { rows, start, size } = chunk
+      const last = batches.get(rows)
+      if (last !== undefined && last < start + size) {
+        if (last >= start) index = last - start
+      } else {
+        for (let i = size - 1; i >= 0; i--) {
+          if (matches(rows[start + i])) {
+            index = i
+            break
+          }
+        }
+      }
+    } else {
+      const right = latestInChunk(chunk.right)
+      index = right >= 0 ? chunk.left.size + right : latestInChunk(chunk.left)
+    }
+    batches.set(chunk, index)
+    return index
+  }
+  function latestInPages(pages: Pages<T>, length: number): number {
+    for (const chunk of pages.suffix) {
+      length -= chunk.size
+      const index = latestInChunk(chunk)
+      if (index >= 0) return length + index
+    }
+    return latestIn(pages.front)
+  }
+  function latestIn(rows: T[]): number {
     if (rows.length <= 1) return rows.length && matches(rows[0]) ? 0 : -1
     const cached = batches.get(rows)
     if (cached !== undefined) return cached
-    const index = appends.has(rows) ? lookup(rows) : lastHistoryIndex(rows, matches)
+    const pages = snapshots.get(rows) as Pages<T> | undefined
+    const index = !pages ? lastHistoryIndex(rows, matches)
+      : appends.has(rows) ? lookup(rows) : latestInPages(pages, rows.length)
     batches.set(rows, index)
     return index
   }

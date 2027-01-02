@@ -1,5 +1,6 @@
 import type { WorkbenchMessage } from '@wegent/chat-core/runtime-conversation'
 import { createLastHistoryIndex } from '@wegent/chat-core/runtime-conversation-turns'
+import { isAutomatedRuntimeUserMessage } from '@wegent/chat-core/runtime-user-input'
 
 import {
   cacheConversationScrollSnapshot,
@@ -312,17 +313,14 @@ export function restoreConversationAnchor(
 export const lastUserMessageIndex = createLastHistoryIndex<WorkbenchMessage>(
   message => message.role === 'user'
 )
-const lastGuidance = createLastHistoryIndex<WorkbenchMessage>(
-  message => message.runtimeGuidance === true
+// A host notification can arrive in the same render as a manual send. Index
+// human intent separately from the last user row used for editing.
+export const lastHumanMessageIndex = createLastHistoryIndex<WorkbenchMessage>(
+  message => message.role === 'user' && !isAutomatedRuntimeUserMessage(message)
 )
-
-export function findLatestUserMessageId(messages: WorkbenchMessage[]): string | null {
-  return messages[lastUserMessageIndex(messages)]?.id ?? null
-}
-
-export function findLatestGuidanceMessageId(messages: WorkbenchMessage[]): string | null {
-  return messages[lastGuidance(messages)]?.id ?? null
-}
+export const lastHumanGuidanceIndex = createLastHistoryIndex<WorkbenchMessage>(
+  message => message.runtimeGuidance === true && !isAutomatedRuntimeUserMessage(message)
+)
 
 export function getMaximumScrollOffset(element: HTMLElement): number {
   return Math.max(0, element.scrollHeight - element.clientHeight)

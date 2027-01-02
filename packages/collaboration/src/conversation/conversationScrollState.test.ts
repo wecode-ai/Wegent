@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, vi } from 'vitest'
+import { act, createElement } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { useConversationScrollController } from './useConversationScrollController'
 import {
   CONVERSATION_SCROLL_WRITE_SOURCE,
   observeConversationScrollIntentReset,
@@ -77,6 +80,87 @@ it('keeps the opened message readable as a short transcript fills in, then follo
   } finally {
     dispose()
   }
+})
+
+describe('reading during streaming', () => {
+  const view = setupTestRoot('sync')
+
+  it('keeps the reader in place across automated prompts and guidance until a human sends', () => {
+    const viewport = view.container
+    const externalScrollRef = { current: viewport }
+    let height = 3600
+    Object.defineProperties(viewport, {
+      clientHeight: { value: 800 },
+      scrollHeight: { get: () => height },
+    })
+    type Messages = ConversationScrollInput['messages']
+    function Pane({ messages }: { messages: Messages }) {
+      const { bindContentRef } = useConversationScrollController({ messages, externalScrollRef })
+      return createElement('div', { ref: bindContentRef })
+    }
+    const render = (messages: Messages) => view.renderSync(createElement(Pane, { messages }))
+    const prompt = {
+      id: 'prompt',
+      role: 'user',
+      content: 'Start',
+      status: 'done',
+      createdAt: '',
+    } as const
+    const reply = { ...prompt, id: 'reply', role: 'assistant', status: 'streaming' } as const
+    const source = { source: 'connection_event' }
+    const opening = { ...prompt, source, turnId: 'live' }
+    let messages: Messages = [opening, { ...reply, id: 'empty', turnId: 'live', content: '' }]
+    render(messages)
+    function scrollUp() {
+      expect(viewport.scrollTop).toBe(height - 800)
+      const reading = viewport.scrollTop - 640
+      act(() => {
+        viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -640 }))
+        viewport.scrollTop = reading
+        viewport.dispatchEvent(new Event('scroll'))
+      })
+      return reading
+    }
+    // Paging shifts the prompt as the first guidance replaces the empty reply.
+    scrollUp()
+    messages = [
+      { ...reply, id: 'older', status: 'done' },
+      opening,
+      { ...prompt, id: 'first', turnId: 'live', runtimeGuidance: true },
+      reply,
+    ]
+    render(messages)
+    for (const runtimeGuidance of [false, true]) {
+      const reading = scrollUp()
+      const id = runtimeGuidance ? 'guidance' : 'send'
+      const event = {
+        ...prompt,
+        id: 'notice-' + id,
+        source,
+        runtimeGuidance,
+      }
+      height += 120
+      render([...messages, event])
+      expect(viewport.scrollTop).toBe(reading)
+      act(() => {
+        viewport.dispatchEvent(new Event('scrollend'))
+      })
+      height += 300
+      const continued = { ...reply, id: 'continued-' + id, content: 'More output' }
+      render([...messages, { ...event, id: 'replayed-' + id }, continued])
+      expect(viewport.scrollTop).toBe(reading)
+      // The next transcript can omit the temporary notice while output continues.
+      messages = [...messages, { ...continued, content: 'More output arrived' }]
+      render(messages)
+      expect(viewport.scrollTop).toBe(reading)
+      const manual = { ...prompt, id, runtimeGuidance }
+      messages = runtimeGuidance
+        ? [...messages, manual, { ...event, id: 'batched' }]
+        : [...messages, manual]
+      render(messages)
+      expect(viewport.scrollTop).toBe(height - 800)
+    }
+  })
 })
 
 it('offers a jump after restoring a reader and follows a growing bottom during the jump', () => {
