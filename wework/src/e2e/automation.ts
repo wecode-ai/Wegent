@@ -4235,6 +4235,8 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         return JSON.stringify({
           taskId: pane?.currentRuntimeTask?.taskId,
           isBusy: pane?.status.isBusy,
+          transcriptLoading: pane?.transcript.loading,
+          lastMessageRole: pane?.messageSummary.lastMessage?.role,
         })
       }
       if (command.value === 'state-only') return JSON.stringify(getWorkbenchDebugSnapshot())

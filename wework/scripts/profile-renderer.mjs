@@ -1137,10 +1137,16 @@ async function measureConcurrentTasks({
   await control.command('navigate', 'body', {
     value: '/runtime-tasks?' + new URLSearchParams({ deviceId, taskId }),
   })
+  // The running task can appear with only its seeded prompt while the tool
+  // history is still loading. Keep all ten responses held through that read.
   await waitForWorkbenchDebugState(
     control,
-    state => state.taskId === taskId && state.isBusy,
-    'The foreground conversation did not show the running profile task',
+    state =>
+      state.taskId === taskId &&
+      state.isBusy &&
+      state.transcriptLoading === false &&
+      state.lastMessageRole === 'assistant',
+    `Running foreground task ${taskId} did not load its assistant history before streaming`,
     uiTimeoutMs,
     'pane-activity'
   )
