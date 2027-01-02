@@ -4,7 +4,7 @@ import type {
   ModelOptions,
   RuntimeTaskAddress,
 } from '@/types/runtime'
-import { isPhoneLocalDeviceId } from '@/services/localRuntime'
+import { isPhoneLocalDeviceId } from './phoneDeviceId'
 
 import type { RunnerModelIdentity } from '../../../packages/collaboration/src/agent-form/runnerRouting'
 

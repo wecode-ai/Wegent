@@ -1,6 +1,9 @@
 import { Platform } from 'react-native'
-import { sha256 } from '@noble/hashes/sha2.js'
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
+import {
+  taskNotificationContent,
+  taskNotificationTarget,
+  type NotificationTarget,
+} from '../domain/taskNotification'
 import type { NotificationResponse } from 'expo-notifications'
 import { abortableRuntimeRead } from '../../../wework/src/features/workbench/runtimeConversationReadCancellation'
 import { throwIfAborted } from './mobileAbort'
@@ -17,17 +20,6 @@ function notifications() {
 
 const channelId = 'task-updates'
 const preferencesPath = '/v1/wework-notifications/preferences'
-const messages = {
-  completed: '任务已完成',
-  failed: '任务执行失败',
-  question: '任务需要你回复',
-}
-
-export type NotificationTarget = { scope: string; deviceId: string; taskId: string }
-
-export function notificationScope(owner: 'phone' | 'backend', identity: string) {
-  return bytesToHex(sha256(utf8ToBytes(JSON.stringify([owner, identity]))))
-}
 
 // The Backend owns the account setting. The standalone executor belongs to the phone profile.
 export async function taskSystemPreference(
@@ -86,19 +78,13 @@ export async function taskNotificationPermission(ask: boolean) {
 
 export async function deliverTaskReminder(
   target: NotificationTarget,
-  kind: keyof typeof messages,
+  kind: Parameters<typeof taskNotificationContent>[1],
   stillEligible: () => boolean
 ) {
   const native = await notifications()
   if (!stillEligible()) return
-  // Do not put transcript content, file paths, runtime handles or account details on the lock screen.
   await native.scheduleNotificationAsync({
-    content: {
-      title: messages[kind],
-      body: '轻点查看会话',
-      sound: 'default',
-      data: { type: 'task', ...target },
-    },
+    content: taskNotificationContent(target, kind),
     trigger: Platform.OS === 'android' && Platform.Version >= 26 ? { channelId } : null,
   })
 }
@@ -117,15 +103,8 @@ export async function listenForTaskTaps(
     if (data?.type !== 'task' || !identifier || identifier === last) return
     last = identifier
     native.clearLastNotificationResponse()
-    const { scope, deviceId, taskId } = data
-    if (
-      typeof scope === 'string' &&
-      typeof deviceId === 'string' &&
-      deviceId.trim() &&
-      typeof taskId === 'string' &&
-      taskId.trim()
-    )
-      open({ scope, deviceId, taskId })
+    const target = taskNotificationTarget(data)
+    if (target) open(target)
   }
   const listener = native.addNotificationResponseReceivedListener(receive)
   signal.addEventListener('abort', () => listener.remove(), { once: true })

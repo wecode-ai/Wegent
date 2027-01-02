@@ -1522,7 +1522,7 @@ export function useMobileRuntime(
     currentPinTarget: conversationPinTarget(currentEntry?.item),
     messages,
     currentAddress,
-    currentTitle,
+    currentTitle: currentTitle || currentEntry?.item.title || '会话',
     selectedWorkspace,
     selectedProject,
     workspacePending: needsSnapshot,

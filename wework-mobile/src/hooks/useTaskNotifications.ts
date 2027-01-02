@@ -3,15 +3,13 @@ import { AppState, Linking } from 'react-native'
 import { TaskReminderReceipts } from '@/domain/taskReminder'
 import { isPhoneLocalDeviceId } from '@/domain/phoneDeviceId'
 import { runtimeDeviceIndex } from '@/domain/deviceOrdering'
-import { assistantConversationItem } from '@/domain/mobileAssistant'
-import { fromTaskLookup, taskAddress } from '@/domain/work'
+import { openTaskNotification, type NotificationTarget } from '@/domain/taskNotification'
 import { showErrorAlert } from '@/services/errorAlerts'
 import { recordMobileDiagnosticFailure } from '@/services/mobileDiagnostics'
 import {
   deliverTaskReminder,
   listenForTaskTaps,
   taskNotificationPermission,
-  type NotificationTarget,
 } from '@/services/taskNotifications'
 import type { ConversationItem } from '@/types/runtime'
 import type { MobileRuntimeState } from './mobileRuntimeTypes'
@@ -249,11 +247,26 @@ function useTaskTap({ runtime, open, restoring }: Options, phone?: string, remot
   const waitingForAuth = !local && restoring
   useLayoutEffect(() => {
     if (!tap || waitingForAuth) return
-    if ((scope && tap.scope !== scope) || (!scope && !local)) {
-      clear()
-      return
-    }
-    if (!scope || deviceName === undefined) {
+    const controller = new AbortController()
+    const active = () => intent.current === tap && !controller.signal.aborted
+    let stop: (() => void) | undefined
+    const result = openTaskNotification(tap, {
+      scope,
+      deviceName,
+      active,
+      open: item => onOpen.current(item),
+      readTask(deviceId, taskId) {
+        stop = subscribeRevocations(ids => {
+          if (active() && ids.has(deviceId)) {
+            controller.abort()
+            clear()
+          }
+        })
+        return api.notificationTask(deviceId, taskId, controller.signal)
+      },
+    })
+    if (result === 'discard') return clear()
+    if (result === 'wait') {
       // A cold tap can precede both profile restoration and device discovery.
       const timer = setTimeout(() => {
         if (tap !== intent.current) return
@@ -262,33 +275,7 @@ function useTaskTap({ runtime, open, restoring }: Options, phone?: string, remot
       }, 15000)
       return () => clearTimeout(timer)
     }
-    const { deviceId, taskId } = tap
-    const controller = new AbortController()
-    const active = () => intent.current === tap && !controller.signal.aborted
-    const stop = subscribeRevocations(ids => {
-      if (active() && ids.has(deviceId)) {
-        controller.abort()
-        clear()
-      }
-    })
-    // Rebuild the address from the authorized executor. A tap never supplies a path or a grant.
-    void api
-      .collaborationTask(deviceId, taskId, controller.signal)
-      .then(task => {
-        if (!active()) return
-        if (
-          !task ||
-          task.taskId !== taskId ||
-          task.status === 'archived' ||
-          !task.runtime ||
-          !task.workspacePath
-        )
-          throw new Error('原会话已不可用')
-        const address = taskAddress({ deviceId, workspacePath: task.workspacePath }, task)
-        onOpen.current(
-          fromTaskLookup(assistantConversationItem(address, task.title, deviceName), task)
-        )
-      })
+    void result
       .catch(cause => {
         if (active()) showErrorAlert(cause, { title: '无法打开原会话' })
       })
@@ -297,7 +284,7 @@ function useTaskTap({ runtime, open, restoring }: Options, phone?: string, remot
       })
     return () => {
       controller.abort()
-      stop()
+      stop?.()
     }
   }, [tap, waitingForAuth, local, scope, deviceName, api, subscribeRevocations, clear])
 

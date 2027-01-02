@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { RuntimeApi } from '@/services/runtimeApi'
 import type { TaskReminderReceipts } from '@/domain/taskReminder'
-import { notificationScope, taskSystemPreference } from '@/services/taskNotifications'
+import { notificationScope } from '@/domain/taskNotification'
+import { taskSystemPreference } from '@/services/taskNotifications'
 
 type State = { enabled?: boolean; busy?: boolean; error?: unknown; retryValue?: boolean }
 type PreferenceResult =

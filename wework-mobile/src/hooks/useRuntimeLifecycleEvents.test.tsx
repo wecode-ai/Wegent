@@ -711,51 +711,84 @@ describe('task notifications through live runtime events', () => {
     expect(native.permission).toHaveBeenCalledTimes(reads)
   })
 
-  it('opens a delivered notification only for its original account on a shared cloud device', async () => {
-    const { api, emit, open, state, switchTo } = await mountNotifications()
-    const request = vi.fn().mockResolvedValue({ success: true, task: result })
-    const client = new RuntimeApi(null, undefined, undefined, { request, executeCommand: vi.fn() })
-    api.collaborationTask.mockImplementation(client.collaborationTask.bind(client))
-    await act(async () => state().onReady())
-    const tap = native.listen.mock.calls[0]![0]
-    for (const [i, owner] of ['first', 'second', 'first', 'second'].entries()) {
-      if (i > 0) {
-        await switchTo(owner)
-        const previous = native.schedule.mock.calls[i - 1]![0].content.data
-        await act(async () => tap(response(previous, 'other-' + i)))
-        expect(request).toHaveBeenCalledTimes(i)
-        expect(open).toHaveBeenCalledTimes(i)
+  it.each(['cloud', 'app'])(
+    'opens a delivered notification only for its original account on a shared %s device',
+    async type => {
+      const { api, emit, open, state, switchTo } = await mountNotifications()
+      const app = type === 'app'
+      const identity = {
+        taskId: remote.taskId,
+        workspacePath: result.workspacePath,
+        runtime: result.runtime,
+        running: false,
+        messages: [],
+        turns: [],
       }
-      await act(async () => {
-        emit(remote, 'response.created', {}, String(i))
-        emit(remote, 'response.completed', {}, String(i))
+      const request = vi.fn().mockResolvedValue(app ? identity : { success: true, task: result })
+      const client = new RuntimeApi(null, undefined, undefined, {
+        request,
+        executeCommand: vi.fn(),
+        isAppDevice: () => app,
       })
-      expect(native.schedule).toHaveBeenCalledTimes(i + 1)
-      const delivered = native.schedule.mock.calls[i]![0].content.data
-      await act(async () => tap(response(delivered, 'own-' + i)))
-      expect(request).toHaveBeenCalledTimes(i + 1)
-      expect(request.mock.lastCall?.slice(0, 3)).toEqual([
-        'runtime.tasks.get',
-        { taskId: remote.taskId },
-        remote.deviceId,
-      ])
-      expect(open).toHaveBeenCalledTimes(i + 1)
-      expect(open).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          address: expect.objectContaining({ ...remote, workspacePath: result.workspacePath }),
+      api.notificationTask.mockImplementation(client.notificationTask.bind(client))
+      await act(async () => state().onReady())
+      const tap = native.listen.mock.calls[0]![0]
+      for (const [i, owner] of ['first', 'second', 'first', 'second'].entries()) {
+        if (i > 0) {
+          await switchTo(owner)
+          const previous = native.schedule.mock.calls[i - 1]![0].content.data
+          await act(async () => tap(response(previous, 'other-' + i)))
+          expect(request).toHaveBeenCalledTimes(i)
+          expect(open).toHaveBeenCalledTimes(i)
+        }
+        await act(async () => {
+          emit(remote, 'response.created', {}, String(i))
+          emit(remote, 'response.completed', {}, String(i))
         })
-      )
+        expect(native.schedule).toHaveBeenCalledTimes(i + 1)
+        const delivered = native.schedule.mock.calls[i]![0].content.data
+        await act(async () => tap(response(delivered, 'own-' + i)))
+        expect(request).toHaveBeenCalledTimes(i + 1)
+        expect(request.mock.lastCall?.slice(0, 3)).toEqual([
+          app ? 'runtime.tasks.transcript' : 'runtime.tasks.get',
+          app ? { taskId: remote.taskId, identityOnly: true } : { taskId: remote.taskId },
+          remote.deviceId,
+        ])
+        expect(open).toHaveBeenCalledTimes(i + 1)
+        expect(open).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            address: expect.objectContaining({ ...remote, workspacePath: result.workspacePath }),
+          })
+        )
+      }
+      if (app) {
+        const target = native.schedule.mock.calls[3]![0].content.data
+        for (const invalid of [
+          { taskId: 'different' },
+          { status: 'archived' },
+          { workspacePath: '' },
+        ]) {
+          request.mockResolvedValueOnce({ ...identity, ...invalid })
+          await act(async () => tap(response(target, 'invalid-' + Object.keys(invalid)[0])))
+          expect(errorAlert).toHaveBeenCalledWith(new Error('原会话已不可用'), {
+            title: '无法打开原会话',
+          })
+          errorAlert.mockClear()
+        }
+        expect(open).toHaveBeenCalledTimes(4)
+        expect(request).toHaveBeenCalledTimes(7)
+      }
     }
-  })
+  )
 
   it('consumes a cold tap once and cancels a pending task lookup when the account changes', async () => {
     native.platform.OS = 'ios'
     native.permission.mockResolvedValue({ granted: true })
-    const { notificationScope } = await import('@/services/taskNotifications')
+    const { notificationScope } = await import('@/domain/taskNotification')
     const target = { ...remote, scope: notificationScope('backend', 'first'), type: 'task' }
     native.last.mockReturnValueOnce(response(target, 'cold'))
     const { api, open, state, switchTo } = await mountNotifications()
-    expect(api.collaborationTask).not.toHaveBeenCalled()
+    expect(api.notificationTask).not.toHaveBeenCalled()
     const respond = native.listen.mock.calls[0]![0]
     await act(async () => {
       state().onReady()
@@ -767,12 +800,12 @@ describe('task notifications through live runtime events', () => {
       })
     )
     const pending = Promise.withResolvers<typeof result>()
-    api.collaborationTask.mockReturnValueOnce(pending.promise)
+    api.notificationTask.mockReturnValueOnce(pending.promise)
     await act(async () => respond(response(target, 'warm')))
     await switchTo('second')
     await act(async () => pending.resolve(result))
     await act(async () => respond(response(target, 'old')))
-    expect(api.collaborationTask).toHaveBeenCalledTimes(2)
+    expect(api.notificationTask).toHaveBeenCalledTimes(2)
     expect(open).toHaveBeenCalledOnce()
   })
 

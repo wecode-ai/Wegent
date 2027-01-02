@@ -170,7 +170,7 @@ export async function mountNotifications(remoteEnabled = true) {
     return Promise.resolve(saved)
   })
   const api = {
-    collaborationTask: vi.fn().mockResolvedValue(result),
+    notificationTask: vi.fn().mockResolvedValue(result),
     collaborationTransport: () => ({ get, put }),
   }
   const hasQueued = vi.fn(() => false)

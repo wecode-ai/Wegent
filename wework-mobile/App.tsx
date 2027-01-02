@@ -49,6 +49,7 @@ import { ProjectDialog } from '@/components/ProjectDialog'
 import { FilePreviewProvider } from '@/components/files/FilePreviewProvider'
 import { useMobileRuntime } from '@/hooks/useMobileRuntime'
 import { useTaskNotifications } from '@/hooks/useTaskNotifications'
+import { backendAccountScope } from '@/services/backendConfig'
 import { useLocalRuntime } from '@/hooks/useLocalRuntime'
 import {
   SettingsScreen,
@@ -170,7 +171,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
   const config = auth.config
   const userId = auth.user?.id ?? 0
   const assistantScope = config ? `${config.apiBaseUrl}\0${userId}` : 'local'
-  const devicePinScope = config ? JSON.stringify([config.apiBaseUrl, userId]) : 'local'
+  const devicePinScope = config ? backendAccountScope(config, userId) : 'local'
   const userLabel = auth.user?.full_name || auth.user?.user_name || ''
   const local = useLocalRuntime()
   const runtime = useMobileRuntime(

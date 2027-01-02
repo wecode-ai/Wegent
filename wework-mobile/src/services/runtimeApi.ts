@@ -6,6 +6,7 @@ import {
   readRecordedAttachment,
 } from './mobileRemoteFiles'
 import { assertRemoteAttachments, remoteMessages } from './remoteMessages'
+import { notificationTask } from './taskNotificationLookup'
 import type { WorkspaceChangeSummary } from '@/types/workspaceGit'
 import { gitRelativePath } from '@/domain/mobileWorkspaceGit'
 import type {
@@ -1256,6 +1257,18 @@ export class RuntimeApi {
       { userId: ownerId, ...(roleId === '@primary' ? {} : { roleId }), learningReport: true },
       deviceId
     )
+  }
+
+  async notificationTask(deviceId: string, taskId: string, signal: AbortSignal) {
+    const generation = this.backendGeneration
+    const task = await notificationTask(
+      taskId,
+      this.runtime?.isAppDevice?.(deviceId) === true,
+      (method, params) => this.requestRuntime(method, params, deviceId, signal),
+      () => this.collaborationTask(deviceId, taskId, signal)
+    )
+    this.assertBackendGeneration(generation)
+    return task
   }
 
   async collaborationTask(deviceId: string, taskId: string, signal?: AbortSignal) {
