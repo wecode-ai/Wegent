@@ -26,8 +26,8 @@ type DeferredResult = {
 
 export type TaskReminder =
   | { kind: ResultKind; deferred?: DeferredResult }
-  | { kind: 'question'; id: string; expiresAtUnixMs?: number }
-  | { kind: 'settled'; id: string }
+  | { kind: 'question'; id: string; subtaskId?: string; expiresAtUnixMs?: number }
+  | { kind: 'settled'; id: string; subtaskId?: string }
   | { kind: 'cancelled' }
   | { kind: 'update'; event: RuntimeStreamEvent }
 
@@ -111,7 +111,8 @@ function queued(task: Record<string, unknown>) {
 function questionReminder(
   address: RuntimeTaskAddress,
   data: Record<string, unknown>,
-  updated: boolean
+  updated: boolean,
+  subtaskId?: string
 ): TaskReminder | undefined {
   // Approvals and MCP forms settle through a partial tool update without a block.
   const patch = updated ? record(data.updates) : undefined
@@ -126,13 +127,14 @@ function questionReminder(
   if (!key) return
   const id = interactionId(address, key)
   if (updated) {
-    if (isSettledRequestUserInputBlock(block)) return { kind: 'settled', id }
+    if (isSettledRequestUserInputBlock(block)) return { kind: 'settled', id, subtaskId }
     return
   }
   if (!isPendingRequestUserInputBlock(block)) return
   return {
     kind: 'question',
     id,
+    subtaskId,
     expiresAtUnixMs: finiteNumber(block.renderPayload.expiresAtUnixMs),
   }
 }
@@ -141,7 +143,7 @@ export function liveTaskReminder(
   address: RuntimeTaskAddress,
   event: RuntimeStreamEvent,
   listed?: RuntimeTaskSummary,
-  admitted?: { reminderCategory?: ReminderCategory; goal?: ReminderGoal }
+  admitted?: { reminderCategory?: ReminderCategory; goal?: ReminderGoal; subtaskId?: string }
 ): TaskReminder | undefined {
   const data = eventResult(event.payload)
   const task = record(data.task)
@@ -160,7 +162,7 @@ export function liveTaskReminder(
     task.status === 'archived'
   )
     return
-  if (question) return questionReminder(address, data, updated)
+  if (question) return questionReminder(address, data, updated, admitted?.subtaskId)
   const snapshot = data.task == null ? record(listed) : task
   if (data.silent_exit === true || snapshot.interactionStatus || queued(snapshot)) return
   const kind = event.name.endsWith('.completed')
@@ -257,108 +259,135 @@ function updateResult(pending: DeferredResult, event: RuntimeStreamEvent) {
 
 type QuestionTurn = {
   version: number
-  cancelled: boolean
-  entries: Map<string, { answered: boolean }>
+  idle: boolean
+  inFlight: number
+  entries: Map<string, { answered: boolean; subtaskId?: string }>
 }
-type Delivery = { kind: ResultKind | 'question'; valid?: () => boolean; failed?: () => void }
+type Delivery = {
+  kind: ResultKind | 'question'
+  valid: () => boolean
+  finish: () => void
+  failed?: () => void
+}
 
-// Per account and device. Only live questions and results awaiting a final event need storage.
+// Per account and device. Retain live questions and results only through delivery.
 export class TaskReminderReceipts {
   private version = 0
   private readonly questions = new Map<string, QuestionTurn>()
-  private readonly deferred = new Map<string, { version: number; result: DeferredResult }>()
+  private readonly results = new Map<string, { version: number; deferred?: DeferredResult }>()
 
   // Match only receipts that predate the read, including when a task ID is reused.
   observeList(deliver: (taskId: string, kind: ResultKind) => void) {
-    if (!this.questions.size && !this.deferred.size) return
+    if (!this.questions.size && !this.results.size) return
     const version = this.version
     return {
       matches: (key: string) => {
-        const tracked = this.questions.get(key) ?? this.deferred.get(key)
+        const tracked = this.results.get(key) ?? this.questions.get(key)
         return tracked !== undefined && tracked.version <= version
       },
       accept: (task: RuntimeTaskSummary) => {
         const key = task.taskId
-        if (!task.running && this.questions.has(key))
-          this.terminal(key, task.executionState?.outcome === 'cancelled')
-        const pending = this.deferred.get(key)
-        if (!pending) return
-        const kind = updateSnapshot(pending.result, record(task))
+        const pending = this.results.get(key)?.deferred
+        const kind = pending && updateSnapshot(pending, record(task))
+        if (pending && !kind) return
+        if (task.running) return this.runningChanged(key, true)
+        this.terminal(key, task.executionState?.outcome === 'cancelled')
         if (!kind || kind === 'waiting') return
-        this.deferred.delete(key)
+        this.results.delete(key)
         if (kind !== 'cancelled') deliver(key, kind)
       },
     }
   }
 
   runningChanged(key: string, running: boolean) {
-    if (running) this.deferred.delete(key)
-    else this.questions.delete(key)
+    if (!running) return this.terminal(key, false)
+    this.results.delete(key)
+    if (this.questions.get(key)?.idle) this.questions.delete(key)
   }
 
   terminal(key: string, cancelled: boolean) {
     const turn = this.questions.get(key)
-    if (turn && cancelled) turn.cancelled = true
-    this.questions.delete(key)
-    if (cancelled) this.deferred.delete(key)
+    // Keep a waiting question reachable by its answer until the last check finishes.
+    if (turn?.inFlight && !cancelled) turn.idle = true
+    else this.questions.delete(key)
+    if (cancelled) this.results.delete(key)
   }
 
   private turn(key: string) {
     let turn = this.questions.get(key)
     if (!turn) {
-      turn = { version: this.version, cancelled: false, entries: new Map() }
+      turn = { version: this.version, idle: false, inFlight: 0, entries: new Map() }
       this.questions.set(key, turn)
     }
     return turn
   }
 
-  answered(key: string, id: string) {
-    const turn = this.turn(key)
-    turn.version = ++this.version
-    const { entries } = turn
-    const receipt = entries.get(id)
+  answered(key: string, id: string, running: boolean, subtaskId?: string) {
+    const turn = running ? this.turn(key) : this.questions.get(key)
+    if (!turn) return
+    const receipt = turn.entries.get(id)
+    if (subtaskId && receipt?.subtaskId && receipt.subtaskId !== subtaskId) return
     if (receipt) receipt.answered = true
-    else entries.set(id, { answered: true })
+    else if (running) turn.entries.set(id, { answered: true, subtaskId })
+    else return
+    turn.version = ++this.version
   }
 
-  receive(key: string, reminder: TaskReminder): Delivery | undefined {
-    if (reminder.kind === 'cancelled') return
-    if (reminder.kind === 'settled') {
-      this.answered(key, reminder.id)
-      return
+  private result(key: string, kind: ResultKind): Delivery {
+    const token = { version: ++this.version }
+    this.results.set(key, token)
+    const valid = () => this.results.get(key) === token
+    return {
+      kind,
+      valid,
+      finish: () => {
+        if (valid()) this.results.delete(key)
+      },
     }
+  }
+
+  receive(
+    key: string,
+    reminder: Exclude<TaskReminder, { kind: 'settled' | 'cancelled' }>
+  ): Delivery | undefined {
     if (reminder.kind === 'update') {
-      const pending = this.deferred.get(key)
-      if (!pending) return
-      const kind = updateResult(pending.result, reminder.event)
+      const pending = this.results.get(key)
+      if (!pending?.deferred) return
+      const kind = updateResult(pending.deferred, reminder.event)
       if (kind === 'waiting') {
         pending.version = ++this.version
         return
       }
       if (!kind) return
-      this.deferred.delete(key)
-      if (kind !== 'cancelled') return { kind }
+      this.results.delete(key)
+      if (kind !== 'cancelled') return this.result(key, kind)
       return
     }
     if (reminder.kind === 'question') {
       const turn = this.turn(key)
       if (turn.entries.has(reminder.id)) return
       turn.version = ++this.version
-      const receipt = { answered: false }
+      const receipt = { answered: false, subtaskId: reminder.subtaskId }
       turn.entries.set(reminder.id, receipt)
+      turn.inFlight++
       return {
         kind: reminder.kind,
         valid: () =>
           !receipt.answered &&
-          !turn.cancelled &&
+          this.questions.get(key) === turn &&
           (reminder.expiresAtUnixMs == null || Date.now() < reminder.expiresAtUnixMs),
+        finish: () => {
+          turn.inFlight--
+          if (turn.idle && !turn.inFlight && this.questions.get(key) === turn)
+            this.questions.delete(key)
+        },
         failed: () => {
           if (!receipt.answered) turn.entries.delete(reminder.id)
         },
       }
     }
     if (reminder.deferred)
-      this.deferred.set(key, { version: ++this.version, result: reminder.deferred })
-    else return { kind: reminder.kind }
+      this.results.set(key, { version: ++this.version, deferred: reminder.deferred })
+    else return this.result(key, reminder.kind)
   }
 }

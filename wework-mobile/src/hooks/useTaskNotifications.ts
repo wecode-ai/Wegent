@@ -120,23 +120,24 @@ export function useTaskNotifications(options: Options) {
       let receipts = owner.devices.get(deviceId)
       if (event === 'terminal' || reminder?.kind === 'cancelled')
         receipts?.terminal(taskId, reminder?.kind === 'cancelled' || reminder?.kind === 'failed')
-      if (reminder?.kind === 'cancelled' || (!answered && !reminder)) return
-      if (answered && !signals.isRunning(address)) return
+      if (answered) reminder = { kind: 'settled', id: answered }
+      if (!reminder || reminder.kind === 'cancelled') return
+      const idleAnswer = reminder.kind === 'settled' && !signals.isRunning(address)
       if (!receipts) {
         // An executor settlement can arrive before the corresponding question.
-        if (event === 'continuation' && reminder?.kind !== 'settled') return
+        if (idleAnswer || (event === 'continuation' && reminder.kind !== 'settled')) return
         receipts = new TaskReminderReceipts()
         owner.devices.set(deviceId, receipts)
       }
-      if (answered) return receipts.answered(taskId, answered)
-      if (!reminder) return
+      if (reminder.kind === 'settled')
+        return receipts.answered(taskId, reminder.id, !idleAnswer, reminder.subtaskId)
       const delivery = receipts.receive(taskId, reminder)
       if (!delivery) return
       const epoch = foreground.current
       const relevant = () =>
         active &&
         epoch === foreground.current &&
-        delivery.valid?.() !== false &&
+        delivery.valid() &&
         AppState.currentState === 'background' &&
         preference(deviceId)?.owner === owner &&
         owner.devices.get(deviceId) === receipts &&
@@ -144,9 +145,9 @@ export function useTaskNotifications(options: Options) {
         runtimeDeviceIndex(current.current.runtime.devices).onlineById.has(deviceId)
       const eligible = () =>
         relevant() && owner.state.enabled === true && currentPermission.current === 'granted'
-      if (!relevant() || (currentPermission.current && currentPermission.current !== 'granted'))
-        return
       const deliver = async () => {
+        if (!relevant() || (currentPermission.current && currentPermission.current !== 'granted'))
+          return
         if (owner.transport && (!(await setting.refresh()) || !relevant())) return
         if (!currentPermission.current) await check(false)
         if (eligible())
@@ -156,11 +157,14 @@ export function useTaskNotifications(options: Options) {
             eligible
           )
       }
-      void deliver().catch(cause => {
-        delivery.failed?.()
-        recordMobileDiagnosticFailure('[TaskNotifications] Delivery failed', cause)
-        if (active && owner.devices.get(deviceId) === receipts) setting.reportDeliveryFailure(cause)
-      })
+      void deliver()
+        .catch(cause => {
+          delivery.failed?.()
+          recordMobileDiagnosticFailure('[TaskNotifications] Delivery failed', cause)
+          if (active && owner.devices.get(deviceId) === receipts)
+            setting.reportDeliveryFailure(cause)
+        })
+        .finally(delivery.finish)
     })
     return () => {
       active = false

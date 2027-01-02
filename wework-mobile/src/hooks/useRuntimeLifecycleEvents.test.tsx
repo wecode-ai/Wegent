@@ -19,6 +19,7 @@ import {
   question,
   result,
   response,
+  waitingForInput,
 } from './taskNotificationTestFixtures'
 const errorAlert = vi.hoisted(() => vi.fn())
 vi.mock('@/services/errorAlerts', () => ({ showErrorAlert: errorAlert }))
@@ -233,10 +234,7 @@ describe('task notifications through live runtime events', () => {
       emit(phone, 'response.block.created', question, 'stale')
       emit(phone, 'response.block.created', question)
       emit(phone, 'response.block.created', question)
-      emit(phone, 'response.completed', {
-        silent_exit: true,
-        silent_exit_reason: 'waiting_for_user_input',
-      })
+      emit(phone, 'response.completed', waitingForInput)
       emit(remote, 'response.created')
       emit(remote, 'response.completed', { value: 'Private answer' })
       emit(remote, 'response.completed')
@@ -283,30 +281,8 @@ describe('task notifications through live runtime events', () => {
   })
 
   it('rechecks each question after a delayed account preference read', async () => {
-    const { emit, get } = await mountNotifications()
-    const read = Promise.withResolvers<unknown>()
-    get.mockReturnValueOnce(read.promise)
-    const ask = (requestId: number, expiresAtUnixMs?: number) =>
-      emit(remote, 'response.block.created', {
-        block: {
-          ...question.block,
-          id: `request-user-input-${requestId}`,
-          render_payload: { ...question.block.render_payload, requestId, expiresAtUnixMs },
-        },
-      })
-    const update = (requestId: number, interactionStatus: string, interactionScope = 'turn') =>
-      emit(remote, 'response.block.updated', {
-        block_id: `request-user-input-${requestId}`,
-        updates: {
-          status: 'done',
-          render_payload: {
-            kind: 'request_user_input',
-            requestId,
-            interactionScope,
-            interactionStatus,
-          },
-        },
-      })
+    const { emit, ask, update, holdPreference } = await mountNotifications()
+    const allow = holdPreference()
     vi.useFakeTimers({ toFake: ['Date'] })
     try {
       vi.setSystemTime(1000)
@@ -327,7 +303,7 @@ describe('task notifications through live runtime events', () => {
         update(3, 'expired')
         update(5, 'answered', 'other')
         vi.setSystemTime(2000)
-        read.resolve({ tasks: { system: true } })
+        allow()
       })
       expect(native.schedule).toHaveBeenCalledOnce()
       expect(native.schedule.mock.lastCall![0].content.title).toBe('任务需要你回复')
@@ -340,6 +316,56 @@ describe('task notifications through live runtime events', () => {
       vi.useRealTimers()
     }
   })
+
+  it.each(['patch', 'answer', 'cancel', 'pending'])(
+    'rechecks a question after the executor goes idle during a preference read (%s)',
+    async action => {
+      const { emit, ask, update, pendingSignals, holdPreference } = await mountNotifications()
+      const allow = holdPreference()
+      await act(async () => {
+        emit(remote, 'response.created')
+        ask(0)
+      })
+      await act(async () => {
+        emit(remote, 'response.completed', waitingForInput)
+        ask(1)
+        if (action === 'patch') update(0, 'answered')
+        if (action === 'answer')
+          pendingSignals.answered(remote, { requestId: 0, interactionScope: 'turn', answers: {} })
+        if (action === 'cancel') emit(remote, 'runtime.task.cancelled')
+        if (action === 'pending') {
+          update(0, 'answered', 'other')
+          update(0, 'answered', 'turn', 'older')
+        }
+        allow()
+      })
+      expect(native.schedule).toHaveBeenCalledTimes(action === 'pending' ? 1 : 0)
+      await act(async () => {
+        emit(remote, 'response.created', {}, 'next')
+        emit(remote, 'response.block.created', question, 'next')
+      })
+      expect(native.schedule).toHaveBeenCalledTimes(action === 'pending' ? 2 : 1)
+    }
+  )
+
+  it.each([false, true])(
+    'drops a result superseded during a preference read (next turn finished=%s)',
+    async finished => {
+      const { emit, holdPreference } = await mountNotifications()
+      const allow = holdPreference()
+      await act(async () => {
+        emit(remote, 'response.created')
+        emit(remote, finished ? 'response.failed' : 'response.completed')
+      })
+      await act(async () => {
+        emit(remote, 'response.created', {}, 'next')
+        if (finished) emit(remote, 'response.completed', {}, 'next')
+        allow()
+      })
+      const titles = native.schedule.mock.calls.map(([request]) => request.content.title)
+      expect(titles).toEqual(finished ? ['任务已完成'] : [])
+    }
+  )
 
   it('keeps project and stand-in questions out of task notifications and invalidates cancelled input', async () => {
     const { work, emit } = await mountNotifications()
@@ -370,15 +396,7 @@ describe('task notifications through live runtime events', () => {
     await act(async () => {
       emit(phone, 'response.created', {}, 'normal')
       emit(phone, 'response.block.created', question, 'normal')
-      emit(
-        phone,
-        'response.completed',
-        {
-          silent_exit: true,
-          silent_exit_reason: 'waiting_for_user_input',
-        },
-        'normal'
-      )
+      emit(phone, 'response.completed', waitingForInput, 'normal')
     })
     expect(native.schedule).toHaveBeenCalledOnce()
   })
@@ -584,23 +602,9 @@ describe('task notifications through live runtime events', () => {
   it.each([false, true])(
     'reconciles only live receipts on confirmed list settlement (hidden=%s)',
     async hidden => {
-      const { work, emit, lifecycle } = await mountNotifications()
-      const { deviceId, taskId } = remote
-      const read = () => {
-        const version = lifecycle.workVersion(deviceId)
-        return (running: boolean, fields = {}) => {
-          const next = adaptRuntimeWorkListResponse(
-            { workspaces: [{ workspacePath: '/work', tasks: [{ taskId, running, ...fields }] }] },
-            deviceId,
-            undefined,
-            version.onListed
-          )
-          lifecycle.recordWork(next, version)
-          work[deviceId] = next
-          if (hidden) lifecycle.syncHiddenWork(next, version)
-          else lifecycle.syncWork(next, version)
-        }
-      }
+      const { emit, holdPreference, readList } = await mountNotifications()
+      const { taskId } = remote
+      const read = () => readList(hidden)
       const reused = {
         block: {
           ...question.block,
@@ -647,6 +651,18 @@ describe('task notifications through live runtime events', () => {
       })
       expect(native.schedule).toHaveBeenCalledTimes(4)
       expect(native.schedule.mock.lastCall![0].content.title).toBe('任务已完成')
+      const allow = holdPreference()
+      await act(async () => {
+        emit(remote, 'response.created')
+        emit(remote, 'response.completed', { task })
+        read()(false, final)
+      })
+      await act(async () => {
+        read()(true)
+        read()(false)
+        allow()
+      })
+      expect(native.schedule).toHaveBeenCalledTimes(4)
     }
   )
 
@@ -919,16 +935,15 @@ describe('task notifications through live runtime events', () => {
   })
 
   it('invalidates pending preference checks on writes and account changes', async () => {
-    const { emit, get, put, switchTo, state } = await mountNotifications()
+    const { emit, get, put, switchTo, state, holdPreference } = await mountNotifications()
     const hold = async () => {
-      const read = Promise.withResolvers<unknown>()
-      get.mockReturnValueOnce(read.promise)
+      const complete = holdPreference()
       await act(async () => {
         emit(remote, 'response.created')
         emit(remote, 'response.completed')
       })
       const { signal } = get.mock.lastCall![1]
-      return { signal, complete: () => read.resolve({ tasks: { system: true } }) }
+      return { signal, complete }
     }
     const beforeWrite = await hold()
     const failure = new Error('write failed')

@@ -13,6 +13,10 @@ import type { RuntimeStream } from '@/services/runtimeStream'
 
 export const phone = { taskId: 'shared', deviceId: 'mobile-local:phone' }
 export const remote = { taskId: 'shared', deviceId: 'remote' }
+export const waitingForInput = {
+  silent_exit: true,
+  silent_exit_reason: 'waiting_for_user_input',
+}
 export const question = {
   block: {
     id: 'input',
@@ -104,6 +108,15 @@ export async function mountNotifications(remoteEnabled = true) {
   await act(async () => {
     renderer = create(<Harness account="first" />)
   })
+  function emit(
+    address: RuntimeTaskAddress,
+    name: string,
+    data = {},
+    subtaskId = 'turn',
+    eventSeq?: number
+  ) {
+    receive(address, { name, payload: { ...address, subtaskId, data, eventSeq } })
+  }
   return {
     renderer: renderer!,
     api,
@@ -120,14 +133,60 @@ export async function mountNotifications(remoteEnabled = true) {
       act(async () => {
         renderer!.update(<Harness account={account} />)
       }),
-    emit(
-      address: RuntimeTaskAddress,
-      name: string,
-      data = {},
-      subtaskId = 'turn',
-      eventSeq?: number
+    emit,
+    ask(requestId: number, expiresAtUnixMs?: number) {
+      emit(remote, 'response.block.created', {
+        block: {
+          ...question.block,
+          id: `request-user-input-${requestId}`,
+          render_payload: { ...question.block.render_payload, requestId, expiresAtUnixMs },
+        },
+      })
+    },
+    update(
+      requestId: number,
+      interactionStatus: string,
+      interactionScope = 'turn',
+      subtaskId = 'turn'
     ) {
-      receive(address, { name, payload: { ...address, subtaskId, data, eventSeq } })
+      emit(
+        remote,
+        'response.block.updated',
+        {
+          block_id: `request-user-input-${requestId}`,
+          updates: {
+            status: 'done',
+            render_payload: {
+              kind: 'request_user_input',
+              requestId,
+              interactionScope,
+              interactionStatus,
+            },
+          },
+        },
+        subtaskId
+      )
+    },
+    readList(hidden: boolean) {
+      const { deviceId, taskId } = remote
+      const version = lifecycle.workVersion(deviceId)
+      return (running: boolean, fields = {}) => {
+        const next = adaptRuntimeWorkListResponse(
+          { workspaces: [{ workspacePath: '/work', tasks: [{ taskId, running, ...fields }] }] },
+          deviceId,
+          undefined,
+          version.onListed
+        )
+        lifecycle.recordWork(next, version)
+        work[deviceId] = next
+        if (hidden) lifecycle.syncHiddenWork(next, version)
+        else lifecycle.syncWork(next, version)
+      }
+    },
+    holdPreference() {
+      const read = Promise.withResolvers<unknown>()
+      get.mockReturnValueOnce(read.promise)
+      return () => read.resolve({ tasks: { system: true } })
     },
   }
 }

@@ -87,7 +87,8 @@ export function useRuntimeLifecycleEvents({
     const work = workByDeviceRef.current[address.deviceId]
     const task = work && listedTaskStatuses(work)?.get(address.taskId)
     const key = runtimeTaskKey(address)
-    if (!lifecycle.isRunning(key, task, address)) return
+    // A waiting exit can precede settlement of the question that caused it.
+    if (event.name !== 'response.block.updated' && !lifecycle.isRunning(key, task, address)) return
     const current = currentAddressRef.current
     const target = current && sameRuntimeAddress(current, address) ? current : address
     if (terminal) {
@@ -100,8 +101,10 @@ export function useRuntimeLifecycleEvents({
         lifecycle.isOtherTurn(target, identity?.subtaskId)
       )
         return
+      subtaskId = identity?.subtaskId
     }
     return liveTaskReminder(target, event, task, {
+      subtaskId,
       reminderCategory: lifecycle.activeTurn(address)?.reminderCategory,
       goal: terminal ? lifecycle.turnGoal(address, subtaskId) : undefined,
     })
