@@ -28,6 +28,7 @@ import {
   responseCompleted,
 } from '../modules/response-protocol.mjs'
 import { TransportFaultProxy } from '../modules/transport-fault-proxy.mjs'
+import { verifyRuntimeProfileRecovery } from '../modules/runtime-profile-recovery.mjs'
 import { waitForTranscriptState } from '../modules/transcript-restoration.mjs'
 import { createRuntimeNotificationReconnect } from '../modules/runtime-notification-reconnect.mjs'
 import { createRuntimeImQuestions } from '../modules/runtime-im-questions.mjs'
@@ -256,6 +257,7 @@ export function createDesktopScenario(options) {
       }
       await notifications.verify(cloud, control)
       await questions.verify(cloud, control)
+      await verifyRuntimeProfileRecovery(control, proxy, cloud)
 
       await control.command('navigate', 'body', { value: '/' })
       const goalWorkspace = join(cloud.runtimeWorkspaceRoot, 'goal-overload-recovery')
