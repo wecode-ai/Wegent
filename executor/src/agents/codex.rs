@@ -8726,9 +8726,7 @@ pub(crate) fn mcp_server_elicitation_request_user_input_params(params: &Value) -
             "options": options,
         }));
     } else {
-        for (id, property) in properties {
-            questions.push(mcp_elicitation_question(id, property));
-        }
+        super::elicitation_form::Form::new(schema, Some(&mut questions));
     }
 
     let mut payload = json!({
@@ -8765,66 +8763,6 @@ fn mcp_elicitation_persist_modes(meta: Option<&serde_json::Map<String, Value>>) 
     }
 }
 
-fn mcp_elicitation_question(id: &str, property: &Value) -> Value {
-    let mut question = serde_json::Map::new();
-    question.insert("id".to_owned(), Value::String(id.to_owned()));
-    question.insert(
-        "header".to_owned(),
-        Value::String(property.get_str("title").unwrap_or(id).to_owned()),
-    );
-    question.insert(
-        "question".to_owned(),
-        Value::String(
-            property
-                .get("description")
-                .or_else(|| property.get("title"))
-                .and_then(Value::as_str)
-                .unwrap_or(id)
-                .to_owned(),
-        ),
-    );
-    let options = mcp_elicitation_property_options(property);
-    if !options.is_empty() {
-        question.insert("options".to_owned(), Value::Array(options));
-    }
-    Value::Object(question)
-}
-
-fn mcp_elicitation_property_options(property: &Value) -> Vec<Value> {
-    if property.get_str("type") == Some("boolean") {
-        return vec![
-            json!({"label": "true", "description": "Yes"}),
-            json!({"label": "false", "description": "No"}),
-        ];
-    }
-    if let Some(options) = property.get_array("oneOf") {
-        return options
-            .iter()
-            .filter_map(|option| {
-                let value = option.get_str("const")?;
-                let label = option.get_str("title").unwrap_or(value);
-                Some(json!({"label": label, "description": value}))
-            })
-            .collect();
-    }
-    if let Some(values) = property.get_array("enum") {
-        let names = property.get_array("enumNames");
-        return values
-            .iter()
-            .enumerate()
-            .filter_map(|(index, value)| {
-                let value = value.as_str()?;
-                let label = names
-                    .and_then(|names| names.get(index))
-                    .and_then(Value::as_str)
-                    .unwrap_or(value);
-                Some(json!({"label": label, "description": value}))
-            })
-            .collect();
-    }
-    Vec::new()
-}
-
 fn mcp_server_elicitation_result(params: &Value, response: &Value) -> Value {
     if params.get_str("mode") == Some("url") {
         return url_elicitation::response_result(response);
@@ -8852,66 +8790,12 @@ fn mcp_server_elicitation_result(params: &Value, response: &Value) -> Value {
     }
 
     let schema = params.get("requestedSchema").unwrap_or(&Value::Null);
-    let properties = schema.get_object("properties").cloned().unwrap_or_default();
-    let mut content = serde_json::Map::new();
-    if let Some(answers) = answers {
-        for (id, answer) in answers {
-            let values = answer.get_array("answers").cloned().unwrap_or_default();
-            let Some(property) = properties.get(id) else {
-                continue;
-            };
-            if let Some(value) = mcp_elicitation_answer_value(property, &values) {
-                content.insert(id.clone(), value);
-            }
-        }
-    }
+    let Some(content) =
+        super::elicitation_form::Form::new(schema, None).content(&response["answers"])
+    else {
+        return mcp_server_elicitation_cancel_result();
+    };
     json!({"action": "accept", "content": content, "_meta": Value::Null})
-}
-
-fn mcp_elicitation_answer_value(property: &Value, values: &[Value]) -> Option<Value> {
-    let strings = values.iter().filter_map(Value::as_str).collect::<Vec<_>>();
-    if property.get_str("type") == Some("array") {
-        return Some(Value::Array(
-            strings
-                .into_iter()
-                .map(|value| Value::String(mcp_elicitation_enum_value(property, value)))
-                .collect(),
-        ));
-    }
-    let value = strings.first().copied()?;
-    match property.get_str("type") {
-        Some("boolean") => value.parse::<bool>().ok().map(Value::Bool),
-        Some("integer") => value
-            .parse::<i64>()
-            .ok()
-            .map(|value| Value::Number(value.into())),
-        Some("number") => {
-            serde_json::Number::from_f64(value.parse::<f64>().ok()?).map(Value::Number)
-        }
-        _ => Some(Value::String(mcp_elicitation_enum_value(property, value))),
-    }
-}
-
-fn mcp_elicitation_enum_value(property: &Value, label: &str) -> String {
-    if let Some(options) = property.get_array("oneOf") {
-        if let Some(value) = options.iter().find_map(|option| {
-            (option.get_str("title") == Some(label))
-                .then(|| option.get_str("const"))
-                .flatten()
-        }) {
-            return value.to_owned();
-        }
-    }
-    if let (Some(values), Some(names)) =
-        (property.get_array("enum"), property.get_array("enumNames"))
-    {
-        if let Some(index) = names.iter().position(|name| name.as_str() == Some(label)) {
-            if let Some(value) = values.get(index).and_then(Value::as_str) {
-                return value.to_owned();
-            }
-        }
-    }
-    label.to_owned()
 }
 
 fn mcp_server_elicitation_decline_result() -> Value {

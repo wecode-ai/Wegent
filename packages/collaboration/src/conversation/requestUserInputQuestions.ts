@@ -16,6 +16,7 @@ export function normalizeQuestions(questions: RequestUserInputQuestion[] | undef
       header: question.header?.trim() ?? '',
       question: question.question?.trim() || id,
       options,
+      multiple: question.multi_select === true,
       allowCustom: Boolean(
         question.is_other ?? question.isOther ?? options.length === 0,
       ),
@@ -67,7 +68,7 @@ export function initialAnswers(
   return Object.fromEntries(
     questions.map((question) => [
       question.id,
-      question.options[0]?.value ?? '',
+      question.multiple ? '' : question.options[0]?.value ?? '',
     ]),
   )
 }
