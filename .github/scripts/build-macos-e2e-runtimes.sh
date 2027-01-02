@@ -2,10 +2,16 @@
 
 set -euo pipefail
 
-if (($# != 2)); then
-  echo "usage: $0 <executor-destination> <backend-rs-destination>" >&2
+if (( $# < 2 || $# > 3 )); then
+  echo "usage: $0 <executor-destination> <backend-rs-destination> [both|executor|backend-rs]" >&2
   exit 2
 fi
+
+component="${3-both}"
+case "$component" in
+  both|executor|backend-rs) ;;
+  *) echo "Unknown runtime: $component" >&2; exit 2 ;;
+esac
 
 executor_destination="$1"
 backend_destination="$2"
@@ -25,7 +31,7 @@ install_runtime() {
 
 # Each Cargo invocation already schedules work across all runner cores. Keep
 # the two final crates from competing for the same memory during codegen.
-if [[ ! -x "$executor_destination" ]]; then
+if [[ "$component" != backend-rs && ! -x "$executor_destination" ]]; then
   features=""
   if [[ "${WEWORK_DESKTOP_E2E:-false}" == true ]]; then
     features=antigravity-desktop-e2e
@@ -41,6 +47,15 @@ if [[ ! -x "$executor_destination" ]]; then
     "$executor_destination"
 fi
 
+# Bash 3.2 does not apply errexit to a standalone [[ ... ]] failure.
+if [[ ! -f "$executor_destination" || ! -s "$executor_destination" || ! -x "$executor_destination" ]]; then
+  echo "Missing, empty or non-executable macOS Executor: $executor_destination" >&2
+  exit 1
+fi
+if [[ "$component" == executor ]]; then
+  exit 0
+fi
+
 if [[ ! -x "$backend_destination" ]]; then
   CARGO_PROFILE_DEV_DEBUG=0 CARGO_TARGET_DIR="$backend_target_dir" cargo build \
     --locked \
@@ -51,5 +66,4 @@ if [[ ! -x "$backend_destination" ]]; then
     "$backend_destination"
 fi
 
-test -x "$executor_destination"
 test -x "$backend_destination"
