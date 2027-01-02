@@ -3,10 +3,10 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { updateAppPreferences } from '@/desktop/appPreferences'
 import type { QuickPhraseEntry } from '@wegent/chat-core/composer-quick-phrases'
 import { useQuickPhrases } from '@/hooks/useQuickPhrases'
-import { SettingsPage, SettingsPageHeader } from '@/components/settings/settings-ui'
+import { SettingsPage } from '@/components/settings/settings-ui'
 import { track } from '@/telemetry/client'
 import {
-  QuickPhrasesEditor,
+  QuickPhrasesSettingsEditor,
   type QuickPhraseChangeAction,
 } from '@/components/settings/QuickPhrasesEditor'
 
@@ -28,10 +28,6 @@ export function QuickPhrasesSettingsPage() {
   }
   return (
     <SettingsPage data-testid="quick-phrases-settings-page">
-      <SettingsPageHeader
-        title={t('workbench.quick_phrases', '快捷短语')}
-        description={t('workbench.quick_phrases_description', '创建和排序输入框中常用的短语。')}
-      />
       {error && (
         <div
           role="alert"
@@ -40,7 +36,7 @@ export function QuickPhrasesSettingsPage() {
           {error}
         </div>
       )}
-      <QuickPhrasesEditor phrases={phrases} onChange={save} />
+      <QuickPhrasesSettingsEditor phrases={phrases} onChange={save} />
     </SettingsPage>
   )
 }

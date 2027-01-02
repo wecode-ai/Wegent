@@ -1,6 +1,6 @@
 import { SettingsShell } from '@/components/library'
 import { Button } from '@/components/ui/button'
-import { QuickPhrasesEditor } from '@wegent/collaboration/composer/QuickPhrasesEditor'
+import { QuickPhrasesSettingsEditor } from '@/components/settings/QuickPhrasesEditor'
 import {
   defaultQuickPhrases,
   type QuickPhraseEntry,
@@ -93,24 +93,22 @@ export const ResponsiveNavigation: Story = {
             </nav>
           )}
         >
-          <h1 className="heading-base mb-6">{label(active)}</h1>
           {active === 'quick-phrases' ? (
-            <QuickPhrasesEditor
-              phrases={phrases}
-              onChange={setPhrases}
-              translate={(key, fallback, options) => t(key, { defaultValue: fallback, ...options })}
-            />
+            <QuickPhrasesSettingsEditor phrases={phrases} onChange={setPhrases} />
           ) : (
-            <MenuSelect
-              accessibleLabel={label(active)}
-              testId="catalog-settings-shell-selection"
-              value={selectedLanguage}
-              onChange={setSelectedLanguage}
-              options={[
-                { value: 'en', label: 'English' },
-                { value: 'zh-CN', label: '中文' },
-              ]}
-            />
+            <>
+              <h1 className="heading-base mb-6">{label(active)}</h1>
+              <MenuSelect
+                accessibleLabel={label(active)}
+                testId="catalog-settings-shell-selection"
+                value={selectedLanguage}
+                onChange={setSelectedLanguage}
+                options={[
+                  { value: 'en', label: 'English' },
+                  { value: 'zh-CN', label: '中文' },
+                ]}
+              />
+            </>
           )}
         </SettingsShell>
       </div>

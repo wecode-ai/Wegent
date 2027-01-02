@@ -3579,11 +3579,21 @@ button.collaboration-sidebar-action:hover,
 }
 
 .collaboration-issue-table:has(thead) {
-  min-width: 60rem;
+  /* Keep at least 140px for the flexible title when both optional columns are shown. */
+  --issue-table-base-width: 60rem;
+  min-width: calc(
+    var(--issue-table-base-width) + var(--issue-table-priority-width, 0px) +
+      var(--issue-table-execution-extra, 0px)
+  );
 }
 
 .collaboration-issue-table:has(.collaboration-issue-table-col-priority) {
-  min-width: 65.5rem;
+  --issue-table-priority-width: 88px;
+}
+
+.collaboration-issue-table:has(.collaboration-issue-table-col-execution) {
+  /* Share the execution column with the title without pushing actions out of a 1440px window. */
+  --issue-table-execution-extra: 60px;
 }
 
 .collaboration-issue-table:not(:has(thead)) .collaboration-issue-table-col-status {
@@ -3611,9 +3621,12 @@ button.collaboration-sidebar-action:hover,
   width: 48px;
 }
 
-.collaboration-issue-table-col-status,
-.collaboration-issue-table-col-priority {
+.collaboration-issue-table-col-status {
   width: 88px;
+}
+
+.collaboration-issue-table-col-priority {
+  width: var(--issue-table-priority-width);
 }
 
 .collaboration-issue-table-col-assignee {
@@ -3770,7 +3783,7 @@ button.collaboration-sidebar-action:hover,
 @media (max-width: 767px) {
   .collaboration-issue-table:has(thead) {
     --issue-table-filter-size: 44px;
-    min-width: 63rem;
+    --issue-table-base-width: 63rem;
   }
 }
 

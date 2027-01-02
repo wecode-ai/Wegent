@@ -390,12 +390,12 @@ export function BoardLayoutEditor({
                 {canEditStatuses && (
                   <ControlButton
                     variant="outline"
-                    size="sm"
+                    size="icon"
                     type="button"
                     data-testid="cloud-board-status-add"
                     disabled={statusBusy}
                     onClick={addStatus}
-                    className="mt-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-dashed border-border text-text-muted hover:bg-background hover:text-text-primary disabled:opacity-50"
+                    className="mt-2 shrink-0 border-dashed border-border text-text-muted hover:bg-background hover:text-text-primary disabled:opacity-50"
                     aria-label={translate('todo.add_status', '新增状态')}
                   >
                     <Plus className="h-4 w-4" />

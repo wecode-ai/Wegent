@@ -30,6 +30,7 @@ export function ProjectBoardGroupPicker({
     }))
   return (
     <SearchableSelect
+      density="compact"
       value={value}
       options={options}
       onChange={onChange}

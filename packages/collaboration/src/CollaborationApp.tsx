@@ -688,7 +688,7 @@ export function CollaborationApp({
                       variant="primary"
                       ref={actionRefs.add}
                       type="button"
-                      className="relative z-10 ml-2 flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg bg-text-primary px-3 text-sm font-medium text-background"
+                      className="relative z-10 ml-2 flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg bg-text-primary px-3 text-sm font-medium text-background max-md:min-w-11"
                       data-testid={collaborationTestIds.createIssue}
                       aria-label={messages.createIssue}
                       onClick={requestIssueCreate}

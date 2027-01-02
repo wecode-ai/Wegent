@@ -359,7 +359,7 @@ Issue 详情的 **参与者 → +** 支持搜索多选，负责人选择器也�
 | 个人 → 模型         | Codex 订阅 → 管理账号 → 登录；Codex 认证同步 → 目标设备 → 强制同步；自定义模型、Catalog，见[模型设置](./user-guide/model-settings.md)         | `/settings/personal/models`             |
 | 个人 → 代理         | 本地与云端模型网络代理                                                                | `/settings/personal/proxy`              |
 | 个人 → 快捷键       | 查看、修改快捷键；仅桌面                                                              | `/settings/personal/keyboard-shortcuts` |
-| 个人 → 快捷短语     | 管理常用提示词                                                                        | `/settings/personal/quick-phrases`      |
+| 个人 → 快捷短语     | [新增、排序、编辑和删除短语](./settings.md#quick-phrase-actions)                                                                        | `/settings/personal/quick-phrases`      |
 | 个人 → Runtime      | 管理运行配置及项目默认配置                                                            | `/settings/personal/runtimes`           |
 | 个人 → 关于         | 应用版本与信息                                                                        | `/settings/about`                       |
 | 集成 → 外部系统 | 为管理员发布的应用添加或更换凭据、授权或断开连接，见[应用连接](./plugins-and-skills.md#app-connections) | `/settings/external-systems` |

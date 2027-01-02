@@ -493,6 +493,10 @@ Wework 原版配色提供浅色白底、深色 `#181818` 背景和 `#2563eb` 蓝
 
 ## 快捷短语、Runtime 与 Hooks
 
+<a id="quick-phrase-actions"></a>
+
+在 **设置 → 个人 → 快捷短语**，点击标题右侧的 **新增快捷短语**，填写标题和内容后点击 **保存**。拖动手柄或使用上移、下移按钮排序。键盘操作时，按 Tab 选中箭头，再按回车移动。保存后焦点跟随该按钮，读屏软件可读出新位置。悬停或将焦点移入短语行即可编辑或删除，触屏上这两个按钮始终可见。删除前需确认，默认选中 **取消**。
+
 <!-- ui-source: dsh/ui-core-settings/src/QuickPhrasesSettingsPage.tsx -->
 <!-- ui-source: dsh/ui-core-settings/src/RuntimeSettingsPage.tsx -->
 <!-- ui-source: dsh/ui-core-settings/src/HooksSettingsPage.tsx -->
