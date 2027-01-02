@@ -14,9 +14,9 @@ export function switchWorkspaceView(
   const host = source?.closest<HTMLElement>('.workspace-route-host')
   const strip = source?.querySelector<HTMLElement>('.workspace-view-strip')
   const line = host?.querySelector<HTMLElement>(':scope > .workspace-view-indicator')
-  const labels = strip?.querySelectorAll<HTMLElement>('.workspace-view-label')
-  const start = current && labels?.[SIDEBAR_VIEWS.indexOf(current)]
-  const end = labels?.[SIDEBAR_VIEWS.indexOf(next)]
+  const tabs = strip?.querySelectorAll<HTMLElement>('.workspace-view-tab')
+  const start = current && tabs?.[SIDEBAR_VIEWS.indexOf(current)]
+  const end = tabs?.[SIDEBAR_VIEWS.indexOf(next)]
   if (
     !start ||
     !end ||
@@ -37,7 +37,7 @@ export function switchWorkspaceView(
   const origin = host.getBoundingClientRect()
   const keyframe = (element: HTMLElement) => {
     const { left, width } = element.getBoundingClientRect()
-    return { transform: `translate(${left - origin.left}px, -100%) scaleX(${width})` }
+    return { transform: `translate(${left + width / 2 - origin.left}px, -100%) translateX(-50%)` }
   }
   const from = keyframe(interrupt ? line : start)
   const to = keyframe(end)

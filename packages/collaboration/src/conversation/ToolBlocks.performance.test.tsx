@@ -661,6 +661,7 @@ it('keeps parallel agents compact and settles independently of the streaming par
   update(3, 3)
   expect(summary()?.textContent).toContain('3 subagents completed')
   update(4, 2, false, true)
+  expect(summary()?.textContent).toContain('1/4')
   expect(chips()).toHaveLength(0)
   expect(summary()?.textContent).toContain('1 failed')
   act(() => summary()?.click())

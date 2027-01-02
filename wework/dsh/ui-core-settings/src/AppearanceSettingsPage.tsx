@@ -2,6 +2,7 @@ import {
   SettingsPage,
   SettingsPageHeader,
   SettingsRow,
+  SettingsSegmentedControl,
   SettingsSwitch,
 } from '@/components/settings/settings-ui'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -242,34 +243,26 @@ export function AppearanceSettingsPage() {
             {t('workbench.appearance_theme', '主题')}
           </h2>
         </div>
-        <div className="grid grid-cols-3 gap-2 p-3">
-          {themeModes.map(item => {
-            const Icon = item.icon
-            const active = appearance.mode === item.mode
-
-            return (
-              <ControlButton
-                variant="unstyled"
-                key={item.mode}
-                type="button"
-                data-testid={`appearance-mode-${item.mode}`}
-                aria-pressed={active}
-                onClick={() => {
-                  setAppearance({ mode: item.mode })
-                  track('setting_changed', { setting: 'appearance_mode', value: item.mode })
-                }}
-                className={[
-                  'flex h-11 items-center justify-center gap-2 rounded-md border text-sm font-medium transition-colors',
-                  active
-                    ? 'border-text-primary bg-text-primary text-background'
-                    : 'border-border bg-background text-text-primary hover:bg-muted',
-                ].join(' ')}
-              >
-                <Icon className="h-4 w-4" />
-                {t(`workbench.${item.labelKey}`, item.fallback)}
-              </ControlButton>
-            )
-          })}
+        <div className="p-3">
+          <SettingsSegmentedControl<AppearanceMode>
+            className="md:w-full"
+            label={t('workbench.appearance_theme', '主题')}
+            value={appearance.mode}
+            options={themeModes.map(({ mode, icon: Icon, labelKey, fallback }) => ({
+              value: mode,
+              testId: `appearance-mode-${mode}`,
+              label: (
+                <span className="flex items-center justify-center gap-2">
+                  <Icon aria-hidden="true" className="size-4 shrink-0" />
+                  {t(`workbench.${labelKey}`, fallback)}
+                </span>
+              ),
+            }))}
+            onChange={mode => {
+              setAppearance({ mode })
+              track('setting_changed', { setting: 'appearance_mode', value: mode })
+            }}
+          />
         </div>
         <div
           className="grid gap-4 border-t border-border p-4 md:grid-cols-2"

@@ -57,7 +57,7 @@ export function BoardViewNavigation({
                 type="button"
                 data-testid="board-view-picker"
                 aria-haspopup="menu"
-                className="group/view flex min-h-11 max-w-full items-center gap-2 rounded-lg border border-border bg-background px-3 text-sm font-medium text-text-primary outline-none hover:bg-muted data-[open]:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:min-h-8"
+                className="project-board-view-picker group/view flex min-h-11 max-w-full items-center gap-2 rounded-lg border border-border bg-background px-3 text-sm font-medium text-text-primary outline-none hover:bg-muted data-[open]:bg-muted keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus md:min-h-8"
               />
             }
           >

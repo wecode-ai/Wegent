@@ -128,8 +128,8 @@ export default function DeveloperHome({
 
   return (
     <div className="mx-auto flex w-[min(46rem,calc(100%_-_2rem))] min-w-0 flex-col items-center">
-      <Bot className="mb-5 h-9 w-9 text-text-muted/55" aria-hidden="true" />
-      <div className="mb-9">{heading}</div>
+      <Bot className="mb-3 h-9 w-9 md:mb-5 text-text-muted/55" aria-hidden="true" />
+      <div className="mb-5 md:mb-9">{heading}</div>
 
       {selectedCategory ? (
         <div className="w-full" data-testid="task-suggestion-list">
@@ -169,7 +169,7 @@ export default function DeveloperHome({
         <div className="w-full">
           <div
             data-testid="task-suggestion-categories"
-            className="grid gap-3"
+            className="grid gap-2 md:gap-3"
             style={{
               gridTemplateColumns: 'repeat(auto-fit, minmax(min(10rem, 100%), 1fr))',
             }}
@@ -184,7 +184,7 @@ export default function DeveloperHome({
                   data-testid={`task-suggestion-category-${category.id}`}
                   onClick={() => setSelectedCategoryId(category.id)}
                   className={cn(
-                    'group flex min-h-[104px] flex-col justify-between rounded-2xl px-4 py-3 text-left transition-[background-color,box-shadow,transform] focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-[#339CFF] active:scale-[0.99]',
+                    'group flex min-h-11 items-center gap-2 rounded-2xl px-4 py-2 text-left md:min-h-[104px] md:flex-col md:items-stretch md:justify-between md:py-3 transition-[background-color,box-shadow,transform] focus-visible:outline-none keyboard:focus-visible:ring-1 keyboard:focus-visible:ring-[#339CFF] active:scale-[0.99]',
                     showWorkbenchBackground
                       ? 'border border-border/45 bg-transparent shadow-none ring-0 hover:bg-background/30'
                       : 'border-0 bg-background shadow-[0_2px_4px_-1px_rgba(0,0,0,0.08)] ring-[0.5px] ring-black/10 hover:bg-muted dark:ring-white/10'

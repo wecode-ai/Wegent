@@ -439,19 +439,13 @@ export function MyWorkView<T extends MyWorkItem>({
           >
             {viewTabs.map(tab => {
               const Icon = tab.icon
-              const active = view === tab.key
               return (
                 <TabsTab
                   value={tab.key}
                   key={tab.key}
                   type="button"
                   data-testid={`my-work-view-tab-${tab.key}`}
-                  className={classNames(
-                    'flex h-8 items-center gap-1.5 rounded-lg px-3 text-sm font-medium transition-colors',
-                    active
-                      ? 'bg-text-primary text-background'
-                      : 'text-text-secondary hover:bg-muted/60 hover:text-text-primary'
-                  )}
+                  className="flex h-8 items-center gap-1.5 rounded-lg px-1.5 text-sm font-medium transition-colors hover:bg-muted/60 aria-selected:bg-text-primary aria-selected:text-background md:px-3"
                 >
                   <Icon className="h-3.5 w-3.5" />
                   {translate(tab.labelKey, tab.fallback)}

@@ -1,6 +1,6 @@
 import { withProjectRenderer } from './project-create-test-utils.mjs'
 import { openInteractionInbox, reopenClearedInbox } from './pending-interactions-tab.mjs'
-import { openSidebarTools } from './sidebar-tools.mjs'
+import { withSidebarTools } from './sidebar-tools.mjs'
 import assert from 'node:assert/strict'
 import { selectedToolCall } from './model-tool-calls.mjs'
 import {
@@ -82,9 +82,11 @@ export async function verifyDismissAll(control, timeoutMs, taskId) {
     return transcript.messages.filter(message => message.role === 'user').map(message => message.id)
   }
   const before = await readUserMessages()
-  const dismiss = '[data-testid="interactions-dismiss-all"]'
-  await control.command('waitFor', dismiss, { visible: false })
-  await openSidebarTools(control)
+  const dismiss = `${PAGE} [data-testid="pending-dismiss-all"]`
+  await control.command('waitFor', dismiss, { visible: true })
+  await withSidebarTools(control, async () => {
+    await control.command('waitFor', '[data-testid="interactions-dismiss-all"]', { visible: false })
+  })
   await control.command('clickWhenEnabled', dismiss, { visible: true })
   await control.command('waitFor', dismiss, { visible: false })
   await reopenClearedInbox(control)

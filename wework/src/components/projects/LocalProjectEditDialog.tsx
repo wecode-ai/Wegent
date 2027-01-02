@@ -839,6 +839,7 @@ function LocalProjectEditDialogContent({
               </div>
             </div>
             <QuickPhrasesEditor
+              scope="project"
               phrases={quickPhrases}
               disabled={aiDisabled}
               testIdPrefix="local-project-"

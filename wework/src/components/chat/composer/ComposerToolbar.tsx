@@ -173,7 +173,6 @@ export function ComposerToolbar(props: ComposerToolbarProps) {
                 {showDraftActions && (
                   <QuickPhraseMenu
                     disabled={disabled}
-                    compact={compact}
                     projectPhrases={projectPhrases}
                     onSelect={onQuickPhraseSelect}
                     messageSequence={sequenceMenu}

@@ -171,14 +171,14 @@ export function DesktopEmptyTaskLauncher({
       className={
         compact
           ? 'flex min-h-0 min-w-0 flex-1 flex-col justify-end'
-          : 'flex min-h-0 min-w-0 flex-1 flex-col px-6 pb-2 pt-8'
+          : 'flex min-h-0 min-w-0 flex-1 flex-col pb-2 pt-4 md:px-6 md:pt-8'
       }
     >
       <ConversationFindBar find={find} />
       {!compact && (
-        <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-            <div className="my-auto shrink-0 pb-8">
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+          <div className="flex grow shrink-0 flex-col">
+            <div className="my-auto shrink-0 pb-4 md:pb-8">
               <DshContributionSlotSurface
                 attachedClassName="w-full"
                 slot={WEWORK_DSH_SLOTS.home}
@@ -186,7 +186,7 @@ export function DesktopEmptyTaskLauncher({
               />
             </div>
           </div>
-          <div className={`${contentWidth} max-h-[50%] overflow-y-auto`} hidden={!visible}>
+          <div className={contentWidth} hidden={!visible}>
             {guidance ? (
               <TaskHomeGuide
                 {...guidance}

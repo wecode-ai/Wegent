@@ -529,7 +529,6 @@ export const CompactChatComposer = forwardRef<ComposerTextareaHandle, CompactCha
             </ControlButton>
           )}
           <QuickPhraseMenu
-            compact
             disabled={disabled}
             projectPhrases={projectPhrases}
             onSelect={handleQuickPhraseSelect}

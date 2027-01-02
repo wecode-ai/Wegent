@@ -8,7 +8,9 @@ export {
 const appearance = extract(state => {
   const root = state.document.documentElement
   const modes = Array.from(
-    state.document.querySelectorAll('[data-testid^="appearance-mode-"][aria-pressed="true"]')
+    state.document.querySelectorAll(
+      '[data-testid^="appearance-mode-"][role="radio"][aria-checked="true"]'
+    )
   )
     .filter(el => el.getClientRects().length > 0)
     .map(el => el.getAttribute('data-testid').replace('appearance-mode-', ''))

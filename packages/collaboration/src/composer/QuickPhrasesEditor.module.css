@@ -36,9 +36,11 @@
 
 /* Keep the slots and tab order intact even when the pointer leaves the row. */
 @media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
-  .row:not(:hover, :focus-within) [data-reveal] {
-    opacity: 0;
-    pointer-events: none;
+  @container (width > 26rem) {
+    .row:not(:hover, :focus-within) [data-reveal] {
+      opacity: 0;
+      pointer-events: none;
+    }
   }
 }
 

@@ -96,7 +96,6 @@ export function CollaborationProjectsView({
             {workbench && host.templateStore && host.templateNavigation && (
               <Button
                 variant="ghost"
-                size="sm"
                 type="button"
                 data-testid="collaboration-primary-templates"
                 onClick={() => host.navigate(rootLocation(domain, 'templates'))}

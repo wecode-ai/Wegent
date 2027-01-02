@@ -1,7 +1,6 @@
-import { memo, useCallback, useContext, useRef, useState, type ReactNode } from 'react'
+import { memo, useContext, useRef, useState, type ReactNode } from 'react'
 import { ActionMenu, type MenuPosition } from '@wegent/collaboration/controls/ActionMenu'
-import { MailOpen } from 'lucide-react'
-import { observeChildLayout, useMutationEvent } from '@wegent/collaboration/dom-events'
+import { Bot, CheckSquare2, Columns3, Inbox, MailOpen } from 'lucide-react'
 import { SIDEBAR_VIEWS, type SidebarView } from '@/features/dsh-runtime/dshSidebarNavigation'
 import { TabsList, TabsRoot, TabsTab } from '@wegent/collaboration/controls/Tabs'
 import { useOpenPendingQueue, usePendingSummary } from '@/features/notifications/usePendingQueue'
@@ -94,6 +93,18 @@ export function AssistantNavigationBadge() {
   return <SidebarUnreadBadge count={count} testId="personal-stand-in-unread-count" showTitle />
 }
 
+const viewIcons = { task: CheckSquare2, assistant: Bot, board: Columns3, pending: Inbox }
+
+function ViewLabel({ view, label }: { view: SidebarView; label: string }) {
+  const Icon = viewIcons[view]
+  return (
+    <span className="flex min-w-0 items-center gap-1">
+      <Icon aria-hidden="true" className="workspace-view-icon size-4 shrink-0" />
+      <span className="workspace-view-label truncate">{label}</span>
+    </span>
+  )
+}
+
 const CollaborationTabLabel = memo(function CollaborationTabLabel({ label }: { label: string }) {
   const count = useContext(AssignmentCountContext)?.count ?? null
   const { t } = useTranslation('common')
@@ -103,11 +114,11 @@ const CollaborationTabLabel = memo(function CollaborationTabLabel({ label }: { l
   return (
     <>
       <WorkspaceTabText
-        className="workspace-view-label truncate"
+        className="min-w-0"
         exposure="entry_visible"
         data-issue-assignment-count={count}
       >
-        {label}
+        <ViewLabel view="board" label={label} />
       </WorkspaceTabText>
       <SidebarCountBadge
         count={count}
@@ -181,7 +192,7 @@ const PendingViewTab = memo(function PendingViewTab({
       title={title}
       data-tooltip-label={title}
     >
-      <span className="workspace-view-label truncate">{label}</span>
+      <ViewLabel view="pending" label={label} />
       <SidebarCountBadge
         count={count}
         data-testid={`workspace-tab-pending-count-${INTERACTIONS_TAB_ID}`}
@@ -190,33 +201,8 @@ const PendingViewTab = memo(function PendingViewTab({
   )
 })
 
-// Measure the text even when the badge is clipped to a dot. Using its visible
-// width would make the strip alternate between dots and numbers.
-function fitNavigationCounts(strip: HTMLElement) {
-  const available = strip.clientWidth
-  if (!available) return
-  const range = document.createRange()
-  let required = 0
-  for (const tab of strip.querySelectorAll<HTMLElement>('.workspace-view-tab')) {
-    const style = getComputedStyle(tab)
-    required += parseFloat(style.paddingLeft) + parseFloat(style.paddingRight)
-    for (const item of tab.querySelectorAll('.workspace-view-label, .sidebar-count-badge')) {
-      range.selectNodeContents(item)
-      required += range.getBoundingClientRect().width
-      if (item.classList.contains('sidebar-count-badge')) {
-        const badge = getComputedStyle(item)
-        required +=
-          parseFloat(style.columnGap) +
-          parseFloat(badge.paddingLeft) +
-          parseFloat(badge.paddingRight)
-      }
-    }
-  }
-  strip.toggleAttribute('data-compact-counts', required > available)
-}
-
 const viewClass =
-  'workspace-view-tab relative flex min-h-11 min-w-0 items-center justify-center gap-0.5 px-0.5 text-base font-medium md:min-h-10'
+  'workspace-view-tab relative flex min-h-11 min-w-0 items-center justify-center gap-1 px-0.5 text-base font-medium aria-selected:font-semibold md:min-h-10'
 
 export function DesktopViewNavigation({
   view,
@@ -231,23 +217,6 @@ export function DesktopViewNavigation({
     useWorkspaceTabPortalTargetId(WORKBENCH_LAUNCHER_PORTAL_ID)
   )
   const navigation = useRef<HTMLDivElement>(null)
-  const stripRef = useRef<HTMLDivElement>(null)
-  const observeNavigation = useCallback((strip: HTMLDivElement | null) => {
-    stripRef.current = strip
-    if (!strip) return
-    const stop = observeChildLayout(strip, () => fitNavigationCounts(strip))
-    return () => {
-      stripRef.current = null
-      stop?.()
-    }
-  }, [])
-  useMutationEvent(
-    stripRef,
-    () => {
-      if (stripRef.current) fitNavigationCounts(stripRef.current)
-    },
-    { childList: true, characterData: true, subtree: true }
-  )
   const openQueue = useOpenPendingQueue()
   const [menu, setMenu] = useState<ViewMenu | null>(null)
   const viewPage = useViewPage(setMenu)
@@ -313,10 +282,9 @@ export function DesktopViewNavigation({
       >
         <TabsList
           appearance="surface"
-          render={<div ref={observeNavigation} />}
           data-testid="desktop-views"
           aria-label={t('workbench.workspace_tabs')}
-          className="workspace-view-strip mx-1 isolate flex gap-0 text-base"
+          className="workspace-view-strip mx-1 isolate grid grid-cols-4 gap-0 text-base"
         >
           {destinations.map(({ value, label, id }) => (
             <TabsTab
@@ -347,7 +315,7 @@ export function DesktopViewNavigation({
               {value === 'board' ? (
                 <CollaborationTabLabel label={label} />
               ) : (
-                <span className="workspace-view-label truncate">{label}</span>
+                <ViewLabel view={value} label={label} />
               )}
               {value === 'task' && <TaskNavigationBadge />}
               {value === 'assistant' && <AssistantNavigationBadge />}

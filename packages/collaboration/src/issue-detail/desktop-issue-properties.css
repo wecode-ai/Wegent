@@ -93,6 +93,7 @@
 .desktop-issue-primary-chips
   .desktop-issue-property-chip[data-empty]
   .desktop-issue-property-trigger {
+  min-width: var(--issue-control-height);
   width: 100%;
   justify-content: var(--issue-empty-chip-align, flex-start);
   padding-inline: var(--issue-empty-chip-padding, 8px);

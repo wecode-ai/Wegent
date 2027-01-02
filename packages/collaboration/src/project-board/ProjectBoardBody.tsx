@@ -408,7 +408,7 @@ export function ProjectBoardBody<TItem>({
           {/* Keep keyboard focus rings inside the scrollport without moving the controls. */}
           <BoardToolbarTrack
             data-testid="cloud-board-toolbar"
-            className="scrollbar-none -my-1 flex min-w-0 flex-1 scroll-px-1 items-center gap-2 overflow-x-auto overscroll-x-contain py-1 pl-6 pr-1 last:pr-6"
+            className="project-board-toolbar-track scrollbar-none -my-1 flex min-w-0 flex-1 scroll-px-1 items-center gap-2 overflow-x-auto overscroll-x-contain py-1 pl-6 pr-1 last:pr-6"
             onFocus={({ currentTarget, target }) => {
               if (
                 currentTarget.contains(target) &&
@@ -502,7 +502,7 @@ export function ProjectBoardBody<TItem>({
             </label>
             <div
               data-testid="cloud-board-view-actions"
-              className="ml-auto flex shrink-0 items-center gap-2"
+              className="project-board-view-actions ml-auto flex shrink-0 items-center gap-2"
             >
               {columns.some(isExecutionColumn) ? (
                 <Tooltip

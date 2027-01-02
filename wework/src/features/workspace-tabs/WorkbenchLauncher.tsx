@@ -59,22 +59,24 @@ export const WorkbenchLauncher = memo(function WorkbenchLauncher({
           : cn(
               controlMenuTriggerDensity.dense,
               'electron-titlebar-interactive-region group inline-flex shrink-0 items-center justify-center gap-1 rounded-lg px-2 text-base font-medium whitespace-nowrap text-text-secondary outline-none hover:bg-sidebar-hover hover:text-text-primary aria-expanded:bg-[rgb(var(--color-sidebar-active))] aria-expanded:text-text-primary keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus',
-              'max-md:px-1 max-md:text-sm [@container(width<252px)]:px-1 [@container(width<252px)]:text-sm'
+              'max-md:px-1 max-md:text-sm [@container(width<288px)]:px-1'
             )
       }
     >
       <LayoutGrid
-        className={compact ? undefined : 'size-4 [@container(width<252px)]:hidden max-md:hidden'}
+        className={
+          compact ? undefined : 'size-4 max-md:hidden [@container(256px<=width<276px)]:hidden'
+        }
         aria-hidden="true"
       />
       {!compact && (
-        <>
+        <span className="contents md:[@container(width<256px)]:hidden">
           {label}
           <ChevronDown
             className="size-3 text-text-secondary group-aria-expanded:rotate-180 max-sm:hidden"
             aria-hidden="true"
           />
-        </>
+        </span>
       )}
     </MenuTrigger>
   )

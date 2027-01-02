@@ -619,37 +619,39 @@ export function ProjectAgentConfiguration({
             />
           </div>
         )}
-        {canBrowseSources && (supportsExistingAgentSelection || supportsAgentCreation) ? (
-          <ControlButton
-            variant={pages && supportsExistingAgentSelection ? 'outline' : 'primary'}
-            size="sm"
-            className="shrink-0 gap-1"
-            data-testid="project-agent-add"
-            disabled={loading || loadError !== null}
-            onClick={resource.openComposer}
-            type="button"
-          >
-            {pages && supportsExistingAgentSelection ? (
-              <UserRoundPlus aria-hidden="true" />
-            ) : (
-              <Plus aria-hidden="true" />
+        {canBrowseSources && (supportsExistingAgentSelection || supportsAgentCreation) && (
+          <div className="flex flex-wrap items-center gap-2">
+            <ControlButton
+              variant={pages && supportsExistingAgentSelection ? 'outline' : 'primary'}
+              size="sm"
+              className="shrink-0 gap-1"
+              data-testid="project-agent-add"
+              disabled={loading || loadError !== null}
+              onClick={resource.openComposer}
+              type="button"
+            >
+              {pages && supportsExistingAgentSelection ? (
+                <UserRoundPlus aria-hidden="true" />
+              ) : (
+                <Plus aria-hidden="true" />
+              )}
+              {inviteLabel}
+            </ControlButton>
+            {pages && supportsExistingAgentSelection && supportsAgentCreation && (
+              <ControlButton
+                variant="primary"
+                size="sm"
+                type="button"
+                className="shrink-0 gap-1"
+                data-testid="project-agent-create"
+                disabled={loading || loadError !== null}
+                onClick={resource.createAgent}
+              >
+                <Plus aria-hidden="true" />
+                {translate('todo.create_agent', '新建智能体')}
+              </ControlButton>
             )}
-            {inviteLabel}
-          </ControlButton>
-        ) : null}
-        {pages && supportsExistingAgentSelection && supportsAgentCreation && (
-          <ControlButton
-            variant="primary"
-            size="sm"
-            type="button"
-            className={styles.createAgent}
-            data-testid="project-agent-create"
-            disabled={loading || loadError !== null}
-            onClick={resource.createAgent}
-          >
-            <Plus aria-hidden="true" />
-            {translate('todo.create_agent', '新建智能体')}
-          </ControlButton>
+          </div>
         )}
       </div>
     </header>

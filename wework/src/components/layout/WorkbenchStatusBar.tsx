@@ -66,7 +66,7 @@ const WorkbenchStatusBar = memo(function WorkbenchStatusBar() {
   return (
     <footer
       data-testid="workbench-status-bar"
-      className="workbench-status-bar flex min-w-0 shrink-0 items-center gap-1 bg-surface px-2 text-xs leading-4 text-text-secondary select-none"
+      className="workbench-status-bar flex min-w-0 shrink-0 items-center gap-1 overflow-x-auto scrollbar-none bg-surface px-2 max-md:gap-0 max-md:px-1 text-xs leading-4 text-text-secondary select-none"
     >
       <div
         ref={toolsRef}

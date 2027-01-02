@@ -2,6 +2,8 @@ import enModelConnections from '../src/i18n/locales/en/modelConnections.json'
 import zhModelConnections from '../src/i18n/locales/zh-CN/modelConnections.json'
 import enChat from '../src/i18n/locales/en/chat.json'
 import zhChat from '../src/i18n/locales/zh-CN/chat.json'
+import enIssues from '../../packages/collaboration/src/platform/personalIssues.en.json'
+import zhIssues from '../../packages/collaboration/src/platform/personalIssues.zh-CN.json'
 import { CollaborationTheme } from '@wegent/collaboration/theme'
 import '@wegent/collaboration/styles.css'
 import { useLayoutEffect } from 'react'
@@ -21,13 +23,21 @@ const i18n = createInstance()
 void i18n.use(initReactI18next).init({
   resources: {
     en: {
-      common: enCommon,
+      common: {
+        ...enCommon,
+        ...enIssues,
+        todo: { ...enCommon.todo, ...enIssues.todo },
+      },
       chat: enChat,
       componentCatalog: enCatalog,
       modelConnections: enModelConnections,
     },
     'zh-CN': {
-      common: zhCommon,
+      common: {
+        ...zhCommon,
+        ...zhIssues,
+        todo: { ...zhCommon.todo, ...zhIssues.todo },
+      },
       chat: zhChat,
       componentCatalog: zhCatalog,
       modelConnections: zhModelConnections,

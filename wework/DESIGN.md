@@ -451,10 +451,12 @@ Show a hint when the list is empty. Scroll only the list and keep Manage
 workbenches below a divider at the bottom of the menu.
 
 Below the title, place Task, Assistants, Collaboration and Pending in a single
-tab strip with equal columns and a thin bottom divider. Center the 14px label
-and its count together with a 4px gap. Mark the active column with a centered
+tab strip with equal columns and a thin bottom divider. Use a 40px row on desktop
+and 44px on mobile. Center the 16px icon, 14px label and count with 4px gaps.
+Mark the active column with a semibold label, an inverted badge and a centered
 32px by 2px underline. Tint only unselected tabs on hover, inset by 4px.
-When space is tight, replace labels with 16px icons and keep accessible names and counts.
+As space tightens, omit the icons first. When full labels no longer fit,
+use icons with accessible names and keep counts visible.
 Slide the underline immediately over 300ms. Let the browser present
 the first frame before changing views and fade in the destination over 150ms.
 Switch immediately when reduced motion is enabled.
@@ -494,10 +496,15 @@ Keep each message in its original order and the primary action on the card. Full
 temporary tab with no collapse control. Return to the origin after the final item
 clears. Keep an initially empty list and history open for browsing.
 
-In the main window, show Dismiss all in More tools only when the Pending list
-has entries. Other windows retain the button above the list. In narrow
-windows, open Collaboration navigation or choose Back to list in pending
-item details to reach the menu.
+Fit the shared Pending and Handled segments to their contents on the left.
+Use plain tabular digits for list totals and keep them accessible in compact layouts.
+Show Dismiss all on the right only for a nonempty Pending list. Keep it out of More tools.
+Use an outlined button with an icon and text for both Dismiss all and the notification
+center’s Mark all read. Separate the button from Refresh with a 1×16px vertical line
+and 6px on each side. Use the primary text color for both actions. At smaller widths,
+keep the text first, then use an icon with a tooltip and an accessible name.
+Remove the button and divider in Handled without shifting the filter or Refresh.
+In narrow windows, choose Back to list from the item details to reach the filters and actions.
 
 Keep the header, navigation, tools and account controls fixed. In Collaboration,
 My work, Projects, Agents and groups share one scroll area. In narrow windows,
