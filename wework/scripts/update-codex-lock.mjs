@@ -1,4 +1,5 @@
-import { readFile, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 
 const path = new URL('../codex-binaries.lock.json', import.meta.url)
 const lock = JSON.parse(await readFile(path, 'utf8'))
@@ -36,4 +37,11 @@ async function updateTarget(entry) {
 
 await Promise.all(Object.values(lock.targets).map(updateTarget))
 lock.codexVersion = version
-await writeFile(path, JSON.stringify(lock, null, 2) + '\n')
+const temporary = new URL(path.href + '.' + randomUUID() + '.tmp')
+try {
+  await writeFile(temporary, JSON.stringify(lock, null, 2) + '\n', { flag: 'wx' })
+  await rename(temporary, path)
+} catch (error) {
+  await rm(temporary, { force: true })
+  throw error
+}

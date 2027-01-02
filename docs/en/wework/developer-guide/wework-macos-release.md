@@ -409,8 +409,9 @@ with SHA-512. Prepared desktop resources live under `wework/resources/`.
 icons, and runtime descriptors into the application resources. Do not maintain
 a second desktop resource tree or manifest.
 
-From the repository root, run `node wework/scripts/update-codex-lock.mjs` to update all supported targets from the npm `latest` tag.
-Run `pnpm --filter wework prepare:codex --all` to verify the archives. Use `codex debug models --bundled` on the prepared binary to confirm the catalog includes `gpt-6.3-astra`. Codex `0.152` disables
+Only when upgrading Codex, run `node wework/scripts/update-codex-lock.mjs` from the repository root to update all supported targets from the npm `latest` tag.
+Run `pnpm --filter wework prepare:codex --all` to verify the archives. Choose the host `<target>` and its `<binaryPath>` from the lockfile.
+Run `wework/resources/binaries/codex/<target>/<binaryPath> debug models --bundled` to confirm the catalog includes `gpt-6.3-astra`. Codex `0.152` disables
 `tools.update_plan.enabled` by default, while Wework consumes the corresponding
 plan events to render plan blocks, so the Executor must enable the tool
 explicitly when launching Codex. Desktop E2E verifies the lockfile binary by

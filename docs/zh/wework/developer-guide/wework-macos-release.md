@@ -305,8 +305,9 @@ Codex 下载包按 `wework/codex-binaries.lock.json` 固定并校验 SHA-512。�
 `wework/electron/scripts/prepare-package-assets.mjs` 会把 sidecar、插件、图标和运行时
 描述复制到应用资源目录。不要重新建立第二份桌面资源目录或资源清单。
 
-升级时，在仓库根目录运行 `node wework/scripts/update-codex-lock.mjs`，按 npm 的 `latest` 标签更新所有已支持平台。
-运行 `pnpm --filter wework prepare:codex --all` 校验各平台归档，并用 `codex debug models --bundled` 确认新二进制的内置模型目录包含 `gpt-6.3-astra`。Codex `0.152` 开始默认关闭
+仅在升级 Codex 时，在仓库根目录运行 `node wework/scripts/update-codex-lock.mjs`，按 npm 的 `latest` 标签更新所有已支持平台。
+运行 `pnpm --filter wework prepare:codex --all` 校验各平台归档，再从锁文件中选择本机的 `<target>` 及其 `<binaryPath>`。
+运行 `wework/resources/binaries/codex/<target>/<binaryPath> debug models --bundled`，确认内置模型目录包含 `gpt-6.3-astra`。Codex `0.152` 开始默认关闭
 `tools.update_plan.enabled`，但 Wework 会消费对应的计划事件并渲染计划块，因此
 Executor 启动 Codex 时必须显式启用该工具。桌面 E2E 默认验证锁文件中的二进制；
 只有专用的 `WEWORK_E2E_CODEX_BIN` 可以覆盖它，不能继承通用 `CODEX_BIN`，否则
