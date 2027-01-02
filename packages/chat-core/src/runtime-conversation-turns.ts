@@ -18,6 +18,7 @@ export {
   createLastHistoryIndex,
   historyIdentity,
   historyParts,
+  historyPrependOffset,
   lastHistoryIndex,
 } from './runtime-history-pages'
 export {

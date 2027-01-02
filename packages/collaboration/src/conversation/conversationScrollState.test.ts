@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { projectRuntimeConversationTurns } from '@wegent/chat-core/runtime-conversation-turns'
+import type { RuntimeConversationTurn } from '@wegent/chat-core/runtime-conversation'
+import {
+  appendRuntimeConversationGuidance,
+  hydrateRuntimeConversationTurns,
+  projectRuntimeConversationTurns,
+  reduceRuntimeConversationTurns,
+} from '@wegent/chat-core/runtime-conversation-turns'
 import { setupTestRoot } from '../test/setupTestRoot'
 import { useConversationScrollController } from './useConversationScrollController'
 import {
@@ -125,6 +131,95 @@ describe('reading during streaming', () => {
   } as const
   const source = { source: 'connection_event' }
   const opening = { ...prompt, source, turnId: 'live' }
+
+  it.each([
+    { size: 32 },
+    { size: 2048 },
+    { size: 2048, update: 'guidance' },
+    { size: 2048, update: 'completion' },
+    { size: 2048, send: true },
+    { size: 2048, send: true, notice: true },
+    { size: 2048, promptless: true, update: 'completion' },
+    { size: 2048, promptless: true, update: 'completion', send: true },
+    { size: 2048, promptless: true, update: 'guidance', send: true },
+  ])(
+    'pages through automated turns without scanning history %j',
+    ({ size, update, promptless, send, notice }) => {
+      const { viewport, render, scrollUp } = setupReader()
+      const livePosition = size + 2
+      function turn(position: number): RuntimeConversationTurn {
+        const id = String(position)
+        const message = {
+          ...prompt,
+          id,
+          source: position === 0 ? undefined : source,
+        }
+        return {
+          id,
+          position,
+          status: position === livePosition ? 'streaming' : 'done',
+          items:
+            position === livePosition && promptless ? [] : [{ type: 'user_message', id, message }],
+        }
+      }
+      const initial = Array.from({ length: size }, (_, i) => turn(i + 3))
+      const turns = hydrateRuntimeConversationTurns([], initial, [])
+      const messages = projectRuntimeConversationTurns(turns)
+      render(messages)
+      const bottom = viewport.scrollTop
+      const reading = scrollUp()
+      let reads = 0
+      // Allow the page boundary and live tail to be reconciled.
+      for (const row of messages.slice(1, -3)) {
+        for (const key of ['id', 'role', 'status', 'runtimeGuidance'] as const) {
+          const value = row[key]
+          Object.defineProperty(row, key, {
+            get() {
+              reads++
+              return value
+            },
+          })
+        }
+      }
+      const older = hydrateRuntimeConversationTurns(turns, [turn(2)], [])
+      render(projectRuntimeConversationTurns(older))
+      expect(viewport.scrollTop).toBe(reading)
+      expect(reads).toBe(0)
+
+      let next = hydrateRuntimeConversationTurns(older, [turn(0), turn(1)], [])
+      if (update === 'completion') {
+        next = reduceRuntimeConversationTurns(next, {
+          type: 'assistant_done',
+          subtaskId: String(livePosition),
+          content: '',
+        })
+      }
+      if (update === 'guidance') {
+        next = appendRuntimeConversationGuidance(
+          next,
+          String(livePosition),
+          { ...prompt, id: 'guidance', source, runtimeGuidance: true },
+          'steer'
+        )
+      }
+      if (send)
+        next = reduceRuntimeConversationTurns(next, {
+          type: 'user_added',
+          message: prompt,
+        })
+      if (notice) {
+        next = reduceRuntimeConversationTurns(next, {
+          type: 'user_added',
+          message: { ...prompt, id: 'notice', source },
+        })
+      }
+      const projected = projectRuntimeConversationTurns(next)
+      expect(projected[0].id).toBe('0')
+      render(projected)
+      expect(viewport.scrollTop).toBe(send ? bottom : reading)
+      expect(reads).toBe(0)
+    }
+  )
 
   it.each(['append', 'prepend'] as const)(
     'distinguishes a first manual %s when automated guidance replaces the empty reply',

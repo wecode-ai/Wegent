@@ -10,6 +10,7 @@ import {
   createLastHistoryIndex,
   historyIdentity,
   historyParts,
+  historyPrependOffset,
   SnapshotMap,
 } from '@wegent/chat-core/runtime-conversation-turns'
 import {
@@ -41,8 +42,21 @@ export function findMessageIndex(messages: WorkbenchMessage[], id: string) {
   return live < 0 ? -1 : history.length + live
 }
 
-function retainedMessageIndex(messages: WorkbenchMessage[], index: number, id: string) {
-  return messages[index]?.id === id ? index : findMessageIndex(messages, id)
+function retainedScrollBoundary(previous: WorkbenchMessage[], messages: WorkbenchMessage[]) {
+  const last = previous.length - 1
+  const tail = previous[last]
+  const shifted = last + historyPrependOffset(messages) - historyPrependOffset(previous)
+  if (messages[shifted]?.id === tail.id) return shifted
+
+  // Guidance or completion can remove an empty assistant, even in a turn
+  // without a prompt. The preceding row still separates history from sends.
+  const predecessor =
+    tail.role === 'assistant' && !tail.content && tail.turnId ? previous[last - 1] : undefined
+  if (predecessor && messages[shifted - 1]?.id === predecessor.id) return shifted - 1
+
+  // A rebuilt projection may have a different origin.
+  const position = findMessageIndex(messages, tail.id)
+  return position < 0 && predecessor ? findMessageIndex(messages, predecessor.id) : position
 }
 
 export function hasNewScrollPrompt(
@@ -60,22 +74,11 @@ export function hasNewScrollPrompt(
 
   // Assistant-only and automated history can acquire an older prompt by paging.
   // Only a prompt after the previous tail should resume following.
-  const last = previous.messages.length - 1
-  const tail = previous.messages[last]
+  const tail = previous.messages.at(-1)
   if (!tail) return newUser && userIndex === messages.length - 1
-  let position = retainedMessageIndex(messages, last, tail.id)
-  if (position < 0) {
-    if (newGuidance && Date.parse(guidance.createdAt) > Date.parse(tail.createdAt)) return true
-
-    // Even automated guidance can replace an empty reply in the same commit
-    // as a manual send. Its turn's prompt still separates paging from appends.
-    if (tail.role !== 'assistant' || tail.content || !tail.turnId) return false
-    const index = last - 1
-    const prompt = previous.messages[index]
-    if (prompt?.role !== 'user' || prompt.turnId !== tail.turnId) return false
-    position = retainedMessageIndex(messages, index, prompt.id)
-    if (position < 0) return false
-  }
+  const position = retainedScrollBoundary(previous.messages, messages)
+  if (position < 0)
+    return newGuidance && Date.parse(guidance.createdAt) > Date.parse(tail.createdAt)
   return (newUser && userIndex > position) || (newGuidance && guidanceIndex > position)
 }
 
