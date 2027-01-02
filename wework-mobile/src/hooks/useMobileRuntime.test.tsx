@@ -19,6 +19,7 @@ import { useMobileRuntime } from './useMobileRuntime'
 import { projectMobileRuntimeTranscript } from '@/domain/runtimeTranscript'
 import { adaptRuntimeWorkListResponse } from '@/domain/runtimeWorkAdapter'
 import { runtimeTaskKey } from '@/domain/runtimeTaskLifecycle'
+import { openTaskNotification } from '@/domain/taskNotification'
 import { flattenConversations, fromTaskLookup } from '@/domain/work'
 import { assistantConversationItem } from '@/domain/mobileAssistant'
 import { readPendingRuntime } from '@/services/pendingRuntime'
@@ -1972,6 +1973,72 @@ describe('creating a conversation on the only computer', () => {
     expect(state.selectedWorkspace).toEqual(workspace)
     expect(mocks.listWork).toHaveBeenCalledTimes(1)
   })
+
+  it.each(['empty', 'loading', 'moved', 'switch', 'switch-loading'])(
+    'opens a notification sharing the first device list read (%s)',
+    async scenario => {
+      const switching = scenario.startsWith('switch')
+      const deviceId = switching ? 'app-record-12' : 'app-record-11'
+      const work = workFor(deviceId)
+      const workspace = work.chats[0]!
+      const task = workspace.tasks[0]!
+      const initial = deferred<RuntimeWorkListResponse>()
+      const previous = deferred<RuntimeWorkListResponse>()
+      if (switching) {
+        const next = { ...computer, id: 12, device_id: 'other', execution_target_id: deviceId }
+        mocks.devices.mockResolvedValue({ items: [computer, next] })
+        mocks.listWork.mockImplementation((id: string) =>
+          id === deviceId ? initial.promise : previous.promise
+        )
+      }
+      if (scenario === 'loading') mocks.listWork.mockReturnValueOnce(initial.promise)
+      if (scenario === 'moved') {
+        const stale = workFor(deviceId)
+        stale.chats[0]!.tasks[0]!.workspacePath = '/previous'
+        mocks.listWork.mockResolvedValueOnce(stale)
+      }
+      await act(async () => {
+        renderer = create(<Harness />)
+      })
+      expect(state.selectedDeviceId).toBe('app-record-11')
+      if (scenario === 'switch-loading') {
+        await act(async () => {
+          void state.refreshWork(deviceId)
+        })
+      }
+      await act(async () => {
+        await openTaskNotification(
+          { deviceId, taskId: task.taskId, scope: 'current' },
+          {
+            scope: 'current',
+            deviceName: deviceId,
+            active: () => true,
+            readTask: async () => ({ ...task, title: '' }),
+            open: state.openConversation,
+          }
+        )
+      })
+      expect(state.currentAddress?.taskId).toBe(task.taskId)
+      expect(mocks.transcript).toHaveBeenCalledOnce()
+      expect(state.selectedDeviceId).toBe(deviceId)
+      expect(mocks.listWork.mock.calls.map(([id]) => id)).toEqual(
+        switching ? ['app-record-11', deviceId] : [deviceId]
+      )
+      expect(state.selectedWorkspace).toBeNull()
+      expect(state.currentTitle).toBe('会话')
+      if (switching) await act(async () => previous.resolve(emptyWork))
+      if (switching || scenario === 'loading') await act(async () => initial.resolve(work))
+      else {
+        mocks.listWork.mockResolvedValueOnce(work)
+        await act(async () => {
+          await state.refreshWork(deviceId)
+        })
+      }
+      expect(state.selectedWorkspace).toEqual(workspace)
+      expect(state.loading).toBe(false)
+      expect(state.currentTitle).toBe(task.title)
+    }
+  )
 
   function overviewProject(deviceId: string, key = 'source', extraRoot = '/extra') {
     const workspace = workFor(deviceId).chats[0]!

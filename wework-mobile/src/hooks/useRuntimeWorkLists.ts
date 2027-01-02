@@ -270,8 +270,10 @@ export function useRuntimeWorkLists({
       const { deviceId } = address
       // Listed standalone tasks can also be newer than the sidebar.
       const confirmed =
-        !!projectKey || workspaceFromTask || (inventorySnapshot !== undefined && !unlistedInboxTask)
-      // An inbox address alone needs only the device's initial sidebar load.
+        !!projectKey ||
+        workspaceFromTask === 'lookup' ||
+        (inventorySnapshot !== undefined && !unlistedInboxTask)
+      // An inbox address or notification shares the device's first sidebar load.
       if (!confirmed && workByDeviceRef.current[deviceId]) return
       const observation = inventorySnapshot ?? address.taskId
       const pending = pendingReads.current.get(deviceId)

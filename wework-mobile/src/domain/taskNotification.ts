@@ -72,7 +72,11 @@ export function openTaskNotification(target: NotificationTarget, context: TapCon
     // Only the authorized executor may supply a workspace and runtime handle.
     const address = taskAddress({ deviceId, workspacePath: task.workspacePath }, task)
     return context.open(
-      fromTaskLookup(assistantConversationItem(address, task.title, deviceName), task)
+      fromTaskLookup(
+        assistantConversationItem(address, task.title, deviceName),
+        task,
+        'notification'
+      )
     )
   })
 }
