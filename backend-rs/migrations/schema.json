@@ -1,5 +1,5 @@
 {
-  "revision": "ab581e36f7c2",
+  "revision": "df9cd0b2a6ec",
   "tables": [
     {
       "table": "background_executions",
@@ -29,6 +29,8 @@
       "table": "kinds",
       "statements": [
         "CREATE TABLE kinds (\n\tid INTEGER NOT NULL AUTO_INCREMENT, \n\tuser_id INTEGER NOT NULL, \n\tkind VARCHAR(50) NOT NULL, \n\tname VARCHAR(100) NOT NULL, \n\tnamespace VARCHAR(100) NOT NULL, \n\tjson JSON NOT NULL, \n\tis_active BOOL, \n\tcreated_at DATETIME, \n\tupdated_at DATETIME, \n\tPRIMARY KEY (id)\n)CHARSET=utf8mb4 ENGINE=InnoDB COLLATE utf8mb4_unicode_ci",
+        "ALTER TABLE kinds ADD COLUMN has_code_wiki_ref_id TINYINT GENERATED ALWAYS AS (JSON_CONTAINS_PATH(`json`, _utf8mb4'one', _utf8mb4'$.spec.codeWikiRef.id')) VIRTUAL /*!80023 INVISIBLE */ COMMENT 'df9cd0b2a6ec:added'",
+        "ALTER TABLE kinds ADD INDEX ix_kinds_wiki_ref_page (has_code_wiki_ref_id, is_active, id) COMMENT 'df9cd0b2a6ec:added'",
         "CREATE INDEX idx_kinds_name_kind_ns_active ON kinds (name, kind, namespace, is_active)",
         "CREATE INDEX ix_kinds_id ON kinds (id)",
         "CREATE INDEX ix_kinds_kind ON kinds (kind)",
