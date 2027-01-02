@@ -2,7 +2,7 @@ import { useMemo } from 'react'
 import type { RequestUserInputPayload, RequestUserInputResponse } from '@wegent/chat-core/runtime'
 import type { RuntimeTaskAddress } from '@/types/api'
 import { useRuntimeInteractions } from './RuntimeInteractionsContext'
-import { canQuickReply, canReplyToInteraction, interactionId } from './runtimeInteractions'
+import { canReplyWithText, canReplyToInteraction, interactionId } from './runtimeInteractions'
 import {
   requestUserInputPayloadKey,
   requestUserInputResponseKey,
@@ -47,17 +47,17 @@ export function useRuntimeInteractionInputHost(
         const item = question(payload)
         return (
           isSubmitting(payload) ||
-          (canQuickReply(payload) && (!item || !canReplyToInteraction(item)))
+          (canReplyWithText(payload) && (!item || !canReplyToInteraction(item)))
         )
       },
       getDraft(payload) {
-        if (!canQuickReply(payload)) return undefined
+        if (!canReplyWithText(payload)) return undefined
         const item = question(payload)
         const draft = item && interactions.drafts[item.id]
         return item && draft !== undefined ? { [payload.questions![0].id!]: draft } : undefined
       },
       setDraft(payload, answers) {
-        if (!canQuickReply(payload)) return
+        if (!canReplyWithText(payload)) return
         const item = question(payload)
         if (item) interactions.setDraft(item.id, answers[payload.questions![0].id!] ?? '')
       },
@@ -67,7 +67,7 @@ export function useRuntimeInteractionInputHost(
           return false
         const item = pending(key)
         if (!item || !canReplyToInteraction(item))
-          return payload && canQuickReply(payload) ? false : undefined
+          return payload && canReplyWithText(payload) ? false : undefined
         const answers = response.answers[item.payload.questions![0].id!]?.answers
         if (!answers) return undefined
         return interactions.respond(item, requestUserInputResponseText(response), { response })

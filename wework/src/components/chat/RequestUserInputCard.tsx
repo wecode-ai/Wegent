@@ -93,10 +93,12 @@ function nativeGitApproval(payload: RequestUserInputPayload) {
 export function RequestUserInputCard({
   messages,
   source,
+  showDiscussionAction = true,
   ...props
 }: ComponentProps<typeof SharedRequestUserInputCard> & {
   messages?: WorkbenchMessage[]
   source?: RuntimeTaskAddress | null
+  showDiscussionAction?: boolean
 }) {
   const { t } = useTranslation('common')
   const pane = useContext(WorkbenchContext)
@@ -266,7 +268,7 @@ export function RequestUserInputCard({
     <DesktopConversationTranslation>
       <SharedRequestUserInputCard
         {...props}
-        allowSkip={canDiscussQuestion(props.payload)}
+        allowSkip={props.allowSkip ?? canDiscussQuestion(props.payload)}
         composerServices={props.composerServices ?? composerServices}
         draftAttachments={savedAttachments}
         draftOptionAnswers={
@@ -375,7 +377,7 @@ export function RequestUserInputCard({
           }
         }}
         additionalActions={
-          canDiscuss ? (
+          showDiscussionAction && canDiscuss ? (
             <ControlButton
               variant="unstyled"
               type="button"

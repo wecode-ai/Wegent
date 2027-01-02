@@ -1,3 +1,4 @@
+import { issueAnswerBody } from '@wegent/collaboration'
 import { dequal } from 'dequal'
 import type { TFunction } from 'i18next'
 import {
@@ -14,6 +15,7 @@ import type { RuntimeInteractionsValue } from './RuntimeInteractionsContext'
 import {
   canReplyToInteraction,
   canRetryOwnerReply,
+  hasMultipleQuestions,
   interactionResponse,
   interactionReplyTarget,
   readRuntimeInteractions,
@@ -59,7 +61,7 @@ async function revalidate({ item, source, t, inbox, active, options }: Delivery)
     !live ||
     !dequal(live.project, item.project) ||
     !dequal(live.standInOwner, item.standInOwner) ||
-    live.payload.questions?.[0]?.id !== item.payload.questions?.[0]?.id
+    !dequal(live.payload.questions, item.payload.questions)
   )
     throw new Error(t('interactions.expired'))
   if (live.answered) return live
@@ -74,13 +76,27 @@ async function revalidate({ item, source, t, inbox, active, options }: Delivery)
   return live
 }
 
-async function deliverShared({ item, answer, options, source, t }: Delivery) {
+function projectAnswer({ item, options, t, answer }: Delivery) {
+  if (!hasMultipleQuestions(item)) return answer
+  const questions = item.payload.questions!
+  const answers = questions.map(
+    ({ id }) => options?.response?.answers[id!]?.answers.join('\n').trim() ?? ''
+  )
+  if (answers.some(value => !value)) throw new Error(t('interactions.incomplete_answers'))
+  return issueAnswerBody(
+    questions.map(q => ({ question: q.question?.trim() || q.id! })),
+    answers
+  )
+}
+
+async function deliverShared(delivery: Delivery) {
+  const { item, options, source, t } = delivery
   if (options?.send) {
     if (!(await options.send())) throw new Error(t('interactions.failed'))
   } else {
     await replyToInteractionProject(
       item,
-      answer,
+      projectAnswer(delivery),
       options?.clientMessageId ?? crypto.randomUUID(),
       source.services!,
       t('interactions.failed'),
@@ -129,7 +145,7 @@ export function createInteractionDelivery() {
       options?.clientMessageId ??
       (previousClient?.answer === answer ? previousClient.id : crypto.randomUUID())
     clientIds.set(item.id, { answer, id })
-    const message = requestUserInputResponseText(response)
+    const message = projectReply ? projectAnswer(delivery) : requestUserInputResponseText(response)
     const attachments = requestUserInputResponseAttachments(response)
     if (options?.send) {
       if (!(await options.send())) throw new Error(t('interactions.failed'))

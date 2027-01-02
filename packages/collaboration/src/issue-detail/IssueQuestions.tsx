@@ -9,6 +9,13 @@ import { normalizeQuestions } from '../conversation/requestUserInputQuestions'
 import type { IssueHumanRequest } from '../issueParticipation'
 import { Button } from '../markdown/Button'
 
+/** Keep each answer next to its question when posting a single Issue comment. */
+export function issueAnswerBody(questions: readonly { question: string }[], answers: string[]) {
+  return answers
+    .map((answer, i) => (answers.length > 1 ? questions[i].question + '\n' + answer : answer))
+    .join('\n\n')
+}
+
 export type IssueQuestion =
   | IssueHumanRequest
   | (Pick<
@@ -273,12 +280,7 @@ function QuestionBody({
     setSending(true)
     setError('')
     try {
-      await onAnswer(
-        request,
-        answers
-          .map((answer, i) => (answers.length > 1 ? questions[i].question + '\n' + answer : answer))
-          .join('\n\n')
-      )
+      await onAnswer(request, issueAnswerBody(questions, answers))
       setSentVersion(request.version)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : t.failed)

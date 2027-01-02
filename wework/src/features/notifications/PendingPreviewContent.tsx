@@ -18,9 +18,10 @@ import { canDiscussQuestion, useQuestionDiscussion } from './questionDiscussion'
 import {
   isInteractionApproval,
   canRetryOwnerReply,
-  canQuickReply,
+  canReplyWithText,
   interactionReplyTarget,
   type RuntimeInteraction,
+  hasMultipleQuestions,
 } from './runtimeInteractions'
 import { useRuntimeInteractions } from './RuntimeInteractionsContext'
 import { nextPendingRow, pendingDismissal, type PendingWorkRow } from './pendingWorkRows'
@@ -77,7 +78,8 @@ export function PendingPreviewContent({
 
   const target = request && interactionReplyTarget(request)
   const destination = target || (request && canRetryOwnerReply(request) ? 'owner' : null)
-  const compose = destination || (request?.replyLookupFailed && canQuickReply(request.payload))
+  const compose = destination || (request?.replyLookupFailed && canReplyWithText(request.payload))
+  const form = destination && hasMultipleQuestions(request)
   const question = prompt || title
   const heading = projectAction
     ? title
@@ -116,7 +118,7 @@ export function PendingPreviewContent({
         >
           {question}
         </h2>
-      ) : (
+      ) : form ? null : (
         <PendingMessage
           content={question}
           testId={inQueue ? 'interaction-question' : 'pending-preview-question'}

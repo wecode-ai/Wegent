@@ -5,7 +5,11 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import { InteractionTime } from './InteractionTime'
 import { PendingAnswer } from './PendingAnswer'
-import type { interactionReplyTarget, RuntimeInteraction } from './runtimeInteractions'
+import {
+  hasMultipleQuestions,
+  type interactionReplyTarget,
+  type RuntimeInteraction,
+} from './runtimeInteractions'
 import { openWeworkScheme } from './schemeEvents'
 import { weworkTaskScheme } from './scheme'
 import { InteractionActions, InteractionPrompt, InteractionQuestion } from './InteractionContent'
@@ -73,7 +77,12 @@ export function InteractionActionSummary({
         <InteractionPrompt item={item} target={target} approval={approval}>
           <InteractionTime timestamp={item.createdAt} testId="interaction-detail-time" />
         </InteractionPrompt>
-        <InteractionQuestion ref={headingRef}>{item.question}</InteractionQuestion>
+        <InteractionQuestion
+          ref={headingRef}
+          className={quickReply && hasMultipleQuestions(item) ? 'sr-only' : undefined}
+        >
+          {item.question}
+        </InteractionQuestion>
         {quickReply && <PendingAnswer key={item.id} item={item} />}
         <InteractionActions
           context={contextButton}

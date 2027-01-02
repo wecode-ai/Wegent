@@ -1,3 +1,4 @@
+import { isAsyncRequestUserInputPayload } from '@wegent/chat-core/runtime-user-input'
 import { Button } from '@/components/ui/button'
 import { useRuntimeInteractions } from './RuntimeInteractionsContext'
 import { memo, useState } from 'react'
@@ -7,7 +8,7 @@ import { Bot, LockKeyhole, ShieldCheck } from 'lucide-react'
 import { useTranslation } from '@/hooks/useTranslation'
 import { cn } from '@/lib/utils'
 import {
-  canQuickReply,
+  isBusinessQuestion,
   type interactionReplyTarget,
   type RuntimeInteraction,
 } from './runtimeInteractions'
@@ -18,15 +19,22 @@ function actionPrompt(item: RuntimeInteraction, target: ReplyTarget, approval: b
   if (target === 'owner') return item.replyLookupFailed ? 'reply_lookup_pending' : 'reply_privately'
   if (item.cached) return 'cached'
   if (approval) return 'review_approval'
-  if (item.sharedRequest?.status === 'answering') return 'answer_pending'
+  if (
+    item.sharedRequest?.status === 'answering' ||
+    item.sharedRequest?.delivery_error === 'uncertain'
+  )
+    return 'answer_pending'
   // The issue card owns live assignment and reply controls. The inbox can lag a handoff.
-  if (item.sharedRequest?.status === 'pending') return 'shared_reply_in_issue'
+  if (item.sharedRequest?.status === 'pending')
+    return target ? 'shared_reply_in_issue' : 'assignment_required'
   if (!target) {
     if (item.answered) return 'replied'
     if (item.task.workspace.available === false) return 'workspace_unavailable'
     if (item.replyLookupFailed) return 'lookup_failed'
     if (item.replyUnavailable) return 'reply_unavailable'
-    if (!canQuickReply(item.payload)) return 'structured_input'
+    if (!isBusinessQuestion(item.payload)) return 'structured_input'
+    if (item.project && !isAsyncRequestUserInputPayload(item.payload)) return 'original_turn'
+    if (item.source === 'stand_in' && !item.standInOwner) return 'owner_unverified'
     return 'needs_action'
   }
   if (target === 'thread') return 'reply_in_issue'
