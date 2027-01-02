@@ -1,8 +1,11 @@
 import { PROVIDER_BACKGROUND_EXECUTOR_METHODS } from '@/providers/transportMetadata'
 
-export type DshRequestPriority = 'foreground' | 'background'
+export type DshRequestPriority = 'foreground' | 'background' | 'maintenance'
 
 const BACKGROUND_SLOTS = ['wework.dsh.background.0', 'wework.dsh.background.1'] as const
+// Slow mutations may only claim the last slot. Reads can borrow it when idle.
+// The slot names are shared across renderers, so the total socket budget stays fixed.
+const MAINTENANCE_SLOTS = [BACKGROUND_SLOTS[1]] as const
 export const DSH_BACKGROUND_CONCURRENCY = BACKGROUND_SLOTS.length
 const BACKGROUND_QUEUE_TIMEOUT_MS = 30_000
 
@@ -42,6 +45,7 @@ export function scheduleDshRequest<T>(
   diagnostic?: BackgroundRequestDiagnostic
 ): Promise<T> {
   if (priority === 'foreground') return operation()
+  const slots = priority === 'maintenance' ? MAINTENANCE_SLOTS : BACKGROUND_SLOTS
   const enqueuedAt = performance.now()
   const log = (stage: string, details: Record<string, number | string | boolean> = {}) => {
     if (diagnostic) {
@@ -58,12 +62,15 @@ export function scheduleDshRequest<T>(
   log('background_queued')
   return new Promise<T>((resolve, reject) => {
     const waiting = new AbortController()
-    const queueDeadline = AbortSignal.timeout(BACKGROUND_QUEUE_TIMEOUT_MS)
-    const cancellation = AbortSignal.any(
-      signal ? [signal, waiting.signal, queueDeadline] : [waiting.signal, queueDeadline]
-    )
+    // A queued mutation may wait for a full RPC. Only passive reads expire for staleness.
+    const queueDeadline =
+      priority === 'background' ? AbortSignal.timeout(BACKGROUND_QUEUE_TIMEOUT_MS) : undefined
+    const signals = [waiting.signal]
+    if (signal) signals.push(signal)
+    if (queueDeadline) signals.push(queueDeadline)
+    const cancellation = AbortSignal.any(signals)
     let claimed = false
-    for (const name of BACKGROUND_SLOTS) {
+    for (const name of slots) {
       let acquiredAt: number | undefined
       let ok = false
       void locks
@@ -111,7 +118,7 @@ export function scheduleDshRequest<T>(
         .catch(error => {
           if (claimed) return
           claimed = true
-          const timedOut = queueDeadline.aborted && cancellation.reason === queueDeadline.reason
+          const timedOut = queueDeadline?.aborted && cancellation.reason === queueDeadline.reason
           waiting.abort()
           log('background_wait_ended', {
             queueMs: Math.round(performance.now() - enqueuedAt),
@@ -144,6 +151,7 @@ export function executorRequestPriority(
       ? 'background'
       : 'foreground'
   }
+  if (MAINTENANCE_EXECUTOR_METHODS.has(method)) return 'maintenance'
   return BACKGROUND_EXECUTOR_METHODS.has(method) ? 'background' : 'foreground'
 }
 
@@ -163,12 +171,13 @@ const BACKGROUND_DEVICE_COMMANDS = new Set([
   'git_status_porcelain',
 ])
 
+const MAINTENANCE_EXECUTOR_METHODS = new Set(['runtime.tasks.archive'])
+
 const BACKGROUND_EXECUTOR_METHODS = new Set([
   ...PROVIDER_BACKGROUND_EXECUTOR_METHODS,
   'runtime.runner.catalog',
   'runtime.tasks.list',
   'runtime.stand_in.work.list',
   'runtime.stand_in.telemetry.list',
-  'runtime.tasks.archive',
   'executor.plugins.initialize_bundled_marketplace',
 ])

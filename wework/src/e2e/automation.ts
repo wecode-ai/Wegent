@@ -89,7 +89,7 @@ import {
   getRuntimeConversationMessagesForLogicalAddress,
   reconcileRuntimeConversationSnapshot,
 } from '@/features/workbench/runtimeConversationCache'
-import type { RuntimeTaskAddress } from '@/types/api'
+import type { RuntimeTaskAddress, RuntimeTaskArchiveResponse } from '@/types/api'
 import type { RuntimeTaskLifecycleSnapshot } from '@/features/workbench/runtimeTaskLifecycle/types'
 import { summarizeRuntimeTaskExecution } from '@/features/workbench/runtimeTaskLifecycle/projection'
 import {
@@ -2638,6 +2638,33 @@ async function executeDesktopControlCommand(command: DesktopControlCommand): Pro
         )
       }
       return ''
+    }
+    case 'startArchiveRequestProbe': {
+      const { requestDshExecutor } = await import('@/api/dsh/executorTransport')
+      const ids: string[] = JSON.parse(command.value ?? '[]')
+      backgroundRequestProbe.clear()
+      backgroundRequestProbePending = ids.map((taskId, index) =>
+        requestDshExecutor<RuntimeTaskArchiveResponse>('runtime.tasks.archive', {
+          taskId,
+          cleanupWorktree: true,
+        }).then(
+          result =>
+            backgroundRequestProbe.set(
+              index,
+              result.cleanupError || (result.accepted ? 'done' : result.error || 'rejected')
+            ),
+          error => backgroundRequestProbe.set(index, String(error))
+        )
+      )
+      return ''
+    }
+    case 'readBranchDuringArchive': {
+      const { requestDshExecutor } = await import('@/api/dsh/executorTransport')
+      const result = await requestDshExecutor<{ stdout: string }>('device.execute_command', {
+        command_key: 'git_branch',
+        cwd: command.value,
+      })
+      return result.stdout.trim()
     }
     case 'runOversizedArchiveProbe': {
       const { DshExecutorTransportError, requestDshExecutor } =

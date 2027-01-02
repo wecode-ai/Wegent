@@ -98,6 +98,30 @@ test('a queue deadline expires before dispatch and cannot run later when capacit
   expect(dispatch).toHaveBeenCalledOnce()
 })
 
+test('maintenance survives a stale read deadline but still honors cancellation', async () => {
+  const locks = createTestWebLocks()
+  const hold = deferred()
+  const deadline = new AbortController()
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal)
+  const cancel = new AbortController()
+  const dispatch = vi.fn(async () => 'archived')
+  const first = scheduleDshRequest('maintenance', () => hold.promise, undefined, locks)
+  const cancelled = scheduleDshRequest('maintenance', dispatch, cancel.signal, locks)
+  const queued = scheduleDshRequest('maintenance', dispatch, undefined, locks)
+  try {
+    cancel.abort()
+    await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' })
+    deadline.abort()
+    expect(dispatch).not.toHaveBeenCalled()
+  } finally {
+    timeout.mockRestore()
+    hold.resolve()
+    await first
+  }
+  await expect(queued).resolves.toBe('archived')
+  expect(dispatch).toHaveBeenCalledOnce()
+})
+
 test('queued cancellation never dispatches and failures release capacity', async () => {
   const locks = createTestWebLocks()
   const hold = deferred()

@@ -238,7 +238,7 @@ async function performDshExecutorRequest<T>(
       )
     }
     const fetchPriority =
-      priority === 'background'
+      priority !== 'foreground'
         ? 'low'
         : method === 'runtime.tasks.transcript' ||
             PROVIDER_HIGH_PRIORITY_EXECUTOR_METHODS.has(method)
