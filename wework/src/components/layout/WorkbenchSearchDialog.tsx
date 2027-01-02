@@ -18,6 +18,8 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Loader2, Search, X } from 'lucide-react'
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
+import { LOCAL_EXECUTOR_PLACEHOLDER } from '@/lib/workbench-device'
+import { formatRelativeSidebarTime, useSidebarRelativeTimeRefresh } from './runtimeSidebarTime'
 import { createWorkbenchSearchSession } from './workbenchSearchSession'
 
 interface WorkbenchSearchDialogProps {
@@ -54,6 +56,7 @@ function WorkbenchSearchDialogPanel({
   )
   const response = useSyncExternalStore(subscribe, session.getSnapshot, session.getServerSnapshot)
   const items = trimmedQuery ? response.items : []
+  const now = useSidebarRelativeTimeRefresh(items.length > 0 && !suspended)
   const { searchedQuery } = response
   const loading = Boolean(trimmedQuery) && response.query === trimmedQuery && response.loading
   const error =
@@ -130,39 +133,72 @@ function WorkbenchSearchDialogPanel({
             {items.length > 0 && (
               <div className="px-3 py-1.5 text-xs text-text-secondary">{t('workbench.chats')}</div>
             )}
-            {items.map((item, index) => (
-              <CommandItem
-                key={JSON.stringify([
-                  item.address.deviceId,
-                  item.address.taskId,
-                  item.address.workspacePath,
-                  item.messageId,
-                ])}
-                value={JSON.stringify([
-                  item.address.deviceId,
-                  item.address.taskId,
-                  item.address.workspacePath,
-                  item.messageId,
-                ])}
-                data-testid={`workbench-search-result-${index}`}
-                onSelect={() => openItem(item)}
-                className={cn(controlOption, 'items-start gap-3 px-3 py-2.5')}
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-medium leading-5 text-text-primary">
-                    {item.title}
+            {items.map((item, index) => {
+              const key = JSON.stringify([
+                item.address.deviceId,
+                item.address.taskId,
+                item.address.workspacePath,
+                item.messageId,
+              ])
+              const title = item.title?.trim() || t('runtimeCommandRecovery.untitled')
+              const project = item.project?.name?.trim() || item.projectName?.trim()
+              const name = item.deviceName?.trim()
+              const device =
+                name &&
+                name !== item.address.deviceId &&
+                name !== LOCAL_EXECUTOR_PLACEHOLDER &&
+                !/^electron-/i.test(name)
+                  ? name
+                  : item.deviceSource === 'local'
+                    ? t('todo.workflow_execution_local_device')
+                    : item.deviceSource === 'cloud'
+                      ? t('workbench.environment_remote_device')
+                      : t('workbench.environment_device_unknown')
+              const snippet = [item.snippet, item.preview].find(
+                text => text?.trim() && text.trim() !== title
+              )
+              const time =
+                formatRelativeSidebarTime(item.recencyAt ?? undefined, now) ||
+                formatRelativeSidebarTime(item.updatedAt ?? undefined, now) ||
+                formatRelativeSidebarTime(item.messageCreatedAt ?? undefined, now)
+              return (
+                <CommandItem
+                  key={key}
+                  value={key}
+                  data-testid={`workbench-search-result-${index}`}
+                  onSelect={() => openItem(item)}
+                  className={cn(controlOption, 'items-start gap-3 px-3 py-2.5')}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-3">
+                      <span className="min-w-0 flex-1 truncate text-sm font-medium leading-5 text-text-primary">
+                        {renderHighlightedSnippet(title, trimmedQuery)}
+                      </span>
+                      {time && (
+                        <span className="shrink-0 text-xs tabular-nums text-text-secondary">
+                          {time}
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-0.5 flex items-center gap-2 text-xs leading-5 text-text-secondary">
+                      {project && (
+                        <span className="max-w-[32%] truncate" title={project}>
+                          {project}
+                        </span>
+                      )}
+                      <span className="max-w-[30%] truncate" title={device}>
+                        {device}
+                      </span>
+                      {snippet && (
+                        <span className="min-w-0 flex-1 truncate">
+                          {renderHighlightedSnippet(snippet, trimmedQuery)}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <div className="mt-0.5 line-clamp-2 text-xs leading-5 text-text-secondary">
-                    {renderHighlightedSnippet(item.snippet, trimmedQuery)}
-                  </div>
-                </div>
-                <div className="flex max-w-[35%] shrink-0 flex-col items-end gap-1 text-xs text-text-secondary">
-                  <span className="max-w-full truncate">
-                    {item.project?.name || item.deviceName}
-                  </span>
-                </div>
-              </CommandItem>
-            ))}
+                </CommandItem>
+              )
+            })}
             {statusLabel && (
               <div className="flex min-h-[96px] items-center justify-center px-4 text-sm text-text-muted">
                 {statusLabel}

@@ -118,7 +118,7 @@ export function createWorkbenchSearchSession(
     acceptCloud(detail: WorkbenchCloudSearchResultsDetail | undefined) {
       const resultQuery = detail?.request.query.trim()
       if (!resultQuery || !detail) return
-      cloudResults.set(resultQuery, detail.response.items)
+      rememberSearchResults(cloudResults, resultQuery, detail.response.items)
       if (resultQuery !== query || !listeners.size) return
       const items = mergeSearchItems(
         itemsQuery === query ? snapshot.items : [],

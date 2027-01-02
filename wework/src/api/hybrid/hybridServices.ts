@@ -1070,14 +1070,21 @@ export function createHybridWorkbenchServices(
     const request = withoutSearchSource(data)
     const devices = await listCloudDevices()
     const results = await Promise.allSettled(
-      devices
-        .filter(isUsableDevice)
-        .map(device => cloudRuntimeApi(device.device_id).searchRuntimeWork(request))
+      devices.filter(isUsableDevice).map(async device => {
+        const response = await cloudRuntimeApi(device.device_id).searchRuntimeWork(request)
+        // Tag this device's fresh RPC response before pooling results across routes.
+        const name = device.name?.trim()
+        for (const item of response.items) {
+          item.deviceSource = 'cloud'
+          if (name) item.deviceName = name
+        }
+        return response.items
+      })
     )
     return mergeSearchResults(
       { items: [] },
       {
-        items: results.flatMap(result => (result.status === 'fulfilled' ? result.value.items : [])),
+        items: results.flatMap(result => (result.status === 'fulfilled' ? result.value : [])),
       },
       request.limit
     )

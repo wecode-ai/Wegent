@@ -408,8 +408,12 @@ export interface RuntimeWorkSearchItem {
   matchEnd: number
   messageId?: string
   messageRole?: string
-  messageCreatedAt?: string | null
-  updatedAt?: string | null
+  messageCreatedAt?: string | number | null
+  recencyAt?: string | number | null
+  updatedAt?: string | number | null
+  preview?: string
+  projectName?: string | null
+  deviceSource?: 'local' | 'cloud'
   deviceName: string
   workspacePath: string
   project?: RuntimeWorkSearchProjectRef | null

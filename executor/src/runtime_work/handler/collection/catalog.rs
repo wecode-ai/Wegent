@@ -349,6 +349,12 @@ impl RuntimeWorkRpcHandler {
         let items = items
             .into_iter()
             .map(|(link, mut item)| {
+                item["recencyAt"] = json!(link.recency_at);
+                if item["messageRole"] == "title" {
+                    if let Some(preview) = self.store.search_preview(link) {
+                        item["preview"] = Value::String(preview);
+                    }
+                }
                 if !project_index.has_projects() {
                     return item;
                 }
