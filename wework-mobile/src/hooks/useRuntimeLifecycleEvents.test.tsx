@@ -445,19 +445,20 @@ describe('task notifications through live runtime events', () => {
 
   it('holds results for the matching review and goal, then releases only once', async () => {
     const { emit } = await mountNotifications()
-    const snapshot = (revision: string, pending: boolean, turn = 'native') => ({
+    const snapshot = (revision: string, pending: boolean, turn = 'turn') => ({
       task: {
         taskId: phone.taskId,
         threadId: 'thread',
         snapshotRevision: revision,
         supervisorCompletionPending: pending,
         goalStatus: 'active',
-        executionState: { phase: 'idle', latestTurnId: turn },
+        executionState: { phase: 'idle', latestTurnId: turn, outcome: 'succeeded' },
       },
     })
-    const complete = { thread_id: 'thread', turn_id: 'native', goal: { status: 'complete' } }
+    const complete = { thread_id: 'thread', turn_id: 'turn', goal: { status: 'complete' } }
     await act(async () => {
       emit(phone, 'response.created')
+      emit(phone, 'response.completed', snapshot('9', true, 'prior'))
       emit(phone, 'response.completed', snapshot('10', true))
       emit(phone, 'runtime.supervisor.updated', snapshot('9', false), 'supervisor-9')
       emit(phone, 'runtime.supervisor.updated', snapshot('12', false, 'prior'), 'supervisor-12')

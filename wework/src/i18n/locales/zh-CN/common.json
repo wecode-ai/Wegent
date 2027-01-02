@@ -1299,7 +1299,6 @@
     "cloud_work_desc": "选择项目代码所在目录，后续任务会在选中的云端设备上运行。",
     "cloud_work_entry": "云端工作",
     "sidebar_devices_online": "我的设备 · {{count}} 台在线",
-    "sidebar_other_devices_online": "其他设备 · {{count}} 台在线（不含本机）",
     "sidebar_devices_sync_failed": "设备列表同步失败，在线数量可能未更新。请检查云端连接。",
     "sidebar_devices_opened": "已打开",
     "portable_history_title": "跨设备历史",

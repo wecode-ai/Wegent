@@ -82,6 +82,7 @@ it('reveals the requested registration once, after its account and page are read
         <div data-testid="desktop-sidebar-account">
           <SidebarDevicePopover
             devices={[local, records[0], records[1]]}
+            inMenu
             count={2}
             cloudWorkStatus={{
               availability: 'unavailable',

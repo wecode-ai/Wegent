@@ -213,7 +213,7 @@ export function liveTaskReminder(
       : (observed?.active ?? snapshot.goalStatus === 'active')
   const supervisor = snapshot.supervisorCompletionPending === true
   if (!goal && !supervisor) return { kind, subtaskId: admitted?.subtaskId }
-  const identity = transcriptEventIdentity(event.payload, data)
+  const identity = transcriptEventIdentity(event, data)
   return {
     kind,
     deferred: {
@@ -264,7 +264,7 @@ function updateSnapshot(pending: DeferredResult, task: Record<string, unknown>) 
 // A supervisor event uses its own synthetic subtask ID. Match the executor snapshot instead.
 function updateResult(pending: DeferredResult, event: RuntimeStreamEvent) {
   const data = eventResult(event.payload)
-  const identity = transcriptEventIdentity(event.payload, data)
+  const identity = transcriptEventIdentity(event, data)
   if (
     !identity ||
     (pending.threadId && identity.threadId && identity.threadId !== pending.threadId)

@@ -49,6 +49,10 @@ function readCatalog(locale) {
   return items
 }
 
+function warn(message) {
+  console.warn(process.env.GITHUB_ACTIONS === 'true' ? '::warning::' + message : message)
+}
+
 function checkHomeTips() {
   const touched = locales.filter(locale => changed.includes(pathFor(locale)))
   if (revision && !touched.length) {
@@ -59,7 +63,7 @@ function checkHomeTips() {
           !/\.(test|spec|stories)\.|\/(test|__tests__)\//.test(path)
       )
     ) {
-      console.warn(
+      warn(
         'Wework 首页技巧提醒：如有新增或变更的用户功能，请同步维护 wework/src/i18n/locales/{zh-CN,en}/homeTips.json。'
       )
     }
@@ -73,8 +77,7 @@ function checkHomeTips() {
     if (en[index].module !== module)
       throw new Error(`Home tip module mismatch for ${id}: ${module} / ${en[index].module}`)
   })
-  if (touched.length === 1)
-    console.warn('Wework 首页技巧仅修改了一种语言，请确认另一种语言仍然准确。')
+  if (touched.length === 1) warn('Wework 首页技巧仅修改了一种语言，请确认另一种语言仍然准确。')
   console.log(`Verified ${zh.length} bilingual Wework home tips`)
 }
 

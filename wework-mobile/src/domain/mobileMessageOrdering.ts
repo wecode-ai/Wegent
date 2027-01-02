@@ -19,7 +19,11 @@ import {
   withDisplayItems,
 } from './mobileDisplayItems'
 import type { JoinedReply } from './runtimeTranscript'
-import { recoverInterruptedText } from './mobileMessageFields'
+import {
+  isCompletedAssistantReply,
+  recoverInterruptedText,
+  streamCompletionTiming,
+} from './mobileMessageFields'
 import { reconcileRetryRow, type RetryItems } from './mobileRetryOutput'
 import { fileChangesFromBlocks } from './mobileFileChanges'
 import {
@@ -85,7 +89,11 @@ export function completeReceiptAttachments(state: ChatMessage[], receipt: ChatMe
     (row.runtimeGuidance ? row.status !== 'completed' : !row.subtaskId && !row.turnId)
   )
     return state
-  const next = replaceStreamRow(state, index, withUploadPreviews(receipt, row))
+  return replaceRowMetadata(state, index, withUploadPreviews(receipt, row))
+}
+
+function replaceRowMetadata(state: ChatMessage[], index: number, row: ChatMessage) {
+  const next = replaceStreamRow(state, index, row)
   const previous = positions.get(state)
   if (previous) positions.set(next, previous)
   retainSubagentRows(state, next, index)
@@ -542,6 +550,7 @@ export function mergeLatestMessages(
     splitReply,
     missingInputs,
     commandExits,
+    untimedReplies,
     inFlight,
     beforeLive,
   }: {
@@ -550,16 +559,38 @@ export function mergeLatestMessages(
     splitReply?: SplitReply
     missingInputs?: ReadonlyMap<string, string>
     commandExits?: CommandExits
+    untimedReplies?: Map<string, number>
     inFlight?: InFlightRows
     beforeLive?: boolean
   }
 ): ChatMessage[] {
   const merged = beforeLive ? new Map<string, ChatMessage>() : indexMessages(state, topLevelBlock)
-  const page = uniqueMessages(snapshot).map(next => {
+  // Check the page before inheriting local timing. An executor receipt may be more precise.
+  const page = uniqueMessages(snapshot).map((next, index) => {
+    if (
+      untimedReplies &&
+      !next.sessionOffset &&
+      next.completedAt === undefined &&
+      isCompletedAssistantReply(next)
+    )
+      untimedReplies.set(next.id, index + (splitReply?.prompt ? 1 : 0))
     const prior = merged.get(next.id)
     if (prior?.role === 'user' && next.role === 'user') return withUploadPreviews(prior, next)
     if (next.role !== 'assistant') return next
     const live = prior?.role === 'assistant' && sameMessageTurn(prior, next) ? prior : undefined
+    if (
+      live &&
+      isCompletedAssistantReply(live) &&
+      live.completedAt !== undefined &&
+      next.completedAt === undefined &&
+      isCompletedAssistantReply(next)
+    ) {
+      next = {
+        ...next,
+        completedAt: live.completedAt,
+        durationMs: next.durationMs ?? live.durationMs,
+      }
+    }
     const active = running && (next.status === 'pending' || next.status === 'streaming')
     // A late command exit is independent of the already completed reply.
     if (active && live && (live.status === 'completed' || live.status === 'failed'))
@@ -613,6 +644,8 @@ export function mergeLatestMessages(
         canonicalIds.add(id)
       }
     }
+    if (beforeLive && canonical !== page && untimedReplies?.has(message.id))
+      untimedReplies.set(message.id, canonical.length)
     if (canonical !== page) canonical.push(message)
   }
   if (beforeLive) {
@@ -624,9 +657,12 @@ export function mergeLatestMessages(
   indexMessages(canonical, topLevelBlock, merged)
   let canonicalIndex = 0
   // Keep cached neighbors in place, then correct the snapshot-owned slots to native order.
-  return ordered.map(message => {
-    const id = canonicalIds.has(message.id) ? canonical[canonicalIndex++].id : message.id
-    return merged.get(id)!
+  return ordered.map((message, index) => {
+    const fromPage = canonicalIds.has(message.id)
+    const id = fromPage ? canonical[canonicalIndex++].id : message.id
+    const row = merged.get(id)!
+    if (fromPage && untimedReplies?.has(id)) untimedReplies.set(id, index)
+    return row
   })
 }
 
@@ -827,6 +863,22 @@ export function acceptsChildCreation(
   // A loaded ordinary tool can own a block on the main timeline.
   const previous = blockAt(row.blocks, existing)
   return previous?.parentToolUseId === parent && (!parent || !!blockPosition(row.blocks, parent))
+}
+
+export function restoreCompletionTiming(
+  state: ChatMessage[],
+  index: number,
+  data: Record<string, unknown>
+) {
+  const row = state[index]!
+  if (!isCompletedAssistantReply(row)) return state
+  const timing = streamCompletionTiming(data)
+  if (timing.completedAt === undefined) return state
+  return replaceRowMetadata(state, index, {
+    ...row,
+    completedAt: timing.completedAt,
+    durationMs: row.durationMs ?? timing.durationMs,
+  })
 }
 
 export function updateStreamAssistant(

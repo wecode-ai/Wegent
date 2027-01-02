@@ -96,7 +96,7 @@ export function useRuntimeLifecycleEvents({
       if (hasQueued?.(target)) return
     } else {
       if (event.name !== 'response.block.created' && event.name !== 'response.block.updated') return
-      const identity = transcriptEventIdentity(event.payload)
+      const identity = transcriptEventIdentity(event)
       if (
         transcriptEventRoute(identity, target, readEventScope?.(target)) !== 'current' ||
         lifecycle.isOtherTurn(target, identity?.subtaskId)
@@ -129,7 +129,7 @@ export function useRuntimeLifecycleEvents({
           // Lifecycle receives routing IDs before the visible transcript. Use
           // the same grant and thread before marking idle or draining a queue.
           const target = current && sameRuntimeAddress(current, address) ? current : address
-          const identity = transcriptEventIdentity(event.payload)
+          const identity = transcriptEventIdentity(event)
           const route = transcriptEventRoute(identity, target, readEventScope?.(target))
           if (route !== 'current') {
             if (terminal)
