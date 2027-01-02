@@ -323,9 +323,11 @@ it('keeps the inline reply during a list refresh and sends it only to the assign
   expect(error).toHaveTextContent(getI18n().t('common:interactions.failed'))
   expect(error).not.toHaveTextContent('Permission denied')
   expect(ui.getByTestId('request-user-input-custom-run')).toHaveValue('Choice B')
+  await waitFor(() => expect(ui.getByTestId('request-user-input-submit-button')).toBeEnabled())
   fireEvent.click(ui.getByTestId('request-user-input-submit-button'))
   await waitFor(() =>
-    expect(h.send).toHaveBeenCalledWith(
+    expect(h.send).toHaveBeenNthCalledWith(
+      2,
       expect.objectContaining({
         taskId: 'issue',
         projectId: 'project',
