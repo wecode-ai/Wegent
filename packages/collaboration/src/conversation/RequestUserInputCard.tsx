@@ -41,7 +41,7 @@ export interface RequestUserInputCardProps {
   disabled?: boolean
   error?: string
   draftAnswers?: Record<string, string>
-  onDraftAnswersChange?: (answers: Record<string, string>) => void
+  onDraftAnswersChange?: (answers: Record<string, string>, questionId: string) => void
   draftOptionAnswers?: Record<string, string>
   onDraftOptionAnswersChange?: (answers: Record<string, string>) => void
   draftAttachments?: Record<string, Attachment[]>
@@ -657,7 +657,7 @@ function RequestUserInputForm({
                           [question.id]: value,
                         }
                         setCustomAnswers(next)
-                        onDraftAnswersChange?.(next)
+                        onDraftAnswersChange?.(next, question.id)
                       }}
                       onSubmit={value => {
                         setActiveQuestionId(question.id)

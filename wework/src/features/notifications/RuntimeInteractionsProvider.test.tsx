@@ -78,6 +78,8 @@ describe('unified human response', () => {
     )
     fireEvent.click(await screen.findByTestId('interaction-list-item'))
     fireEvent.click(await screen.findByTestId('request-user-input-option-compatibility-1'))
+    fireEvent.click(screen.getByTestId('request-user-input-submit-button'))
+    expect(await screen.findByText('interactions.incomplete_answers')).toBeInTheDocument()
     setComposerValue(screen.getByTestId('request-user-input-custom-timing'), 'now')
     expect(harness.send).not.toHaveBeenCalled()
     harness.transcript.mockResolvedValueOnce(

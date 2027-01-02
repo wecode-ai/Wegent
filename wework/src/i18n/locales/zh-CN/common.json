@@ -7932,7 +7932,7 @@
     "lookup_retry_failed": "原讨论加载失败，回复未发送。请稍后重试。",
     "reply_unavailable": "此事项目前无法直接回复。",
     "structured_input": "这项请求需要使用完整表单。",
-    "incomplete_answers": "请回答每个问题后再提交到事项讨论。",
+    "incomplete_answers": "请逐题回答或添加附件后再提交。",
     "assignment_required": "请在事项中确认当前接收人和回复权限。",
     "original_turn": "这个问题需要在原会话中回答，才能继续当前操作。",
     "owner_unverified": "无法确认助理私聊的归属，请打开原会话核对账号和设备。",

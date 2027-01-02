@@ -621,12 +621,14 @@ export function createRuntimeInteractionsSource(
         setErrors(current => ({
           ...current,
           [item.id]:
-            error instanceof Error && error.message === context.t('interactions.expired')
-              ? context.t('interactions.expired')
-              : error instanceof Error &&
-                  error.message === context.t('interactions.lookup_retry_failed')
-                ? error.message
-                : context.t('interactions.failed'),
+            error instanceof Error &&
+            [
+              context.t('interactions.expired'),
+              context.t('interactions.lookup_retry_failed'),
+              context.t('interactions.incomplete_answers'),
+            ].includes(error.message)
+              ? error.message
+              : context.t('interactions.failed'),
         }))
       return false
     } finally {

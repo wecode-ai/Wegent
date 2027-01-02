@@ -142,8 +142,7 @@ export function createIssueQuestionEnricher(
     if (!shared) return question
     // Terminal Issues leave the shared inbox even when an addressed question is
     // still pending. Preserve the native reminder without granting a private reply.
-    if (assistantQuestion && isTerminalIssueStatus(listed.issue?.status))
-      return { ...question, replyUnavailable: true }
+    if (isTerminalIssueStatus(listed.issue?.status)) return { ...question, replyUnavailable: true }
     return {
       ...question,
       id: issueHumanInteraction(shared, project.store).id,

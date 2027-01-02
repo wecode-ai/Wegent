@@ -40,6 +40,7 @@ export function InteractionActionSummary({
 }) {
   const thread = Boolean(item.sharedRequest || item.project?.rootCommentId) && !approval
   const quickReply = target === 'owner' || target === 'task'
+  const form = quickReply && hasMultipleQuestions(item)
   const Surface = target === 'owner' ? 'footer' : 'header'
   const popover = presentation === 'popover'
   const standalone = presentation === 'standalone'
@@ -67,7 +68,7 @@ export function InteractionActionSummary({
             'rounded-2xl border border-border bg-background px-4 pb-2 pt-3 shadow-sm'
         )}
       >
-        {standalone && (
+        {standalone && !form && (
           <div className="-mr-2 flex items-center gap-2 text-sm text-text-secondary">
             <span className="min-w-0 flex-1 truncate" title={item.task.task.title}>
               {item.task.task.title}
@@ -77,11 +78,8 @@ export function InteractionActionSummary({
         <InteractionPrompt item={item} target={target} approval={approval}>
           <InteractionTime timestamp={item.createdAt} testId="interaction-detail-time" />
         </InteractionPrompt>
-        <InteractionQuestion
-          ref={headingRef}
-          className={quickReply && hasMultipleQuestions(item) ? 'sr-only' : undefined}
-        >
-          {item.question}
+        <InteractionQuestion ref={headingRef}>
+          {form ? item.task.task.title : item.question}
         </InteractionQuestion>
         {quickReply && <PendingAnswer key={item.id} item={item} />}
         <InteractionActions

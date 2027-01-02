@@ -7953,7 +7953,7 @@
     "lookup_retry_failed": "Could not load the discussion. Reply not sent. Try again later.",
     "reply_unavailable": "This issue is currently unavailable for direct replies.",
     "structured_input": "This request requires the full form.",
-    "incomplete_answers": "Answer each question before posting to the issue.",
+    "incomplete_answers": "Answer each question with text, a choice or an attachment before submitting.",
     "assignment_required": "Check the current recipient and reply permissions in the issue.",
     "original_turn": "Answer in the original conversation to resume this operation.",
     "owner_unverified": "Could not verify the private assistant conversation. Check the account and device in the original conversation.",
