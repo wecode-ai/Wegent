@@ -9,7 +9,7 @@ import {
   isUsableDevice,
   isWeWorkExecutorVersionCompatible,
 } from '@/lib/device-capabilities'
-import type { StandaloneWorkspaceDialogMode } from './StandaloneProjectDialogs'
+export type ProjectLocation = 'existing' | 'remote'
 
 export function isLocalDevice(device: DeviceInfo): boolean {
   return !isCloudDevice(device) && !isRemoteDevice(device)
@@ -64,7 +64,7 @@ export function getRemoteDeviceOptionLabel(
 
 export function getStandaloneDeviceOptions(
   devices: DeviceInfo[],
-  mode: StandaloneWorkspaceDialogMode
+  mode: ProjectLocation
 ): DeviceInfo[] {
   const isTargetDevice = mode === 'remote' ? isRemoteProjectDevice : isLocalDevice
   return devices.filter(
@@ -77,7 +77,7 @@ export function getStandaloneDeviceOptions(
 
 export function getUsableStandaloneDevices(
   devices: DeviceInfo[],
-  mode: StandaloneWorkspaceDialogMode
+  mode: ProjectLocation
 ): DeviceInfo[] {
   return getStandaloneDeviceOptions(devices, mode)
     .filter(device =>
@@ -97,7 +97,7 @@ export function getUsableStandaloneDevices(
 export function getPreferredStandaloneWorkspaceDevice(
   devices: DeviceInfo[],
   preferredDeviceId: string | null | undefined,
-  mode: StandaloneWorkspaceDialogMode
+  mode: ProjectLocation
 ): DeviceInfo | null {
   const usableDevices = getUsableStandaloneDevices(devices, mode)
   return (

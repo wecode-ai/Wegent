@@ -440,19 +440,10 @@ export function useDesktopWorkbenchLayoutModel({
       setStandaloneRemoteDialogIntent(intent)
       layoutState.setProjectCreateRequest(options)
 
-      if (mode === 'existing') {
-        // Mount the dialog before opening the native picker so the triggering menu and
-        // pointer event are fully dismissed before macOS starts its modal event loop.
-        // Desktop automation uses the equivalent in-app picker by default because native OS
-        // dialogs cannot be driven through the isolated WebView controller. An explicit E2E
-        // override keeps the controller active for real native-picker verification.
-        setStandalonePreferNativeLocalPicker(shouldUseNativeProjectDirectoryPicker())
-        setStandaloneWorkspaceDialogMode('existing')
-        void onRefreshDevices?.().catch(() => undefined)
-        return
-      }
-
-      setStandalonePreferNativeLocalPicker(true)
+      // The location wizard can switch to the local picker without reopening the dialog.
+      setStandalonePreferNativeLocalPicker(
+        mode === 'remote' || shouldUseNativeProjectDirectoryPicker()
+      )
       setStandaloneWorkspaceDialogMode(mode)
       void onRefreshDevices?.().catch(() => undefined)
     },

@@ -19,7 +19,6 @@ import {
   DesktopSidebarReleaseNotesDialog,
   DesktopSidebarStandaloneDialog,
 } from './DesktopSidebarDialogs'
-import { DesktopSidebarProjectCreateMenu } from './DesktopSidebarProjectCreateMenu'
 
 import { ActionMenu } from '@/components/common/ActionMenu'
 
@@ -179,7 +178,6 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
     showOfflineDeviceItems,
     setShowOfflineDeviceItems,
     openProjectCreateDialog,
-    projectCreateDialogOpen,
     showEmptyProjectCreateAction,
     regularSortableProjects,
     projectGroups,
@@ -693,14 +691,13 @@ const DesktopSidebarContent = memo(function DesktopSidebarContent({
                                 openProjectCreateDialog(event)
                               }}
                               className="sidebar-icon-action"
-                              aria-expanded={projectCreateDialogOpen}
+                              aria-haspopup="dialog"
                             >
                               <FolderPlus className="h-4 w-4" />
                             </ControlButton>
                           </Tooltip>
                         </DesktopSidebarSectionHeader>
                       </div>
-                      <DesktopSidebarProjectCreateMenu {...model.projectCreateMenu} />
                       {displayedProjectsExpanded && (
                         <>
                           {showEmptyProjectCreateAction && (

@@ -16,7 +16,7 @@ import { openNativeProjectDirectoryPickers } from '@/lib/native-directory-picker
 import { cn } from '@/lib/utils'
 import type { CloneGitRepositoryInput, DeviceInfo } from '@/types/api'
 import { createAsyncResource } from '@wegent/chat-core/async-resource'
-import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
+import { DialogLaunch, DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import {
   SelectContent,
   SelectGroup,
@@ -28,13 +28,23 @@ import {
 import { normalizeSelectValue } from '@wegent/collaboration/controls/selectValue'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ChevronLeft, FolderOpen, FolderPlus, GitBranch, Globe2, X } from 'lucide-react'
-import { useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import {
+  Activity,
+  useCallback,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { createPortal } from 'react-dom'
 import { basename } from './device-folder-path'
 import { DeviceFolderPicker } from './DeviceFolderPicker'
 import { LocalProjectCreateDialog } from './LocalProjectCreateDialog'
+import { ProjectLocationDialog } from './ProjectLocationDialog'
 import { StandaloneGitProjectForm } from './StandaloneGitProjectForm'
 import {
+  type ProjectLocation,
   getRemoteDeviceLabel,
   getRemoteDeviceOptionLabel,
   getStandaloneDeviceOptions,
@@ -46,21 +56,56 @@ import { useStandaloneProjectDeviceSelection } from './useStandaloneProjectDevic
 
 export { StandaloneBlankProjectDialog } from './StandaloneBlankProjectDialog'
 
-export type StandaloneWorkspaceDialogMode = 'existing' | 'remote'
+export type StandaloneWorkspaceDialogMode = 'create' | ProjectLocation
 export type StandaloneRemoteDialogIntent = 'project' | 'cloud-work' | 'add-device'
 export type RemoteProjectSource = 'existing' | 'blank' | 'git'
 
-export function StandaloneFolderProjectDialog(
-  props: Parameters<typeof StandaloneFolderProjectDialogContent>[0]
-) {
+type FolderDialogProps = Parameters<typeof StandaloneFolderProjectDialogContent>[0]
+type ProjectDialogProps = Omit<FolderDialogProps, 'mode' | 'onBack' | 'suspended'> & {
+  mode: StandaloneWorkspaceDialogMode
+}
+
+export function StandaloneFolderProjectDialog({ mode, ...props }: ProjectDialogProps) {
   const connection = useOptionalCloudConnection()
   if (!props.open) return null
-  return <StandaloneFolderProjectDialogContent key={deviceOnboardingScope(connection)} {...props} />
+  const scope = deviceOnboardingScope(connection)
+  return mode === 'create' ? (
+    <ProjectCreateWizard key={scope} {...props} />
+  ) : (
+    <StandaloneFolderProjectDialogContent key={scope} mode={mode} {...props} />
+  )
+}
+
+function ProjectCreateWizard(props: Omit<ProjectDialogProps, 'mode'>) {
+  const [step, setStep] = useState<'location' | 'cloud' | 'returning' | 'local'>('location')
+  return (
+    <DialogLaunch>
+      {(step === 'location' || step === 'returning') && (
+        <ProjectLocationDialog
+          returning={step === 'returning'}
+          onLocal={() => setStep('local')}
+          onCloud={() => setStep('cloud')}
+          onClose={props.onClose}
+        />
+      )}
+      {(step === 'cloud' || step === 'returning') && (
+        <StandaloneFolderProjectDialogContent
+          {...props}
+          mode="remote"
+          suspended={step === 'returning'}
+          onBack={() => setStep('returning')}
+        />
+      )}
+      {step === 'local' && <StandaloneFolderProjectDialogContent {...props} mode="existing" />}
+    </DialogLaunch>
+  )
 }
 
 function StandaloneFolderProjectDialogContent({
   open,
   mode,
+  onBack,
+  suspended,
   remoteIntent = 'project',
   fixedDeviceId,
   chooseProjectSource = false,
@@ -77,7 +122,9 @@ function StandaloneFolderProjectDialogContent({
   preferNativeLocalPicker = true,
 }: {
   open: boolean
-  mode: StandaloneWorkspaceDialogMode
+  mode: ProjectLocation
+  onBack?: () => void
+  suspended?: boolean
   remoteIntent?: StandaloneRemoteDialogIntent
   fixedDeviceId?: string
   chooseProjectSource?: boolean
@@ -130,7 +177,7 @@ function StandaloneFolderProjectDialogContent({
   const [selectedLocalRoots, setSelectedLocalRoots] = useState<string[]>([])
   const [selectedLocalDeviceId, setSelectedLocalDeviceId] = useState('')
   const [remoteProjectSource, setRemoteProjectSource] = useState<RemoteProjectSource | null>(null)
-  const [gitSubmitting, setGitSubmitting] = useState(false)
+  const [projectSubmitting, setProjectSubmitting] = useState(false)
   const remoteDeviceSelectRef = useRef<HTMLButtonElement>(null)
   const remoteDeviceOptions = useMemo(
     () =>
@@ -185,7 +232,7 @@ function StandaloneFolderProjectDialogContent({
     setSelectedLocalDeviceId('')
     setActiveDeviceId(null)
     setRemoteProjectSource(null)
-    setGitSubmitting(false)
+    setProjectSubmitting(false)
     onClose()
   }, [onClose, onboardingBusy, setActiveDeviceId])
 
@@ -196,7 +243,7 @@ function StandaloneFolderProjectDialogContent({
         ? t('workbench.add_device_dialog_title')
         : remoteIntent === 'cloud-work'
           ? t('workbench.cloud_work_title', '云端工作')
-          : t('workbench.add_remote_project_title', '添加远程项目')
+          : t('workbench.create_project_title')
       : t('workbench.use_existing_folder_title', '使用现有文件夹')
   const description = chooseProjectSource
     ? t(
@@ -211,14 +258,8 @@ function StandaloneFolderProjectDialogContent({
           : remoteIntent === 'cloud-work'
             ? t('workbench.cloud_work_desc')
             : workspaceMenuExtensionsAvailable
-              ? t(
-                  'workbench.add_remote_project_desc',
-                  '选择远程主机，然后打开目录、新建项目或克隆 Git 仓库。'
-                )
-              : t(
-                  'workbench.add_remote_project_desc_without_git',
-                  '选择远程主机，然后打开目录或新建项目。'
-                )
+              ? t('workbench.add_remote_project_desc')
+              : t('workbench.add_remote_project_desc_without_git')
       : t('workbench.use_existing_folder_desc', '选择本地设备上的一个文件夹。')
   const shouldUseNativeLocalPicker =
     open &&
@@ -274,7 +315,7 @@ function StandaloneFolderProjectDialogContent({
       <div className="fixed inset-0 z-modal flex items-center justify-center bg-black/35 px-4">
         <DialogSurface
           onClose={() => {
-            if (open && !gitSubmitting) closeDialog()
+            if (open && !projectSubmitting) closeDialog()
           }}
           render={
             <div
@@ -323,8 +364,9 @@ function StandaloneFolderProjectDialogContent({
   return createPortal(
     <div
       data-testid="standalone-folder-project-dialog-overlay"
+      hidden={suspended}
       onClick={event => {
-        if (!gitSubmitting && event.target === event.currentTarget) closeDialog()
+        if (!projectSubmitting && event.target === event.currentTarget) closeDialog()
       }}
       className={cn(
         'fixed inset-0 flex items-center justify-center bg-black/35 px-4',
@@ -332,8 +374,9 @@ function StandaloneFolderProjectDialogContent({
       )}
     >
       <DialogSurface
+        suspended={suspended}
         onClose={() => {
-          if (open && !gitSubmitting) closeDialog()
+          if (open && !projectSubmitting) closeDialog()
         }}
         render={
           <div
@@ -351,7 +394,27 @@ function StandaloneFolderProjectDialogContent({
       >
         <div className="flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <h2 className={usesRemoteFolderPicker ? 'heading-base' : 'heading-lg'}>{title}</h2>
+            {onBack && (
+              <ControlButton
+                type="button"
+                variant="unstyled"
+                data-testid="project-create-location-back"
+                disabled={projectSubmitting || onboardingBusy}
+                onClick={onBack}
+                className="mb-2 inline-flex h-11 items-center gap-1 rounded-md text-sm text-text-secondary hover:text-text-primary disabled:opacity-50 sm:h-8"
+              >
+                <ChevronLeft aria-hidden="true" className="size-4" />
+                {t('workbench.back_to_project_location')}
+              </ControlButton>
+            )}
+            <h2 className={usesRemoteFolderPicker ? 'heading-base' : 'heading-lg'}>
+              {title}
+              {usesRemoteFolderPicker && remoteIntent === 'project' && !chooseProjectSource && (
+                <span className="ml-2 text-sm font-normal text-text-secondary">
+                  {t('workbench.cloud_project')}
+                </span>
+              )}
+            </h2>
             <p
               className={
                 usesRemoteFolderPicker
@@ -366,7 +429,7 @@ function StandaloneFolderProjectDialogContent({
             variant="unstyled"
             type="button"
             data-testid="close-standalone-folder-project-dialog"
-            disabled={gitSubmitting || onboardingBusy}
+            disabled={projectSubmitting || onboardingBusy}
             onClick={closeDialog}
             className={[
               'flex shrink-0 items-center justify-center rounded-lg text-text-secondary hover:bg-muted',
@@ -384,12 +447,12 @@ function StandaloneFolderProjectDialogContent({
           !onboardingPending && (
             <div className="mt-5 block">
               <span className="flex items-center justify-between gap-3 text-sm font-medium text-text-primary">
-                <label htmlFor={deviceSelectId}>{t('workbench.remote_host', '远程主机')}</label>
+                <label htmlFor={deviceSelectId}>{t('workbench.project_location_device')}</label>
                 <ControlButton
                   variant="unstyled"
                   type="button"
                   data-testid="remote-project-add-device"
-                  disabled={gitSubmitting}
+                  disabled={projectSubmitting}
                   onClick={() => setAddingProjectDevice(true)}
                   className="h-8 rounded-md px-2 text-sm text-text-secondary hover:bg-muted"
                 >
@@ -399,7 +462,7 @@ function StandaloneFolderProjectDialogContent({
               <span className="mt-2 flex h-10 items-center gap-2.5 rounded-[10px] border border-border bg-background px-3">
                 <Globe2 className="h-4 w-4 text-primary" />
                 <SelectRoot
-                  disabled={gitSubmitting}
+                  disabled={projectSubmitting}
                   value={normalizeSelectValue(activeDevice?.device_id ?? '')}
                   onValueChange={selectedValue => {
                     if (selectedValue !== null) return setActiveDeviceId(selectedValue)
@@ -492,7 +555,7 @@ function StandaloneFolderProjectDialogContent({
               variant="unstyled"
               type="button"
               data-testid="remote-project-source-back"
-              disabled={gitSubmitting}
+              disabled={projectSubmitting}
               onClick={() => setRemoteProjectSource(null)}
               className="inline-flex h-11 items-center gap-1 text-sm text-text-secondary hover:text-text-primary disabled:opacity-50 sm:h-8"
             >
@@ -511,7 +574,7 @@ function StandaloneFolderProjectDialogContent({
                 await onRefreshDevices?.()
                 remoteDeviceSelectRef.current?.focus()
               }}
-              onSubmittingChange={setGitSubmitting}
+              onSubmittingChange={setProjectSubmitting}
               onClose={closeDialog}
             />
           </div>
@@ -537,26 +600,28 @@ function StandaloneFolderProjectDialogContent({
                   </ControlButton>
                 )}
               </div>
-              <AddDevicePanel
-                cloudConnection={cloudConnection}
-                hasCloudDevice={cloudDeviceCreating || availableDevices.some(isCloudDevice)}
-                onCreatingChange={setCloudDeviceCreating}
-                onBusyChange={handleOnboardingBusyChange}
-                onPendingChange={setOnboardingPending}
-                onConnected={async (_, device) => {
-                  setAddingProjectDevice(false)
-                  setOnboardingPending(false)
-                  const listedDevice = devices.find(item => item.device_id === device.device_id)
-                  setPendingDevice(
-                    listedDevice && canUseForRemoteProjectCreation(listedDevice)
-                      ? null
-                      : { device, catalog: devices }
-                  )
-                  setActiveDeviceId(device.device_id)
-                  if (addingRemoteDevice) closeDialog()
-                  await onRefreshDevices?.()
-                }}
-              />
+              <Activity mode={suspended ? 'hidden' : 'visible'}>
+                <AddDevicePanel
+                  cloudConnection={cloudConnection}
+                  hasCloudDevice={cloudDeviceCreating || availableDevices.some(isCloudDevice)}
+                  onCreatingChange={setCloudDeviceCreating}
+                  onBusyChange={handleOnboardingBusyChange}
+                  onPendingChange={setOnboardingPending}
+                  onConnected={async (_, device) => {
+                    setAddingProjectDevice(false)
+                    setOnboardingPending(false)
+                    const listedDevice = devices.find(item => item.device_id === device.device_id)
+                    setPendingDevice(
+                      listedDevice && canUseForRemoteProjectCreation(listedDevice)
+                        ? null
+                        : { device, catalog: devices }
+                    )
+                    setActiveDeviceId(device.device_id)
+                    if (addingRemoteDevice) closeDialog()
+                    await onRefreshDevices?.()
+                  }}
+                />
+              </Activity>
             </div>
           ) : (
             <p
@@ -641,6 +706,7 @@ function StandaloneFolderProjectDialogContent({
                 variant="unstyled"
                 type="button"
                 data-testid="remote-project-source-back"
+                disabled={projectSubmitting}
                 onClick={() => setRemoteProjectSource(null)}
                 className="mb-3 inline-flex h-8 items-center gap-1 text-sm text-text-secondary hover:text-text-primary"
               >
@@ -655,6 +721,7 @@ function StandaloneFolderProjectDialogContent({
             )}
             <DeviceFolderPicker
               key={activeDevice.device_id}
+              onSubmittingChange={setProjectSubmitting}
               device={activeDevice}
               mode={remoteProjectSource === 'blank' ? 'create' : 'select'}
               variant={usesRemoteFolderPicker ? 'remote' : 'default'}

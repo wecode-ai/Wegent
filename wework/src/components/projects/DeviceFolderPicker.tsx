@@ -53,6 +53,7 @@ interface DeviceFolderPickerProps {
   onListDeviceDirectories: (deviceId: string, path: string) => Promise<string[]>
   onCreateDeviceDirectory: (deviceId: string, path: string) => Promise<void>
   onConfirm: (result: DeviceFolderPickerResult) => Promise<void> | void
+  onSubmittingChange?: (pending: boolean) => void
   onCancel: () => void
 }
 
@@ -68,6 +69,7 @@ export function DeviceFolderPicker({
   onListDeviceDirectories,
   onCreateDeviceDirectory,
   onConfirm,
+  onSubmittingChange,
   onCancel,
 }: DeviceFolderPickerProps) {
   const { t } = useTranslation('common')
@@ -82,7 +84,11 @@ export function DeviceFolderPicker({
   })
   const [showHiddenDirectories, setShowHiddenDirectories] = useState(false)
   const [folderName, setFolderName] = useState('')
-  const [submitting, setSubmitting] = useState(false)
+  const [submitting, setSubmittingState] = useState(false)
+  const setSubmitting = (pending: boolean) => {
+    setSubmittingState(pending)
+    onSubmittingChange?.(pending)
+  }
   const [actionError, setError] = useState<string | null>(null)
   const home = useProjectHome(device, onGetDeviceHomeDirectory)
   const ownHome = useSyncExternalStore(

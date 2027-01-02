@@ -201,7 +201,6 @@ export function useDesktopSidebarModel({
   >(null)
 
   const [isArchivingPriority, setIsArchivingPriority] = useState(false)
-  const [projectCreateDialogOpen, setProjectCreateDialogOpen] = useState(false)
   const [standaloneWorkspaceDialogMode, setStandaloneWorkspaceDialogMode] =
     useState<StandaloneWorkspaceDialogMode | null>(null)
   const [standaloneRemoteDialogIntent, setStandaloneRemoteDialogIntent] =
@@ -703,7 +702,12 @@ export function useDesktopSidebarModel({
   const openProjectCreateDialog = (event: ReactMouseEvent<HTMLButtonElement>) => {
     // Pointer activation should not restore keyboard focus to the icon on dismissal.
     if (event.detail > 0) event.currentTarget.blur()
-    setProjectCreateDialogOpen(true)
+    if (onOpenStandaloneFolderProject) {
+      onOpenStandaloneFolderProject('create')
+      return
+    }
+    setStandaloneRemoteDialogIntent('project')
+    setStandaloneWorkspaceDialogMode('create')
     void onRefreshDevices?.().catch(() => undefined)
   }
 
@@ -872,7 +876,6 @@ export function useDesktopSidebarModel({
     setGroupProjectsByDevice,
     setGroupTasksByDevice,
     openProjectCreateDialog,
-    projectCreateDialogOpen,
 
     showEmptyProjectCreateAction,
     regularSortableProjects,
@@ -954,14 +957,6 @@ export function useDesktopSidebarModel({
       editingProjectPluginApi,
       setEditingLocalProject,
       onUpdateLocalRuntimeProject,
-    },
-    projectCreateMenu: {
-      t,
-      onOpenStandaloneFolderProject,
-      setStandaloneRemoteDialogIntent,
-      setStandaloneWorkspaceDialogMode,
-      projectCreateDialogOpen,
-      setProjectCreateDialogOpen,
     },
   }
 }

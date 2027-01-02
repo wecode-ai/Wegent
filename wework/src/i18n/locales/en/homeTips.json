@@ -533,6 +533,11 @@
       "text": "To copy a whole text file, open it, right-click the path above the preview and choose Copy file contents."
     },
     {
+      "id": "projectLocationBack",
+      "module": "sidebar",
+      "text": "In Create project, choose Back to location to switch from Cloud project to Local project. If you choose Cloud project again, your draft is still there."
+    },
+    {
       "id": "rename",
       "module": "sidebar",
       "text": "To shorten a code project’s name, right-click it and choose Edit project or Rename project. The folder stays in place."

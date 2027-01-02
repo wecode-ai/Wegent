@@ -2886,8 +2886,8 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
       )
       assert.match(
         remoteProjectDialogText,
-        /New remote project|新建远程项目/,
-        'The remote project dialog title was not localized'
+        /Create project\s*Cloud project|创建项目\s*云端项目/,
+        'The create project dialog did not identify the cloud project step'
       )
       await control.command('click', '[data-testid="standalone-folder-project-dialog-overlay"]')
       const closedRemoteDialogSnapshot = JSON.parse(await control.command('snapshot', 'body'))
@@ -2899,6 +2899,16 @@ source = ${JSON.stringify(staleBundledMarketplacePath)}`
 
       phase = 'project-folder-cancel'
       await control.command('click', '[data-testid="projects-create-button"]')
+      await control.command('click', '[data-testid="project-create-remote-option"]')
+      await control.command('clickWhenEnabled', '[data-testid="project-create-location-back"]')
+      await control.command('waitFor', '[data-testid="projects-create-button-menu"]', {
+        visible: true,
+      })
+      assert.equal(
+        await control.command('getActiveElementTestId', 'body'),
+        'project-create-remote-option',
+        'Back did not restore focus to the cloud option'
+      )
       await control.command('click', '[data-testid="project-create-local-option"]')
       await control.command('waitFor', '[data-testid="standalone-folder-project-dialog"]', {
         timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
