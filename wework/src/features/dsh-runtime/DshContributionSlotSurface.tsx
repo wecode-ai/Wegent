@@ -21,7 +21,7 @@ import { getLoadedDshUiModule, importDshUiModule, retryUnloadedDshUiModule } fro
 import { WEWORK_DSH_SLOTS, type WeworkDshSlotEntry, type WeworkDshSlotName } from './dshUiSlots'
 import { useDshSlotEntries } from './useDshSlotEntries'
 
-interface WeworkDshContributionEntry extends WeworkDshSlotEntry {
+export interface WeworkDshContributionEntry extends WeworkDshSlotEntry {
   module?: string
   component?: ComponentType<object>
 }
@@ -132,19 +132,14 @@ export function DshContributionSlotSurface({
   return (
     <Fragment>
       {renderedEntries.map(entry => {
-        const contribution =
-          typeof entry.component === 'function' ? (
-            createElement(entry.component, props)
-          ) : entry.module ? (
-            <DshContributionModuleLoader module={entry.module} props={props} />
-          ) : (
-            <DshSlotSurface
-              className={attachedClassName}
-              entryId={entry.id}
-              props={props}
-              slot={slot}
-            />
-          )
+        const contribution = (
+          <DshContribution
+            entry={entry}
+            slot={slot}
+            props={props}
+            attachedClassName={attachedClassName}
+          />
+        )
         const key = `${entry.id}:${entry.module ?? ''}`
         return isConversationSummary && entry.presentation === 'section' ? (
           <SummarySection key={key} entry={entry}>
@@ -155,5 +150,20 @@ export function DshContributionSlotSurface({
         )
       })}
     </Fragment>
+  )
+}
+
+export function DshContribution({
+  entry,
+  slot,
+  props = {},
+  attachedClassName,
+}: Omit<DshContributionSlotSurfaceProps, 'entryId'> & { entry: WeworkDshContributionEntry }) {
+  return typeof entry.component === 'function' ? (
+    createElement(entry.component, props)
+  ) : entry.module ? (
+    <DshContributionModuleLoader module={entry.module} props={props} />
+  ) : (
+    <DshSlotSurface className={attachedClassName} entryId={entry.id} props={props} slot={slot} />
   )
 }

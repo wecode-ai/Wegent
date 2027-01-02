@@ -22,6 +22,7 @@ The host declares these standard extension points:
 - `wework.route`
 - `wework.sidebar.navigation`
 - `wework.settings.page`
+- `wework.statusbar.item` / `wework.statusbar.tools` — Window items and active workspace tools, each sorted by ascending `order`.
 - `wework.shell.before` / `wework.shell.after` / `wework.shell.overlay`
 - `wework.workspace.tab`
 - `wework.workspace.sidebar.tab`

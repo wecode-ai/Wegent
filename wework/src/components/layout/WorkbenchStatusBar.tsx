@@ -1,20 +1,22 @@
-import { memo, type ReactNode } from 'react'
+import { memo, useMemo, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
   usePortalTarget,
   usePortalTargetRef,
 } from '@/components/topnav/workspaceTabPortalOwnership'
-import { DshMenuActions } from '@/features/dsh-runtime/DshMenuActions'
-import { NotificationCenter } from '@/features/notifications/NotificationCenter'
+import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
+import { ExperienceErrorBoundary } from '@/components/common/ExperienceErrorBoundary'
+import { useTranslation } from '@/hooks/useTranslation'
+import { retryUnloadedDshUiModule } from '@/features/dsh-runtime/dshUiModules'
+import { useDshSlotEntries } from '@/features/dsh-runtime/useDshSlotEntries'
+import {
+  DshContribution,
+  type WeworkDshContributionEntry,
+} from '@/features/dsh-runtime/DshContributionSlotSurface'
+import { WEWORK_DSH_SLOTS } from '@/features/dsh-runtime/dshUiSlots'
 import { useWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
 import { StatusBarVisibleContext } from './sidebarToolContext'
-import { STATUS_BAR_BUTTON_CLASS } from './paneHeaderStyles'
-import { WorkbenchConnectionStatus } from './WorkbenchConnectionStatus'
-import { WorkbenchAwayMode } from './WorkbenchAwayMode'
-import { WorkbenchQuotaStatus } from './WorkbenchQuotaStatus'
 import { ActivateQuotaContext, QuotaContext, useQuotaResources } from './workbenchQuotas'
-import { WorkspaceSidebarAccount } from './DesktopSidebarAccount'
-import { WorkspaceSidebarHost } from './WorkspaceSidebarHost'
 
 const STATUS_TOOLS = 'workbench-status-tools'
 
@@ -55,12 +57,7 @@ const WorkbenchFrame = memo(function WorkbenchFrame({
 export function WorkbenchStatusTools() {
   const target = usePortalTarget(STATUS_TOOLS, true)
   return target
-    ? createPortal(
-        <WorkspaceSidebarHost>
-          <WorkspaceSidebarAccount />
-        </WorkspaceSidebarHost>,
-        target
-      )
+    ? createPortal(<StatusBarSlot slot={WEWORK_DSH_SLOTS.statusBarTools} />, target)
     : null
 }
 
@@ -76,18 +73,49 @@ const WorkbenchStatusBar = memo(function WorkbenchStatusBar() {
         data-testid="workbench-status-tools"
         className="flex shrink-0 items-center gap-1 empty:hidden max-md:gap-0"
       />
-      <WorkbenchConnectionStatus />
-      <WorkbenchQuotaStatus />
-      <WorkbenchAwayMode />
-      <div data-testid="titlebar-notifications" className="flex shrink-0 items-center">
-        <NotificationCenter />
-      </div>
-      <div
-        data-testid="titlebar-feedback"
-        className="flex shrink-0 items-center gap-1 empty:hidden"
-      >
-        <DshMenuActions location="statusbar.actions" buttonClassName={STATUS_BAR_BUTTON_CLASS} />
-      </div>
+      <StatusBarSlot slot={WEWORK_DSH_SLOTS.statusBarItem} />
     </footer>
   )
 })
+
+type StatusSlot = typeof WEWORK_DSH_SLOTS.statusBarTools | typeof WEWORK_DSH_SLOTS.statusBarItem
+
+const StatusBarSlot = memo(function StatusBarSlot({ slot }: { slot: StatusSlot }) {
+  const entries = useDshSlotEntries<WeworkDshContributionEntry>(slot)
+  return entries.map(entry => (
+    <StatusBarEntry key={`${entry.id}:${entry.module ?? ''}`} entry={entry} slot={slot} />
+  ))
+})
+
+function StatusBarEntry({ entry, slot }: { entry: WeworkDshContributionEntry; slot: StatusSlot }) {
+  const props = useMemo(() => ({ entryId: entry.id }), [entry.id])
+  const [revision, setRevision] = useState(0)
+  const { t } = useTranslation('common')
+  return (
+    <ExperienceErrorBoundary
+      key={revision}
+      fallback={
+        <ControlButton
+          variant="ghost"
+          size="sm"
+          type="button"
+          data-testid={`statusbar-retry-${entry.id}`}
+          title={t('workbench.load_failed')}
+          onClick={() => {
+            if (entry.module) retryUnloadedDshUiModule(entry.module)
+            setRevision(value => value + 1)
+          }}
+        >
+          {t('workbench.retry')}
+        </ControlButton>
+      }
+    >
+      <DshContribution
+        entry={entry}
+        slot={slot}
+        props={props}
+        attachedClassName="flex shrink-0 items-center empty:hidden"
+      />
+    </ExperienceErrorBoundary>
+  )
+}

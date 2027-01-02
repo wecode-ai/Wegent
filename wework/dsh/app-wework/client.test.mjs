@@ -351,6 +351,10 @@ test('projects native DSH workspace tab entries into Wework surfaces', async () 
         return () => {}
       },
       entriesOfSlot(name) {
+        if (name === 'wework.statusbar.tools') {
+          const label = () => (context.wework.context.get('dashboard.visible') ? 'Hide' : 'Show')
+          return [{ options: { id: 'toggle', label } }]
+        }
         return name === 'wework.workspace.tab'
           ? [{ options: { id: 'dashboard', label: 'Dashboard', order: 5 } }]
           : []
@@ -373,6 +377,22 @@ test('projects native DSH workspace tab entries into Wework surfaces', async () 
   )
 
   const container = {}
+  const runtime = client.hostWindow.__WEWORK_DSH_UI__
+  const tabs = runtime.getEntries('wework.workspace.tab')
+  const removeItem = context.wework.contributions.register(context, 'wework.statusbar.item', {
+    id: 'dashboard.status',
+  })
+  const items = runtime.getEntries('wework.statusbar.item')
+  assert.equal(items[0].id, 'dashboard.status')
+  const unset = context.wework.context.set(context, 'dashboard.visible', true)
+  assert.equal(runtime.getEntries('wework.statusbar.item'), items)
+  assert.equal(runtime.getEntries('wework.statusbar.tools')[0].label, 'Hide')
+  unset()
+  assert.equal(runtime.getEntries('wework.statusbar.tools')[0].label, 'Show')
+  removeItem()
+  assert.equal(runtime.getEntries('wework.statusbar.item').length, 0)
+  assert.equal(runtime.getEntries('wework.workspace.tab'), tabs)
+
   const props = { visible: true, tab: { id: 'workspace-1' } }
   client.hostWindow.__WEWORK_DSH_UI__.attach('wework.workspace.tab', 'dashboard', container, props)
   Root({ renderSlot: () => null })

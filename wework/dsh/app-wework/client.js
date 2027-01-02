@@ -32,6 +32,8 @@ window.__ModuleLoader__.load({
         'wework.sidebar.navigation': { kind: 'list', scope: 'root' },
       },
       'wework.internal.shell': {
+        'wework.statusbar.item': { kind: 'list', scope: 'root' },
+        'wework.statusbar.tools': { kind: 'list', scope: 'root' },
         'wework.shell.after': { kind: 'list', scope: 'root' },
         'wework.shell.before': { kind: 'list', scope: 'root' },
         'wework.shell.overlay': { kind: 'list', scope: 'root' },
@@ -150,7 +152,7 @@ window.__ModuleLoader__.load({
             throw new Error(`${entryKind} already registered: ${location}/${id}`)
           }
           entries.set(id, entry)
-          onChange()
+          onChange(location)
           let disposed = false
           const dispose = () => {
             if (disposed) return
@@ -158,7 +160,7 @@ window.__ModuleLoader__.load({
             if (entries.get(id) !== entry) return
             entries.delete(id)
             if (entries.size === 0) locations.delete(location)
-            onChange()
+            onChange(location)
           }
           owner.effect(() => dispose, `wework-${ownerLabel}: ${location}/${id}`)
           return dispose
@@ -364,7 +366,11 @@ window.__ModuleLoader__.load({
       const composerReferences = createContributionRegistry('composer-reference', notify)
       const configurations = createContributionRegistry('configuration', notify)
       const keybindings = createContributionRegistry('keybinding', notify)
-      const contributions = createContributionCatalog(notify)
+      const slotListeners = new Set()
+      const contributions = createContributionCatalog(location => {
+        for (const listener of [...slotListeners]) listener(location)
+        notify()
+      })
       const menuCatalog = createContributionCatalog(notify, {
         kind: 'Menu',
         entryKind: 'Menu item',
@@ -673,6 +679,11 @@ window.__ModuleLoader__.load({
 
       return {
         service,
+        subscribeContributions(listener) {
+          assertActive()
+          slotListeners.add(listener)
+          return () => slotListeners.delete(listener)
+        },
         bindConversationController(controller) {
           assertActive()
           if (
@@ -697,6 +708,7 @@ window.__ModuleLoader__.load({
           if (!active) return
           active = false
           listeners.clear()
+          slotListeners.clear()
           commandHandlers.clear()
           activeComposer = null
           activeConversationController = null
@@ -730,12 +742,15 @@ window.__ModuleLoader__.load({
       const listeners = new Set()
       const mounts = new Map()
       const snapshots = new Map()
+      const dynamicLabels = new Set()
       let invalidateRoot = () => {}
       let nextMountId = 0
 
       const refresh = slotName => {
         const entries = new Map(contributions.list(slotName).map(entry => [entry.id, { ...entry }]))
+        dynamicLabels.delete(slotName)
         for (const entry of context.slots.entriesOfSlot(slotName)) {
+          if (typeof entry.options.label === 'function') dynamicLabels.add(slotName)
           const id = entry.options.id ?? entry.options.key
           if (!id) continue
           entries.set(id, {
@@ -762,6 +777,10 @@ window.__ModuleLoader__.load({
           invalidateRoot = listener
         },
         refresh,
+        refreshDynamicLabels() {
+          // Label callbacks can depend on context or other extension services.
+          for (const name of [...dynamicLabels]) refresh(name)
+        },
         getEntries(slotName) {
           return snapshots.get(slotName) ?? []
         },
@@ -848,9 +867,14 @@ window.__ModuleLoader__.load({
           hostWindow.__WEWORK_DSH_EXTENSIONS__ = extensionRuntime.host
           hostWindow.__WEWORK_DSH_APP_BRIDGE__ = appBridge
           notifyExtensionHostChange(hostWindow)
-          const unsubscribeContributions = extensionRuntime.host.subscribe(() => {
-            for (const slotName of Object.keys(SLOT_DECLARATIONS)) slotRuntime.refresh(slotName)
+          const unsubscribeContributions = extensionRuntime.subscribeContributions(name => {
+            if (name === undefined) {
+              for (const slotName of Object.keys(SLOT_DECLARATIONS)) slotRuntime.refresh(slotName)
+            } else if (Object.hasOwn(SLOT_DECLARATIONS, name)) slotRuntime.refresh(name)
           })
+          const unsubscribeLabels = extensionRuntime.host.subscribe(
+            slotRuntime.refreshDynamicLabels
+          )
           const unsubscribers = Object.keys(SLOT_DECLARATIONS).map(slotName => {
             slotRuntime.refresh(slotName)
             return context.slots.subscribe(slotName, () => slotRuntime.refresh(slotName))
@@ -883,6 +907,7 @@ window.__ModuleLoader__.load({
             hostWindow.removeEventListener(APP_RUNTIME_READY_EVENT, mount)
             for (const unsubscribe of unsubscribers) unsubscribe()
             unsubscribeContributions()
+            unsubscribeLabels()
             slotRuntime.setInvalidateRoot(() => {})
             if (hostWindow.__WEWORK_DSH_UI__ === slotRuntime) {
               delete hostWindow.__WEWORK_DSH_UI__
