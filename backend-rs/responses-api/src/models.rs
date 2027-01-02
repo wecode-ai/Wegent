@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-use brz_http_server::{Query, StatusCode};
+use brz_http_server::Query;
 use serde::{Deserialize, Serialize};
 use wegent_http_compat::FastApiError;
 use wegent_models::response_catalog;
@@ -59,16 +59,17 @@ fn parse_shell_type(shell_type: Option<&str>) -> Result<&'static str, FastApiErr
     let shell_type = shell_type
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| FastApiError::detail(StatusCode::BAD_REQUEST, "shell_type is required"))?;
+        .ok_or_else(|| FastApiError::bad_request("shell_type is required"))?;
     ["ClaudeCode", "Codex", "ACP", "Agno", "Dify", "Chat"]
         .into_iter()
         .find(|supported| supported.eq_ignore_ascii_case(shell_type))
-        .ok_or_else(|| FastApiError::detail(StatusCode::BAD_REQUEST, "unsupported shell_type"))
+        .ok_or_else(|| FastApiError::bad_request("unsupported shell_type"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[test]
     fn registers_shell_models_without_the_old_agent_route() {

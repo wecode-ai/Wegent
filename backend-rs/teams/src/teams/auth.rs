@@ -16,36 +16,12 @@ use crate::auth::AppAuthenticator;
 use crate::auth::SessionClaims;
 use crate::config::AuthConfig;
 
-/// `users` row used by authentication and team serialization. The full
-/// column list matches the source `db.query(User)` rendering; the fields
-/// authentication does not read carry `#[allow(dead_code)]`.
-#[derive(Debug, brz_mysql::FromMysqlRow)]
+/// The session fields used by team handlers and request logging.
+#[derive(Debug)]
 pub struct UserRow {
     pub users_id: i32,
-    /// Selected to match the source column list; the value is not read here.
-    #[allow(dead_code)]
     pub users_user_name: String,
-    #[allow(dead_code)]
-    #[mysql(rename = "users_password_hash")]
-    pub users_password_hash: String,
-    #[allow(dead_code)]
-    pub users_email: Option<String>,
-    /// `users.git_info` is a JSON column; decoding it as a plain string is a
-    /// driver type error, so it decodes as JSON like the source `User` model.
-    #[allow(dead_code)]
-    pub users_git_info: brz_mysql::Json<brz_json::OpaqueJson>,
-    pub users_is_active: i8,
-    #[allow(dead_code)]
-    #[mysql(rename = "users_role")]
-    pub users_role: String,
-    #[allow(dead_code)]
-    pub users_auth_source: String,
-    #[allow(dead_code)]
     pub users_preferences: String,
-    #[allow(dead_code)]
-    pub users_created_at: Option<chrono::NaiveDateTime>,
-    #[allow(dead_code)]
-    pub users_updated_at: Option<chrono::NaiveDateTime>,
 }
 
 /// User principal for endpoints whose source uses the teams/OAuth2-flavoured
@@ -129,35 +105,17 @@ where
 {
     let token = crate::auth::bearer_credential(headers.header("authorization"))
         .ok_or_else(AuthError::not_authenticated)?;
-    let claims = match crate::auth::decode_session_claims(config, token) {
-        Some(claims) if claims.is_user_session_payload() => claims,
-        _ => return Err(AuthError::could_not_validate_credentials()),
-    };
-    let Some(user_name) = claims.sub else {
-        return Err(AuthError::could_not_validate_credentials());
-    };
-
-    // `db.query(User).filter(User.user_name == ...)` renders the full column
-    // list with `users_<name>` aliases; the replay engine matches MySQL
-    // exchanges by normalized SQL tokens, so the projection must match the
-    // source statement exactly.
-    let user: Option<UserRow> = mysql
-        .fetch_optional(
-            "SELECT users.id AS users_id, users.user_name AS users_user_name, \
-             users.password_hash AS users_password_hash, users.email AS users_email, \
-             users.git_info AS users_git_info, users.is_active AS users_is_active, \
-             users.`role` AS users_role, users.auth_source AS users_auth_source, \
-             users.preferences AS users_preferences, users.created_at AS users_created_at, \
-             users.updated_at AS users_updated_at \
-             FROM users \
-             WHERE users.user_name = ? \
-             LIMIT 1",
-            (user_name.as_str(),),
-        )
+    let claims = crate::auth::decode_session_claims(config, token)
+        .ok_or_else(AuthError::could_not_validate_credentials)?;
+    let user = crate::auth::session_user_by_claims(mysql, &claims)
         .await
         .map_err(AuthError::dependency)?;
     match user {
-        Some(user) if user.users_is_active != 0 => Ok(user),
+        Some(user) if user.is_active != 0 => Ok(UserRow {
+            users_id: user.id,
+            users_user_name: user.user_name,
+            users_preferences: user.preferences,
+        }),
         Some(_) => Err(AuthError::user_not_activated()),
         None => Err(AuthError::could_not_validate_credentials()),
     }
@@ -198,6 +156,8 @@ mod tests {
     #[test]
     fn session_payload_filter() {
         let claims = |scope: Option<serde_json::Value>, token_use: Option<&str>| SessionClaims {
+            act: None,
+            user_id: None,
             sub: Some("ziping6".to_string()),
             scope,
             token_use: token_use.map(str::to_string),

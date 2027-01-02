@@ -12,11 +12,8 @@ import type {
   GroupCreate,
   GroupUpdate,
   GroupListResponse,
-  GroupMember,
   GroupMemberBatchUpdateRequest,
   GroupMemberBatchUpdateResponse,
-  GroupMemberCreate,
-  GroupMemberUpdate,
   GroupMemberListResponse,
   GroupEntityMember,
   AddMemberResult,
@@ -32,12 +29,15 @@ function buildQueryString(params: Record<string, string | number | undefined>): 
 /**
  * List user's groups (created + joined)
  */
-export const listGroups = async (params?: {
-  page?: number
-  limit?: number
-}): Promise<GroupListResponse> => {
+export const listGroups = async (
+  params?: {
+    page?: number
+    limit?: number
+  },
+  signal?: AbortSignal
+): Promise<GroupListResponse> => {
   const queryString = params ? buildQueryString(params) : ''
-  return await apiClient.get<GroupListResponse>(`/groups${queryString}`)
+  return await apiClient.get<GroupListResponse>(`/groups${queryString}`, { signal })
 }
 
 /**
@@ -90,16 +90,6 @@ export const listGroupMembers = async (groupName: string): Promise<GroupMemberLi
 }
 
 /**
- * Add a member to the group
- */
-export const addGroupMember = async (
-  groupName: string,
-  data: GroupMemberCreate
-): Promise<GroupMember> => {
-  return await apiClient.post<GroupMember>(`/groups/${encodeURIComponent(groupName)}/members`, data)
-}
-
-/**
  * Add a member to the group by username
  */
 export const addGroupMemberByUsername = async (
@@ -109,20 +99,6 @@ export const addGroupMemberByUsername = async (
 ): Promise<AddMemberResult> => {
   return await apiClient.post<AddMemberResult>(
     `/groups/${encodeURIComponent(groupName)}/members/by-username?username=${encodeURIComponent(username)}&role=${role}`
-  )
-}
-
-/**
- * Update a member's role
- */
-export const updateGroupMemberRole = async (
-  groupName: string,
-  userId: number,
-  data: GroupMemberUpdate
-): Promise<GroupMember> => {
-  return await apiClient.put<GroupMember>(
-    `/groups/${encodeURIComponent(groupName)}/members/${userId}`,
-    data
   )
 }
 
@@ -158,18 +134,6 @@ export const inviteAllUsers = async (groupName: string): Promise<void> => {
  */
 export const leaveGroup = async (groupName: string): Promise<void> => {
   await apiClient.post(`/groups/${encodeURIComponent(groupName)}/leave`)
-}
-
-/**
- * Transfer ownership to another Maintainer
- */
-export const transferOwnership = async (
-  groupName: string,
-  newOwnerUserId: number
-): Promise<void> => {
-  await apiClient.post(`/groups/${encodeURIComponent(groupName)}/transfer-ownership`, {
-    new_owner_user_id: newOwnerUserId,
-  })
 }
 
 /**

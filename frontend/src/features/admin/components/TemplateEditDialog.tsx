@@ -9,21 +9,10 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Loader2 } from 'lucide-react'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -200,16 +189,13 @@ const TemplateEditDialog: React.FC<TemplateEditDialogProps> = ({
 
   return (
     <Dialog open={open} onOpenChange={open => !open && onClose()}>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>
-            {isEditing ? t('templates.edit_template') : t('templates.create_template')}
-          </DialogTitle>
-          <DialogDescription>
-            {isEditing ? t('templates.edit_description') : t('templates.create_description')}
-          </DialogDescription>
-        </DialogHeader>
-
+      <DialogPanel
+        className="max-w-2xl max-h-[90vh] overflow-y-auto"
+        heading={isEditing ? t('templates.edit_template') : t('templates.create_template')}
+        description={
+          isEditing ? t('templates.edit_description') : t('templates.create_description')
+        }
+      >
         <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
           <TabsList className="grid w-full grid-cols-2">
             <TabsTrigger value="basic">{t('templates.tabs.basic')}</TabsTrigger>
@@ -267,14 +253,14 @@ const TemplateEditDialog: React.FC<TemplateEditDialogProps> = ({
             {/* Category */}
             <div className="space-y-1.5">
               <Label htmlFor="template-category">{t('templates.form.category')}</Label>
-              <Select value={category} onValueChange={setCategory}>
-                <SelectTrigger id="template-category" data-testid="template-category-select">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="inbox">{t('templates.categories.inbox')}</SelectItem>
-                </SelectContent>
-              </Select>
+              <SelectField
+                value={category}
+                onValueChange={setCategory}
+                id="template-category"
+                data-testid="template-category-select"
+              >
+                <SelectItem value="inbox">{t('templates.categories.inbox')}</SelectItem>
+              </SelectField>
             </div>
 
             {/* Icon */}
@@ -340,7 +326,7 @@ const TemplateEditDialog: React.FC<TemplateEditDialogProps> = ({
             {t('common.save')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

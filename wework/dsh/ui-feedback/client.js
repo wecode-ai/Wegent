@@ -3,10 +3,10 @@ window.__ModuleLoader__.load({
   factory: () => ({
     inject: ['slots', 'wework'],
     apply(ctx) {
-      ctx.wework.menus.register(ctx, 'titlebar.actions', {
-        id: 'feedback.titlebar',
+      ctx.wework.menus.register(ctx, 'statusbar.actions', {
+        id: 'feedback.statusbar',
         command: 'feedback.open',
-        icon: 'message-square-warning',
+        icon: 'bug',
         testId: 'topnav-feedback-button',
       })
       ctx.slots.inject('wework.shell.overlay', () =>

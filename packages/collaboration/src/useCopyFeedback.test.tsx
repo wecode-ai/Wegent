@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { setupTestRoot } from './test/setupTestRoot'
+import { afterEach, expect, it, vi } from 'vitest'
 import { useCopyFeedback } from './useCopyFeedback'
 
 function CopyControl({
@@ -22,24 +22,14 @@ function CopyControl({
   )
 }
 
-let container: HTMLDivElement
-let root: Root
-
-beforeEach(() => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-
 afterEach(() => {
-  act(() => root.unmount())
-  container.remove()
   vi.useRealTimers()
 })
 
+const view = setupTestRoot('sync')
+
 function button() {
-  return container.querySelector('button')!
+  return view.container.querySelector('button')!
 }
 
 it('expires copied feedback but retains and retries failures', async () => {
@@ -48,7 +38,7 @@ it('expires copied feedback but retains and retries failures', async () => {
     .fn()
     .mockRejectedValueOnce(new Error('denied'))
     .mockResolvedValue(undefined)
-  await act(async () => root.render(<CopyControl copyText={copyText} />))
+  await view.render(<CopyControl copyText={copyText} />)
 
   await act(async () => button().click())
   expect(button().textContent).toBe('failed')
@@ -71,7 +61,7 @@ it('ignores a late completion from an earlier copy request', async () => {
         }),
     )
     .mockResolvedValueOnce(undefined)
-  await act(async () => root.render(<CopyControl copyText={copyText} />))
+  await view.render(<CopyControl copyText={copyText} />)
 
   await act(async () => button().click())
   await act(async () => button().click())

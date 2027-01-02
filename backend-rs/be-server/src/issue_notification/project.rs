@@ -7,7 +7,6 @@ use crate::{
     project_activity_comments::project_access_details_on,
 };
 use brz_http::RequestHttp;
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, MysqlRow, MysqlTransaction, MysqlTransactionService as Tx};
 use serde_json::{Value, json};
 use wegent_backend_persistence::sql_support::quote_sql_literal;
@@ -28,7 +27,7 @@ use wegent_project_coordination::{
 };
 
 fn missing_issue() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Issue not found in project")
+    FastApiError::not_found("Issue not found in project")
 }
 
 fn require_member(

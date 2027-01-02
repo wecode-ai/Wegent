@@ -9,14 +9,8 @@ import { Database, FileText, Loader2, MessageSquare } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Textarea } from '@/components/ui/textarea'
 import { useTranslation } from '@/hooks/useTranslation'
 import {
@@ -175,12 +169,11 @@ function PipelineNextStepDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[82vh] flex-col gap-4 overflow-hidden sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>{t('chat:pipeline.next_step_dialog.title')}</DialogTitle>
-          <DialogDescription>{t('chat:pipeline.next_step_dialog.description')}</DialogDescription>
-        </DialogHeader>
-
+      <DialogPanel
+        className="flex max-h-[82vh] flex-col gap-4 overflow-hidden sm:max-w-2xl"
+        heading={t('chat:pipeline.next_step_dialog.title')}
+        description={t('chat:pipeline.next_step_dialog.description')}
+      >
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
           <div className="space-y-2">
             <div className="text-sm font-medium text-text-primary">
@@ -263,7 +256,7 @@ function PipelineNextStepDialog({
               : t('chat:pipeline.next_step_dialog.confirm')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

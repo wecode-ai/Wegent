@@ -2,8 +2,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Open a publication and its first upload under the submitter lock.
+//! Open a publication or initialize a subsequent upload under the submitter lock.
+pub(super) mod change;
 mod input;
+pub(super) use input::revision;
 
 use super::{
     EPOCH_TIME, TERMINAL_PUBLICATION_STATUSES, detail::review::declarations, idempotency,
@@ -16,7 +18,6 @@ use crate::{
     plugin_release_publish::{uuid4, valid_slug, valid_version},
     transaction_outcome::{self, Completion},
 };
-use brz_http_server::StatusCode;
 use brz_mysql::{Json, MysqlTransaction};
 use chrono::{NaiveDateTime, Utc};
 use serde_json::{Value, json};
@@ -70,11 +71,11 @@ fn db_error(e: brz_mysql::MysqlError) -> FastApiError {
 }
 
 fn conflict(detail: &'static str) -> FastApiError {
-    FastApiError::detail(StatusCode::CONFLICT, detail)
+    FastApiError::conflict(detail)
 }
 
 fn invalid(detail: &'static str) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, detail)
+    FastApiError::unprocessable_entity(detail)
 }
 
 pub(super) fn event_id() -> String {
@@ -83,10 +84,7 @@ pub(super) fn event_id() -> String {
 
 // Lock in the same order as Legacy's create-revision path. The user lock also
 // serializes concurrent activations when there are no active rows to lock.
-async fn lock_active<T: MysqlTransaction>(
-    tx: &mut T,
-    user: i64,
-) -> Result<Vec<(i64,)>, FastApiError> {
+async fn lock_submitter(tx: &mut impl MysqlTransaction, user: i64) -> Result<(), FastApiError> {
     let owner: Option<(i64,)> = tx
         .fetch_optional("SELECT id FROM users WHERE id=? FOR UPDATE", (user,))
         .await
@@ -94,6 +92,13 @@ async fn lock_active<T: MysqlTransaction>(
     if owner.is_none() {
         return Err(FastApiError::not_found("Publication submitter not found"));
     }
+    Ok(())
+}
+
+async fn lock_active(
+    tx: &mut impl MysqlTransaction,
+    user: i64,
+) -> Result<Vec<(i64,)>, FastApiError> {
     let capacity = CAPACITY.ok_or_else(FastApiError::internal)?;
     let [published, withdrawn, closed] = TERMINAL_PUBLICATION_STATUSES;
     let active: Vec<(i64,)> = tx
@@ -105,8 +110,7 @@ async fn lock_active<T: MysqlTransaction>(
         .await
         .map_err(db_error)?;
     if active.len() >= capacity {
-        return Err(FastApiError::detail(
-            StatusCode::TOO_MANY_REQUESTS,
+        return Err(FastApiError::too_many_requests(
             "Too many active plugin publication requests",
         ));
     }
@@ -217,6 +221,7 @@ async fn initialize<T: MysqlTransaction>(
     input: &Value,
     source_date: NaiveDateTime,
 ) -> Result<Value, FastApiError> {
+    lock_submitter(tx, user).await?;
     let active = lock_active(tx, user).await?;
     let (plugin, mode) = source(tx, user, input).await?;
     if active.contains(&(plugin,)) {
@@ -238,27 +243,72 @@ async fn initialize<T: MysqlTransaction>(
         .await
         .map_err(db_error)?
         .last_insert_id as i64;
-    let revision = insert_revision(tx, request, user, input, source_date, now).await?;
+    start_upload(
+        tx,
+        Upload {
+            request,
+            plugin,
+            user,
+            number: 1,
+            mode: Some(mode),
+        },
+        input,
+        source_date,
+    )
+    .await
+}
+
+struct Upload {
+    request: i64,
+    plugin: i64,
+    user: i64,
+    number: i64,
+    mode: Option<&'static str>,
+}
+
+async fn start_upload(
+    tx: &mut impl MysqlTransaction,
+    upload: Upload,
+    input: &Value,
+    source_date: NaiveDateTime,
+) -> Result<Value, FastApiError> {
+    let Upload {
+        request,
+        plugin,
+        user,
+        number,
+        mode,
+    } = upload;
+    let now = Utc::now().naive_utc();
+    let revision = insert_revision(tx, request, number, user, input, source_date, now).await?;
     let staging = format!(
-        "plugins/publications/staging/{request}/1/{revision}-{}.zip",
+        "plugins/publications/staging/{request}/{number}/{revision}-{}.zip",
         input["snapshotSha256"].as_str().unwrap()
     );
     tx.execute(
         "UPDATE plugin_publication_requests r JOIN plugin_publication_revisions v ON v.request_id=r.id \
-         SET r.current_revision_id=v.id,v.staging_storage_key=? WHERE r.id=? AND v.id=?",
-        (staging, request, revision),
+         SET r.current_revision_id=v.id,r.current_revision=v.revision,r.aggregate_status='uploading', \
+         r.risk_level='none',r.updated_at=?,v.staging_storage_key=? WHERE r.id=? AND v.id=?",
+        (now, staging, request, revision),
     ).await.map_err(db_error)?;
-    tx.execute(
-        "INSERT INTO plugin_publication_events (revision_id,event_type,actor_type,actor_id,actor_name, \
-         message,payload_json,external_event_id,created_at) VALUES (?,'request.created','user',?,'', \
-         'Enterprise publication request created',?,?,?)",
-        (revision, user, Json(json!({"sourceMode":mode})), event_id(), now),
-    ).await.map_err(db_error)?;
-    let (url, expires) = issue_publication(request, 1, user)?;
+    let (kind, message, payload) = match mode {
+        Some(mode) => (
+            "request.created",
+            "Enterprise publication request created".to_owned(),
+            json!({"sourceMode":mode}),
+        ),
+        None => (
+            "revision.created",
+            format!("Publication revision {number} created"),
+            json!({}),
+        ),
+    };
+    record_event(tx, revision, user, kind, &message, payload).await?;
+    let (url, expires) = issue_publication(request, number, user)?;
     Ok(json!({
         "requestId": request,"sourcePluginId": plugin,"uploadUrl":url,"expiresAt":expires,
         "revision": {
-            "id":revision,"number":1,"requestedVersion":input["requestedVersion"],
+            "id":revision,"number":number,"requestedVersion":input["requestedVersion"],
             "snapshotSha256":input["snapshotSha256"],"sourceTreeSha256":null,"status":"uploading",
             "releaseNotes":input["releaseNotes"],"testNotes":input["testNotes"],
             "sourceUpdatedAt":(source_date != EPOCH_TIME).then(|| iso_datetime(source_date)),
@@ -268,9 +318,26 @@ async fn initialize<T: MysqlTransaction>(
     }))
 }
 
+async fn record_event(
+    tx: &mut impl MysqlTransaction,
+    revision: i64,
+    user: i64,
+    kind: &str,
+    message: &str,
+    payload: Value,
+) -> Result<(), FastApiError> {
+    tx.execute(
+        "INSERT INTO plugin_publication_events (revision_id,event_type,actor_type,actor_id,actor_name, \
+         message,payload_json,external_event_id,created_at) VALUES (?,?,'user',?,'',?,?,?,UTC_TIMESTAMP(6))",
+        (revision, kind,user,message,Json(payload),event_id()),
+    ).await.map_err(db_error)?;
+    Ok(())
+}
+
 async fn insert_revision<T: MysqlTransaction>(
     tx: &mut T,
     request: i64,
+    number: i64,
     user: i64,
     input: &Value,
     source_date: NaiveDateTime,
@@ -283,9 +350,9 @@ async fn insert_revision<T: MysqlTransaction>(
          release_notes,test_notes,source_updated_at,status,gitlab_project_id,gitlab_project_url,source_branch, \
          merge_request_iid,merge_request_url,merge_request_status,pipeline_id,pipeline_url,pipeline_status, \
          commit_sha,created_by_user_id,completed_at,created_at,updated_at) VALUES \
-         (?,1,?,?,?,'','','pending',?,?,'{}','[]',0,'[]',?,?,?,?,'uploading','','','',0,'','',0,'','','',?,?,?,?)",
+         (?,?,?,?,?,'','','pending',?,?,'{}','[]',0,'[]',?,?,?,?,'uploading','','','',0,'','',0,'','','',?,?,?,?)",
         (
-            request, input["sourceReleaseId"].as_i64().unwrap_or(0),
+            request, number,input["sourceReleaseId"].as_i64().unwrap_or(0),
             input["requestedVersion"].as_str().unwrap(), input["snapshotSha256"].as_str().unwrap(),
             input["filename"].as_str().unwrap(), input["sizeBytes"].as_i64().unwrap(),
             Json(&input["riskDeclaration"]), input["releaseNotes"].as_str().unwrap(),

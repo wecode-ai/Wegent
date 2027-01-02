@@ -110,10 +110,6 @@ fn patch(entry: &Value, current: &Value) -> Result<TaskUpdate, String> {
     serde_json::from_value(values).map_err(|error| error.to_string())
 }
 
-fn schedule(value: Option<&Value>) -> Option<Option<String>> {
-    value.map(|value| value.as_str().map(str::to_owned))
-}
-
 fn local(
     runtime: &TaskRuntime,
     context: &SpaceMcpRequestContext,
@@ -174,20 +170,19 @@ fn local(
                     project,
                     target["item_id"].as_str().ok_or("Missing Issue")?,
                     input,
-                    schedule(entry["patch"].get("start_at")),
-                    schedule(entry["patch"].get("due_at")),
+                    schedule_field(entry["patch"].get("start_at")),
+                    schedule_field(entry["patch"].get("due_at")),
                     Some(&receipt),
                 )
                 .map_err(|error| error.to_string())?,
         )
         .map_err(|error| error.to_string())?
     };
-    Ok(
-        json!({"request_id":entry["request_id"],"target":entry.get("target").cloned().unwrap_or_else(||json!({"space":space,"item_id":result["id"]})),"state":"succeeded","committed":true,"item_version":result.get("version"),"result":result}),
-    )
+    Ok(outcome(entry, space, result))
 }
 
-fn outcome(entry: &Value, space: &Value, value: Value) -> Value {
+fn outcome(entry: &Value, space: &Value, mut value: Value) -> Value {
+    expose_schedule(&mut value);
     json!({"request_id":entry["request_id"],"target":entry.get("target").cloned().unwrap_or_else(||json!({"space":space,"item_id":value["id"]})),"state":"succeeded","committed":true,"item_version":value.get("version"),"result":value})
 }
 

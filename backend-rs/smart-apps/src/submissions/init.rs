@@ -89,8 +89,7 @@ async fn tags(
         result.push(tag.to_owned());
     }
     if result.is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "At least one marketplace tag is required",
         ));
     }
@@ -103,10 +102,10 @@ async fn tags(
         })
         .collect();
     if !unknown.is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!("Unknown marketplace tags: {}", unknown.join(", ")),
-        ));
+        return Err(FastApiError::bad_request(format!(
+            "Unknown marketplace tags: {}",
+            unknown.join(", ")
+        )));
     }
     let disabled: Vec<&str> = result
         .iter()
@@ -120,13 +119,10 @@ async fn tags(
         })
         .collect();
     if !disabled.is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!(
-                "Disabled marketplace tags cannot be selected: {}",
-                disabled.join(", ")
-            ),
-        ));
+        return Err(FastApiError::bad_request(format!(
+            "Disabled marketplace tags cannot be selected: {}",
+            disabled.join(", ")
+        )));
     }
     Ok(result)
 }

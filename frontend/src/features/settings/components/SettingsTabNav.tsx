@@ -6,14 +6,8 @@
 
 import { useMemo } from 'react'
 
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectGroup, SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { useIsMobile } from '@/features/layout/hooks/useMediaQuery'
 import { SettingsResourceGuide } from '@/features/settings/components/SettingsResourceGuide'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -55,20 +49,20 @@ export function SettingsTabNav({ activeTab, onTabChange }: SettingsTabNavProps) 
   if (isMobile) {
     return (
       <div className="border-t border-border bg-surface px-4 py-2">
-        <Select value={activeTab} onValueChange={value => onTabChange(value as SettingsTabId)}>
-          <SelectTrigger className="h-11 w-full">
-            <SelectValue placeholder={t('sections.general')} />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectGroup>
-              {tabs.map(tab => (
-                <SelectItem key={tab.id} data-testid={`settings-mobile-${tab.id}`} value={tab.id}>
-                  {tab.label}
-                </SelectItem>
-              ))}
-            </SelectGroup>
-          </SelectContent>
-        </Select>
+        <SelectField
+          value={activeTab}
+          onValueChange={value => onTabChange(value as SettingsTabId)}
+          className="h-11 w-full"
+          placeholder={t('sections.general')}
+        >
+          <SelectGroup>
+            {tabs.map(tab => (
+              <SelectItem key={tab.id} data-testid={`settings-mobile-${tab.id}`} value={tab.id}>
+                {tab.label}
+              </SelectItem>
+            ))}
+          </SelectGroup>
+        </SelectField>
         {activeTab !== 'authorized-apps' && (
           <div className="mt-2">
             <SettingsResourceGuide />

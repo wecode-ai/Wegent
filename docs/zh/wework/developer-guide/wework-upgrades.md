@@ -18,6 +18,8 @@ sidebar_position: 61
 下文逐架构实际包验证规则在正式发版中适用于 macOS arm64 和 Windows x64；
 macOS x64 使用上述明确的架构等价规则。
 
+若候选提交与默认分支的 `.github/workflows` 内容不同，GitHub 可能要求额外权限才能创建历史标签。发布应用的管理员需在 GitHub 批准 Workflows 写权限。仅当版本标签不存在且候选提交是默认分支的祖先时，工作流才为这类变更申请单独的令牌，用于创建草稿和发布版本。上传资产与更新渠道仍使用仅有 Contents 写权限的令牌。
+
 继续使用既有 Electron YAML 和 `components-<channel>-<platform>-<arch>.json`，不更换发现地址、不改变原字段含义。组件清单新增 `upgradePolicy`，其中每个目标版本声明 `minSourceVersion`，并记录明确的来源版本、目标版本、交付包哈希及升级和回退 E2E 证据。
 
 旧客户端忽略新字段，继续直升旧清单中声明的最新版。路径约束从客户端包含新实现开始生效；不将改造前的旧版本纳入新 E2E 矩阵，也不把旧渠道固定到桥接版。

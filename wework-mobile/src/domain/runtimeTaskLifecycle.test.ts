@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { adaptRuntimeWorkListResponse } from './runtimeWorkAdapter'
 import type { RuntimeTaskAddress, RuntimeWorkListResponse } from '@/types/runtime'
 import {
   isRunningRuntimeEvent,
@@ -87,31 +88,116 @@ describe('RuntimeTaskLifecycleProjection', () => {
       const lifecycle = new RuntimeTaskLifecycleProjection()
       const key = runtimeTaskKey(address)
       if (projected) lifecycle.executorStarted(address)
-      const apply = lifecycle.observeStatus(key)
-      lifecycle.syncWork(workWithRunning(true), lifecycle.workVersion())
+      const history = lifecycle.transcriptRequested(address)
+      const apply = lifecycle.observeStatus(address)
+      lifecycle.syncWork(workWithRunning(true), lifecycle.workVersion(address.deviceId))
       expect(apply(false)).toBe(false)
+      expect(lifecycle.transcriptReceived(history, false)).toBe(false)
       expect(lifecycle.snapshot().has(key)).toBe(false)
     }
   )
+
+  it('accepts history started after the list request and keeps it isolated by device', () => {
+    const lifecycle = new RuntimeTaskLifecycleProjection()
+    const other = lifecycle.transcriptRequested({ ...address, deviceId: 'device-2' })
+    const list = lifecycle.workVersion(address.deviceId)
+    const newer = lifecycle.transcriptRequested(address)
+    lifecycle.syncWork(workWithRunning(true), list)
+    expect(lifecycle.transcriptReceived(newer, false)).toBe(true)
+    expect(lifecycle.transcriptReceived(other, false)).toBe(true)
+  })
 
   it('corrects a missed completion but protects a newer turn and pending send', () => {
     const lifecycle = new RuntimeTaskLifecycleProjection()
     const key = runtimeTaskKey(address)
     lifecycle.executorStarted(address, { id: 'first' })
-    const version = lifecycle.workVersion()
-    const old = lifecycle.observeStatus(key)
+    const version = lifecycle.workVersion(address.deviceId)
+    const old = lifecycle.observeStatus(address)
     lifecycle.executorStarted(address, { id: 'second' })
     expect(old(false)).toBe(false)
     expect(lifecycle.syncWork(workWithRunning(false), version)).toBe(false)
     expect(lifecycle.activeSubtaskId(address)).toBe('second')
-    expect(lifecycle.syncWork(workWithRunning(false), lifecycle.workVersion())).toBe(true)
+    expect(
+      lifecycle.syncWork(workWithRunning(false), lifecycle.workVersion(address.deviceId))
+    ).toBe(true)
     expect(lifecycle.activeSubtaskId(address)).toBeUndefined()
     const send = lifecycle.sendRequested(address)
-    const check = lifecycle.observeStatus(key)
-    expect(lifecycle.syncWork(workWithRunning(false), lifecycle.workVersion())).toBe(false)
+    const check = lifecycle.observeStatus(address)
+    expect(
+      lifecycle.syncWork(workWithRunning(false), lifecycle.workVersion(address.deviceId))
+    ).toBe(false)
     lifecycle.finishSend(send)
     expect(check(false)).toBe(false)
     expect(lifecycle.isRunning(key)).toBe(true)
+  })
+
+  it('keeps newer status, turn and send evidence across hidden list updates', () => {
+    let work: RuntimeWorkListResponse
+    const lifecycle = new RuntimeTaskLifecycleProjection(() => work)
+    const key = runtimeTaskKey(address)
+    const read = (running: boolean) => {
+      const version = lifecycle.workVersion(address.deviceId)
+      return () => {
+        work = adaptRuntimeWorkListResponse(
+          workWithRunning(running),
+          address.deviceId,
+          undefined,
+          version.onListed
+        )
+        lifecycle.recordWork(work, version)
+        lifecycle.syncHiddenWork(work, version)
+      }
+    }
+    const idle = read(false)
+    lifecycle.observeStatus(address)(true, true)
+    idle()
+    expect(lifecycle.isRunning(key, undefined, address)).toBe(true)
+    const older = read(false)
+    lifecycle.executorStarted(address, { id: 'next' })
+    older()
+    expect(lifecycle.activeSubtaskId(address)).toBe('next')
+    read(true)()
+    expect(lifecycle.activeSubtaskId(address)).toBe('next')
+    expect(lifecycle.runningOverride(key)).toBeUndefined()
+    read(false)()
+    expect(lifecycle.activeSubtaskId(address)).toBeUndefined()
+    expect(lifecycle.isRunning(key, undefined, address)).toBe(false)
+    const send = lifecycle.sendRequested(address)
+    read(false)()
+    expect(lifecycle.isRunning(key, undefined, address)).toBe(true)
+    lifecycle.finishSend(send)
+    read(false)()
+    expect(lifecycle.isRunning(key, undefined, address)).toBe(false)
+  })
+
+  it('orders a stop against an older list, a new turn and a later transcript', () => {
+    let work: RuntimeWorkListResponse
+    const lifecycle = new RuntimeTaskLifecycleProjection(() => work)
+    const read = () => {
+      const version = lifecycle.workVersion(address.deviceId)
+      return () => {
+        work = adaptRuntimeWorkListResponse(workWithRunning(false), address.deviceId)
+        lifecycle.recordWork(work, version)
+        return version
+      }
+    }
+    lifecycle.executorStarted(address)
+    const old = read()
+    const confirm = lifecycle.observeStop(address)
+    expect(confirm(old())).toBe(false)
+    const disputed = read()
+    lifecycle.observeStatus(address)(true, true)
+    expect(confirm(disputed())).toBe(false)
+    expect(lifecycle.isRunning(runtimeTaskKey(address))).toBe(true)
+    const delayed = read()
+    lifecycle.executorStarted(address, { id: 'next' })
+    expect(confirm(delayed())).toBe(false)
+    expect(lifecycle.activeSubtaskId(address)).toBe('next')
+    const latest = read()
+    const history = lifecycle.transcriptRequested(address)
+    expect(confirm(latest())).toMatchObject({ running: false })
+    expect(lifecycle.activeSubtaskId(address)).toBeUndefined()
+    expect(lifecycle.transcriptReceived(history, true)).toBe(true)
   })
 
   it('recognizes executor cancellation events as terminal', () => {

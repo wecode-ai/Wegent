@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path};
+use wegent_protocol::JsonFields;
 
 use serde_json::{Map, Value};
 
@@ -218,7 +219,7 @@ fn convert_mcp_servers_to_dict_with(
         Value::Array(servers) => {
             let mut normalized = BTreeMap::new();
             for server in servers {
-                let Some(name) = server.get("name").and_then(Value::as_str) else {
+                let Some(name) = server.get_str("name") else {
                     continue;
                 };
                 let Some(server_object) = server.as_object() else {
@@ -254,8 +255,7 @@ fn preserve_existing_mcp_headers(existing: &Value, incoming: &mut Value) {
         return;
     };
     if incoming_object
-        .get("headers")
-        .and_then(Value::as_object)
+        .get_object("headers")
         .is_some_and(|headers| !headers.is_empty())
     {
         return;
@@ -281,8 +281,7 @@ pub fn normalize_mcp_server_for_claude(server: &Value) -> Value {
         return server.clone();
     };
     let server_type = config
-        .get("type")
-        .and_then(Value::as_str)
+        .get_str("type")
         .map(|value| {
             if matches!(value, "streamable-http" | "streamable_http") {
                 "http"
@@ -357,7 +356,7 @@ pub fn normalize_mcp_server_for_claude(server: &Value) -> Value {
 }
 
 fn claude_mcp_timeout(config: &Map<String, Value>) -> Option<Value> {
-    if let Some(timeout) = config.get("timeout").and_then(Value::as_u64) {
+    if let Some(timeout) = config.get_u64("timeout") {
         return Some(Value::Number(
             mcp_timeout_milliseconds(timeout, TimeoutUnit::Auto).into(),
         ));
@@ -399,9 +398,8 @@ fn claude_system_prompt(request: &ExecutionRequest, primary_bot: Option<&Value>)
 
 fn task_model_id(primary_bot: Option<&Value>) -> Option<String> {
     let env = primary_bot?.get("agent_config")?.get("env")?.as_object()?;
-    env.get("model").and_then(Value::as_str)?;
-    env.get("model_id")
-        .and_then(Value::as_str)
+    env.get_str("model")?;
+    env.get_str("model_id")
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)

@@ -4,7 +4,7 @@
 
 use crate::http_compat::FastApiError;
 use crate::permissions::{EntityResolvers, ResolutionPurpose};
-use brz_http_server::{AuthFailure, AuthRequest, Authenticator, StatusCode};
+use brz_http_server::{AuthFailure, AuthRequest, Authenticator};
 use brz_mysql::FromMysqlRow;
 use brz_mysql::MysqlService;
 use serde::{Deserialize, Serialize};
@@ -179,9 +179,9 @@ async fn lookup(
     #[auth] _service: SitesDirectoryService,
     body: Lookup,
 ) -> Result<Value, FastApiError> {
-    let (username, mode, targets, purpose) = body.into_request().ok_or_else(|| {
-        FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid Sites department targets")
-    })?;
+    let (username, mode, targets, purpose) = body
+        .into_request()
+        .ok_or_else(|| FastApiError::bad_request("Invalid Sites department targets"))?;
     let result =
         lookup_targets(mysql, resolvers, redis.as_ref(), username, targets, purpose).await?;
     Ok(LookupResponse {
@@ -200,14 +200,11 @@ async fn lookup_targets(
     purpose: Purpose,
 ) -> Result<Vec<Target>, FastApiError> {
     let (namespaces, external) =
-        split_targets(targets, purpose, resolvers.contains("org_department")).ok_or_else(|| {
-            FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid Sites department targets")
-        })?;
+        split_targets(targets, purpose, resolvers.contains("org_department"))
+            .ok_or_else(|| FastApiError::bad_request("Invalid Sites department targets"))?;
     let ids = parse_ids(&namespaces)
         .filter(|_| !username.is_empty() && username.len() <= 255)
-        .ok_or_else(|| {
-            FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid Sites directory lookup")
-        })?;
+        .ok_or_else(|| FastApiError::bad_request("Invalid Sites directory lookup"))?;
     let actor: Option<Actor> = mysql
         .fetch_optional(
             "SELECT id FROM users WHERE user_name = ? AND is_active = true LIMIT 1",
@@ -509,6 +506,7 @@ mod tests {
 mod mysql_tests {
     use super::*;
     use crate::migrations::mysql_tests as migration_tests;
+    use brz_http_server::StatusCode;
     use brz_mysql::MysqlResult;
     use wegent_access::permissions::{EntityResolver, ResolutionPurpose};
 

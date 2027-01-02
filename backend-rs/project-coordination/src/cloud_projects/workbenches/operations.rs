@@ -23,10 +23,10 @@ use transport::{Gateway, local_inference};
 
 type ResultValue = Result<Value, FastApiError>;
 fn invalid() -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid application operation")
+    FastApiError::bad_request("Invalid application operation")
 }
 fn unavailable() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Resource unavailable")
+    FastApiError::not_found("Resource unavailable")
 }
 
 fn field<'a>(p: &'a Value, name: &str, max: usize) -> Result<&'a str, FastApiError> {

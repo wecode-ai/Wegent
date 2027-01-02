@@ -1,9 +1,12 @@
 use crate::local::app_ipc::AppIpcError;
 use serde_json::{json, Value};
-use std::sync::OnceLock;
+use std::sync::{LazyLock, OnceLock};
 
 pub(super) mod assistant_calendar;
 pub(super) mod assistants;
+
+pub(super) static CREATION_PROPERTIES: LazyLock<Value> =
+    LazyLock::new(super::creation_schema::creation_properties);
 
 fn text() -> Value {
     json!({"type":"string","minLength":1})
@@ -37,10 +40,14 @@ fn operation(
 }
 
 fn query_properties(search: bool) -> Value {
-    let mut properties = json!({"count":integer(1,100),"cursor":text(),"include_archived":{"type":"boolean","description":"Include archived standalone tasks/conversations. Set true when finding a missing, archived or accidentally deleted task."},"archived":boolean(),"workspace_path":text(),"project_id":text(),"belongs_to_project":boolean(),"execution_status":text(),
+    let mut properties = json!({"count":integer(1,100),"cursor":text(),
+        "include_archived":{"type":"boolean","description":"Set true to include both active and archived conversations. Check items[].archived before restoring a conversation."},
+        "archived":{"type":"boolean","description":"Filter to archived only (true) or non-archived only (false). Omit for a mixed list with include_archived=true."},
+        "workspace_path":text(),"project_id":text(),"belongs_to_project":boolean(),"execution_status":text(),
         "device_id":{"type":"string","minLength":1,"description":"Query only this owned device; resolve its ID from list_devices. Omit to query all sources."},
         "scope":{"type":"string","enum":["all","current_device"],"description":"Defaults to all: current device, cloud history and other owned devices."},
-        "updated_after":{"type":"string","format":"date-time"},"updated_before":{"type":"string","format":"date-time"}});
+        "updated_after":{"type":"string","format":"date-time","description":"Inclusive conversation update time in RFC 3339, e.g. 2026-01-01T00:00:00+08:00."},
+        "updated_before":{"type":"string","format":"date-time","description":"Exclusive conversation update time in RFC 3339."}});
     if search {
         properties["query"] = text();
         properties["match_by"] =
@@ -71,11 +78,11 @@ fn build_capabilities() -> Vec<Value> {
         operation("list_devices", "List the current user's personal execution devices. Returns identity, status, type and runtime capability. Defaults to online devices. Pass status explicitly to select other states, for example [\"online\",\"busy\"] for reachable devices.", json!({"status":{"type":"array","minItems":1,"items":text(),"default":["online"]},"device_type":text(),"name":text()}), &[], true),
         operation("list_projects", "List code project IDs, names and paths on one device. Use wework_space list_spaces for collaboration project spaces.", json!({"device_id":text(),"count":integer(1,100),"cursor":text()}), &[], true),
         operation("search_projects", "Search the code project catalog on one device by name or path. Use device_id from list_devices when the user names a remote device. Returns project IDs, names and paths.", json!({"query":text(),"match_by":{"enum":["name","path"]},"device_id":text(),"count":integer(1,100),"cursor":text()}), &["query","match_by"], true),
-        operation("resolve_model", "Resolve one model by name on a specific device. Returns the exact modelSelection needed by create_conversation, or explicit missing and ambiguous candidates. For ACP, select runtime acp and pass the exact provider instance ID as provider when known. For additional ACP candidates, pass next_cursor as cursor with the same device, name and provider.", json!({"device_id":text(),"name":text(),"cursor":{"type":"string","minLength":1,"maxLength":8192},"runtime":{"type":"string","enum":["codex","claude_code","acp"]},"provider":{"type":"string","minLength":1,"description":"Exact provider identifier reported by the execution device. For ACP this is the provider instance ID."}}), &["name"], true),
+        operation("resolve_model", "Resolve a model by name on device_id (defaults to this device). When resolution=unique, set create_conversation options.deviceId to device_id, options.runtime to model.runtime and options.modelSelection to model.selection unchanged. If model is null, check the name for missing results or narrow ambiguous candidates by runtime and provider. For ACP, use runtime=acp and pass next_cursor as cursor with the same device, name and provider to continue.", json!({"device_id":text(),"name":text(),"cursor":{"type":"string","minLength":1,"maxLength":8192},"runtime":{"type":"string","enum":CREATION_PROPERTIES["options"]["properties"]["runtime"]["enum"]},"provider":{"type":"string","minLength":1,"description":"Exact provider identifier reported by the execution device. For ACP this is the provider instance ID."}}), &["name"], true),
         operation("start_temporary_connection", "Request native approval to run a DSH connector from this task's workspace. Supply a relative directory containing package.json. If approval_required is returned, direct the owner to the connector confirmation in this conversation. After approval, discover the provider with list_connection_event_providers; do not submit the package again.", json!({"package_path":text()}), &["package_path"], false),
         operation("validate_connection_manifest", "Check the wework.connections declaration from a candidate DSH package.json using this device's connection protocol. Returns declared provider IDs. Does not run, install, or bind the plugin.", json!({"manifest":{"type":"object"}}), &["manifest"], true),
         operation("list_connection_event_providers", "List installed event providers with their IDs, names, resource kinds and availability. Pass provider_id to read one provider's query schema, event types and assistance before choosing match fields for a subscription.", json!({"provider_id":text()}), &[], true),
-        operation("list_connection_event_resources", "Discover resources using an installed provider's resourceQuerySchema. Pass the returned resource unchanged as source when subscribing. For delegated Git use kind repository and a serialized JSON object with only instance (https://host), repository and monitoredObjects (one object with entityKind and positive integer number). Put git_wait and head_sha only in subscribe_connection_events. For a one-shot wake in X minutes use provider_id wework/timer, kind delay, query X as text.", json!({"provider_id":text(),"kind":text(),"query":{"type":"string"},"cursor":text()}), &["provider_id","kind","query"], true),
+        operation("list_connection_event_resources", "Discover resources using an installed provider's resourceQuerySchema. Pass the returned resource unchanged as source when subscribing. For delegated Git use kind repository and a serialized JSON object with only instance (https://host), repository and monitoredObjects (one object with entityKind and positive integer number). Put git_wait and head_sha only in subscribe_connection_events. For a one-shot wake in X minutes use provider_id wework/timer, kind delay, query X as text.", json!({"provider_id":text(),"kind":text(),"query":{"type":"string","description":"For Git, serialize the resource query as a JSON string."},"cursor":text()}), &["provider_id","kind","query"], true),
         operation("subscribe_connection_events", "Arm a durable one-shot wait for THIS conversation. For a requested delay, discover wework/timer with kind delay and query in minutes, omit match and timeout_seconds, then yield. For external events discover providers/resources and read current state first; handle existing blockers immediately. For a PR/MR, discover that exact PR/MR and set git_wait:merge. One wait covers CI failures, final check results, merge conflicts even while CI is pending, and PR/MR closure or merge. Merge waits also wake on new review feedback. Once CI success is confirmed, pass settled_ci_sha to wait for further review feedback without repeating that success. The wait follows head changes and reuses any active wait for the same PR/MR. After wake, use a fresh wait if follow-up still requires waiting. Use git_wait:checks for terminal checks only, or git_wait:run for completion of a particular CI run. On GitHub a run wait can also wake on a conflict in the single PR associated with that exact run head. Pass source unchanged from discovery. Checks and run waits require a full 40-hex head_sha. Delegated Git waits require wait_for_event=true. Use the returned subscription_key to cancel or refresh. Omit match with git_wait. For other conditions, custom match maps RFC6901 event pointers to exact values; common fields are AND, optional $any contains OR alternatives of AND maps; a branch may contain $not with one exact comparison to exclude. Maximum 32 comparisons. continuation describes work after wake; it does not filter. A wake requires inspecting current checks, reviews and protection rules; it never proves merge readiness or grants permission. On connection.wait_timeout inspect current state and, if still pending, resubscribe with a new subscription_key. timeout_seconds overrides the default 30 minutes per wait. wait_for_event=true blocks an active Goal. After arming, confirm current state once to close the activation gap; if satisfied handle it and cancel only the corresponding wait if still armed, otherwise finish the turn. Do not poll. Owning device must remain running. Reuse subscription_key for idempotency; use a new key after delivery.", json!({"subscription_key":text(),"source":{"type":"object"},"git_wait":{"type":"string","enum":["merge","checks","run"]},"head_sha":{"type":"string","pattern":"^[a-fA-F0-9]{40}$"},"settled_ci_sha":{"type":"string","pattern":"^[a-fA-F0-9]{40}$"},"match":{"type":"object","maxProperties":32},"continuation":text(),"timeout_seconds":integer(1,u32::MAX.into()),"wait_for_event":boolean()}), &["subscription_key","source","continuation"], false),
         operation("list_connection_event_subscriptions", "Read this conversation's event subscriptions, delivery state and collection failures. Do not poll this tool while waiting; the host wakes the session.", json!({}), &[], true),
         operation("cancel_connection_event_subscription", "Cancel this conversation's event subscription. Does not resume a Goal or override a user pause.", json!({"subscription_key":text()}), &["subscription_key"], false),
@@ -84,10 +91,10 @@ fn build_capabilities() -> Vec<Value> {
         operation("get_conversation", "Read conversation metadata, original workspace, model, origin, PR bindings, queue and execution state.", id(), &["conversation_id"], true),
         operation("read_conversation", "Read conversation history using a current-turn reference or a native or cloud conversation ID. Read the latest page first, then pass next_cursor with the same ID to read older messages.", json!({"conversation_id":text(),"count":integer(1,200),"cursor":text()}), &["conversation_id"], true),
         operation("continue_conversation", "Send a message to the original native conversation and workspace, including other owned devices permitted by existing device policy. Queues when busy. Supply a stable request_key to prevent duplicate delivery, including repeated CI failures.", json!({"conversation_id":text(),"message":text(),"request_key":text(),"queue_if_busy":boolean()}), &["conversation_id","message","request_key"], false),
-        operation("create_conversation", "Use for scenario 2, a user-owned independent Wework task. Create a conversation with composer options for an explicit target device, runtime, model, workspace and optional project/Issue binding. The user can open and continue this task directly. For assistant-owned delegated work whose result must return to this conversation, use wework_stand_in.create_task when that tool is available. Returns the actual target conversation address.", super::creation_schema::creation_properties(), &["message"], false),
+        operation("create_conversation", "Use for scenario 2, a user-owned independent Wework task. Create a conversation with composer options for an explicit target device, runtime, model, workspace and optional project/Issue binding. The user can open and continue this task directly. For assistant-owned delegated work whose result must return to this conversation, use wework_stand_in.create_task when that tool is available. Returns the actual target conversation address.", CREATION_PROPERTIES.clone(), &["message"], false),
         operation("bind_change_request", "Persist an explicit PR/MR URL binding to a conversation. Use only a confirmed relationship.", json!({"conversation_id":text(),"url":text(),"remove":boolean()}), &["conversation_id","url"], false),
         operation("find_conversations_by_change_request", "Find confirmed conversation bindings by canonical PR/MR URL. Returns unique, missing or ambiguous; never guesses from a branch.", json!({"url":text()}), &["url"], true),
-        operation("get_operation", "Read a message operation receipt and current target execution state. Accepted delivery is distinct from execution completion.", json!({"operation_id":text()}), &["operation_id"], true),
+        operation("get_operation", "Read a message operation receipt by operation_id. A successful lookup can report pending or needs_attention. Inspect the original conversation before sending again. Accepted delivery does not confirm execution.", json!({"operation_id":text()}), &["operation_id"], true),
         operation("rename_conversation", "Rename a conversation using the same handler as the Wework UI.", json!({"conversation_id":text(),"title":text()}), &["conversation_id","title"], false),
         operation("archive_conversation", "Archive a conversation.", id(), &["conversation_id"], false),
         operation("unarchive_conversation", "Restore an archived conversation on this device using the existing unarchive workflow. In recovery interactions, let users select a matching archived conversation and restore it; offer opening the conversation after accepted is true. Navigation alone does not restore it.", id(), &["conversation_id"], false),
@@ -142,118 +149,31 @@ fn build_capabilities() -> Vec<Value> {
     ops
 }
 
-pub(crate) fn validate_arguments(name: &str, arguments: &Value) -> Result<(), AppIpcError> {
-    let definition = capabilities()
-        .iter()
-        .find(|op| op["name"] == name)
-        .ok_or_else(|| AppIpcError::new("not_found", "Unknown Wework capability"))?;
-    use super::event_arguments::{schema_error, Step};
-    let schema = &definition["inputSchema"];
-    validate_schema(schema, arguments).map_err(|error| match name {
-        "list_connection_event_resources" => schema_error(Step::Discover, schema, arguments),
-        "subscribe_connection_events" => schema_error(Step::Subscribe, schema, arguments),
-        _ => error,
+pub(super) fn capability(name: &str) -> Result<&'static Value, AppIpcError> {
+    static INDEX: LazyLock<crate::tool_schema::Index> =
+        LazyLock::new(|| crate::tool_schema::index(capabilities()));
+    INDEX.get(name).copied().ok_or_else(|| {
+        AppIpcError::not_found(
+            "Unknown Wework capability. Use an exact name from the current tool list.",
+        )
     })
 }
 
-pub(super) fn validate_tool_arguments(name: &str, arguments: &Value) -> Result<(), AppIpcError> {
-    let schema = match name {
-        "list_capabilities" => {
-            json!({"type":"object","properties":{},"additionalProperties":false})
-        }
-        "describe_capability" => {
-            json!({"type":"object","properties":{"name":text()},"required":["name"],"additionalProperties":false})
-        }
-        "invoke_capability" => {
-            json!({"type":"object","properties":{"name":text(),"arguments":{"type":"object"}},"required":["name","arguments"],"additionalProperties":false})
-        }
-        _ => return validate_arguments(name, arguments),
-    };
-    validate_schema(&schema, arguments)
+pub(crate) fn validate_arguments(name: &str, arguments: &Value) -> Result<(), AppIpcError> {
+    validate(capability(name)?, arguments)
 }
 
-fn validate_schema(schema: &Value, arguments: &Value) -> Result<(), AppIpcError> {
-    if matches_schema(schema, arguments) {
-        Ok(())
-    } else {
-        Err(AppIpcError::new(
-            "bad_request",
-            "Arguments do not match the capability's inputSchema",
-        ))
-    }
+pub(super) fn validate(definition: &Value, arguments: &Value) -> Result<(), AppIpcError> {
+    use super::event_arguments::Step;
+    crate::tool_schema::validate_control(&definition["inputSchema"], arguments).map_err(|problem| {
+        match definition["name"].as_str() {
+            Some("list_connection_event_resources") => Step::Discover.invalid(problem),
+            Some("subscribe_connection_events") => Step::Subscribe.invalid(problem),
+            _ => AppIpcError::bad_request(problem),
+        }
+    })
 }
 
-// Validate the schema vocabulary used by this fixed application catalog.
 pub(crate) fn matches_schema(schema: &Value, value: &Value) -> bool {
-    if schema
-        .get("const")
-        .is_some_and(|expected| expected != value)
-        || schema["enum"]
-            .as_array()
-            .is_some_and(|allowed| !allowed.contains(value))
-        || schema["oneOf"].as_array().is_some_and(|choices| {
-            choices
-                .iter()
-                .filter(|choice| matches_schema(choice, value))
-                .count()
-                != 1
-        })
-    {
-        return false;
-    }
-    if let Some(types) = schema["type"].as_array() {
-        return types.iter().any(|kind| {
-            let mut variant = schema.clone();
-            variant["type"] = kind.clone();
-            matches_schema(&variant, value)
-        });
-    }
-    match schema["type"].as_str() {
-        Some("string") => value.as_str().is_some_and(|s| {
-            s.chars().count() >= schema["minLength"].as_u64().unwrap_or(0) as usize
-                && s.chars().count() <= schema["maxLength"].as_u64().unwrap_or(u64::MAX) as usize
-                && (schema["minLength"].as_u64().unwrap_or(0) == 0 || !s.trim().is_empty())
-                && (schema["format"] != "date-time"
-                    || chrono::DateTime::parse_from_rfc3339(s).is_ok())
-        }),
-        Some("boolean") => value.is_boolean(),
-        Some("null") => value.is_null(),
-        Some("array") => value.as_array().is_some_and(|items| {
-            items.len() >= schema["minItems"].as_u64().unwrap_or(0) as usize
-                && items.len() <= schema["maxItems"].as_u64().unwrap_or(u64::MAX) as usize
-                && items.iter().all(|item| {
-                    schema
-                        .get("items")
-                        .is_none_or(|spec| matches_schema(spec, item))
-                })
-        }),
-        Some("integer") => value.as_u64().is_some_and(|n| {
-            n >= schema["minimum"].as_u64().unwrap_or(0)
-                && n <= schema["maximum"].as_u64().unwrap_or(u64::MAX)
-        }),
-        Some("object") | None
-            if schema.get("properties").is_some() || schema["type"] == "object" =>
-        {
-            let Some(fields) = value.as_object() else {
-                return false;
-            };
-            schema["required"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .all(|key| fields.contains_key(key))
-                && fields
-                    .iter()
-                    .all(|(key, child)| match schema["properties"].get(key) {
-                        Some(spec) => matches_schema(spec, child),
-                        None if schema["additionalProperties"].is_object() => {
-                            matches_schema(&schema["additionalProperties"], child)
-                        }
-                        None => schema["additionalProperties"] != false,
-                    })
-        }
-        None => true,
-        _ => false,
-    }
+    crate::tool_schema::validate_control(schema, value).is_ok()
 }

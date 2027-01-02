@@ -5,6 +5,7 @@
 //! `create_streaming_response`'s response-side state machine: turns the
 //! `raw_chat_stream` chunks into OpenAI Responses SSE frames.
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use wegent_protocol::JsonFields;
 
 use brz_http_server::Bytes;
 use serde_json::{Map, Value, json};
@@ -470,7 +471,7 @@ impl ResponseState {
     }
 
     fn block_created(&mut self, queue: &mut VecDeque<Bytes>, block: Value) {
-        let Some(block_id) = block.get("id").and_then(Value::as_str) else {
+        let Some(block_id) = block.get_str("id") else {
             return;
         };
         self.close_reasoning();
@@ -518,7 +519,7 @@ impl ResponseState {
             return;
         };
         for block in blocks {
-            let Some(block_id) = block.get("id").and_then(Value::as_str) else {
+            let Some(block_id) = block.get_str("id") else {
                 continue;
             };
             if self.response_blocks.contains_key(block_id) {
@@ -718,13 +719,12 @@ impl ResponseState {
 fn shell_call_item(call_id: &str, name: &str, arguments: &Value, status: &str) -> Value {
     let mut action = Map::new();
     let commands = arguments
-        .get("command")
-        .and_then(Value::as_str)
+        .get_str("command")
         .filter(|command| !command.is_empty())
         .map(|command| json!([command]))
         .unwrap_or_else(|| json!([]));
     action.insert("commands".into(), commands);
-    if let Some(timeout) = arguments.get("timeout_seconds").and_then(Value::as_i64)
+    if let Some(timeout) = arguments.get_i64("timeout_seconds")
         && timeout > 0
     {
         action.insert("timeout_ms".into(), json!(timeout * 1000));
@@ -765,11 +765,7 @@ mod tests {
                 let rest = text.strip_prefix("data: ").expect("data prefix");
                 let rest = rest.strip_suffix("\n\n").expect("frame suffix");
                 let value: Value = serde_json::from_str(rest).expect("json");
-                value
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string()
+                value.get_str("type").unwrap_or_default().to_string()
             })
             .collect()
     }

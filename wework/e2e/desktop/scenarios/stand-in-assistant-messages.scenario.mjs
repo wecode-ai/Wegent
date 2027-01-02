@@ -7,6 +7,7 @@ import {
   chooseStandInExecutionDevice,
   assertStandInAccountDevice,
 } from '../modules/stand-in-instance-flows.mjs'
+import { configureAssistantModel } from '../modules/stand-in-profile-navigation.mjs'
 import { createCloudDeviceRpcClient } from '../modules/stand-in-cloud-cold-start.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
 import { until } from '../modules/plugin-regression-fixture.mjs'
@@ -105,6 +106,11 @@ export function createDesktopScenario({
         assertStandInAccountDevice(1, CLOUD_DEVICE_ID, uiTimeoutMs, cloud)
       )
       await control.command('waitFor', CHAT)
+      await configureAssistantModel(control, {
+        chat: CHAT,
+        deviceRpc: remote.call,
+        timeoutMs: uiTimeoutMs,
+      })
       await send(control, START)
       await control.command('waitFor', CHAT, {
         text: '会议纪要接收会话已就绪。',

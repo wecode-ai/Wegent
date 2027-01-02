@@ -6,7 +6,12 @@ import { verifyPerformanceRecording } from '../modules/performance-recording.mjs
 import { createRepairWeWorkFlow } from '../modules/repair-wework.mjs'
 
 import { verifyWorkbenchBackgroundSurfaces } from '../modules/appearance-flows.mjs'
-import { ACTIVE_COMPOSER_SELECTOR } from '../modules/shared.mjs'
+import {
+  ACTIVE_COMPOSER_SELECTOR,
+  ACTIVE_WORKBENCH_SELECTOR,
+  DEFAULT_STEP_TIMEOUT_MS,
+} from '../modules/shared.mjs'
+import { waitForValue } from '../modules/wait.mjs'
 
 const STORAGE_ENTRIES = {
   'wework.e2e.renderer-storage.model': 'model-config',
@@ -14,6 +19,24 @@ const STORAGE_ENTRIES = {
   'wework.e2e.renderer-storage.layout': 'layout-state',
 }
 const UNSENT_DRAFT = 'WEWORK_RENDERER_STORAGE_UNSENT_DRAFT'
+const HOME = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="desktop-empty-composer-frame"]`
+const GUIDE = `${HOME} [data-testid="home-guide-toggle"]`
+
+async function verifyGuideWithRestoredDraft(control) {
+  await control.command('clickWhenEnabled', `${GUIDE}[aria-expanded="false"]`, { visible: true })
+  const edit = `${HOME} [data-testid="home-guide-edit"]`
+  await control.command('waitFor', edit, { visible: true })
+  await control.command('focus', edit)
+  await control.command('clickWhenEnabled', edit)
+  await waitForValue(
+    () => control.command('getActiveElementTestId', 'body'),
+    id => id === 'chat-message-input',
+    'The guide did not return focus to the restored draft',
+    DEFAULT_STEP_TIMEOUT_MS
+  )
+  assert.equal(await control.command('getValue', ACTIVE_COMPOSER_SELECTOR), UNSENT_DRAFT)
+  await control.command('clickWhenEnabled', GUIDE)
+}
 
 async function verifyComposerDraftRecovery({ control, restartDesktopApp, uiTimeoutMs }) {
   await control.command('click', '[data-testid="new-chat-button"]')
@@ -40,6 +63,7 @@ async function verifyComposerDraftRecovery({ control, restartDesktopApp, uiTimeo
     UNSENT_DRAFT,
     'The active blank-chat draft was not restored after a forced restart'
   )
+  await verifyGuideWithRestoredDraft(control)
   await control.command('fill', ACTIVE_COMPOSER_SELECTOR, { value: '' })
 }
 

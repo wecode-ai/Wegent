@@ -19,7 +19,8 @@ import './toolbar.css'
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { useMemo, type ReactNode } from 'react'
+import { useMemo, useState, type ComponentPropsWithoutRef, type ReactNode } from 'react'
+import { useHorizontalScrollFade } from '../dom-events'
 import type { CollaborationTranslate } from '../i18n'
 import {
   KanbanBoard,
@@ -36,6 +37,12 @@ import type {
   ProjectBoardSortLabels,
 } from './projectBoardSorting'
 import type { ProjectBoardGroupBy } from './useProjectBoardState'
+
+function BoardToolbarTrack({ className, ...props }: ComponentPropsWithoutRef<'div'>) {
+  const [track, setTrack] = useState<HTMLDivElement | null>(null)
+  useHorizontalScrollFade(track)
+  return <div {...props} ref={setTrack} className={classNames('horizontal-scroll-fade', className)} />
+}
 
 function classNames(
   ...values: Array<string | false | null | undefined>
@@ -396,7 +403,7 @@ export function ProjectBoardBody<TItem>({
       ) : (
         <div className="project-board-toolbar flex min-w-0 shrink-0 items-center gap-1 pb-3">
           {/* Keep keyboard focus rings inside the scrollport without moving the controls. */}
-          <div
+          <BoardToolbarTrack
             data-testid="cloud-board-toolbar"
             className="scrollbar-none -my-1 flex min-w-0 flex-1 scroll-px-1 items-center gap-2 overflow-x-auto overscroll-x-contain py-1 pl-6 pr-1 last:pr-6"
             onFocus={({ currentTarget, target }) => {
@@ -415,6 +422,7 @@ export function ProjectBoardBody<TItem>({
             localProjectFilter.options.length > 0 ? (
               <SelectField
                 testId="cloud-local-project-filter"
+                density="compact"
                 accessibleLabel={localProjectFilter.ariaLabel}
                 value={normalizeSelectValue(localProjectFilter.activeId)}
                 onChange={(value) => {
@@ -445,6 +453,7 @@ export function ProjectBoardBody<TItem>({
               <span className="inline-flex shrink-0">
                 <SelectField
                   testId="cloud-board-group-filter"
+                  density="compact"
                   accessibleLabel={translate('todo.board_filter_group')}
                   value={normalizeSelectValue(state.groupFilter)}
                   onChange={state.setGroupFilter}
@@ -481,6 +490,7 @@ export function ProjectBoardBody<TItem>({
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-secondary" />
               <ControlInput
                 data-testid="cloud-board-search"
+                density="compact"
                 value={state.query}
                 onChange={(event) => state.setQuery(event.target.value)}
                 placeholder={searchPlaceholder}
@@ -544,7 +554,7 @@ export function ProjectBoardBody<TItem>({
               {renderBoardSettingsAction?.()}
               {viewNavigation}
             </div>
-          </div>
+          </BoardToolbarTrack>
           {toolbarAction && (
             <div
               data-testid="project-board-toolbar-action"

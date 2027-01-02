@@ -7,7 +7,7 @@
 
 use super::{KindRecord, KindStore, TeamsState, check_group};
 use crate::http_compat::FastApiError;
-use brz_http_server::{Query, StatusCode};
+use brz_http_server::Query;
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult, MysqlTransaction};
 use brz_redis::{Redis, RedisService};
 use serde::{Deserialize, Serialize};
@@ -77,8 +77,7 @@ impl Confirmation {
         if self.force == Some(true) && self.confirm_name.as_deref() == Some(name) {
             return Ok(());
         }
-        Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        Err(FastApiError::conflict(
             "Deleting an agent requires force=true and the current technical name",
         ))
     }
@@ -154,6 +153,7 @@ async fn remove(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
     use wegent_backend_test_support::mysql_rows::{MysqlRows, Value as Cell};
 
     #[test]

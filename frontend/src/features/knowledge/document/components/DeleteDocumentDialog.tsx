@@ -4,14 +4,8 @@
 
 'use client'
 
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-  DialogDescription,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { useDeleteConfirmation } from '../hooks/useDeleteConfirmation'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -46,11 +40,10 @@ export function DeleteDocumentDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{t('knowledge:document.document.delete')}</DialogTitle>
-          <DialogDescription>{t('knowledge:document.document.confirmDelete')}</DialogDescription>
-        </DialogHeader>
+      <DialogPanel
+        heading={t('knowledge:document.document.delete')}
+        description={t('knowledge:document.document.confirmDelete')}
+      >
         {document && (
           <div className="py-4">
             <p className="text-text-primary font-medium">{document.name}</p>
@@ -85,7 +78,7 @@ export function DeleteDocumentDialog({
                 : t('common:actions.delete')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use brz_redis::{
     EncodeRedisArg, EncodeRedisArgs, ErrorKind, FromRedisBulk, Redis, RedisBytes, RedisError,
-    RedisResult, RedisValues,
+    RedisResult,
 };
 
 use super::*;
@@ -39,6 +39,7 @@ impl GateRedis {
 }
 
 impl Redis for GateRedis {
+    wegent_backend_test_support::redis_stubs!(set, mget, del_many, pfcount, hget, hmget);
     async fn get<K, R>(&self, _key: K) -> RedisResult<Option<R>>
     where
         K: EncodeRedisArg + Send,
@@ -58,57 +59,6 @@ impl Redis for GateRedis {
             GateGet::Fail => Err(RedisError::new(ErrorKind::ClientError, "stub read failure")),
         }
     }
-
-    async fn set<K, V>(&self, _key: K, _value: V) -> RedisResult<()>
-    where
-        K: EncodeRedisArg + Send,
-        V: EncodeRedisArg + Send,
-    {
-        Ok(())
-    }
-
-    async fn mget<K, R>(&self, _keys: K) -> RedisResult<Vec<Option<R>>>
-    where
-        K: EncodeRedisArgs + Send,
-        R: FromRedisBulk + Send,
-    {
-        Ok(Vec::new())
-    }
-
-    async fn del_many<K>(&self, _keys: K) -> RedisResult<i64>
-    where
-        K: EncodeRedisArgs + Send,
-    {
-        Ok(0)
-    }
-
-    async fn pfcount<K>(&self, _keys: K) -> RedisResult<i64>
-    where
-        K: EncodeRedisArgs + Send,
-    {
-        Ok(0)
-    }
-
-    async fn hget<K, F, R>(&self, _key: K, _field: F) -> RedisResult<Option<R>>
-    where
-        K: EncodeRedisArg + Send,
-        F: EncodeRedisArg + Send,
-        R: FromRedisBulk + Send,
-    {
-        Ok(None)
-    }
-
-    async fn hmget<K, F, R>(&self, _key: K, _fields: F) -> RedisResult<RedisValues<R>>
-    where
-        K: EncodeRedisArg + Send,
-        F: EncodeRedisArgs + Send,
-        R: FromRedisBulk + Send,
-    {
-        Err(RedisError::new(
-            ErrorKind::ClientError,
-            "stub does not serve HMGET",
-        ))
-    }
 }
 
 /// A `Redis` stub that records the identity-lock commands it serves.
@@ -119,6 +69,7 @@ struct LockRedis {
 }
 
 impl Redis for LockRedis {
+    wegent_backend_test_support::redis_stubs!(mget, del_many, pfcount, hget, hmget);
     async fn get<K, R>(&self, _key: K) -> RedisResult<Option<R>>
     where
         K: EncodeRedisArg + Send,
@@ -158,49 +109,6 @@ impl Redis for LockRedis {
     {
         self.events.lock().unwrap().push("release");
         R::from_redis_value(&brz_redis::Value::Int(1))
-    }
-
-    async fn mget<K, R>(&self, _keys: K) -> RedisResult<Vec<Option<R>>>
-    where
-        K: EncodeRedisArgs + Send,
-        R: FromRedisBulk + Send,
-    {
-        Ok(Vec::new())
-    }
-
-    async fn del_many<K>(&self, _keys: K) -> RedisResult<i64>
-    where
-        K: EncodeRedisArgs + Send,
-    {
-        Ok(0)
-    }
-
-    async fn pfcount<K>(&self, _keys: K) -> RedisResult<i64>
-    where
-        K: EncodeRedisArgs + Send,
-    {
-        Ok(0)
-    }
-
-    async fn hget<K, F, R>(&self, _key: K, _field: F) -> RedisResult<Option<R>>
-    where
-        K: EncodeRedisArg + Send,
-        F: EncodeRedisArg + Send,
-        R: FromRedisBulk + Send,
-    {
-        Ok(None)
-    }
-
-    async fn hmget<K, F, R>(&self, _key: K, _fields: F) -> RedisResult<RedisValues<R>>
-    where
-        K: EncodeRedisArg + Send,
-        F: EncodeRedisArgs + Send,
-        R: FromRedisBulk + Send,
-    {
-        Err(RedisError::new(
-            ErrorKind::ClientError,
-            "stub does not serve HMGET",
-        ))
     }
 }
 
@@ -423,6 +331,7 @@ fn registration_fingerprints_trim_the_source_fields() {
 #[test]
 fn the_registration_ack_carries_the_canonical_route_id() {
     let ack = serde_json::to_value(RegisterAck {
+        server_time_ms: 123,
         success: true,
         device_id: "reported-device",
         device_route_id: "canonical-route",
@@ -438,6 +347,7 @@ fn the_registration_ack_carries_the_canonical_route_id() {
             "device_route_id": "canonical-route",
             "device_type": "cloud",
             "device_record_id": 42,
+            "server_time_ms": 123,
         })
     );
 }

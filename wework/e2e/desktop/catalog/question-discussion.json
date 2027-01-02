@@ -3,5 +3,12 @@
   "order": 130050,
   "scenario": "./scenarios/question-discussion.scenario.mjs",
   "scenarioOnly": true,
+  "paths": [
+    "wework/src/components/layout/WorkbenchAwayMode.tsx",
+    "wework/electron/src/host/away-mode-controller.ts",
+    "wework/electron/src/shared/away-mode.ts",
+    "wework/electron/src/host/system-sleep-controller.ts",
+    "executor/crates/model-proxy/src/away_mode.rs"
+  ],
   "ci": { "core": { "order": 79500, "shard": 10, "position": 2500 } }
 }

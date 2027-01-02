@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Request models and document merging for project-owned collaboration groups.
-use brz_http_server::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -379,8 +378,7 @@ impl Input {
                     != Member::deserialize(&old.leader).map_err(|_| FastApiError::internal())?
                 || members != old_members(old)?
             {
-                return Err(FastApiError::detail(
-                    StatusCode::CONFLICT,
+                return Err(FastApiError::conflict(
                     "Update the personal team or its project Agent bindings to change the roster",
                 ));
             }

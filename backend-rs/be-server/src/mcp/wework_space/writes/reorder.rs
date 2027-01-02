@@ -207,7 +207,6 @@ async fn reorder_loop_items(
     #[auth] user: wegent_identity::flexible_auth::FlexibleUser,
     body: Value,
 ) -> Result<Value, FastApiError> {
-    use brz_http_server::StatusCode;
     let items = execute(
         mysql,
         auth_config,
@@ -223,9 +222,7 @@ async fn reorder_loop_items(
         "TODO not found" | NOT_FOUND => FastApiError::not_found(reason),
         "Invalid reorder request"
         | "TODO not found in lane"
-        | "Reorder requires a local Issue provider" => {
-            FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, reason)
-        }
+        | "Reorder requires a local Issue provider" => FastApiError::unprocessable_entity(reason),
         _ => FastApiError::internal(),
     })?;
     Ok(json!({"items":items}))

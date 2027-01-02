@@ -4,31 +4,27 @@ import type { CollaborationTranslate } from '../i18n'
 import type { ModelSelectorProps } from './model-selector-types'
 import {
   desktopFastModeState,
-  isCloudModel,
+  modelSource,
   isVisibleModelSelectorControl,
 } from './model-selector-utils'
 import {
   getControlsForModel,
   getSelectedReasoningOption,
-  isCodexOfficialModel,
   type ModelControlConfig,
 } from './model-ui'
 import { persistentModeControl } from './PersistentModeButton'
 
-export function isStandaloneHarnessModel(model: UnifiedModel) {
-  return model.runtime?.family === 'acp' || model.runtime?.family === 'claude_code'
-}
-
 function sourceLabel(model: UnifiedModel | null, t: CollaborationTranslate) {
   if (!model) return
-  if (isCodexOfficialModel(model))
+  const source = modelSource(model)
+  if (source === 'account')
     return t('workbench.model_source_local_chatgpt', '本机 ChatGPT 账户')
-  if (isCloudModel(model)) return t('workbench.model_source_cloud', '云端模型')
-  if (isStandaloneHarnessModel(model)) {
+  if (source === 'cloud') return t('workbench.model_source_cloud', '云端模型')
+  if (source === 'executor') {
     const label = model.config?.harnessProviderLabel
     return (
       (typeof label === 'string' && label.trim()) ||
-      t('workbench.model_source_native_harnesses', '本机会话工具')
+      t('workbench.model_source_native_harnesses', '原生模型')
     )
   }
   return t('workbench.model_source_custom', '自定义模型')
@@ -43,8 +39,9 @@ export function useModelSelectorControls(
   persistentModeEnabled: boolean,
   t: CollaborationTranslate
 ) {
+  const hasOptions = Boolean(selectOption)
   const { controlsAboveFamilies, controlsBelowModels } = useMemo(() => {
-    const controls = selectOption
+    const controls = hasOptions
       ? model
         ? getControlsForModel(model)
         : (familyControls ?? [])
@@ -56,7 +53,7 @@ export function useModelSelectorControls(
         control => model && control.scope === 'model' && control.placement === 'belowModels'
       ),
     }
-  }, [familyControls, model, selectOption])
+  }, [familyControls, model, hasOptions])
   const reasoningControl = controlsAboveFamilies.find(control => control.id === 'reasoning')
   const speedControl = controlsBelowModels.find(control => control.id === 'speed')
   const reasoning = getSelectedReasoningOption(model, options)

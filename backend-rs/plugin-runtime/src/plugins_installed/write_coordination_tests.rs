@@ -778,6 +778,13 @@ struct RevisionTransaction {
 }
 
 impl MysqlTransaction for RevisionTransaction {
+    wegent_backend_test_support::mysql_read_stubs! {
+        transaction;
+        fetch_optional => panic!("revision validation must use affected rows"),
+        fetch_one => panic!("unexpected fetch_one"),
+        fetch => futures_util::stream::once(async { panic!("unexpected streaming query") }),
+    }
+
     async fn execute<S: AsRef<str> + Send, A: MysqlArgs + Send>(
         &mut self,
         sql: S,
@@ -813,24 +820,6 @@ impl MysqlTransaction for RevisionTransaction {
         })
     }
 
-    async fn fetch_optional<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<Option<T>>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        panic!("revision validation must use affected rows")
-    }
-
-    async fn fetch_one<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<T>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        panic!("unexpected fetch_one")
-    }
-
     async fn fetch_all<S, A, T>(&mut self, sql: S, _: A) -> MysqlResult<Vec<T>>
     where
         S: AsRef<str> + Send,
@@ -839,19 +828,6 @@ impl MysqlTransaction for RevisionTransaction {
     {
         self.statements.push(sql.as_ref().to_string());
         Ok(Vec::new())
-    }
-
-    fn fetch<'a, S, A, T>(
-        &'a mut self,
-        _: S,
-        _: A,
-    ) -> impl futures_util::Stream<Item = MysqlResult<T>> + Send + 'a
-    where
-        S: AsRef<str> + Send + 'a,
-        A: MysqlArgs + Send + 'a,
-        T: FromMysqlRow + Send + 'a,
-    {
-        futures_util::stream::once(async { panic!("unexpected streaming query") })
     }
 }
 

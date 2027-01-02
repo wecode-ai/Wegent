@@ -156,10 +156,7 @@ async fn cloud_file_access<M: Mysql>(
             .as_deref()
             .is_some_and(|key| !key.is_empty())
     {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            "Path is not a file",
-        ));
+        return Err(FastApiError::conflict("Path is not a file"));
     }
 
     let object_key = file.object_key.unwrap_or_default();
@@ -187,9 +184,8 @@ async fn require_viewer<M: Mysql>(
         .ok_or_else(cloud_project_not_found)?;
     // `ROLES_BY_PRIORITY[priority]` raises for an unmapped priority; the
     // source surfaces that as an unhandled 500.
-    let role = role_for_priority(access.priority).ok_or_else(|| {
-        FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
-    })?;
+    let role = role_for_priority(access.priority)
+        .ok_or_else(|| FastApiError::internal_server_error("Internal server error"))?;
     // `db.get(CloudProject, str(project_id))` runs before the role comparison;
     // its row is request-owned even though the file handlers do not use it.
     project_entity(mysql, project_number)
@@ -380,7 +376,7 @@ fn normalize_cloud_path(value: &str) -> Result<String, FastApiError> {
 }
 
 fn invalid_path() -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid path")
+    FastApiError::unprocessable_entity("Invalid path")
 }
 
 /// `CloudFileResponse.model_validate(file)`: project the row fields, turning

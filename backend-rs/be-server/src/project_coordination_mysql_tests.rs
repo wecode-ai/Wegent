@@ -1,5 +1,6 @@
 //! Bindings use the real project permission query and row lock, not a fake lease store.
 use super::*;
+use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 
 pub(crate) async fn seed(mysql: &MysqlService) {

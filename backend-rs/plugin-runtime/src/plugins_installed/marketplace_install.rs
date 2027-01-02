@@ -28,6 +28,9 @@ use crate::plugins_marketplace::db::{
 use brz_mysql::MysqlExecutor;
 
 use super::auth;
+#[path = "builtin_install.rs"]
+pub(super) mod builtin;
+use builtin::InstallTarget;
 #[path = "local_mutation.rs"]
 mod local_mutation;
 use super::catalog_reconcile::plugin_can_access;
@@ -117,7 +120,7 @@ async fn install_marketplace_plugin(
         params.local_instance_id.as_deref(),
         params.operation_id.as_deref(),
     )? {
-        local_install(state, &user, marketplace_id, &params).await
+        local_install(state, &user, InstallTarget::Market(marketplace_id), &params).await
     } else {
         legacy_install(state, &user, marketplace_id, &params).await
     }
@@ -137,14 +140,12 @@ fn validate_local_request(
         return Ok(false);
     };
     if mode != LOCAL_DELIVERY_MODE {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "LOCAL_SYNC_PROTOCOL_UNSUPPORTED",
         ));
     }
     if !(instance.is_some_and(valid_identifier) && operation.is_some_and(valid_identifier)) {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "INVALID_LOCAL_SYNC_IDENTITY",
         ));
     }
@@ -328,7 +329,7 @@ async fn resolve_operation<Q: MysqlExecutor>(
 async fn local_install(
     state: &PluginState,
     user: &auth::InstalledPluginsUser,
-    marketplace_id: i64,
+    target: InstallTarget,
     params: &InstallParams,
 ) -> Result<HttpResponse<Value>, FastApiError> {
     let user_id = user.id;
@@ -340,31 +341,31 @@ async fn local_install(
         .operation_id
         .as_deref()
         .expect("local request has an operation id");
-    let intent_order = params.local_intent_order.ok_or_else(|| {
-        FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "INVALID_LOCAL_INTENT_ORDER",
-        )
-    })?;
+    let intent_order = params
+        .local_intent_order
+        .ok_or_else(|| FastApiError::unprocessable_entity("INVALID_LOCAL_INTENT_ORDER"))?;
     if intent_order <= 0 {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "INVALID_LOCAL_INTENT_ORDER",
         ));
     }
     if !valid_source_device(params.source_device_id.as_deref()) {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "INVALID_SOURCE_DEVICE_ID",
         ));
     }
-    let request_hash = request_hash(
-        params.confirmation.as_ref(),
-        marketplace_id,
-        params.release_id,
-        params.restore_deleted,
-        intent_order,
-    );
+    let request_hash = match &target {
+        InstallTarget::Builtin(key) => {
+            local_mutation::operation_hash("ensure_builtin", key, intent_order, None)
+        }
+        InstallTarget::Market(id) => request_hash(
+            params.confirmation.as_ref(),
+            *id,
+            params.release_id,
+            params.restore_deleted,
+            intent_order,
+        ),
+    };
     let op_name = format!("@operation:{instance}:{operation}");
 
     let intent = local_mutation::LocalIntentRequest {
@@ -373,7 +374,7 @@ async fn local_install(
         instance,
         operation,
         hash: &request_hash,
-        target: marketplace_id,
+        target,
         order: intent_order,
     };
     // Local receipts can advance the account revision during installation.
@@ -411,7 +412,7 @@ async fn local_install(
 async fn local_install_attempt(
     state: &PluginState,
     params: &InstallParams,
-    intent: &local_mutation::LocalIntentRequest<'_>,
+    intent: &local_mutation::LocalIntentRequest<'_, InstallTarget>,
 ) -> MysqlResult<(Option<Value>, Vec<String>)> {
     let lease = PluginWriteLease::acquire_names(
         state.redis.as_ref(),
@@ -420,6 +421,7 @@ async fn local_install_attempt(
     )
     .await?;
     let mut abandoned = Vec::new();
+    let mut held = None;
     let outcome = state
         .mysql
         .with_transaction_options(
@@ -437,6 +439,11 @@ async fn local_install_attempt(
             .await?
             {
                 LocalResolution::Replayed(plugin) => Ok(plugin),
+                LocalResolution::Fresh(_) if matches!(intent.target, InstallTarget::Builtin(_)) => {
+                    builtin::local(tx, state, params, intent, &lease, &mut held)
+                        .await
+                        .map(Some)
+                }
                 LocalResolution::Fresh(state_doc) => {
                     fresh_install(
                         tx,
@@ -452,6 +459,9 @@ async fn local_install_attempt(
             },
         )
         .await;
+    if let Some(held) = held {
+        held.release().await;
+    }
     lease.release().await;
     outcome.map(|plugin| (plugin, abandoned))
 }
@@ -464,14 +474,16 @@ async fn fresh_install<R>(
     resolvers: &crate::permissions::EntityResolvers<R>,
     params: &InstallParams,
     abandoned: &mut Vec<String>,
-    intent: &local_mutation::LocalIntentRequest<'_>,
+    intent: &local_mutation::LocalIntentRequest<'_, InstallTarget>,
     state_doc: &PluginSyncState,
 ) -> MysqlResult<Option<Value>>
 where
     R: brz_redis::Redis,
 {
     let user_id = intent.user;
-    let marketplace_id = intent.target;
+    let InstallTarget::Market(marketplace_id) = intent.target else {
+        unreachable!()
+    };
     guard_existing_intent(
         &mut &mut *tx,
         user_id,
@@ -505,6 +517,7 @@ where
         intent.operation,
         intent.order,
         intent.hash,
+        "install",
     )?;
     super::periodic_policy::advance(&mut document)?;
     super::plugin_sync_protocol::write_sync_state_document(
@@ -527,6 +540,7 @@ fn remember_install(
     operation: &str,
     order: i64,
     hash: &str,
+    action: &str,
 ) -> MysqlResult<Value> {
     let conflict = || coordination_error("plugin_write_conflict");
     let revision = super::write_coordination::business_revision(&installed.json)?;
@@ -536,7 +550,7 @@ fn remember_install(
         .ok_or_else(conflict)?;
     let id = installed.id;
     let slot = json!({"operationId":operation,"requestHash":hash,"installedId":id,
-        "intentOrder":order,"installedRevision":revision,"action":"install"});
+        "intentOrder":order,"installedRevision":revision,"action":action});
     for (field, value) in [("localIntentOrders", json!(order)), ("localIntents", slot)] {
         let local = spec
             .entry(field)
@@ -881,7 +895,7 @@ fn map_local_error(error: MysqlError) -> FastApiError {
                 | "LOCAL_SYNC_DISABLED"
         )
     {
-        return FastApiError::detail(StatusCode::CONFLICT, reason);
+        return FastApiError::conflict(reason);
     }
     install_rejection(&error).unwrap_or_else(|| http_error(error))
 }
@@ -893,9 +907,16 @@ fn install_rejection(error: &MysqlError) -> Option<FastApiError> {
     Some(match reason.as_str() {
         "PRIVATE_FIRST_INSTALL_CONFLICT" => crate::plugins_marketplace::private_install_conflict(),
         "PLUGIN_RELEASE_CONFIRMATION_CHANGED" | "PLUGIN_RELEASE_CONFIRMATION_REQUIRED" => {
-            FastApiError::detail(StatusCode::CONFLICT, reason)
+            FastApiError::conflict(reason)
         }
-        legacy::UPGRADE | legacy::LATEST => FastApiError::detail(StatusCode::BAD_REQUEST, reason),
+        legacy::UPGRADE | legacy::LATEST => FastApiError::bad_request(reason),
+        "BUILTIN_PACKAGE_MISSING" => {
+            FastApiError::not_found("Marketplace plugin package not found")
+        }
+        "INVALID_BUILTIN_ZIP" => FastApiError::bad_request("Invalid plugin ZIP"),
+        detail if detail.starts_with("Built-in plugin is unavailable: ") => {
+            FastApiError::service_unavailable(detail)
+        }
         "MARKETPLACE_PLUGIN_NOT_FOUND" => FastApiError::not_found("Marketplace plugin not found"),
         "INSTALLABLE_RELEASE_NOT_FOUND" => FastApiError::not_found("Installable release not found"),
         _ => return None,

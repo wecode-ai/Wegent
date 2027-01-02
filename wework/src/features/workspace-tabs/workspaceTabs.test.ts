@@ -6,6 +6,7 @@ import {
   openPrimaryWorkspaceView,
   previousWorkspaceTabId,
   workspaceDisplayTabs,
+  workspaceTabAfterClose,
 } from './workspaceDisplayTabs'
 import {
   closeWorkspaceTab,
@@ -67,6 +68,14 @@ describe('workspaceTabs', () => {
     const current = { ...workspace, tabs: [assistant, copy], previousTaskView: task }
     openWorkspacePage(current, route + '&focusRequest=123', task.title)
     expect(workspace.selectTab).toHaveBeenLastCalledWith('copy')
+    const another = { ...copy, id: 'another' }
+    openWorkspacePage(
+      { ...current, activeTab: copy, activeTabId: copy.id, tabs: [assistant, copy, another] },
+      route,
+      task.title
+    )
+    expect(workspace.selectTab).toHaveBeenLastCalledWith(another.id)
+    expect(workspace.openTab).toHaveBeenCalledTimes(1)
     openPrimaryWorkspaceView(current, 'task')
     expect(workspace.selectTab).toHaveBeenLastCalledWith('primary', {
       contentRoute: route,
@@ -130,6 +139,17 @@ describe('workspaceTabs', () => {
       app,
     ])
     expect(workspaceDisplayTabs(tabs, agent.id, board.id).tabs).toContain(agent)
+  })
+
+  test('closing pending detail restores its origin even across unrelated tabs', () => {
+    const origin = createWorkspaceTab('board', labels, { id: 'board-1' })
+    const other = createWorkspaceTab('auxiliary', labels, { id: 'other', contentRoute: '/sites' })
+    const detail = createWorkspaceTab('auxiliary', labels, {
+      id: 'detail',
+      contentRoute: '/pending-interactions?returnTo=board-1&interaction=42&detail=1',
+    })
+    expect(workspaceTabAfterClose([origin, other, detail], detail)).toBe(origin.id)
+    expect(workspaceTabAfterClose([other, detail], detail)).toBe(other.id)
   })
 
   test('moves tabs and selects the nearest survivor when closing the active tab', () => {

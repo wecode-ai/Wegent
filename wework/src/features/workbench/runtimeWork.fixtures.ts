@@ -1,15 +1,34 @@
 import type {
   RuntimeDeviceWorkspace,
   RuntimeProjectWork,
+  RuntimeTaskSummary,
   RuntimeWorkListResponse,
 } from '@/types/api'
 
-export function projectWorkspace(
-  overrides: Partial<RuntimeDeviceWorkspace> = {}
-): RuntimeDeviceWorkspace {
+// Older workspace snapshots can identify a project by numeric ID alone.
+type FixtureProject = Omit<RuntimeProjectWork, 'project'> & {
+  project: RuntimeProjectWork['project'] | { id: number; name: string }
+}
+
+type FixtureWork = Omit<RuntimeWorkListResponse, 'projects'> & { projects: FixtureProject[] }
+
+export type ProjectOptions = Partial<Pick<FixtureProject, 'project' | 'totalTasks'>> & {
+  workspace?: Partial<RuntimeDeviceWorkspace>
+}
+
+type TaskOptions = Pick<RuntimeTaskSummary, 'runtime'> & Partial<RuntimeTaskSummary>
+
+export function runtimeTask(options: TaskOptions): RuntimeTaskSummary {
   return {
-    id: 22,
-    projectId: 7,
+    taskId: 'runtime-a',
+    workspacePath: '/workspace/project-alpha',
+    title: 'Runtime A',
+    ...options,
+  }
+}
+
+function mappedWorkspace(overrides: Partial<RuntimeDeviceWorkspace>): RuntimeDeviceWorkspace {
+  return {
     deviceId: 'device-1',
     deviceName: 'Project Device',
     deviceStatus: 'online',
@@ -21,15 +40,8 @@ export function projectWorkspace(
   }
 }
 
-// Older workspace snapshots can identify a project by numeric ID alone.
-type FixtureProject = Omit<RuntimeProjectWork, 'project'> & {
-  project: RuntimeProjectWork['project'] | { id: number; name: string }
-}
-
-type FixtureWork = Omit<RuntimeWorkListResponse, 'projects'> & { projects: FixtureProject[] }
-
-type ProjectOptions = Partial<Pick<FixtureProject, 'project' | 'totalTasks'>> & {
-  workspace?: Partial<RuntimeDeviceWorkspace>
+export function projectWorkspace(overrides: Partial<RuntimeDeviceWorkspace> = {}) {
+  return { id: 22, projectId: 7, ...mappedWorkspace(overrides) }
 }
 
 export function singleWorkspaceProject({ workspace, ...overrides }: ProjectOptions = {}) {
@@ -40,64 +52,58 @@ export function singleWorkspaceProject({ workspace, ...overrides }: ProjectOptio
   }
 }
 
-export function createRuntimeWork(overrides: Partial<FixtureWork> = {}): FixtureWork {
-  return {
-    projects: [
-      singleWorkspaceProject({
-        totalTasks: 3,
-        workspace: {
-          tasks: [
-            {
-              taskId: 'runtime-a',
-              workspacePath: '/workspace/project-alpha',
-              title: 'Runtime A',
-              runtime: 'claude_code',
-            },
-            {
-              taskId: 'runtime-b',
-              workspacePath: '/workspace/project-alpha',
-              title: 'Runtime B',
-              runtime: 'claude_code',
-            },
-            {
-              taskId: 'runtime-restored',
-              workspacePath: '/workspace/project-alpha',
-              title: 'Restored runtime',
-              runtime: 'codex',
-            },
-          ],
-        },
-      }),
-    ],
-    chats: [],
+function defaultProject() {
+  return singleWorkspaceProject({
     totalTasks: 3,
-    ...overrides,
-  }
-}
-
-export function emptyMappedProjectWork() {
-  return createRuntimeWork({
-    projects: [
-      {
-        project: { id: 7, name: 'Wegent' },
-        deviceWorkspaces: [
-          {
-            deviceId: 'device-1',
-            deviceName: 'Project Device',
-            deviceStatus: 'online',
-            workspacePath: '/workspace/project-alpha',
-            mapped: true,
-            available: true,
-            tasks: [],
-          },
-        ],
-      },
-    ],
-    totalTasks: 0,
+    workspace: {
+      tasks: [
+        runtimeTask({ runtime: 'claude_code' }),
+        runtimeTask({ taskId: 'runtime-b', title: 'Runtime B', runtime: 'claude_code' }),
+        runtimeTask({ taskId: 'runtime-restored', title: 'Restored runtime', runtime: 'codex' }),
+      ],
+    },
   })
 }
 
-export function idleProjectWork() {
+export function createRuntimeWork({
+  projects = [defaultProject()],
+  chats = [],
+  totalTasks = 3,
+  ...options
+}: Partial<FixtureWork> = {}): FixtureWork {
+  return { projects, chats, totalTasks, ...options }
+}
+
+export function createEmptyRuntimeWork(): RuntimeWorkListResponse {
+  return { projects: [], chats: [], totalTasks: 0 }
+}
+
+export function singleWorkspaceWork(options: ProjectOptions = {}) {
+  const totalTasks = options.workspace?.tasks?.length ?? 0
+  return createRuntimeWork({ projects: [singleWorkspaceProject(options)], totalTasks })
+}
+
+export function singleTaskWork(options: TaskOptions, project: ProjectOptions = {}) {
+  return singleWorkspaceWork({
+    ...project,
+    workspace: { ...project.workspace, tasks: [runtimeTask(options)] },
+  })
+}
+
+// Simulate mapped workspaces that have no projectId yet.
+export function mappedProjectWork({
+  workspace = {},
+  project = { id: 7, name: 'Wegent' },
+}: Omit<ProjectOptions, 'totalTasks'> = {}) {
+  const device = mappedWorkspace(workspace)
+  return createRuntimeWork({
+    projects: [{ project, deviceWorkspaces: [device] }],
+    totalTasks: device.tasks.length,
+  })
+}
+
+export function unmappedTaskWork(options: TaskOptions) {
+  const task = runtimeTask(options)
   return createRuntimeWork({
     projects: [
       {
@@ -106,22 +112,86 @@ export function idleProjectWork() {
           {
             deviceId: 'device-1',
             available: true,
-            workspacePath: '/workspace/project-alpha',
-            tasks: [
-              {
-                taskId: 'runtime-a',
-                workspacePath: '/workspace/project-alpha',
-                title: 'Runtime A',
-                runtime: 'codex',
-                running: false,
-              },
-            ],
+            workspacePath: task.workspacePath,
+            tasks: [task],
           },
         ],
       },
     ],
     totalTasks: 1,
   })
+}
+
+export function worktreeWorkspace(
+  workspacePath = '/workspace/worktrees/9/project-alpha'
+): RuntimeDeviceWorkspace {
+  return {
+    id: 92,
+    projectId: 7,
+    deviceId: 'device-1',
+    deviceName: 'Project Device',
+    deviceStatus: 'online',
+    workspacePath,
+    workspaceKind: 'worktree',
+    worktreeId: '9',
+    available: true,
+    tasks: [
+      runtimeTask({
+        taskId: 'runtime-worktree',
+        workspacePath: '/workspace/worktrees/9/project-alpha',
+        workspaceKind: 'worktree',
+        worktreeId: '9',
+        title: 'Worktree task',
+        runtime: 'codex',
+      }),
+    ],
+  }
+}
+
+type RemoteProjectOptions = Pick<
+  RuntimeProjectWork['project'],
+  'id' | 'key' | 'name' | 'sidebarStateKey' | 'pinned'
+> & {
+  workspaceId: number
+  deviceId: string
+  deviceName?: string
+  deviceStatus: 'online' | 'offline'
+  remoteAccountScope?: string
+}
+
+export function remoteProject({
+  workspaceId,
+  deviceId,
+  deviceName = deviceId,
+  deviceStatus,
+  remoteAccountScope,
+  ...project
+}: RemoteProjectOptions): RuntimeProjectWork {
+  return {
+    project: {
+      ...project,
+      kind: 'remote',
+      source: 'remote_project',
+      stateDeviceId: 'local-device',
+    },
+    deviceWorkspaces: [
+      {
+        id: workspaceId,
+        projectId: project.id,
+        deviceId,
+        remoteHostId: deviceId,
+        ...(remoteAccountScope === undefined ? {} : { remoteAccountScope }),
+        deviceName,
+        deviceStatus,
+        workspacePath: project.key,
+        workspaceSource: 'remote',
+        available: deviceStatus === 'online',
+        mapped: true,
+        tasks: [],
+      },
+    ],
+    totalTasks: 0,
+  }
 }
 
 export function automationTargetWork() {
@@ -173,59 +243,114 @@ export function acceptedRuntimeTask() {
   }
 }
 
-export function chatStartEvent() {
-  return {
-    taskId: 'runtime-a',
-    subtaskId: '101',
-    shellType: 'Chat',
-    deviceId: 'device-1',
-  }
+export function chatStartEvent({
+  subtaskId = '101',
+  shellType = 'Chat',
+  taskId = 'runtime-a',
+} = {}) {
+  return { taskId, subtaskId, shellType, deviceId: 'device-1' }
 }
 
-export function chatDoneEvent() {
+export function chatDoneEvent(subtaskId = '101') {
   return {
     taskId: 'runtime-a',
-    subtaskId: '101',
+    subtaskId,
     deviceId: 'device-1',
     result: { value: 'done' },
   }
 }
 
-export function initialTranscript() {
+export function initialTranscript(runtime = 'claude_code') {
   return {
     taskId: 'runtime-a',
     workspacePath: '/workspace/project-alpha',
-    runtime: 'claude_code',
+    runtime,
     messages: [{ id: 'runtime-a:user:1', role: 'user', content: 'first message' }],
   }
 }
 
-export function streamingTranscript() {
+export function streamingTranscript(runtime = 'codex', subtaskId?: string) {
+  const transcript = initialTranscript(runtime)
   return {
-    taskId: 'runtime-a',
-    workspacePath: '/workspace/project-alpha',
-    runtime: 'codex',
+    ...transcript,
     messages: [
-      { id: 'runtime-a:user:1', role: 'user', content: 'first message' },
+      ...transcript.messages,
       {
         id: 'runtime-a:assistant:1',
         role: 'assistant',
         content: 'working',
         status: 'streaming',
+        ...(subtaskId === undefined ? {} : { subtaskId }),
       },
     ],
   }
 }
 
-export function singleTaskWork(options: { runtime: 'codex' | 'claude_code'; running?: boolean }) {
-  const task = {
-    taskId: 'runtime-a',
-    workspacePath: '/workspace/project-alpha',
-    title: 'Runtime A',
-    ...options,
-  }
-  return createRuntimeWork({
-    projects: [singleWorkspaceProject({ workspace: { tasks: [task] } })],
+export function remoteTaskWork(): RuntimeWorkListResponse {
+  return {
+    projects: [
+      {
+        project: { key: 'remote-project', name: 'Remote Wegent' },
+        deviceWorkspaces: [
+          {
+            deviceId: 'remote-device',
+            deviceName: '10.201.3.200',
+            deviceStatus: 'online',
+            available: true,
+            workspacePath: '/srv/Wegent',
+            workspaceSource: 'remote',
+            remoteHostId: 'remote-device',
+            tasks: [
+              {
+                taskId: 'remote-task',
+                workspacePath: '/srv/Wegent',
+                title: 'Remote task',
+                runtime: 'codex',
+              },
+            ],
+          },
+        ],
+        totalTasks: 1,
+      },
+    ],
+    chats: [],
     totalTasks: 1,
-  })
+  }
+}
+
+export function createRemoteProjectRuntimeWork(
+  name: string,
+  workspace: Partial<RuntimeDeviceWorkspace> = { mapped: true }
+): RuntimeWorkListResponse {
+  return {
+    projects: [
+      {
+        project: {
+          id: 7,
+          key: '/srv/project-alpha',
+          sidebarStateKey: 'remote-project-id',
+          name,
+          kind: 'remote',
+          source: 'remote_project',
+          stateDeviceId: 'local-device',
+        },
+        deviceWorkspaces: [
+          {
+            id: 22,
+            projectId: 7,
+            deviceId: 'remote-device',
+            remoteHostId: 'remote-device',
+            workspacePath: '/srv/project-alpha',
+            workspaceSource: 'remote',
+            available: true,
+            tasks: [],
+            ...workspace,
+          },
+        ],
+        totalTasks: 0,
+      },
+    ],
+    chats: [],
+    totalTasks: 0,
+  }
 }

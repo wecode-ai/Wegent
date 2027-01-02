@@ -40,7 +40,11 @@ import {
   storyUntil,
   STORY_CHAT as CHAT,
 } from '../modules/stand-in-source-story-evidence.mjs'
-import { UNREAD_REQUEST, verifyAssistantUnread } from '../modules/stand-in-unread.mjs'
+import {
+  UNREAD_REQUEST,
+  UNREAD_TASK_REQUEST,
+  verifyAssistantUnread,
+} from '../modules/stand-in-unread.mjs'
 import { verifyStandInUtf8AttachmentPreview } from '../modules/stand-in-attachment-preview.mjs'
 
 const USER = 9001
@@ -213,6 +217,7 @@ export function createDesktopScenario({
   let resultDelivered = false
   let heldPhase = 'question'
   let releaseHeldResponse
+  const unreadTask = Promise.withResolvers()
   let skillUpgradePhase = null
   let appBinary
   let installedSkillRevision
@@ -350,6 +355,8 @@ export function createDesktopScenario({
       let events
       let responsePhase = null
       if (input.includes(UNREAD_REQUEST)) {
+        // Let the sidebar observe the running task before it completes in the background.
+        if (input.includes(UNREAD_TASK_REQUEST)) await unreadTask.promise
         events = [assistantMessage('已完成本轮核对')]
       } else if (input.includes(SCOPED_REQUEST)) {
         events = [assistantMessage('仅协作会话可见')]
@@ -661,7 +668,8 @@ export function createDesktopScenario({
         control,
         (method, params) => requestExecutor(control, method, params, uiTimeoutMs),
         options,
-        modelResponseTimeoutMs
+        modelResponseTimeoutMs,
+        unreadTask.resolve
       )
       await control.command('fill', editor, { value: FIRST })
       try {

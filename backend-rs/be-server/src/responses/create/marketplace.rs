@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use brz_http_server::StatusCode;
 use brz_mysql::{Mysql, MysqlService, MysqlTransactionService};
 use serde_json::Value;
 use wegent_backend_persistence::transaction_view::TransactionView;
@@ -96,8 +95,7 @@ fn matches_request(task: &Value, model: &ModelString) -> bool {
 
 fn unique(mut matches: Vec<KindRow>) -> Result<Option<KindRow>, FastApiError> {
     if matches.len() > 1 {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Multiple public marketplace agents match the requested model",
         ));
     }
@@ -112,11 +110,8 @@ pub(crate) fn matches_reference(task: &Value, team: &KindRow) -> bool {
 }
 
 pub(super) fn unavailable(model: &ModelString) -> FastApiError {
-    FastApiError::detail(
-        StatusCode::NOT_FOUND,
-        format!(
-            "Team '{}#{}' not found or not accessible",
-            model.namespace, model.team_name
-        ),
-    )
+    FastApiError::not_found(format!(
+        "Team '{}#{}' not found or not accessible",
+        model.namespace, model.team_name
+    ))
 }

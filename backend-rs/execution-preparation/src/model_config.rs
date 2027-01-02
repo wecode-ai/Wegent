@@ -13,6 +13,7 @@
 //! a missing path or `None`. Arrays/objects are not modeled (they do not appear
 //! in the recorded header/API-key placeholders) and render as `""`.
 use serde_json::{Map, Value};
+use wegent_protocol::JsonFields;
 
 pub fn media_model_type(value: &Value) -> Option<&'static str> {
     let value = value.as_str()?.trim();
@@ -48,11 +49,7 @@ pub fn apply_generation_params(
                 ));
             }
             if let Some(size) = truthy("size") {
-                let mut image = model
-                    .get("imageConfig")
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
+                let mut image = model.get_object("imageConfig").cloned().unwrap_or_default();
                 image.insert("size".into(), size.clone());
                 model.insert("imageConfig".into(), Value::Object(image));
             }
@@ -61,11 +58,7 @@ pub fn apply_generation_params(
             if selected("size").is_some() {
                 return Err("Video generation does not support option: size".to_owned());
             }
-            let mut video = model
-                .get("videoConfig")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
+            let mut video = model.get_object("videoConfig").cloned().unwrap_or_default();
             let capabilities = video.get("capabilities").cloned().unwrap_or_default();
             for (key, capability, field) in [
                 ("resolution", "resolutions", "value"),
@@ -217,7 +210,7 @@ fn process_sources(
             .unwrap_or(Value::Object(Map::new())),
     );
 
-    if let Some(api_key) = model_config.get("api_key").and_then(Value::as_str)
+    if let Some(api_key) = model_config.get_str("api_key")
         && api_key.contains("${")
     {
         let replaced = replace_placeholders_with_sources(api_key, &sources);
@@ -226,10 +219,7 @@ fn process_sources(
         }
     }
 
-    let Some(headers) = model_config
-        .get("default_headers")
-        .and_then(Value::as_object)
-    else {
+    let Some(headers) = model_config.get_object("default_headers") else {
         return;
     };
     let mut processed = Map::new();
@@ -348,20 +338,17 @@ pub fn extract_model_config(model_spec: &Value) -> Result<Map<String, Value>, Mo
     let api_key = wegent_identity::repository_credentials::decrypt_model_api_key(&raw_api_key)
         .map_err(|_| ModelConfigError::CryptoConfiguration)?;
     let base_url = env
-        .get("base_url")
-        .and_then(Value::as_str)
+        .get_str("base_url")
         .filter(|value| !value.is_empty())
         .unwrap_or("https://api.openai.com/v1")
         .to_string();
     let model_id = env
-        .get("model_id")
-        .and_then(Value::as_str)
+        .get_str("model_id")
         .filter(|value| !value.is_empty())
         .unwrap_or("gpt-4")
         .to_string();
     let model_type = env
-        .get("model")
-        .and_then(Value::as_str)
+        .get_str("model")
         .filter(|value| !value.is_empty())
         .unwrap_or("openai")
         .to_string();

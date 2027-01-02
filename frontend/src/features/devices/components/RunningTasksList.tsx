@@ -13,16 +13,8 @@ import { ChevronDown, ChevronUp, X, Clock, Loader2 } from 'lucide-react'
 import { useTranslation } from '@/hooks/useTranslation'
 import { formatDistanceToNow } from 'date-fns'
 import { zhCN, enUS } from 'date-fns/locale'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 
 interface RunningTasksListProps {
   tasks: DeviceRunningTask[]
@@ -162,28 +154,20 @@ export function RunningTasksList({
       </div>
 
       {/* Cancel confirmation dialog */}
-      <AlertDialog open={!!taskToCancel} onOpenChange={() => setTaskToCancel(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('close_session_confirm_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('close_session_confirm_description', {
-                taskTitle: taskToCancel?.title || '',
-                deviceName,
-              })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleConfirmCancel}
-              className="bg-red-600 hover:bg-red-700"
-            >
-              {t('common:actions.confirm')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmationDialog
+        open={!!taskToCancel}
+        onOpenChange={() => setTaskToCancel(null)}
+        title={t('close_session_confirm_title')}
+        description={t('close_session_confirm_description', {
+          taskTitle: taskToCancel?.title || '',
+          deviceName,
+        })}
+      >
+        <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+        <AlertDialogAction onClick={handleConfirmCancel} className="bg-red-600 hover:bg-red-700">
+          {t('common:actions.confirm')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
     </>
   )
 }

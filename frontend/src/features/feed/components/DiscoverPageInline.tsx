@@ -14,13 +14,8 @@ import { toast } from 'sonner'
 import { useTranslation } from '@/hooks/useTranslation'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { subscriptionApis } from '@/apis/subscription'
 import type { DiscoverSubscriptionResponse, BackgroundExecution } from '@/types/subscription'
 import { DiscoverHistoryDialog } from './DiscoverHistoryDialog'
@@ -239,25 +234,24 @@ export function DiscoverPageInline({ onInvitationHandled }: DiscoverPageInlinePr
               className="pl-9 h-9"
             />
           </div>
-          <Select value={sortBy} onValueChange={value => setSortBy(value as SortBy)}>
-            <SelectTrigger className="w-[140px] h-9">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="popularity">
-                <div className="flex items-center gap-2">
-                  <TrendingUp className="h-4 w-4" />
-                  {t('sort_by_popularity')}
-                </div>
-              </SelectItem>
-              <SelectItem value="recent">
-                <div className="flex items-center gap-2">
-                  <Clock className="h-4 w-4" />
-                  {t('sort_by_recent')}
-                </div>
-              </SelectItem>
-            </SelectContent>
-          </Select>
+          <SelectField
+            value={sortBy}
+            onValueChange={value => setSortBy(value as SortBy)}
+            className="w-[140px] h-9"
+          >
+            <SelectItem value="popularity">
+              <div className="flex items-center gap-2">
+                <TrendingUp className="h-4 w-4" />
+                {t('sort_by_popularity')}
+              </div>
+            </SelectItem>
+            <SelectItem value="recent">
+              <div className="flex items-center gap-2">
+                <Clock className="h-4 w-4" />
+                {t('sort_by_recent')}
+              </div>
+            </SelectItem>
+          </SelectField>
         </div>
       </div>
 

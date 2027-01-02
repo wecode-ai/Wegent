@@ -7,7 +7,6 @@ use crate::config::optional_env_or_dotenv;
 use crate::devices::{CloudRestartFuture, CloudRuntimeFeatures, NoCloudRuntimeFeatures};
 use crate::http_compat::FastApiError;
 use anyhow::{Context, Result, ensure};
-use brz_http_server::StatusCode;
 use std::{sync::Arc, time::Duration};
 use url::Url;
 
@@ -53,10 +52,7 @@ fn provider_url(raw: &str, authenticated: bool) -> Result<Url> {
 
 fn restart_url(base: &Url, sandbox: &str) -> Result<Url, FastApiError> {
     if sandbox.trim().is_empty() || matches!(sandbox, "." | "..") {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_GATEWAY,
-            "Device has no sandbox",
-        ));
+        return Err(FastApiError::bad_gateway("Device has no sandbox"));
     }
     let mut url = base.clone();
     url.path_segments_mut()
@@ -99,10 +95,7 @@ impl CloudRuntimeFeatures for SandboxRestart {
                 .await
                 .is_ok_and(|response| response.status().is_success())
             {
-                return Err(FastApiError::detail(
-                    StatusCode::BAD_GATEWAY,
-                    "Cloud sandbox restart failed",
-                ));
+                return Err(FastApiError::bad_gateway("Cloud sandbox restart failed"));
             }
             Ok("Cloud sandbox restart accepted")
         })

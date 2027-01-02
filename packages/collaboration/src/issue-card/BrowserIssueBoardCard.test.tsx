@@ -1,7 +1,8 @@
+import { stubResizeObserver } from '../test/setupEditorTestRoot'
 import { IssueExecutionDetails } from '../issue-detail/IssueExecutionDetails'
 // @vitest-environment jsdom
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import { setupTestRoot, queryByTestId } from '../test/setupTestRoot'
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest'
 import type { RuntimeConversationHandlers } from '@wegent/chat-core'
 import { BrowserIssueBoardCard } from './BrowserIssueBoardCard'
@@ -70,21 +71,11 @@ function DraftSeed() {
 }
 
 describe('Web board with the native runtime progress presentation', () => {
-  let root: Root
-  let container: HTMLDivElement
   let runtime: SharedWorkspaceRuntimeApi
   let handlers: RuntimeConversationHandlers
   let unsubscribe: ReturnType<typeof vi.fn>
   beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    )
+    stubResizeObserver()
     vi.stubGlobal('matchMedia', () => ({
       matches: false,
       addEventListener() {},
@@ -94,9 +85,6 @@ describe('Web board with the native runtime progress presentation', () => {
       configurable: true,
       value: vi.fn(),
     })
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
     unsubscribe = vi.fn()
     runtime = {
       executeCommand: vi.fn(),
@@ -150,56 +138,54 @@ describe('Web board with the native runtime progress presentation', () => {
     }
   })
   afterEach(() => {
-    act(() => root.unmount())
-    container.remove()
     vi.unstubAllGlobals()
   })
+
+  const view = setupTestRoot('sync')
   async function render(disabled = false, sidebar = false, onOpen = vi.fn()) {
-    await act(async () =>
-      root.render(
-        <BrowserTaskDrafts runtime={runtime}>
-          <DraftSeed />
-          <BrowserIssueBoardCard
-            runtime={runtime}
-            work={work}
-            taskBindings={[binding]}
-            item={item}
-            focused={false}
-            translate={translate}
-            reference="COL-1"
-            labels={createIssueBoardCardLabels(translate)}
-            display={{
-              showAssignee: false,
-              showDate: false,
-              showPriority: false,
-              showTags: false,
-            }}
-            onOpen={onOpen}
-            previewDisabled={disabled}
-          />
-          {sidebar && (
-            <BrowserTaskDrafts runtime={runtime}>
-              <IssueTaskConversation
-                runtime={runtime}
-                issueId={item.id}
-                translate={translate}
-                onClose={() => {}}
-                binding={{
-                  id: binding.id,
-                  cloud_project_id: binding.projectId,
-                  loop_item_id: item.id,
-                  device_id: binding.deviceId,
-                  task_id: binding.taskId,
-                  task_title: binding.taskTitle,
-                  task_user_id: binding.taskUserId,
-                  backend_task_id: binding.backendTaskId,
-                  linked_at: binding.linkedAt,
-                }}
-              />
-            </BrowserTaskDrafts>
-          )}
-        </BrowserTaskDrafts>,
-      ),
+    await view.render(
+      <BrowserTaskDrafts runtime={runtime}>
+        <DraftSeed />
+        <BrowserIssueBoardCard
+          runtime={runtime}
+          work={work}
+          taskBindings={[binding]}
+          item={item}
+          focused={false}
+          translate={translate}
+          reference="COL-1"
+          labels={createIssueBoardCardLabels(translate)}
+          display={{
+            showAssignee: false,
+            showDate: false,
+            showPriority: false,
+            showTags: false,
+          }}
+          onOpen={onOpen}
+          previewDisabled={disabled}
+        />
+        {sidebar && (
+          <BrowserTaskDrafts runtime={runtime}>
+            <IssueTaskConversation
+              runtime={runtime}
+              issueId={item.id}
+              translate={translate}
+              onClose={() => {}}
+              binding={{
+                id: binding.id,
+                cloud_project_id: binding.projectId,
+                loop_item_id: item.id,
+                device_id: binding.deviceId,
+                task_id: binding.taskId,
+                task_title: binding.taskTitle,
+                task_user_id: binding.taskUserId,
+                backend_task_id: binding.backendTaskId,
+                linked_at: binding.linkedAt,
+              }}
+            />
+          </BrowserTaskDrafts>
+        )}
+      </BrowserTaskDrafts>,
     )
   }
   it('opens the Issue when progress is PC-only and keeps runtime readers closed', async () => {
@@ -208,30 +194,14 @@ describe('Web board with the native runtime progress presentation', () => {
       .mockResolvedValue({ 'device-1': 'app-local-only' })
     const openIssue = vi.fn()
     await render(false, false, openIssue)
-    expect(container.textContent).toContain('请在 PC App 查看进展')
-    await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="cloud-todo-card-issue-1"]',
-        )!
-        .click(),
-    )
+    expect(view.container.textContent).toContain('请在 PC App 查看进展')
+    await act(async () => view.queryByTestId<HTMLButtonElement>('cloud-todo-card-issue-1')!.click())
     expect(openIssue).toHaveBeenCalledOnce()
-    expect(
-      document.querySelector('[data-testid="cloud-todo-card-progress-popup-issue-1"]'),
-    ).toBeNull()
-    expect(
-      document.querySelector(
-        '[data-testid="cloud-todo-card-progress-retry-issue-1"]',
-      ),
-    ).toBeNull()
-    expect(
-      document.querySelector('[data-testid="runtime-device-access-retry"]'),
-    ).toBeNull()
+    expect(queryByTestId('cloud-todo-card-progress-popup-issue-1')).toBeNull()
+    expect(queryByTestId('cloud-todo-card-progress-retry-issue-1')).toBeNull()
+    expect(queryByTestId('runtime-device-access-retry')).toBeNull()
     await render(true, true)
-    expect(document.querySelector('[data-testid="ai-chat-modal"]')?.textContent).toContain(
-      '请在 PC App 查看进展',
-    )
+    expect(queryByTestId('ai-chat-modal')?.textContent).toContain('请在 PC App 查看进展')
     expect(runtime.getTranscript).not.toHaveBeenCalled()
     expect(runtime.subscribe).not.toHaveBeenCalled()
     expect(runtime.work.getRuntimeGoal).not.toHaveBeenCalled()
@@ -243,19 +213,17 @@ describe('Web board with the native runtime progress presentation', () => {
       .fn()
       .mockResolvedValue({ 'device-1': 'app-local-only' })
     const close = vi.fn()
-    await act(async () =>
-      root.render(
-        <IssueExecutionDetails
-          runtime={runtime}
-          translate={translate}
-          onClose={close}
-          target={{
-            address: { deviceId: binding.deviceId, taskId: binding.taskId },
-            senderName: 'Codex',
-            taskTitle: 'pwd',
-          }}
-        />,
-      ),
+    await view.render(
+      <IssueExecutionDetails
+        runtime={runtime}
+        translate={translate}
+        onClose={close}
+        target={{
+          address: { deviceId: binding.deviceId, taskId: binding.taskId },
+          senderName: 'Codex',
+          taskTitle: 'pwd',
+        }}
+      />
     )
     const dialog = document.querySelector('[role="dialog"]')!
     expect(dialog.textContent).toContain('请在 PC App 查看进展')
@@ -283,15 +251,13 @@ describe('Web board with the native runtime progress presentation', () => {
       taskId: binding.taskId,
       projectSession: { projectId: binding.projectId, issueId: item.id },
     }
-    await act(async () =>
-      root.render(
-        <IssueExecutionDetails
-          runtime={runtime}
-          translate={translate}
-          onClose={vi.fn()}
-          target={{ address, senderName: 'Codex' }}
-        />,
-      ),
+    await view.render(
+      <IssueExecutionDetails
+        runtime={runtime}
+        translate={translate}
+        onClose={vi.fn()}
+        target={{ address, senderName: 'Codex' }}
+      />
     )
     expect(runtime.checkDeviceAccess).not.toHaveBeenCalled()
     expect(runtime.getTranscript).toHaveBeenCalledWith(
@@ -305,18 +271,14 @@ describe('Web board with the native runtime progress presentation', () => {
       .mockRejectedValueOnce(new Error('Device catalog offline'))
       .mockResolvedValue({ 'device-1': 'allowed' })
     await render()
-    expect(container.textContent).toContain('Device catalog offline')
+    expect(view.container.textContent).toContain('Device catalog offline')
     expect(runtime.getTranscript).not.toHaveBeenCalled()
     await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="runtime-device-access-retry"]',
-        )!
-        .click(),
+      view.queryByTestId<HTMLButtonElement>('runtime-device-access-retry')!.click()
     )
     expect(runtime.getTranscript).toHaveBeenCalled()
     expect(runtime.subscribe).toHaveBeenCalled()
-    expect(container.textContent).not.toContain('Device catalog offline')
+    expect(view.container.textContent).not.toContain('Device catalog offline')
   })
 
   it('uses the same goal summary in the card and popup without refetching on open', async () => {
@@ -340,21 +302,11 @@ describe('Web board with the native runtime progress presentation', () => {
       address: { deviceId: binding.deviceId, taskId: binding.taskId },
     })
     expect(
-      container
-        .querySelector('[data-testid="cloud-todo-card-goal-issue-1-binding-1"]')
-        ?.getAttribute('aria-label'),
+      view.queryByTestId('cloud-todo-card-goal-issue-1-binding-1')?.getAttribute('aria-label')
     ).toContain(goal.objective)
-    await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="cloud-todo-card-issue-1"]',
-        )!
-        .click(),
-    )
+    await act(async () => view.queryByTestId<HTMLButtonElement>('cloud-todo-card-issue-1')!.click())
     expect(
-      document.querySelector(
-        '[data-testid="cloud-todo-card-popup-goal-issue-1-binding-1"]',
-      )?.textContent,
+      queryByTestId('cloud-todo-card-popup-goal-issue-1-binding-1')?.textContent,
     ).toContain(goal.objective)
     expect(runtime.work.getRuntimeGoal).toHaveBeenCalledOnce()
   })
@@ -366,23 +318,13 @@ describe('Web board with the native runtime progress presentation', () => {
       error: 'Goal is temporarily unavailable',
     })
     await render()
-    await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="cloud-todo-card-issue-1"]',
-        )!
-        .click(),
-    )
+    await act(async () => view.queryByTestId<HTMLButtonElement>('cloud-todo-card-issue-1')!.click())
     expect(document.body.textContent).toContain(
       'Goal is temporarily unavailable',
     )
     const subscriptions = vi.mocked(runtime.subscribe).mock.calls.length
     await act(async () =>
-      document
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="cloud-todo-card-goal-retry-issue-1"]',
-        )!
-        .click(),
+      queryByTestId<HTMLButtonElement>('cloud-todo-card-goal-retry-issue-1')!.click()
     )
     expect(document.body.textContent).not.toContain(
       'Goal is temporarily unavailable',
@@ -395,7 +337,7 @@ describe('Web board with the native runtime progress presentation', () => {
     expect(runtime.getTranscript).toHaveBeenCalledWith(
       expect.objectContaining({ deviceId: 'device-1', taskId: 'task-1' }),
     )
-    expect(container.textContent).toContain('Working on pwd')
+    expect(view.container.textContent).toContain('Working on pwd')
     await act(async () => {
       handlers.onMessageAction({
         type: 'assistant_chunk',
@@ -412,79 +354,35 @@ describe('Web board with the native runtime progress presentation', () => {
       })
       handlers.onAssistantSettled?.('turn-1', 'succeeded')
     })
-    expect(
-      container.querySelector(
-        '[data-testid="cloud-todo-card-final-response-issue-1"]',
-      )?.textContent,
-    ).toBe('/repo')
+    expect(view.queryByTestId('cloud-todo-card-final-response-issue-1')?.textContent).toBe('/repo')
   })
   it('disables the card progress preview while the Issue drawer is present', async () => {
     await render()
-    await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="cloud-todo-card-issue-1"]',
-        )!
-        .click(),
-    )
-    expect(
-      document.querySelector(
-        '[data-testid="cloud-todo-card-progress-popup-issue-1"]',
-      ),
-    ).not.toBeNull()
+    await act(async () => view.queryByTestId<HTMLButtonElement>('cloud-todo-card-issue-1')!.click())
+    expect(queryByTestId('cloud-todo-card-progress-popup-issue-1')).not.toBeNull()
     await render(true)
-    expect(
-      document.querySelector(
-        '[data-testid="cloud-todo-card-progress-popup-issue-1"]',
-      ),
-    ).toBeNull()
-    await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="cloud-todo-card-issue-1"]',
-        )!
-        .click(),
-    )
-    expect(
-      document.querySelector(
-        '[data-testid="cloud-todo-card-progress-popup-issue-1"]',
-      ),
-    ).toBeNull()
+    expect(queryByTestId('cloud-todo-card-progress-popup-issue-1')).toBeNull()
+    await act(async () => view.queryByTestId<HTMLButtonElement>('cloud-todo-card-issue-1')!.click())
+    expect(queryByTestId('cloud-todo-card-progress-popup-issue-1')).toBeNull()
   })
   it('surfaces transcript failure and recovers through the same subscription', async () => {
     vi.mocked(runtime.getTranscript).mockRejectedValueOnce(
       new Error('Device disconnected'),
     )
     await render()
-    expect(container.textContent).toContain('Device disconnected')
+    expect(view.container.textContent).toContain('Device disconnected')
     await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="cloud-todo-card-progress-retry-issue-1"]',
-        )!
-        .click(),
+      view.queryByTestId<HTMLButtonElement>('cloud-todo-card-progress-retry-issue-1')!.click()
     )
-    expect(container.textContent).not.toContain('Device disconnected')
-    expect(container.textContent).toContain('Working on pwd')
+    expect(view.container.textContent).not.toContain('Device disconnected')
+    expect(view.container.textContent).toContain('Working on pwd')
     expect(runtime.subscribe).toHaveBeenCalledTimes(1)
   })
   it('uses the native conversation and preserves its draft from the progress popup to the sidebar', async () => {
     await render()
-    await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>('[data-testid="seed-task-draft"]')!
-        .click(),
-    )
-    await act(async () =>
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="cloud-todo-card-issue-1"]',
-        )!
-        .click(),
-    )
-    const popup = document.querySelector(
-      '[data-testid="cloud-todo-card-popup-conversation-issue-1"]',
-    )
+    await act(async () => view.queryByTestId<HTMLButtonElement>('seed-task-draft')!.click())
+    await act(async () => view.queryByTestId<HTMLButtonElement>('cloud-todo-card-issue-1')!.click())
+    const popup = queryByTestId('cloud-todo-card-popup-conversation-issue-1')
     expect(popup).not.toBeNull()
     expect(
       popup?.querySelector('[data-testid="chat-input"]')?.textContent,
@@ -493,13 +391,7 @@ describe('Web board with the native runtime progress presentation', () => {
       popup?.querySelector('[data-testid="right-workspace-chat-scroll-area"]'),
     ).not.toBeNull()
     await render(true, true)
-    expect(
-      document.querySelector(
-        '[data-testid="cloud-todo-card-popup-conversation-issue-1"]',
-      ),
-    ).toBeNull()
-    expect(
-      container.querySelector('[data-testid="chat-input"]')?.textContent,
-    ).toContain('继续检查目录')
+    expect(queryByTestId('cloud-todo-card-popup-conversation-issue-1')).toBeNull()
+    expect(view.queryByTestId('chat-input')?.textContent).toContain('继续检查目录')
   })
 })

@@ -63,10 +63,7 @@ pub(super) fn require_sync_account_scope(payload: &Value) -> Result<&str, AppIpc
                     .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
         })
         .ok_or_else(|| {
-            AppIpcError::new(
-                "bad_request",
-                "A valid synchronization account scope is required",
-            )
+            AppIpcError::bad_request("A valid synchronization account scope is required")
         })
 }
 
@@ -294,8 +291,10 @@ impl RuntimeWorkRpcHandler {
         use super::super::store::PortableTurnStatus;
         use crate::agents::CodexResponseValueOrigin;
         let initial = initial_codex_turn(link);
-        let process_fallback =
-            result.response_value_origin == CodexResponseValueOrigin::ProcessFallback;
+        let process_fallback = matches!(
+            result.response_value_origin,
+            CodexResponseValueOrigin::Unphased | CodexResponseValueOrigin::ProcessFallback
+        );
         let matching_thread = link.thread_id.as_deref() == Some(result.thread_id.as_str());
         if initial.is_object() {
             log_executor_event(
@@ -405,7 +404,7 @@ impl RuntimeWorkRpcHandler {
             let receipt = value
                 .as_str()
                 .filter(|value| !value.is_empty() && value.len() <= 100)
-                .ok_or_else(|| AppIpcError::new("bad_request", "Invalid history receipt ID"))?;
+                .ok_or_else(|| AppIpcError::bad_request("Invalid history receipt ID"))?;
             if payload["checkOnly"] == true {
                 let exists = self
                     .store
@@ -426,7 +425,7 @@ impl RuntimeWorkRpcHandler {
         }
         let cursor =
             serde_json::from_value::<Option<PortableFeedCursor>>(payload["cursor"].clone())
-                .map_err(|_| AppIpcError::new("bad_request", "Invalid history feed cursor"))?;
+                .map_err(|_| AppIpcError::bad_request("Invalid history feed cursor"))?;
         let page = self
             .store
             .portable_feed_page(scope, cursor.as_ref())
@@ -441,11 +440,10 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) fn transcript_enrollment(&self, payload: Value) -> Result<Value, AppIpcError> {
         let task_id = runtime_task_id(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?;
         let scope = if payload.get("turnId").is_some() {
-            let turn_id = string_field(&payload, "turnId").ok_or_else(|| {
-                AppIpcError::new("bad_request", "turnId must be a nonempty string")
-            })?;
+            let turn_id = string_field(&payload, "turnId")
+                .ok_or_else(|| AppIpcError::bad_request("turnId must be a nonempty string"))?;
             self.store.sync_initial_turn_scope(&task_id, &turn_id, true)
         } else {
             self.store.sync_enrollment(&task_id)
@@ -499,9 +497,9 @@ impl RuntimeWorkRpcHandler {
 
     pub(super) fn portable_transcript_turn(&self, payload: Value) -> Result<Value, AppIpcError> {
         let task_id = runtime_task_id(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?;
         let turn_id = string_field(&payload, "turnId")
-            .ok_or_else(|| AppIpcError::new("bad_request", "turnId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("turnId is required"))?;
         self.store
             .portable_turn(&task_id, &turn_id)
             .map_err(|_| {
@@ -629,9 +627,7 @@ impl RuntimeWorkRpcHandler {
             || requires_snapshot(&link);
         let encryption_key = string_field(&payload, "encryptionKey")
             .or_else(|| string_field(&payload, "encryption_key"))
-            .ok_or_else(|| {
-                AppIpcError::new("bad_request", "transcript encryptionKey is required")
-            })?;
+            .ok_or_else(|| AppIpcError::bad_request("transcript encryptionKey is required"))?;
         let workspace_path = Path::new(&link.workspace_path).to_path_buf();
         let workspace_paths = if workspace_path.is_dir() {
             prepare_workspace_paths(&workspace_path)
@@ -706,14 +702,12 @@ impl RuntimeWorkRpcHandler {
             payload
                 .get("segments")
                 .cloned()
-                .ok_or_else(|| AppIpcError::new("bad_request", "segments is required"))?,
+                .ok_or_else(|| AppIpcError::bad_request("segments is required"))?,
         )
-        .map_err(|error| AppIpcError::new("bad_request", error.to_string()))?;
+        .map_err(|error| AppIpcError::bad_request(error.to_string()))?;
         let encryption_key = string_field(&payload, "encryptionKey")
             .or_else(|| string_field(&payload, "encryption_key"))
-            .ok_or_else(|| {
-                AppIpcError::new("bad_request", "transcript encryptionKey is required")
-            })?;
+            .ok_or_else(|| AppIpcError::bad_request("transcript encryptionKey is required"))?;
         let previous = self.local_task_link(&task_id);
         if let Some(link) = previous.as_ref() {
             if !is_codex_runtime(&link.runtime) || !transcript_matches(link, &transcript_id) {
@@ -998,10 +992,7 @@ impl RuntimeWorkRpcHandler {
                 .chars()
                 .any(|ch| ch.is_control() || ch == '/' || ch == '\\')
         {
-            return Err(AppIpcError::new(
-                "bad_request",
-                "Invalid native transcript ID",
-            ));
+            return Err(AppIpcError::bad_request("Invalid native transcript ID"));
         }
         let task_id = scoped_native_task_id(scope, &transcript_id);
         let sequence = required_u64(&payload, "sequence")?;
@@ -1044,7 +1035,7 @@ impl RuntimeWorkRpcHandler {
         }
         let segments: Vec<RestoreSegment> =
             serde_json::from_value(payload.get("segments").cloned().unwrap_or(Value::Null))
-                .map_err(|_| AppIpcError::new("bad_request", "Invalid native restore segments"))?;
+                .map_err(|_| AppIpcError::bad_request("Invalid native restore segments"))?;
         if sequence == 0
             || segments.len() > 65
             || !segments.first().is_some_and(|segment| {
@@ -1058,14 +1049,10 @@ impl RuntimeWorkRpcHandler {
                     || pair[1].format != "codex-delta.v1.tgz.aes256gcm"
             })
         {
-            return Err(AppIpcError::new(
-                "bad_request",
-                "Invalid native restore sequence",
-            ));
+            return Err(AppIpcError::bad_request("Invalid native restore sequence"));
         }
-        let key = string_field(&payload, "encryptionKey").ok_or_else(|| {
-            AppIpcError::new("bad_request", "Missing native restore encryption key")
-        })?;
+        let key = string_field(&payload, "encryptionKey")
+            .ok_or_else(|| AppIpcError::bad_request("Missing native restore encryption key"))?;
         let source = transcript_id.clone();
         let minimum_history_watermark = previous
             .as_ref()
@@ -1261,14 +1248,14 @@ fn restored_task_link(
 fn required_transcript_id(payload: &Value) -> Result<String, AppIpcError> {
     string_field(payload, "transcriptId")
         .or_else(|| string_field(payload, "transcript_id"))
-        .ok_or_else(|| AppIpcError::new("bad_request", "transcriptId is required"))
+        .ok_or_else(|| AppIpcError::bad_request("transcriptId is required"))
 }
 
 fn required_u64(payload: &Value, key: &str) -> Result<u64, AppIpcError> {
     payload
         .get(key)
         .and_then(Value::as_u64)
-        .ok_or_else(|| AppIpcError::new("bad_request", format!("{key} is required")))
+        .ok_or_else(|| AppIpcError::bad_request(format!("{key} is required")))
 }
 
 fn alias_u64(payload: &Value, key: &str, alias: &str) -> Result<u64, AppIpcError> {

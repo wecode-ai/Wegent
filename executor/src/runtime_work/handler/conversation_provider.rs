@@ -59,13 +59,12 @@ impl RuntimeWorkRpcHandler {
         // Never accept a caller-supplied native thread id or configuration.
         let task_id = response["task"]["taskId"]
             .as_str()
-            .ok_or_else(|| AppIpcError::new("not_found", "Conversation identity is unavailable"))?;
+            .ok_or_else(|| AppIpcError::not_found("Conversation identity is unavailable"))?;
         let link = self.local_task_link(task_id).ok_or_else(|| {
-            AppIpcError::new("not_found", "Conversation no longer exists on this Runtime")
+            AppIpcError::not_found("Conversation no longer exists on this Runtime")
         })?;
         if !crate::runtime_work::conversation_sessions::is_identity_conversation(&link) {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "Provider lookup requires a persistent stand-in conversation",
             ));
         }

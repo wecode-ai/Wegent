@@ -1,4 +1,5 @@
 use super::*;
+use wegent_protocol::JsonFields;
 
 pub(super) fn local_user_id(value: &str) -> Option<i64> {
     value.parse().ok().filter(|user_id| *user_id >= 0)
@@ -13,12 +14,11 @@ pub(super) fn group_leader(group: &Value) -> Result<GroupLeader<'_>, TaskRuntime
     let leader = group.get("leader").ok_or_else(|| {
         TaskRuntimeError::Invalid("Collaboration team leader is missing".to_owned())
     })?;
-    let leader_kind = leader.get("kind").and_then(Value::as_str).ok_or_else(|| {
+    let leader_kind = leader.get_str("kind").ok_or_else(|| {
         TaskRuntimeError::Invalid("Collaboration team leader kind is missing".to_owned())
     })?;
     let leader_id = leader
-        .get("id")
-        .and_then(Value::as_str)
+        .get_str("id")
         .filter(|id| !id.trim().is_empty())
         .ok_or_else(|| {
             TaskRuntimeError::Invalid("Collaboration team leader is missing".to_owned())
@@ -167,12 +167,11 @@ pub(super) fn collaboration_group(
 ) -> Result<Value, TaskRuntimeError> {
     let group = project
         .metadata
-        .get("collaboration_groups")
-        .and_then(Value::as_array)
+        .get_array("collaboration_groups")
         .and_then(|groups| {
             groups
                 .iter()
-                .find(|group| group.get("id").and_then(Value::as_str) == Some(group_id))
+                .find(|group| group.get_str("id") == Some(group_id))
         })
         .ok_or_else(|| TaskRuntimeError::Invalid("Team is not in this project".to_owned()))?;
     if group["binding_required"] == true {
@@ -308,10 +307,7 @@ pub(super) fn collaboration_manager_message(
     issue_status: Option<&str>,
     prompt: Option<&str>,
 ) -> String {
-    let group_name = group
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or("协作小组");
+    let group_name = group.get_str("name").unwrap_or("协作小组");
     let collaboration_context = json!({
         "group": {
             "id": group.get("id").cloned().unwrap_or(Value::Null),

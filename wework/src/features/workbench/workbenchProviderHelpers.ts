@@ -12,6 +12,7 @@ import type {
 import type { DeviceUpgradeStatusPayload } from '@/types/device-events'
 import type { ScopedDraftStore } from './scopedDraftStore'
 import type { useWorkbenchAttachments } from './useWorkbenchAttachments'
+import type { MultiAttachmentUploadState } from '@wegent/collaboration/composer'
 
 export const DEVICE_STATUS_LABELS: Record<string, string> = {
   online: '在线',
@@ -103,6 +104,14 @@ export function getProjectChatScopeKey({
   return `blank:${standaloneChatKey}`
 }
 
+export function hasComposerAttachments({
+  attachments,
+  uploadingFiles,
+  errors,
+}: MultiAttachmentUploadState) {
+  return attachments.length > 0 || uploadingFiles.size > 0 || errors.size > 0
+}
+
 /** Whether the new-task composer holds text or attachments that have not been sent. */
 export function hasBlankComposerContent(
   standaloneChatKey: number,
@@ -110,12 +119,9 @@ export function hasBlankComposerContent(
   attachmentModel: ReturnType<typeof useWorkbenchAttachments>['model']
 ): boolean {
   const scope = getProjectChatScopeKey({ currentRuntimeTask: null, standaloneChatKey })
-  const { attachments, uploadingFiles, errors } = attachmentModel.getScopeSnapshot(scope)
   return (
     Boolean(draftStore.read(scope).value) ||
-    attachments.length > 0 ||
-    uploadingFiles.size > 0 ||
-    errors.size > 0
+    hasComposerAttachments(attachmentModel.getScopeSnapshot(scope))
   )
 }
 

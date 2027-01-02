@@ -387,7 +387,7 @@ impl RuntimeWorkRpcHandler {
         // machine and exhaust Windows worker stacks during nested polling.
         if retry {
             let task_id = runtime_task_id(&payload)
-                .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+                .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?;
             if self
                 .local_task_link(&task_id)
                 .is_some_and(|task| task.status == "archived")
@@ -447,7 +447,7 @@ impl RuntimeWorkRpcHandler {
                 .map_err(super::stand_in::settings_error)?;
             let user = config["userId"]
                 .as_i64()
-                .ok_or_else(|| AppIpcError::new("permission_denied", "Missing assignment owner"))?;
+                .ok_or_else(|| AppIpcError::permission_denied("Missing assignment owner"))?;
             let assignment = if config["projectStore"] == "local" {
                 &binding["humanAssignmentId"]
             } else {
@@ -595,8 +595,7 @@ impl RuntimeWorkRpcHandler {
                 .bind_issue_feedback_batch_command(id, &task_id)
                 .map_err(super::stand_in::settings_error)?
             {
-                return Err(AppIpcError::new(
-                    "permission_denied",
+                return Err(AppIpcError::permission_denied(
                     "Issue feedback command target changed",
                 ));
             }

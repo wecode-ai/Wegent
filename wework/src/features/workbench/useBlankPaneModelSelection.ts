@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from 'react'
 import { RUNTIME_COMMAND_APPROVAL_OPTION } from '@wegent/chat-core/runtime-permission'
-import { isSameModelSelection, normalizeModelOptions } from '@/lib/model-ui'
+import { modelCatalogIndex } from '@wegent/collaboration/controls/model-selector-utils'
+import { modelSelectionKey, normalizeModelOptions } from '@/lib/model-ui'
 import { runtimeProjectUiId } from '@/lib/runtime-project'
 import { isDeviceRuntimeProject } from '@/lib/runtime-project-state'
 import type {
@@ -115,7 +116,9 @@ function resolveConfiguredBlankSelection(
         }
       : resolvedSelectionConfig
   const model =
-    findModelForSelection(models, effectiveSelectionConfig) ?? resolveAutomaticModel(models)
+    configuredModel ??
+    findModelForSelection(models, effectiveSelectionConfig) ??
+    resolveAutomaticModel(models)
   const rawOptions = effectiveSelectionConfig?.options ?? EMPTY_MODEL_OPTIONS
   const options = model ? normalizeModelOptions(model, rawOptions) : rawOptions
   return { effectiveSelectionConfig, model, options }
@@ -187,43 +190,35 @@ export function useBlankPaneModelSelection({
     (scopeKey: string, projectId?: number | null): BlankPaneModelSelectionControls => {
       const effectiveProjectId = projectId === undefined ? activeBlankProjectId : projectId
       const modelScopeKey = getBlankPaneModelScopeKey(userId, scopeKey, effectiveProjectId)
-      const projectModelSelection =
-        effectiveProjectId !== null
-          ? (projectModelSelectionByProjectId.get(effectiveProjectId) ?? null)
-          : null
-      const scopedModel = getSelectedModelForScope(modelScopeKey)
-      const hasScopedModel = Boolean(scopedModel)
-      const hasScopedSelection = hasSelectionForScope(modelScopeKey)
-      const rawScopedOptions = getSelectedModelOptionsForScope(modelScopeKey)
-      const hasScopedOptions = hasScopedSelection || Object.keys(rawScopedOptions).length > 0
-      const fallback = resolveConfiguredBlankSelection(
-        models,
-        projectModelSelection,
-        newChatModelSelection
-      )
-      const effectiveModel = scopedModel ?? fallback.model
-      const effectiveOptions = !hasScopedOptions
-        ? fallback.options
-        : hasScopedModel
-          ? rawScopedOptions
-          : { ...fallback.options, ...rawScopedOptions }
-      const catalogModel = effectiveModel
-        ? models.find(candidate => isSameModelSelection(candidate, effectiveModel))
-        : null
-      const selectedModelAvailable = Boolean(
-        effectiveModel &&
-        !(catalogModel?.compatibilityDisabled ?? effectiveModel.compatibilityDisabled)
-      )
-      const selectionReady =
-        activeBlankModelSelectionScopeKey !== null &&
-        modelScopeKey === activeBlankModelSelectionScopeKey
-          ? isSelectionReady && activeSelectedModelAvailable
-          : !isBootstrapping && isCatalogReady && selectedModelAvailable
-      return {
-        selectionReady,
-        selectedModel: effectiveModel,
-        selectedModelOptions: effectiveOptions,
+      let selectedModel = getSelectedModelForScope(modelScopeKey)
+      let selectedModelOptions = getSelectedModelOptionsForScope(modelScopeKey)
+      const hasScopedOptions =
+        hasSelectionForScope(modelScopeKey) || Object.keys(selectedModelOptions).length > 0
+      if (!selectedModel || !hasScopedOptions) {
+        const projectModelSelection =
+          effectiveProjectId !== null
+            ? (projectModelSelectionByProjectId.get(effectiveProjectId) ?? null)
+            : null
+        const fallback = resolveConfiguredBlankSelection(
+          models,
+          projectModelSelection,
+          newChatModelSelection
+        )
+        selectedModel ??= fallback.model
+        selectedModelOptions = hasScopedOptions
+          ? { ...fallback.options, ...selectedModelOptions }
+          : fallback.options
       }
+      let selectionReady = false
+      if (modelScopeKey === activeBlankModelSelectionScopeKey) {
+        selectionReady = isSelectionReady && activeSelectedModelAvailable
+      } else if (!isBootstrapping && isCatalogReady && selectedModel) {
+        const catalogModel = modelCatalogIndex(models).byKey.get(modelSelectionKey(selectedModel))
+        selectionReady = !(
+          catalogModel?.compatibilityDisabled ?? selectedModel.compatibilityDisabled
+        )
+      }
+      return { selectionReady, selectedModel, selectedModelOptions }
     },
     [
       activeBlankModelSelectionScopeKey,

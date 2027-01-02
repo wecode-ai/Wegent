@@ -6,13 +6,8 @@ import { useCallback, useState } from 'react'
 
 import type { MCPServer } from '@/apis/mcpProviders'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -102,10 +97,11 @@ export default function McpConfigAddDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="max-w-5xl h-[700px] p-0 overflow-hidden bg-background flex flex-col">
-        <DialogHeader className="px-5 py-4 border-b bg-muted/20 shrink-0">
-          <DialogTitle>{t('bot.mcp_add_dialog_title')}</DialogTitle>
-        </DialogHeader>
+      <DialogPanel
+        className="max-w-5xl h-[700px] p-0 overflow-hidden bg-background flex flex-col"
+        heading={t('bot.mcp_add_dialog_title')}
+        headerClassName="px-5 py-4 border-b bg-muted/20 shrink-0"
+      >
         <Tabs defaultValue="provider" className="flex min-h-0 flex-1 flex-col">
           <div className="border-b px-5 py-3">
             <TabsList>
@@ -147,7 +143,7 @@ export default function McpConfigAddDialog({
             </DialogFooter>
           </TabsContent>
         </Tabs>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

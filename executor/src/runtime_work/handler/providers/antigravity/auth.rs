@@ -87,9 +87,7 @@ impl RuntimeWorkRpcHandler {
                 .as_str()
                 .map(str::trim)
                 .filter(|value| !value.is_empty() && !value.contains('\0'))
-                .ok_or_else(|| {
-                    AppIpcError::new("bad_request", "Antigravity executable is required")
-                })?;
+                .ok_or_else(|| AppIpcError::bad_request("Antigravity executable is required"))?;
             provider.executable = executable.to_owned();
         } else if let Ok(saved) = self.resolve_acp_provider(ANTIGRAVITY_ID) {
             provider.executable = saved.executable;
@@ -233,7 +231,14 @@ async fn authenticate(
         .and_then(|part| part.to_str())
         .map(str::to_owned);
     let workspace = tempfile::tempdir().map_err(|_| "connection_failed")?;
-    let launch = provider.launch(workspace.path().to_owned());
+    // Use the same installation for login and discovery without pinning the saved command.
+    let candidate = provider.clone();
+    let cwd = workspace.path().to_owned();
+    let launch = tokio::task::spawn_blocking(move || candidate.launch(cwd))
+        .await
+        .map_err(|_| "connection_failed")?
+        .map_err(|_| "connection_failed")?;
+    let program = launch.program.clone();
     let mut login = AntigravityLogin::spawn(launch).map_err(|_| "connection_failed")?;
     let authorization = receive_authorization(&mut login).await?;
     {
@@ -253,7 +258,12 @@ async fn authenticate(
     if !signed_in {
         return Err("sign_in_failed");
     }
-    let discovery = discover(&provider.launch(workspace.path().to_owned())).await;
+    let discovery = discover(&super::launch(
+        &program,
+        provider.profile_directory.as_deref(),
+        workspace.path().to_owned(),
+    ))
+    .await;
     if let Some(error) = discovery.error.as_deref() {
         return Err(if error == "connection_timed_out" {
             "connection_timed_out"

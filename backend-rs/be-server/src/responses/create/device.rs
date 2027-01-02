@@ -4,7 +4,6 @@
 
 //! Owned traditional-device placement for ordinary Responses execution.
 
-use brz_http_server::StatusCode;
 use serde_json::Value;
 
 use crate::device_identity::{
@@ -34,8 +33,7 @@ pub(super) async fn resolve<Q: MysqlExecutor>(
     };
     let route = resolve_route(query, user_id, requested).await?;
     if bound.as_ref().is_some_and(|bound| bound != &route) {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "execution.device_id must match the previous response device",
         ));
     }
@@ -54,19 +52,16 @@ async fn resolve_route<Q: MysqlExecutor>(
 }
 
 fn traditional_route(device: Option<&DeviceKindRow>) -> Result<String, FastApiError> {
-    let device = device.ok_or_else(|| {
-        FastApiError::detail(StatusCode::NOT_FOUND, "Device not found or not accessible")
-    })?;
+    let device =
+        device.ok_or_else(|| FastApiError::not_found("Device not found or not accessible"))?;
     if !device.remote_control_enabled() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "execution.type=wegent requires a traditional executor device",
         ));
     }
     let route = device_connection_route_id(device);
     if route.trim().is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "Selected device has no executor route",
         ));
     }
@@ -76,6 +71,7 @@ fn traditional_route(device: Option<&DeviceKindRow>) -> Result<String, FastApiEr
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
     use serde_json::json;
 
     #[tokio::test]

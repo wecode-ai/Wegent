@@ -1,11 +1,12 @@
 use super::*;
+use wegent_protocol::JsonFields;
 
 pub(super) fn build_tool_context(tools: &[Value], preserve_namespace: bool) -> ToolContext {
     let name_counts = tool_name_counts(tools);
 
     let mut context = ToolContext::default();
     for tool in tools {
-        if tool.get("type").and_then(Value::as_str) == Some("tool_search") {
+        if tool.get_str("type") == Some("tool_search") {
             let wire_name = unique_wire_name(&context, bounded_wire_name(BRIDGED_TOOL_SEARCH_NAME));
             context.insert_tool(
                 wire_name,
@@ -17,17 +18,12 @@ pub(super) fn build_tool_context(tools: &[Value], preserve_namespace: bool) -> T
             );
             continue;
         }
-        if tool.get("type").and_then(Value::as_str) == Some("namespace") {
-            let Some(namespace) = tool.get("name").and_then(Value::as_str) else {
+        if tool.get_str("type") == Some("namespace") {
+            let Some(namespace) = tool.get_str("name") else {
                 continue;
             };
-            for inner_tool in tool
-                .get("tools")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                let Some(name) = inner_tool.get("name").and_then(Value::as_str) else {
+            for inner_tool in tool.get_array("tools").into_iter().flatten() {
+                let Some(name) = inner_tool.get_str("name") else {
                     continue;
                 };
                 let preferred_wire_name = if preserve_namespace
@@ -43,7 +39,7 @@ pub(super) fn build_tool_context(tools: &[Value], preserve_namespace: bool) -> T
                     ToolIdentity {
                         name: name.to_owned(),
                         namespace: Some(namespace.to_owned()),
-                        kind: if inner_tool.get("type").and_then(Value::as_str) == Some("custom") {
+                        kind: if inner_tool.get_str("type") == Some("custom") {
                             ToolKind::Custom
                         } else {
                             ToolKind::Function
@@ -53,10 +49,10 @@ pub(super) fn build_tool_context(tools: &[Value], preserve_namespace: bool) -> T
             }
             continue;
         }
-        let Some(name) = tool.get("name").and_then(Value::as_str) else {
+        let Some(name) = tool.get_str("name") else {
             continue;
         };
-        let kind = if tool.get("type").and_then(Value::as_str) == Some("custom") {
+        let kind = if tool.get_str("type") == Some("custom") {
             ToolKind::Custom
         } else {
             ToolKind::Function
@@ -82,18 +78,13 @@ pub(super) fn build_tool_context(tools: &[Value], preserve_namespace: bool) -> T
 pub(super) fn tool_name_counts(tools: &[Value]) -> BTreeMap<String, usize> {
     let mut counts = BTreeMap::new();
     for tool in tools {
-        if tool.get("type").and_then(Value::as_str) == Some("namespace") {
-            for nested_tool in tool
-                .get("tools")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
-                if let Some(name) = nested_tool.get("name").and_then(Value::as_str) {
+        if tool.get_str("type") == Some("namespace") {
+            for nested_tool in tool.get_array("tools").into_iter().flatten() {
+                if let Some(name) = nested_tool.get_str("name") {
                     *counts.entry(name.to_owned()).or_default() += 1;
                 }
             }
-        } else if let Some(name) = tool.get("name").and_then(Value::as_str) {
+        } else if let Some(name) = tool.get_str("name") {
             *counts.entry(name.to_owned()).or_default() += 1;
         }
     }
@@ -137,11 +128,7 @@ pub(super) fn is_kimi_k3_model(model: &str) -> bool {
 }
 
 pub(super) fn request_uses_kimi_k3(body: &Value, model_hint: Option<&str>) -> bool {
-    model_hint.is_some_and(is_kimi_k3_model)
-        || body
-            .get("model")
-            .and_then(Value::as_str)
-            .is_some_and(is_kimi_k3_model)
+    model_hint.is_some_and(is_kimi_k3_model) || body.get_str("model").is_some_and(is_kimi_k3_model)
 }
 
 pub(super) fn flattened_namespace_tool_name(namespace: &str, name: &str) -> String {
@@ -200,22 +187,17 @@ pub(super) fn chat_tools(
 ) -> Vec<Value> {
     let mut converted = Vec::new();
     for tool in tools {
-        if tool.get("type").and_then(Value::as_str) == Some("tool_search") {
+        if tool.get_str("type") == Some("tool_search") {
             if let Some(converted_tool) = chat_tool_search(tool, context, kimi_k3_compat) {
                 converted.push(converted_tool);
             }
             continue;
         }
-        if tool.get("type").and_then(Value::as_str) == Some("namespace") {
-            let Some(namespace) = tool.get("name").and_then(Value::as_str) else {
+        if tool.get_str("type") == Some("namespace") {
+            let Some(namespace) = tool.get_str("name") else {
                 continue;
             };
-            for inner_tool in tool
-                .get("tools")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-            {
+            for inner_tool in tool.get_array("tools").into_iter().flatten() {
                 if let Some(converted_tool) =
                     chat_tool(inner_tool, Some(namespace), context, kimi_k3_compat)
                 {
@@ -363,7 +345,7 @@ pub(super) fn ensure_function_parameters_object_type(schema: &mut Value) {
     let object = schema
         .as_object_mut()
         .expect("normalized function parameters must be an object");
-    if object.get("type").and_then(Value::as_str) != Some("object") {
+    if object.get_str("type") != Some("object") {
         object.insert("type".to_owned(), Value::String("object".to_owned()));
     }
 }
@@ -394,19 +376,16 @@ pub(super) fn move_compatible_parent_type_to_any_of(schema: &mut Map<String, Val
     let Some(parent_type) = schema.get("type").cloned() else {
         return;
     };
-    let can_move = schema
-        .get("anyOf")
-        .and_then(Value::as_array)
-        .is_some_and(|branches| {
-            !branches.is_empty()
-                && branches.iter().all(|branch| {
-                    branch.as_object().is_some_and(|branch| {
-                        branch
-                            .get("type")
-                            .is_none_or(|branch_type| branch_type == &parent_type)
-                    })
+    let can_move = schema.get_array("anyOf").is_some_and(|branches| {
+        !branches.is_empty()
+            && branches.iter().all(|branch| {
+                branch.as_object().is_some_and(|branch| {
+                    branch
+                        .get("type")
+                        .is_none_or(|branch_type| branch_type == &parent_type)
                 })
-        });
+            })
+    });
     if !can_move {
         return;
     }
@@ -430,8 +409,7 @@ pub(super) fn nest_root_any_of_constraint(schema: &mut Value) {
         return;
     }
     let Some(any_of) = object
-        .get("anyOf")
-        .and_then(Value::as_array)
+        .get_array("anyOf")
         .filter(|branches| !branches.is_empty())
         .cloned()
     else {

@@ -5,10 +5,11 @@ import {
   type ConnectorToolsReady,
   notifyConnectorAuthorizationChanged,
 } from '@/api/cloud/connectorApps'
-import { beginPluginDeviceSync } from '@/features/plugins/pluginDeviceAutoSync'
 import { createLocalExecutorCloudService } from './localExecutorCloudService'
+import { createLocalRuntimeStartupSource } from '@/features/local-runtime/localRuntimeStartupSource'
 
 const mocks = vi.hoisted(() => ({
+  subscribeDshExecutorEvents: vi.fn(),
   applyLocalExecutorCloudConnection: vi.fn(),
   refreshLocalExecutorCloudConnectionStatus: vi.fn(),
   setLocalExecutorCloudConnectionStatus: vi.fn(),
@@ -18,6 +19,11 @@ const mocks = vi.hoisted(() => ({
   renewConnectorToken: vi.fn(),
   synchronizeConnectorApps: vi.fn(),
   configurePluginNativeAuthorization: vi.fn(),
+}))
+
+vi.mock('@/api/dsh/executorTransport', async original => ({
+  ...(await original<object>()),
+  subscribeDshExecutorEvents: mocks.subscribeDshExecutorEvents,
 }))
 
 vi.mock('./localExecutorCloudConnection', () => ({
@@ -74,6 +80,28 @@ describe('localExecutorCloudService restart recovery', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  test('keeps the registered device owner when impersonation starts during executor startup', async () => {
+    const ready = Promise.withResolvers<{ phase: 'ready'; error: null }>()
+    const startup = createLocalRuntimeStartupSource(true, 10_000)
+    const start = () => ready.promise
+    const previous = startup.subscribe(() => {}, start, CONNECTED_INPUT)
+    previous()
+    const leave = startup.subscribe(() => {}, start, 'keep-registration')
+    try {
+      ready.resolve({ phase: 'ready', error: null })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(startup.getSnapshot().state.phase).toBe('ready')
+      expect(mocks.applyLocalExecutorCloudConnection.mock.lastCall?.[0]).toMatchObject({
+        isConnected: true,
+        user: CONNECTED_INPUT.user,
+        token: CONNECTED_INPUT.token,
+      })
+    } finally {
+      leave()
+      await vi.advanceTimersByTimeAsync(0)
+    }
   })
 
   test('renews during slow scoped discovery without repeating a catalog sync', async () => {
@@ -206,6 +234,8 @@ describe('localExecutorCloudService restart recovery', () => {
     const order: string[] = []
     mocks.applyLocalExecutorCloudConnection.mockImplementation(async () => {
       order.push('backend.configure')
+      const notify = mocks.subscribeDshExecutorEvents.mock.calls[0][0]
+      notify({ event: 'executor.backend.status_changed' })
       return { connected: true }
     })
     mocks.reconfigureLocalExecutor.mockImplementation(async () => {
@@ -234,6 +264,7 @@ describe('localExecutorCloudService restart recovery', () => {
 
       await vi.waitFor(() => expect(mocks.reconfigureLocalExecutor).toHaveBeenCalledTimes(1))
       expect(order).toEqual(['backend.configure', 'runtime_config.update', 'connectors.sync'])
+      expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(3)
     } finally {
       service.dispose()
     }
@@ -293,33 +324,106 @@ describe('localExecutorCloudService restart recovery', () => {
     }
   })
 
-  test('shares a short status interval during device sync and restores the idle deadline', async () => {
+  test('registration during restart recovery shares the pending configuration write', async () => {
+    const writing = Promise.withResolvers<{ running: boolean; ready: boolean }>()
+    mocks.reconfigureLocalExecutor.mockReturnValueOnce(writing.promise)
     const service = createLocalExecutorCloudService()
-    const check = mocks.refreshLocalExecutorCloudConnectionStatus
-    const releases: Array<() => void> = []
+    try {
+      service.observe(CONNECTED_INPUT)
+      expect(service.handleExecutorRestarted()).toBe(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.reconfigureLocalExecutor).toHaveBeenCalledOnce()
+      const notify = mocks.subscribeDshExecutorEvents.mock.calls[0][0]
+      notify({ event: 'executor.backend.status_changed' })
+      await vi.advanceTimersByTimeAsync(0)
+      writing.resolve({ running: true, ready: true })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.reconfigureLocalExecutor).toHaveBeenCalledOnce()
+      expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledOnce()
+    } finally {
+      service.dispose()
+    }
+  })
+
+  test('retries a failed restart write promptly when renewal overlaps the status read', async () => {
+    const status = Promise.withResolvers<{ configured: boolean; connected: boolean }>()
+    const writing = Promise.withResolvers<never>()
+    mocks.applyLocalExecutorCloudConnection.mockResolvedValueOnce({
+      connected: true,
+      runtimeAuthTokenExpiresIn: 5,
+    })
+    mocks.reconfigureLocalExecutor.mockReturnValueOnce(writing.promise)
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const service = createLocalExecutorCloudService()
+    try {
+      service.observe(CONNECTED_INPUT)
+      await vi.advanceTimersByTimeAsync(3_900)
+      mocks.refreshLocalExecutorCloudConnectionStatus.mockReturnValueOnce(status.promise)
+      service.handleExecutorRestarted()
+      await vi.advanceTimersByTimeAsync(100)
+      status.resolve({ configured: true, connected: true })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.reconfigureLocalExecutor).toHaveBeenCalledOnce()
+      writing.reject(new Error('transient configuration failure'))
+      await vi.advanceTimersByTimeAsync(4_999)
+      expect(mocks.reconfigureLocalExecutor).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(mocks.reconfigureLocalExecutor).toHaveBeenCalledTimes(2)
+    } finally {
+      service.dispose()
+      warn.mockRestore()
+    }
+  })
+
+  test('keeps disconnect notifications and status polling live during credential renewal', async () => {
+    const renewal = Promise.withResolvers<{ connected: boolean }>()
+    mocks.applyLocalExecutorCloudConnection
+      .mockResolvedValueOnce({ connected: true, runtimeAuthTokenExpiresIn: 5 })
+      .mockReturnValueOnce(renewal.promise)
+    const service = createLocalExecutorCloudService()
+    try {
+      service.observe(CONNECTED_INPUT)
+      await vi.advanceTimersByTimeAsync(4_000)
+      expect(mocks.applyLocalExecutorCloudConnection).toHaveBeenCalledTimes(2)
+      expect(service.handleExecutorRestarted()).toBe(true)
+      const notify = mocks.subscribeDshExecutorEvents.mock.calls[0][0]
+      mocks.refreshLocalExecutorCloudConnectionStatus.mockResolvedValueOnce({
+        configured: true,
+        connected: false,
+      })
+      notify({ event: 'executor.backend.status_changed' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(3)
+    } finally {
+      service.dispose()
+      renewal.resolve({ connected: true })
+    }
+  })
+
+  test('coalesces connection changes during a status read and releases the listener', async () => {
+    const pending = Promise.withResolvers<{ configured: boolean; connected: boolean }>()
+    mocks.refreshLocalExecutorCloudConnectionStatus.mockReturnValueOnce(pending.promise)
+    const unsubscribe = vi.fn()
+    mocks.subscribeDshExecutorEvents.mockReturnValueOnce(unsubscribe)
+    const service = createLocalExecutorCloudService()
     try {
       service.observe(CONNECTED_INPUT)
       await vi.advanceTimersByTimeAsync(0)
-      await vi.advanceTimersByTimeAsync(8_000)
-      releases.push(beginPluginDeviceSync('device-a', 'auto-update')!)
-      await vi.advanceTimersByTimeAsync(4_000)
-      releases.push(beginPluginDeviceSync('device-b', 'install')!)
-      releases[0]()
-      expect(check).toHaveBeenCalledTimes(1)
-      await vi.advanceTimersByTimeAsync(1_000)
-      expect(check).toHaveBeenCalledTimes(2)
-      await vi.advanceTimersByTimeAsync(5_000)
-      expect(check).toHaveBeenCalledTimes(3)
-      await vi.advanceTimersByTimeAsync(2_000)
-      releases[1]()
-      await vi.advanceTimersByTimeAsync(27_999)
-      expect(check).toHaveBeenCalledTimes(3)
-      await vi.advanceTimersByTimeAsync(1)
-      expect(check).toHaveBeenCalledTimes(4)
+      const notify = mocks.subscribeDshExecutorEvents.mock.calls[0][0]
+      notify({ event: 'executor.backend.status_changed' })
+      notify({ event: 'executor.backend.status_changed' })
+      expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(1)
+      pending.resolve({ configured: true, connected: false })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(29_999)
+      expect(mocks.refreshLocalExecutorCloudConnectionStatus).toHaveBeenCalledTimes(2)
     } finally {
-      for (const release of releases) release()
       service.dispose()
     }
+    expect(unsubscribe).toHaveBeenCalledOnce()
   })
 
   test.each([null, { configured: true, connected: false }])(

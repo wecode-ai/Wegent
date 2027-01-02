@@ -11,7 +11,6 @@ mod project_binding;
 mod storage;
 use storage::{COPY, DIRECT, GRANTS, PUBLICATIONS, RECEIPT, RECEIPTS, SHARE};
 
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction};
 use serde::{Deserialize, Serialize};
 use wegent_protocol::assistant_share::{
@@ -235,8 +234,7 @@ async fn publish_share(
 ) -> Result<SharePreview, FastApiError> {
     let owner = user.id;
     if !body.valid(owner) {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Invalid assistant share",
         ));
     }
@@ -305,8 +303,7 @@ async fn publish_share(
     let (preview, notices) = match result {
         PublishOutcome::Missing => return Err(missing()),
         PublishOutcome::Conflict => {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
+            return Err(FastApiError::conflict(
                 "Assistant publication changed while preparing the share",
             ));
         }
@@ -564,8 +561,7 @@ async fn sync_definition(
         matches!(entry, Definition::Assistant(_)) && valid_definition(entry)
             && matches!(&body.root, Definition::Team(team) if team.members.contains_key(entry.key().1)));
     if !valid_definition(&body.root) || !valid_assistants || body.assistants.len() > 101 {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Invalid assistant definition",
         ));
     }
@@ -618,12 +614,10 @@ async fn sync_definition(
     }).await.map_err(internal)?;
     match result {
         SyncOutcome::Inactive => Ok(serde_json::json!({"synced":false})),
-        SyncOutcome::VersionConflict => Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        SyncOutcome::VersionConflict => Err(FastApiError::conflict(
             "Assistant publication changed during synchronization",
         )),
-        SyncOutcome::MissingMember => Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        SyncOutcome::MissingMember => Err(FastApiError::conflict(
             "A shared team member has no published definition",
         )),
         SyncOutcome::Committed(notices) => {
@@ -731,7 +725,7 @@ async fn record_copy(
 }
 
 fn missing() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Assistant share not found")
+    FastApiError::not_found("Assistant share not found")
 }
 
 fn internal(error: brz_mysql::MysqlError) -> FastApiError {

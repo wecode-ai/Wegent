@@ -117,7 +117,7 @@ pub(crate) async fn create_item(
 ) -> Result<SubscriptionItem, FastApiError> {
     // `_validate_trigger_config` runs before any dependency traffic.
     if let Err(message) = validate_trigger_config(&create.trigger_type, &create.trigger_config) {
-        return Err(FastApiError::detail(StatusCode::BAD_REQUEST, message));
+        return Err(FastApiError::bad_request(message));
     }
 
     let outcome = state
@@ -134,9 +134,7 @@ pub(crate) async fn create_item(
             let cache = workspace_cache(state, workspace_id).await?;
             Ok(convert_to_subscription_in_db(&row, &cache))
         }
-        CreateOutcome::BadRequest(message) => {
-            Err(FastApiError::detail(StatusCode::BAD_REQUEST, message))
-        }
+        CreateOutcome::BadRequest(message) => Err(FastApiError::bad_request(message)),
         // The source lets the `RuntimeError` escape to `python_exception_handler`,
         // whose body is `{"error_code": 500, "detail": "Internal server error"}`.
         CreateOutcome::NameGenerationFailed => Err(FastApiError::unhandled()),
@@ -443,7 +441,7 @@ pub(crate) async fn refreshed_row(
         .fetch_optional::<_, _, RefreshedRow>(REFRESH_SUBSCRIPTION_QUERY, (id,))
         .await
         .map_err(internal_error)?
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Subscription not found"))?;
+        .ok_or_else(|| FastApiError::not_found("Subscription not found"))?;
     Ok(KindRow {
         id: row.id,
         user_id: row.user_id,

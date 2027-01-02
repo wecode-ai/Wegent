@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use base64::Engine as _;
-use brz_http_server::{Binary, HttpResponse, StatusCode};
+use brz_http_server::{Binary, HttpResponse};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -52,8 +52,8 @@ pub(super) async fn download(
             state,
             &manager,
             source,
-            metadata.task_id,
-            subtask_id,
+            ArtifactQuery::new(source, metadata.task_id, subtask_id),
+            &source.workspace_root,
             &path,
             Duration::from_secs(130),
         )
@@ -89,22 +89,21 @@ pub(super) async fn subscription_snapshot(
     state: &DeviceArtifactState,
     manager: &str,
     source: &Source,
-    task_id: i64,
-    subtask_id: i64,
+    query: ArtifactQuery,
     request: &DeclareRequest,
+    timeout: Duration,
 ) -> Result<Vec<u8>, FastApiError> {
     if request.file_size > MAX_FILE_BYTES as u64 {
         return Err(too_large());
     }
-    // Keep snapshot retrieval within the declaration caller's 30-second timeout.
     let bytes = executor_file(
         state,
         manager,
         source,
-        task_id,
-        subtask_id,
+        query,
+        &request.workspace_root,
         &request.relative_path,
-        Duration::from_secs(8),
+        timeout,
     )
     .await?;
     verify_snapshot(request, &bytes)?;
@@ -115,8 +114,7 @@ pub(super) fn verify_snapshot(request: &DeclareRequest, bytes: &[u8]) -> Result<
     if bytes.len() as u64 != request.file_size
         || format!("{:x}", Sha256::digest(bytes)) != request.sha256
     {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Artifact file changed before it could be stored",
         ));
     }
@@ -201,13 +199,12 @@ async fn executor_file(
     state: &DeviceArtifactState,
     manager: &str,
     source: &Source,
-    task_id: i64,
-    subtask_id: i64,
+    mut query: ArtifactQuery,
+    root: &str,
     path: &str,
     timeout: Duration,
 ) -> Result<Vec<u8>, FastApiError> {
-    let mut query = ArtifactQuery::new(source, task_id, subtask_id);
-    query.root_path = Some(source.workspace_root.clone());
+    query.root_path = Some(root.to_owned());
     query.path = Some(path.to_owned());
     let response = super::source::manager_artifact_request(state, manager, source, &query, timeout)
         .await
@@ -228,8 +225,8 @@ pub(super) async fn executor_file_via_manager(
         state,
         manager,
         source,
-        task_id,
-        subtask_id,
+        ArtifactQuery::new(source, task_id, subtask_id),
+        &source.workspace_root,
         path,
         Duration::from_secs(130),
     )
@@ -274,17 +271,11 @@ fn invalid_chunk() -> FastApiError {
     file_error("Invalid artifact file response")
 }
 fn file_error(message: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_GATEWAY, message)
+    FastApiError::bad_gateway(message)
 }
 fn too_large() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::PAYLOAD_TOO_LARGE,
-        "Artifact exceeds 50 MiB limit",
-    )
+    FastApiError::payload_too_large("Artifact exceeds 50 MiB limit")
 }
 fn unavailable() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Artifact execution source is unavailable",
-    )
+    FastApiError::service_unavailable("Artifact execution source is unavailable")
 }

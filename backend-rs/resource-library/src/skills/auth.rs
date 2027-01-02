@@ -229,16 +229,10 @@ async fn verify_jwt_with_db<M>(
 where
     M: Mysql,
 {
-    let claims = match crate::auth::decode_session_claims(config, token) {
-        Some(claims) if claims.is_user_session_payload() => claims,
-        _ => return Ok(None),
-    };
-    let Some(user_name) = claims.username() else {
+    let Some(subject) = crate::auth::TransactionSessionUser::from_token(config, token) else {
         return Ok(None);
     };
-    let user: Option<crate::auth::UserRow> = mysql
-        .fetch_optional(crate::auth::user_by_name_text_query(&user_name), ())
-        .await?;
+    let user = subject.lookup(mysql).await?;
     Ok(user.filter(|user| user.is_active != 0).map(|user| UserRow {
         id: user.id,
         user_name: user.user_name,

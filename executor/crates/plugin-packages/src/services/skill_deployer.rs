@@ -6,6 +6,7 @@ use std::{
     collections::BTreeMap,
     path::{Component, Path, PathBuf},
 };
+use wegent_protocol::JsonFields;
 
 use serde_json::Value;
 
@@ -69,8 +70,7 @@ pub fn resolve_request_skill_references<'a>(
     let configs = skill_config_map(
         request
             .extra
-            .get("skill_configs")
-            .and_then(Value::as_array)
+            .get_array("skill_configs")
             .map(Vec::as_slice)
             .unwrap_or_default(),
     );
@@ -115,8 +115,7 @@ pub fn collect_skill_names_for_deployment(
     let mut seen = std::collections::BTreeSet::new();
     let additional = request
         .extra
-        .get("additional_skills")
-        .and_then(Value::as_array)
+        .get_array("additional_skills")
         .into_iter()
         .flatten()
         .filter_map(|skill| {
@@ -278,7 +277,7 @@ fn configured_skill_namespaces(value: Option<&Value>) -> BTreeMap<String, String
 fn skill_config_map(skill_configs: &[Value]) -> BTreeMap<&str, &Value> {
     let mut map = BTreeMap::new();
     for config in skill_configs {
-        let Some(name) = config.get("name").and_then(Value::as_str) else {
+        let Some(name) = config.get_str("name") else {
             continue;
         };
         if value_i64(config.get("skill_id")).is_some() {
@@ -290,15 +289,8 @@ fn skill_config_map(skill_configs: &[Value]) -> BTreeMap<&str, &Value> {
 
 fn skill_ref_from_value(value: &Value) -> Option<SkillRef> {
     let skill_id = value_i64(value.get("skill_id"))?;
-    let namespace = value
-        .get("namespace")
-        .and_then(Value::as_str)
-        .unwrap_or("default")
-        .to_owned();
-    let is_public = value
-        .get("is_public")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let namespace = value.get_str("namespace").unwrap_or("default").to_owned();
+    let is_public = value.get_bool("is_public").unwrap_or(false);
     let content_hash = value
         .get("content_hash")
         .or_else(|| value.get("contentHash"))

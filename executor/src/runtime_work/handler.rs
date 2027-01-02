@@ -3,7 +3,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #[cfg(test)]
-use super::runtime_handle_messages::append_completed_transcript_messages;
+use super::runtime_handle_messages::{
+    append_completed_transcript_messages, set_transcript_snapshot_messages,
+};
+use wegent_protocol::JsonFields;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -146,6 +149,8 @@ mod background_terminals;
 mod bounded_history;
 #[path = "handler/providers/claude/claude_turns.rs"]
 mod claude_turns;
+#[path = "handler/providers/claude/usage.rs"]
+mod claude_usage;
 #[path = "handler/providers/codex/codex_accounts.rs"]
 mod codex_accounts;
 pub(crate) use codex_accounts::read_codex_auth_status;
@@ -328,9 +333,8 @@ use super::{
         clear_completed_transcript_messages, clear_runtime_handle_messages,
         clear_transcript_snapshot_messages, completed_transcript_messages,
         merge_assistant_transcript_message, set_runtime_handle_messages,
-        set_transcript_snapshot_messages, transcript_snapshot_message_refs,
-        transcript_snapshot_messages, transcript_snapshot_pagination, user_message_presentations,
-        visit_transcript_blocks_mut,
+        transcript_snapshot_message_refs, transcript_snapshot_messages,
+        transcript_snapshot_pagination, user_message_presentations, visit_transcript_blocks_mut,
     },
     store::{runtime_work_dir, RuntimeWorkStore},
     transcript::{notification_item, transcript_messages},
@@ -522,8 +526,7 @@ fn current_codex_model_provider(
     configured_provider: &str,
 ) -> CodexModelProviderInfo {
     let config = config_response
-        .get("config")
-        .and_then(Value::as_object)
+        .get_object("config")
         .cloned()
         .unwrap_or_default();
     let runtime_provider = string_from_map(&config, "modelProvider")
@@ -567,8 +570,7 @@ fn current_codex_model_provider(
 
 fn codex_models_with_provider(response: &Value, provider: &CodexModelProviderInfo) -> Vec<Value> {
     response
-        .get("data")
-        .and_then(Value::as_array)
+        .get_array("data")
         .map(|models| {
             models
                 .iter()
@@ -614,9 +616,9 @@ fn hook_payload<T: serde::de::DeserializeOwned>(
     let value = payload
         .get(key)
         .cloned()
-        .ok_or_else(|| AppIpcError::new("bad_request", format!("{key} is required")))?;
+        .ok_or_else(|| AppIpcError::bad_request(format!("{key} is required")))?;
     serde_json::from_value(value)
-        .map_err(|error| AppIpcError::new("bad_request", format!("invalid {key}: {error}")))
+        .map_err(|error| AppIpcError::bad_request(format!("invalid {key}: {error}")))
 }
 
 fn hook_rpc_error(error: String) -> AppIpcError {
@@ -624,6 +626,7 @@ fn hook_rpc_error(error: String) -> AppIpcError {
 }
 
 enum RpcControl {
+    PrivateAssistant(String),
     Unscoped,
     Desktop,
     Personal(Option<turns::ControlAccountScope>),
@@ -638,6 +641,7 @@ pub struct RuntimeWorkRpcHandler {
     device_id: String,
     codex_app_server: CodexAppServerClient,
     claude_process_engine: AgentProcessEngine,
+    claude_usage: Arc<claude_usage::ReportedQuota>,
     codex_runtime_proxy_config: Arc<AsyncMutex<CodexRuntimeProxyConfig>>,
     startup_recovery_deferred: Arc<AtomicBool>,
     native_child_recovery_started: Arc<AtomicBool>,
@@ -726,6 +730,7 @@ pub struct RuntimeWorkRpcHandler {
     verified_connection_owner: runtime_owner::ConnectionOwnerCache,
     connection_owner_initialization: Arc<AsyncMutex<()>>,
     project_programs: project_programs::Host,
+    project_binding_discovery: Arc<AsyncMutex<Option<project_router::BindingDiscovery>>>,
     connection_owner_verification: Arc<runtime_owner::OwnerVerification>,
     remote_comment_scope_cache:
         Arc<Mutex<Option<stand_in_issue_follow::passive::RemoteCommentScopeCache>>>,
@@ -1268,12 +1273,7 @@ impl RuntimeWorkRpcHandler {
                     .extra
                     .insert(GOAL_NEEDS_ATTENTION_MARKER.into(), json!(true));
             }
-            let Some(id) = turn
-                .request
-                .extra
-                .get("runtime_command_id")
-                .and_then(Value::as_str)
-            else {
+            let Some(id) = turn.request.extra.get_str("runtime_command_id") else {
                 return true;
             };
             let Some(command) = persisted_turns
@@ -1403,6 +1403,7 @@ impl RuntimeWorkRpcHandler {
             connectors: ConnectorRuntime::new(codex_app_server.clone()),
             codex_app_server,
             claude_process_engine: AgentProcessEngine::new(AgentCommandPlanner::from_env()),
+            claude_usage: Arc::default(),
             codex_runtime_proxy_config: Arc::new(AsyncMutex::new(
                 CodexRuntimeProxyConfig::default(),
             )),
@@ -1498,6 +1499,7 @@ impl RuntimeWorkRpcHandler {
             verified_connection_owner,
             connection_owner_initialization: Arc::new(AsyncMutex::new(())),
             project_programs: Default::default(),
+            project_binding_discovery: Arc::default(),
             connection_owner_verification: Arc::default(),
             remote_comment_scope_cache: Arc::new(Mutex::new(None)),
             portable_scope: Arc::new(Mutex::new(None)),
@@ -1771,8 +1773,8 @@ impl RuntimeWorkRpcHandler {
         {
             request.backend_url = Some(connection.backend_url.clone());
         }
-        // Project dispatches retain their scoped credentials, including absent ones.
-        if project_credentials {
+        // Keep callback and skill identities scoped to the dispatch.
+        if project_credentials && !request.project_group_execution() {
             return;
         }
         if replace_connection_credentials {
@@ -1782,24 +1784,18 @@ impl RuntimeWorkRpcHandler {
             request.skill_identity_token = None;
             return;
         }
-        if request
-            .auth_token
-            .as_deref()
-            .map(str::trim)
-            .unwrap_or("")
-            .is_empty()
+        bind_runtime_token(
+            request,
+            connection.authenticated_user_id,
+            &connection.runtime_auth_token,
+        );
+        if !project_credentials
+            && request
+                .auth_token
+                .as_deref()
+                .is_none_or(|v| v.trim().is_empty())
         {
             request.auth_token = Some(connection.auth_token);
-        }
-        if request
-            .runtime_auth_token
-            .as_deref()
-            .map(str::trim)
-            .unwrap_or("")
-            .is_empty()
-            && !connection.runtime_auth_token.trim().is_empty()
-        {
-            request.runtime_auth_token = Some(connection.runtime_auth_token);
         }
     }
 
@@ -1896,6 +1892,12 @@ impl RuntimeWorkRpcHandler {
         let stand_in_operation = self.stand_in_operation(method, &payload);
         let receipt = self.conversation_receipt(method, &payload);
         let result = match (method, control) {
+            ("runtime.stand_in.conversation", RpcControl::PrivateAssistant(token)) => {
+                dispatch::boxed_rpc(move || async move {
+                    self.stand_in_conversation_with_activity(payload, None, Some(token))
+                        .await
+                })
+            }
             ("runtime.tasks.create", RpcControl::Desktop) => dispatch::boxed_rpc(|| {
                 self.create_task_with_initial_permissions(
                     payload,
@@ -2032,6 +2034,7 @@ mod dispatch;
 mod live_diagnostics;
 mod plugin_catalog;
 mod runtime_rpc;
+pub(super) use runtime_rpc::REMOTE_PERSONAL_RUNTIME_IDENTITY;
 
 use runtime_rpc::{
     log_runtime_collect_diagnostic, log_runtime_work_list_diagnostic,
@@ -2040,6 +2043,23 @@ use runtime_rpc::{
 
 #[cfg(test)]
 use runtime_rpc::is_allowed_plugin_app_server_method;
+
+pub(crate) fn bind_runtime_token(request: &mut ExecutionRequest, owner: Option<i64>, token: &str) {
+    if token.trim().is_empty()
+        || request
+            .runtime_auth_token
+            .as_deref()
+            .is_some_and(|v| !v.trim().is_empty())
+    {
+        return;
+    }
+    if request.project_group_execution()
+        && !owner.is_some_and(|id| id > 0 && runtime_owner::request_user_id(request) == Some(id))
+    {
+        return;
+    }
+    request.runtime_auth_token = Some(token.to_owned());
+}
 
 #[cfg(test)]
 #[path = "handler/tests.rs"]

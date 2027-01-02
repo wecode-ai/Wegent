@@ -289,9 +289,29 @@ jobs:
         with:
           ref: ${{ needs.prepare-release.outputs.release_sha }}
 
+      - name: Resolve native Rust toolchain
+        id: rust
+        shell: bash
+        env:
+          CARGO_TARGET: ${{ matrix.cargo_target }}
+        run: |
+          set -euo pipefail
+          version="$(cat .github/ci/rust-toolchain)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          # Native runners may already have the pinned compiler under the stable alias.
+          if compiler="$(rustc -vV)" &&
+             grep -Fxq "release: $version" <<< "$compiler" &&
+             grep -Fxq "host: $CARGO_TARGET" <<< "$compiler"; then
+            echo "$compiler"
+          else
+            echo "install=$version" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up Rust
+        if: steps.rust.outputs.install != ''
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8
         with:
+          toolchain: ${{ steps.rust.outputs.install }}
           targets: ${{ matrix.cargo_target }}
 
       - name: Set up compiler cache
@@ -974,9 +994,38 @@ jobs:
             "$notes" \
             "${{ needs.prepare-release.outputs.release_sha }}"
 
+      - name: Check release workflow revisions
+        id: release-scope
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          bash .github/scripts/check-release-tag-revision.sh "$RELEASE_TAG"
+          if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
+            exit 0
+          fi
+          git fetch --no-tags origin "refs/heads/$DEFAULT_BRANCH"
+          changes="$(git diff --name-only HEAD FETCH_HEAD -- .github/workflows)"
+          [[ -n "$changes" ]] || exit 0
+          # Never grant workflow access to a release from an unmerged branch.
+          [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]]
+          git merge-base --is-ancestor HEAD FETCH_HEAD
+          echo "historical=true" >> "$GITHUB_OUTPUT"
+
+      - name: Authorize historical release tag
+        if: steps.release-scope.outputs.historical == 'true'
+        id: historical-tag-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID || secrets.RELEASE_APP_ID || vars.RELEASE_APP_CLIENT_ID || secrets.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
       - name: Create or update draft release
         env:
-          GH_TOKEN: ${{ steps.release-app-token.outputs.token }}
+          GH_TOKEN: ${{ steps.historical-tag-token.outputs.token || steps.release-app-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_SHA: ${{ needs.prepare-release.outputs.release_sha }}
           RELEASE_TAG: ${{ needs.prepare-release.outputs.release_tag }}
@@ -986,7 +1035,36 @@ jobs:
           set -euo pipefail
           title="Wework $RELEASE_VERSION"
           [[ "$RELEASE_CHANNEL" == "beta" ]] && title="$title Beta"
-          notes="$RUNNER_TEMP/wework-release-notes.md"
+          notes="$RUNNER_TEMP/wework-github-release.md"
+          downloads="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
+          installer_row() {
+            local installer="WeWork_${RELEASE_VERSION}_$3"
+            if [[ ! -f "release-assets/$installer" ]]; then
+              echo "::error::Missing installer for release notes: $installer" >&2
+              return 1
+            fi
+            printf '| %s | %s | [下载 / Download %s](%s/%s) |\n' "$1" "$2" "$4" "$downloads" "$installer"
+          }
+
+          changes="$RUNNER_TEMP/wework-release-notes.md"
+          {
+            echo '## 下载安装 / Download'
+            echo
+            echo '| 系统 / OS | 处理器 / Processor | 安装包 / Installer |'
+            echo '| --- | --- | --- |'
+            installer_row macOS 'Apple 芯片 / Apple silicon (M 系列 / M series)' macos_arm64.dmg DMG
+            installer_row macOS Intel macos_x64.dmg DMG
+            installer_row Windows 'x64 (Intel / AMD)' windows_x64-setup.exe EXE
+            installer_row Linux 'x86_64 (Intel / AMD)' linux_x86_64.AppImage AppImage
+            echo
+            echo '> 已安装 WeWork？可在应用内检查更新。无需下载 Assets 中的其他文件。'
+            echo '>'
+            echo '> Already have WeWork? Check for updates in the app. You can ignore the other files under Assets.'
+            if [[ -s "$changes" ]]; then
+              printf "\n## 本次更新 / What's new\n\n"
+              cat "$changes"
+            fi
+          } > "$notes"
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release edit "$RELEASE_TAG" \
               --target "$RELEASE_SHA" \
@@ -1017,7 +1095,7 @@ jobs:
 
       - name: Publish version release
         env:
-          GH_TOKEN: ${{ steps.release-app-token.outputs.token }}
+          GH_TOKEN: ${{ steps.historical-tag-token.outputs.token || steps.release-app-token.outputs.token }}
           PRERELEASE: ${{ needs.prepare-release.outputs.prerelease }}
           RELEASE_TAG: ${{ needs.prepare-release.outputs.release_tag }}
         run: |

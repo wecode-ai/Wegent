@@ -1,5 +1,6 @@
 //! Personal plugin packaging and source discovery.
 use super::*;
+use wegent_protocol::JsonFields;
 
 pub(super) fn ensure_personal_plugin_at(
     source_marketplace_path: &Path,
@@ -355,20 +356,14 @@ fn plugin_source_from_manifest(
     )
     .map_err(|error| format!("Invalid marketplace manifest: {error}"))?;
     let source = manifest
-        .get("plugins")
-        .and_then(Value::as_array)
+        .get_array("plugins")
         .and_then(|plugins| {
             plugins
                 .iter()
-                .find(|plugin| plugin.get("name").and_then(Value::as_str) == Some(plugin_name))
+                .find(|plugin| plugin.get_str("name") == Some(plugin_name))
         })
         .and_then(|plugin| plugin.get("source"))
-        .and_then(|source| {
-            source
-                .get("path")
-                .and_then(Value::as_str)
-                .or_else(|| source.as_str())
-        });
+        .and_then(|source| source.get_str("path").or_else(|| source.as_str()));
     let Some(source) = source.map(str::trim).filter(|source| !source.is_empty()) else {
         return Ok(None);
     };

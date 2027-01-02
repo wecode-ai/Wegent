@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { queryByTestId } from '../test/setupTestRoot'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createAgent } from '@ui-sdk/react/agent'
@@ -47,14 +48,10 @@ it('dismisses a focused searchable popup on Escape with an open background toolt
   }
   try {
     await act(async () => root.render(<Fixture />))
-    const search = document.querySelector<HTMLInputElement>(
-      '[data-testid="project-choice-search"]'
-    )!
+    const search = queryByTestId<HTMLInputElement>('project-choice-search')!
     await act(async () => search.focus())
     await act(async () => root.render(<Fixture tooltip />))
-    expect(
-      document.querySelector('[data-testid="background-tooltip"]')?.hasAttribute('data-open')
-    ).toBe(true)
+    expect(queryByTestId('background-tooltip')?.hasAttribute('data-open')).toBe(true)
     expect(document.activeElement).toBe(search)
     await act(async () =>
       search.dispatchEvent(
@@ -91,7 +88,7 @@ it('lets an unselected combobox commit an explicit empty-value option', async ()
     await act(async () =>
       container.querySelector<HTMLButtonElement>('[data-testid="milestone-choice"]')!.click()
     )
-    const unlink = document.querySelector<HTMLElement>('[data-testid="milestone-choice-option-empty"]')!
+    const unlink = queryByTestId('milestone-choice-option-empty')!
     expect(unlink.getAttribute('aria-selected')).toBe('false')
     await act(async () => unlink.click())
     expect(change).toHaveBeenCalledExactlyOnceWith('')
@@ -251,14 +248,10 @@ it('returns focus to the external trigger when selection unmounts the picker', a
       '[data-testid="external-project-trigger"]'
     )!
     await act(async () => trigger.click())
-    await act(async () =>
-      document
-        .querySelector<HTMLElement>('[data-testid="external-project-picker-option-one"]')!
-        .click()
-    )
+    await act(async () => queryByTestId('external-project-picker-option-one')!.click())
     expect(container.querySelector('[data-testid="selected-project"]')?.textContent).toBe('one')
     expect(document.activeElement).toBe(trigger)
-    expect(document.querySelector('[data-testid="external-project-picker-menu"]')).toBeNull()
+    expect(queryByTestId('external-project-picker-menu')).toBeNull()
   } finally {
     await act(async () => root.unmount())
     container.remove()
@@ -308,7 +301,7 @@ it('supports keyboard selection after a pointer open, skips disabled choices and
     })
     await vi.waitFor(() =>
       expect(
-        document.querySelector('[data-testid="keyboard-project-menu"]')?.getAttribute('data-side')
+        queryByTestId('keyboard-project-menu')?.getAttribute('data-side')
       ).toMatch(/^(top|bottom)$/)
     )
     await press('End')
@@ -330,7 +323,7 @@ it('supports keyboard selection after a pointer open, skips disabled choices and
     await act(async () => trigger.click())
     await vi.waitFor(() =>
       expect(
-        document.querySelector('[data-testid="keyboard-project-menu"]')?.getAttribute('data-side')
+        queryByTestId('keyboard-project-menu')?.getAttribute('data-side')
       ).toMatch(/^(top|bottom)$/)
     )
     await press('Escape')
@@ -407,11 +400,9 @@ it('lets caller CSS and Tailwind classes override PopoverContent defaults withou
         </>
       )
     )
-    const defaultPopup = document.querySelector<HTMLElement>('[data-testid="default-popup-content"]')!
-    const customPopup = document.querySelector<HTMLElement>('[data-testid="custom-popup-content"]')!
-    const utilityPopup = document.querySelector<HTMLElement>(
-      '[data-testid="utility-override-popup-content"]'
-    )!
+    const defaultPopup = queryByTestId('default-popup-content')!
+    const customPopup = queryByTestId('custom-popup-content')!
+    const utilityPopup = queryByTestId('utility-override-popup-content')!
 
     const defaultStyle = getComputedStyle(defaultPopup)
     expect(defaultStyle.overflowY).toBe('auto')

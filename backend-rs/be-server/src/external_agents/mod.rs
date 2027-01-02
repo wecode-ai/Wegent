@@ -7,7 +7,6 @@ mod queue;
 mod registration;
 pub(crate) mod socket;
 
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlError;
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -31,7 +30,7 @@ static CLIENT: std::sync::LazyLock<brz_http::Result<brz_http::Client>> =
     });
 
 fn invalid(message: impl Into<String>) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, message)
+    FastApiError::unprocessable_entity(message)
 }
 
 fn database(error: MysqlError) -> FastApiError {

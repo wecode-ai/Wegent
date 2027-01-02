@@ -14,7 +14,7 @@ export interface SplitGroupsInput {
   storageKey: string
   legacyStorageKey: string
   activePaneKey: string
-  validRuntimeKeys: string[]
+  validRuntimeKeys: readonly string[]
   runtimeKeysReady: boolean
 }
 function load(input: SplitGroupsInput): WorkbenchSplitGroupsState {

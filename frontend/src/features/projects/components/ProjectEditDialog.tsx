@@ -5,13 +5,8 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -80,12 +75,11 @@ export function ProjectEditDialog({ open, onOpenChange, project }: ProjectEditDi
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-[425px]">
-        <DialogHeader>
-          <DialogTitle>{t('edit.title')}</DialogTitle>
-          <DialogDescription>{t('edit.description')}</DialogDescription>
-        </DialogHeader>
-
+      <DialogPanel
+        className="sm:max-w-[425px]"
+        heading={t('edit.title')}
+        description={t('edit.description')}
+      >
         <div className="space-y-4 py-4">
           <div className="space-y-2">
             <Label htmlFor="edit-name">{t('create.nameLabel')}</Label>
@@ -145,7 +139,7 @@ export function ProjectEditDialog({ open, onOpenChange, project }: ProjectEditDi
             {isSaving ? t('common:actions.saving') : t('edit.submit')}
           </Button>
         </div>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

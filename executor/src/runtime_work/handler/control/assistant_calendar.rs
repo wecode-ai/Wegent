@@ -23,10 +23,7 @@ use change::Decision;
 mod tests;
 
 fn missing() -> AppIpcError {
-    AppIpcError::new(
-        "not_found",
-        "Assistant calendar entry not found on this device",
-    )
+    AppIpcError::not_found("Assistant calendar entry not found on this device")
 }
 
 struct AssistantCalendar<'a> {
@@ -269,10 +266,7 @@ impl RuntimeWorkRpcHandler {
             })
             .map(Value::take)
             .ok_or_else(|| {
-                AppIpcError::new(
-                    "not_found",
-                    "Independent assistant not found on this device",
-                )
+                AppIpcError::not_found("Independent assistant not found on this device")
             })?;
         let policy = &role["calendar"]["policy"];
         Ok(AssistantCalendar {
@@ -294,10 +288,7 @@ impl RuntimeWorkRpcHandler {
 }
 
 fn denied() -> AppIpcError {
-    AppIpcError::new(
-        "permission_denied",
-        "A verified personal owner on this device is required",
-    )
+    AppIpcError::permission_denied("A verified personal owner on this device is required")
 }
 
 fn changed() -> AppIpcError {
@@ -308,10 +299,7 @@ fn changed() -> AppIpcError {
 }
 
 fn paused() -> AppIpcError {
-    AppIpcError::new(
-        "permission_denied",
-        "Choose an enabled assistant on this device",
-    )
+    AppIpcError::permission_denied("Choose an enabled assistant on this device")
 }
 
 fn write_result(entry: &Automation, already_exists: bool) -> Value {
@@ -324,8 +312,7 @@ fn normalize_trigger(args: &mut Value) -> Result<(), AppIpcError> {
         .and_then(|args| args.remove("workday_only"))
     {
         if args.get("at").is_some() {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "workday_only requires a recurring schedule",
             ));
         }

@@ -22,12 +22,14 @@ import { StandInDirectoryCreate, StandInDirectoryHeading } from './StandInDirect
 import { StandInReviewDialog } from './StandInReviewDialog'
 import { UsersRound } from 'lucide-react'
 import { StandInToolbarAction } from './StandInToolbarAction'
+import { standInSidebarPage } from './standInSidebarPage'
 
 type TeamControlProps = Omit<
   Parameters<typeof StandInTeamsDialog>[0],
   'onClose' | 'initialTeam'
 > & {
   active: boolean
+  deviceRoleId: string
   selected?: StandInTeam
   beforeOpen(open: () => void): void
 }
@@ -38,6 +40,7 @@ function newTeam(): StandInTeam {
 
 export function StandInTeamControl({
   active,
+  deviceRoleId,
   selected,
   beforeOpen,
   onOpenTeam,
@@ -84,6 +87,12 @@ export function StandInTeamControl({
                 icon={UsersRound}
                 testId={`stand-in-sidebar-team-${team.id}`}
                 selected={selected?.id === team.id}
+                page={standInSidebarPage(props.settings.userId, {
+                  title: team.name,
+                  deviceId: props.settings.executionDeviceId,
+                  roleId: deviceRoleId,
+                  teamId: team.id,
+                })}
                 onClick={() => beforeOpen(() => onOpenTeam(team))}
               />
             ))}

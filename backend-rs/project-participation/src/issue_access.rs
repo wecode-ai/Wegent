@@ -15,7 +15,7 @@ use wegent_project_coordination::{
         projection::{LoopItemResponse, issue_response},
     },
     loop_tasks::{
-        assignment_repository::{self, LoopItemGetRow},
+        assignment_repository::LoopItemGetRow,
         http_error::HttpError,
         issue_invitation,
         item_access::{
@@ -38,7 +38,7 @@ pub async fn require_project_issue_read(
     issue
         .project_id
         .map(|_| ())
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Project not found"))
+        .ok_or_else(|| FastApiError::not_found("Project not found"))
 }
 
 /// Verify both local access and any external provider grants before projecting an Issue.
@@ -59,23 +59,26 @@ async fn read_scope(
 ) -> Result<IssueReadScope, FastApiError> {
     let item = load_issue_scope(issues, http, item_id, user_id)
         .await?
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Issue not found"))?;
+        .ok_or_else(|| FastApiError::not_found("Issue not found"))?;
     let Some(project_id) = item.project_id.as_deref() else {
         item.require(issues.mysql, item_id, user_id).await?;
         return Ok(item);
     };
-    let project = assignment_repository::project(issues.mysql, project_id)
-        .await
-        .map_err(internal)?
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Project not found"))?;
-    // `issue_assignment_service.list`.
-    let access = match require_cloud_project_role(issues.mysql, &project.id, user_id).await {
-        Ok(access) => access,
+    // Both the role and invitation queries already join the live project.
+    // A numeric role lookup must still match the exact Issue parent.
+    let access = match require_cloud_project_role(issues.mysql, project_id, user_id).await {
+        Ok(access) if access.project.id == project_id => access,
+        Ok(_) => return Err(FastApiError::not_found("Project not found")),
         Err(error) => {
             if error.status() == StatusCode::NOT_FOUND
-                && issue_invitation::permits_read(issues.mysql, item_id, user_id)
-                    .await
-                    .map_err(internal)?
+                && issue_invitation::permits_read_in_project(
+                    issues.mysql,
+                    item_id,
+                    project_id,
+                    user_id,
+                )
+                .await
+                .map_err(internal)?
             {
                 return Ok(item);
             }
@@ -95,10 +98,7 @@ async fn read_scope(
     )
     .await?
     {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Issue not found",
-        ));
+        return Err(FastApiError::not_found("Issue not found"));
     }
 
     Ok(item)
@@ -147,7 +147,7 @@ pub async fn load_issue_scope(
     item_id: &str,
     user_id: i32,
 ) -> Result<Option<IssueReadScope>, FastApiError> {
-    let scope = IssueReadScope::load(issues.mysql, item_id)
+    let scope = IssueReadScope::load(issues.mysql, item_id, user_id)
         .await
         .map_err(HttpError::internal)?;
     if scope.is_some()
@@ -157,7 +157,7 @@ pub async fn load_issue_scope(
     {
         return Ok(scope);
     }
-    IssueReadScope::load(issues.mysql, item_id)
+    IssueReadScope::load(issues.mysql, item_id, user_id)
         .await
         .map_err(|error| HttpError::internal(error).into_fastapi())
 }

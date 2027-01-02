@@ -4,22 +4,24 @@
 
 use super::system::optional_proxy_url;
 use super::*;
+use wegent_protocol::JsonFields;
 
 impl RuntimeWorkRpcHandler {
-    async fn require_codex_binary(&self) -> Result<(), AppIpcError> {
-        if self.codex_app_server.binary_available().await {
-            return Ok(());
-        }
-        Err(AppIpcError::new(
-            "codex_not_installed",
-            "Codex is not installed on this device",
-        ))
+    async fn require_codex_client(
+        &self,
+    ) -> Result<std::borrow::Cow<'_, CodexAppServerClient>, AppIpcError> {
+        self.codex_app_server.startup_client().await.ok_or_else(|| {
+            AppIpcError::new(
+                "codex_not_installed",
+                "Codex is not installed on this device",
+            )
+        })
     }
 
     pub(super) async fn ensure_codex_started(&self) -> Result<Value, AppIpcError> {
-        self.require_codex_binary().await?;
         let initialize_elapsed = self
-            .codex_app_server
+            .require_codex_client()
+            .await?
             .ensure_started()
             .await
             .map_err(|error| AppIpcError::new("codex_start_failed", error))?;
@@ -33,8 +35,8 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn read_codex_account(&self) -> Result<Value, AppIpcError> {
-        self.require_codex_binary().await?;
-        self.codex_app_server
+        self.require_codex_client()
+            .await?
             .request("account/read", json!({"refreshToken": false}))
             .await
             .map_err(|error| AppIpcError::new("codex_auth_read_failed", error))
@@ -49,8 +51,7 @@ impl RuntimeWorkRpcHandler {
                 value.as_str()
             }
             Some(_) => {
-                return Err(AppIpcError::new(
-                    "invalid_request",
+                return Err(AppIpcError::invalid_request(
                     "type must be chatgpt or chatgptDeviceCode",
                 ))
             }
@@ -78,7 +79,7 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn cancel_codex_login(&self, payload: Value) -> Result<Value, AppIpcError> {
         let login_id = string_field(&payload, "loginId")
             .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| AppIpcError::new("invalid_request", "loginId is required"))?;
+            .ok_or_else(|| AppIpcError::invalid_request("loginId is required"))?;
         self.codex_app_server
             .request("account/login/cancel", json!({"loginId": login_id.trim()}))
             .await
@@ -133,7 +134,7 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
         account_type: Option<&str>,
     ) -> Result<(Value, bool), AppIpcError> {
-        self.require_codex_binary().await?;
+        let client = self.require_codex_client().await?;
         let query_id = uuid::Uuid::new_v4().to_string();
         let include_hidden = bool_field(&payload, "includeHidden")
             .or_else(|| bool_field(&payload, "include_hidden"));
@@ -146,21 +147,25 @@ impl RuntimeWorkRpcHandler {
             "cursor": cursor,
             "includeHidden": include_hidden,
         });
-        let config = self
-            .request_model_discovery(
-                &query_id,
-                "config/read",
-                json!({
-                    "includeLayers": false,
-                    "cwd": Value::Null,
-                }),
-            )
-            .await
-            .map_err(|error| AppIpcError::new("codex_models_unavailable", error))?;
+        let config = Self::request_model_discovery(
+            &client,
+            &query_id,
+            "config/read",
+            json!({
+                "includeLayers": false,
+                "cwd": Value::Null,
+            }),
+        )
+        .await
+        .map_err(|error| AppIpcError::new("codex_models_unavailable", error))?;
         let provider = current_codex_model_provider_from_config(&config);
-        let (available, error, mut models, native_default) = match self
-            .request_model_discovery(&query_id, "model/list", model_list_params)
-            .await
+        let (available, error, mut models, native_default) = match Self::request_model_discovery(
+            &client,
+            &query_id,
+            "model/list",
+            model_list_params,
+        )
+        .await
         {
             Ok(response) => (
                 true,
@@ -241,7 +246,7 @@ impl RuntimeWorkRpcHandler {
                     "default_model",
                     models
                         .iter()
-                        .find(|model| model.get("isDefault").and_then(Value::as_bool) == Some(true))
+                        .find(|model| model.get_bool("isDefault") == Some(true))
                         .and_then(|model| model.get("model").or_else(|| model.get("id")))
                         .and_then(Value::as_str)
                         .unwrap_or("")
@@ -325,7 +330,7 @@ impl RuntimeWorkRpcHandler {
     }
 
     async fn request_model_discovery(
-        &self,
+        client: &CodexAppServerClient,
         query_id: &str,
         method: &str,
         params: Value,
@@ -338,7 +343,7 @@ impl RuntimeWorkRpcHandler {
                 ("stage", method.to_owned()),
             ],
         );
-        let result = self.codex_app_server.request(method, params).await;
+        let result = client.request(method, params).await;
         let mut fields = vec![
             ("query_id", query_id.to_owned()),
             ("stage", method.to_owned()),
@@ -349,11 +354,7 @@ impl RuntimeWorkRpcHandler {
             if let Ok(response) = &result {
                 fields.push((
                     "model_count",
-                    response
-                        .get("data")
-                        .and_then(Value::as_array)
-                        .map_or(0, Vec::len)
-                        .to_string(),
+                    response.get_array("data").map_or(0, Vec::len).to_string(),
                 ));
             }
         }
@@ -366,8 +367,7 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         let slugs = payload
-            .get("slugs")
-            .and_then(Value::as_array)
+            .get_array("slugs")
             .map(|values| {
                 values
                     .iter()
@@ -389,10 +389,10 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let slug = string_field(&payload, "slug")
             .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| AppIpcError::new("invalid_request", "slug is required"))?;
+            .ok_or_else(|| AppIpcError::invalid_request("slug is required"))?;
         let entry = payload
             .get("entry")
-            .ok_or_else(|| AppIpcError::new("invalid_request", "entry is required"))?;
+            .ok_or_else(|| AppIpcError::invalid_request("entry is required"))?;
         let overridden = crate::server::codex_model_catalog::write_model_override(&slug, entry)
             .await
             .map_err(|error| AppIpcError::new("invalid_model_catalog_override", error))?;
@@ -405,7 +405,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let slug = string_field(&payload, "slug")
             .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| AppIpcError::new("invalid_request", "slug is required"))?;
+            .ok_or_else(|| AppIpcError::invalid_request("slug is required"))?;
         let deleted = crate::server::codex_model_catalog::delete_model_override(&slug)
             .map_err(|error| AppIpcError::new("codex_model_override_delete_failed", error))?;
         Ok(json!({"deleted": deleted}))
@@ -424,14 +424,8 @@ impl RuntimeWorkRpcHandler {
             .await
             .map_err(|error| AppIpcError::new("codex_instructions_read_failed", error))?;
         let config = response.get("config").unwrap_or(&Value::Null);
-        let developer_instructions = config
-            .get("developer_instructions")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let legacy_instructions = config
-            .get("instructions")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let developer_instructions = config.get_str("developer_instructions").unwrap_or_default();
+        let legacy_instructions = config.get_str("instructions").unwrap_or_default();
         let instructions =
             select_wework_codex_user_instructions(legacy_instructions, developer_instructions);
         if !legacy_instructions.trim().is_empty() {
@@ -446,14 +440,12 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         let Some(instructions) = payload.get("instructions") else {
-            return Err(AppIpcError::new(
-                "invalid_request",
+            return Err(AppIpcError::invalid_request(
                 "instructions must be a string",
             ));
         };
         let Some(instructions) = instructions.as_str() else {
-            return Err(AppIpcError::new(
-                "invalid_request",
+            return Err(AppIpcError::invalid_request(
                 "instructions must be a string",
             ));
         };
@@ -527,14 +519,10 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         let personality = payload
-            .get("personality")
-            .and_then(Value::as_str)
+            .get_str("personality")
             .filter(|value| matches!(*value, "friendly" | "pragmatic"))
             .ok_or_else(|| {
-                AppIpcError::new(
-                    "invalid_request",
-                    "personality must be friendly or pragmatic",
-                )
+                AppIpcError::invalid_request("personality must be friendly or pragmatic")
             })?;
         let response = self
             .codex_app_server
@@ -568,8 +556,8 @@ impl RuntimeWorkRpcHandler {
                 "Codex runtime configuration is not ready for account usage",
             ));
         }
-        self.require_codex_binary().await?;
-        self.codex_app_server
+        self.require_codex_client()
+            .await?
             .request("account/rateLimits/read", Value::Null)
             .await
             .map_err(|error| AppIpcError::new("codex_rate_limits_unavailable", error))

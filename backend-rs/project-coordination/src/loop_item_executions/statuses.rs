@@ -61,10 +61,7 @@ struct Round {
 }
 
 fn invalid_round() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::UNPROCESSABLE_ENTITY,
-        "Invalid collaboration round",
-    )
+    FastApiError::unprocessable_entity("Invalid collaboration round")
 }
 
 async fn round_items(
@@ -436,18 +433,12 @@ async fn latest_delivery<M: Mysql>(
 
 /// `404 "Cloud project not found"` from `require_cloud_project_role`.
 fn cloud_project_not_found() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::NOT_FOUND,
-        "Cloud project not found",
-    )
+    FastApiError::not_found("Cloud project not found")
 }
 
 fn internal_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "execution-status dependency failure");
-    FastApiError::detail(
-        brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
-        "Internal server error",
-    )
+    FastApiError::internal_server_error("Internal server error")
 }
 
 /// FastAPI-style 422 entry (`{type, loc, msg, input[, ctx]}`).

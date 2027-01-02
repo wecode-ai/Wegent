@@ -19,8 +19,6 @@
 //! source's framework 404 body with an `application/json` content type, and
 //! the request-ID filter stamps the response like every other Rust API.
 
-use brz_http_server::StatusCode;
-
 use crate::http_compat::FastApiError;
 
 /// POST /api/tokens: return FastAPI's default not-found body for the scanner
@@ -30,12 +28,13 @@ async fn tokens_probe() -> Result<(), FastApiError> {
     // FastAPI's default HTTPException(404) renders `{"detail":"Not Found"}`
     // as `application/json`; reproduce it exactly. The route is unmounted, so
     // the framework rejects the request before it parses the form body.
-    Err(FastApiError::detail(StatusCode::NOT_FOUND, "Not Found"))
+    Err(FastApiError::not_found("Not Found"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[tokio::test]
     async fn returns_the_fastapi_default_not_found_response() {

@@ -33,7 +33,7 @@ fn check_mount(read: impl Fn(&str) -> Option<String>) -> Result<(), FastApiError
     {
         Ok(())
     } else {
-        Err(FastApiError::detail(StatusCode::NOT_FOUND, "Not Found"))
+        Err(FastApiError::not_found("Not Found"))
     }
 }
 
@@ -155,8 +155,7 @@ async fn login_enabled(
         .map_err(|_| FastApiError::internal())?
         .allow(peer.0, Instant::now())
     {
-        return Err(FastApiError::detail(
-            StatusCode::TOO_MANY_REQUESTS,
+        return Err(FastApiError::too_many_requests(
             "Too many requests. Please try again later.",
         ));
     }
@@ -240,10 +239,7 @@ async fn sign_enabled(
 ) -> Result<Signed, FastApiError> {
     let url=url.ok_or_else(||FastApiError::request_validation(serde_json::json!([{"type":"missing","loc":["query","url"],"msg":"Field required","input":null}])))?;
     let error = |e: anyhow::Error| {
-        FastApiError::detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to get JSAPI signature: {e}"),
-        )
+        FastApiError::internal_server_error(format!("Failed to get JSAPI signature: {e}"))
     };
     let ticket = provider::Provider::new(redis)
         .map_err(error)?

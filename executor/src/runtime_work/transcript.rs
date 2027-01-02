@@ -6,6 +6,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::Path,
 };
+use wegent_protocol::JsonFields;
 
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -255,13 +256,7 @@ fn project_with_outputs(
     let root_thread_id = string_field(thread, "id");
     let mut messages = Vec::new();
     let mut turns = Vec::new();
-    for (turn_index, turn) in thread
-        .get("turns")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .enumerate()
-    {
+    for (turn_index, turn) in thread.get_array("turns").into_iter().flatten().enumerate() {
         checkpoint()?;
         if !is_root_transcript_item(turn)
             || !is_root_thread_transcript_item(turn, root_thread_id.as_deref())
@@ -440,7 +435,7 @@ impl<'a> TurnTranscriptProjector<'a> {
                     }
                 }
             }
-            if let Some(position) = item.get("position").and_then(Value::as_u64) {
+            if let Some(position) = item.get_u64("position") {
                 if let Some(id) = string_field(&item, "id") {
                     positions.entry(id).or_insert(position);
                 }
@@ -635,7 +630,7 @@ impl<'a> TurnTranscriptProjector<'a> {
     /// carries `questions`, so history must restore the interactive card instead of
     /// folding the question into the assistant's final text.
     fn project_async_request_user_input(&mut self, item: &Value) -> bool {
-        let Some(questions) = item.get("questions").and_then(Value::as_array) else {
+        let Some(questions) = item.get_array("questions") else {
             return false;
         };
         let item_id = item_id(item, "request-user-input");
@@ -721,10 +716,9 @@ impl<'a> TurnTranscriptProjector<'a> {
         for agent_id in agent_ids {
             let status = collab_agent_block_status(item, &agent_id);
             if let Some(block) = self.assistant.blocks.iter_mut().rev().find(|block| {
-                block.get("type").and_then(Value::as_str) == Some("subagent")
+                block.get_str("type") == Some("subagent")
                     && block
-                        .get("agent_thread_id")
-                        .and_then(Value::as_str)
+                        .get_str("agent_thread_id")
                         .is_some_and(|value| value == agent_id)
             }) {
                 if let Some(object) = block.as_object_mut() {
@@ -752,10 +746,9 @@ impl<'a> TurnTranscriptProjector<'a> {
             .map(ToOwned::to_owned);
         let status = subagent_activity_status(item);
         if let Some(block) = self.assistant.blocks.iter_mut().rev().find(|block| {
-            block.get("type").and_then(Value::as_str) == Some("subagent")
+            block.get_str("type") == Some("subagent")
                 && block
-                    .get("agent_thread_id")
-                    .and_then(Value::as_str)
+                    .get_str("agent_thread_id")
                     .is_some_and(|value| value == agent_id)
         }) {
             if let Some(object) = block.as_object_mut() {
@@ -799,10 +792,9 @@ impl<'a> TurnTranscriptProjector<'a> {
             return false;
         };
         let Some(block) = self.assistant.blocks.iter_mut().rev().find(|block| {
-            block.get("type").and_then(Value::as_str) == Some("subagent")
+            block.get_str("type") == Some("subagent")
                 && block
-                    .get("agent_path")
-                    .and_then(Value::as_str)
+                    .get_str("agent_path")
                     .is_some_and(|agent_path| agent_path == author)
         }) else {
             return false;
@@ -959,15 +951,13 @@ pub(crate) fn completed_workbench_block_from_notification(
 
 fn is_completed_workbench_block(block: &Value) -> bool {
     if block
-        .get("type")
-        .and_then(Value::as_str)
+        .get_str("type")
         .is_some_and(|block_type| block_type == "file_changes")
     {
         return true;
     }
     block
-        .get("tool_name")
-        .and_then(Value::as_str)
+        .get_str("tool_name")
         .is_some_and(|tool_name| tool_name == "context_compaction")
 }
 
@@ -1262,13 +1252,7 @@ fn transcript_item_with_stable_id(item: &Value, turn_id: &str, item_index: usize
 fn canonical_turn_items(turn: &Value, turn_id: &str, root_thread_id: Option<&str>) -> Vec<Value> {
     let mut items = Vec::new();
     let mut item_positions = HashMap::new();
-    for (item_index, raw_item) in turn
-        .get("items")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .enumerate()
-    {
+    for (item_index, raw_item) in turn.get_array("items").into_iter().flatten().enumerate() {
         if !is_root_transcript_item(raw_item)
             || !is_root_thread_transcript_item(raw_item, root_thread_id)
         {
@@ -1374,8 +1358,7 @@ fn is_user_message(item: &Value) -> bool {
 }
 
 fn turn_has_substantive_process(turn: &Value) -> bool {
-    turn.get("items")
-        .and_then(Value::as_array)
+    turn.get_array("items")
         .into_iter()
         .flatten()
         .any(|raw_item| is_substantive_process_item(&transcript_item(raw_item)))
@@ -1588,8 +1571,7 @@ fn turn_status(turn: &Value) -> Option<String> {
 }
 
 fn turn_has_final_assistant_message(turn: &Value) -> bool {
-    turn.get("items")
-        .and_then(Value::as_array)
+    turn.get_array("items")
         .into_iter()
         .flatten()
         .any(|item| is_final_assistant_message(&transcript_item(item)))

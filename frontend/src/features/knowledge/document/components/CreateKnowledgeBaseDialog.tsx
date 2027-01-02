@@ -6,25 +6,14 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Code2, FileText } from 'lucide-react'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { useTranslation } from '@/hooks/useTranslation'
 import { SimpleConfigRow } from '@/features/settings/components/team-edit/SimpleConfigLayout'
 import { ModelRefSelector } from '@/components/model-select/ModelRefSelector'
@@ -489,7 +478,7 @@ export function CreateKnowledgeBaseDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
+      <DialogPanel
         onCloseAutoFocus={event => {
           const trigger = returnFocusRef?.current
           if (trigger?.isConnected) {
@@ -505,13 +494,10 @@ export function CreateKnowledgeBaseDialog({
           'data-testid': 'close-create-kb',
         }}
         data-testid="create-kb-dialog"
+        heading={t('knowledge:document.knowledgeBase.create')}
+        headerClassName="shrink-0 pr-8"
+        description={t('knowledge:document.knowledgeBase.createDialogDescription')}
       >
-        <DialogHeader className="shrink-0 pr-8">
-          <DialogTitle>{t('knowledge:document.knowledgeBase.create')}</DialogTitle>
-          <DialogDescription>
-            {t('knowledge:document.knowledgeBase.createDialogDescription')}
-          </DialogDescription>
-        </DialogHeader>
         <div className="shrink-0 space-y-2 empty:hidden">
           {showGroupSelector && (!selectedGroup || !selectedGroup.canCreate) && (
             <div role="alert" className="text-sm text-error">
@@ -684,7 +670,7 @@ export function CreateKnowledgeBaseDialog({
                     {scheduledUpdateEnabled && (
                       <div className="space-y-3">
                         <div className="grid grid-cols-2 gap-2">
-                          <Select
+                          <SelectField
                             value={initialCadence}
                             onValueChange={value => {
                               const cadence = value as typeof initialCadence
@@ -697,28 +683,24 @@ export function CreateKnowledgeBaseDialog({
                               }
                               if (cadence !== 'custom') setInitialIntervalDays(fixed[cadence])
                             }}
+                            data-testid="code-wiki-create-cadence"
                           >
-                            <SelectTrigger data-testid="code-wiki-create-cadence">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="daily">
-                                {t('knowledge:codeWiki.scheduledUpdate.daily')}
-                              </SelectItem>
-                              <SelectItem value="weekly">
-                                {t('knowledge:codeWiki.scheduledUpdate.weekly')}
-                              </SelectItem>
-                              <SelectItem value="biweekly">
-                                {t('knowledge:codeWiki.scheduledUpdate.biweekly')}
-                              </SelectItem>
-                              <SelectItem value="four_weeks">
-                                {t('knowledge:codeWiki.scheduledUpdate.four_weeks')}
-                              </SelectItem>
-                              <SelectItem value="custom">
-                                {t('knowledge:codeWiki.scheduledUpdate.custom')}
-                              </SelectItem>
-                            </SelectContent>
-                          </Select>
+                            <SelectItem value="daily">
+                              {t('knowledge:codeWiki.scheduledUpdate.daily')}
+                            </SelectItem>
+                            <SelectItem value="weekly">
+                              {t('knowledge:codeWiki.scheduledUpdate.weekly')}
+                            </SelectItem>
+                            <SelectItem value="biweekly">
+                              {t('knowledge:codeWiki.scheduledUpdate.biweekly')}
+                            </SelectItem>
+                            <SelectItem value="four_weeks">
+                              {t('knowledge:codeWiki.scheduledUpdate.four_weeks')}
+                            </SelectItem>
+                            <SelectItem value="custom">
+                              {t('knowledge:codeWiki.scheduledUpdate.custom')}
+                            </SelectItem>
+                          </SelectField>
                           {initialCadence === 'custom' && (
                             <Input
                               type="number"
@@ -731,21 +713,17 @@ export function CreateKnowledgeBaseDialog({
                             />
                           )}
                           {['weekly', 'biweekly', 'four_weeks'].includes(initialCadence) && (
-                            <Select
+                            <SelectField
                               value={String(initialWeekday)}
                               onValueChange={value => setInitialWeekday(Number(value))}
+                              data-testid="code-wiki-create-weekday"
                             >
-                              <SelectTrigger data-testid="code-wiki-create-weekday">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                {[0, 1, 2, 3, 4, 5, 6].map(day => (
-                                  <SelectItem key={day} value={String(day)}>
-                                    {t(`knowledge:codeWiki.scheduledUpdate.weekdays.${day}`)}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
+                              {[0, 1, 2, 3, 4, 5, 6].map(day => (
+                                <SelectItem key={day} value={String(day)}>
+                                  {t(`knowledge:codeWiki.scheduledUpdate.weekdays.${day}`)}
+                                </SelectItem>
+                              ))}
+                            </SelectField>
                           )}
                           <div className="space-y-2">
                             <Label htmlFor="code-wiki-create-time">
@@ -917,7 +895,7 @@ export function CreateKnowledgeBaseDialog({
             {loading ? t('common:actions.creating') : t('common:actions.create')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

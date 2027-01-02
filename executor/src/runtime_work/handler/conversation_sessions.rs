@@ -69,15 +69,14 @@ impl RuntimeWorkRpcHandler {
         }
         let start = payload["startNewSession"]
             .as_bool()
-            .ok_or_else(|| AppIpcError::new("bad_request", "startNewSession must be a boolean"))?;
+            .ok_or_else(|| AppIpcError::bad_request("startNewSession must be a boolean"))?;
         if !start {
             return Ok(false);
         }
         let link = link
             .filter(|link| sessions::is_identity_conversation(link))
             .ok_or_else(|| {
-                AppIpcError::new(
-                    "bad_request",
+                AppIpcError::bad_request(
                     "Session boundaries require a persistent stand-in conversation",
                 )
             })?;
@@ -291,7 +290,7 @@ impl RuntimeWorkRpcHandler {
 
     async fn read_conversation_transcript(&self, payload: Value) -> Result<Value, AppIpcError> {
         let task = runtime_task_id(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?;
         let Some(link) = self
             .store
             .task_overview(&task)

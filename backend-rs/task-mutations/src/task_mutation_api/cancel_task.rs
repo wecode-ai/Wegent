@@ -19,7 +19,6 @@
 //! set last, exactly like the route's `BackgroundTasks` entry.
 
 mod device;
-use brz_http_server::StatusCode;
 use brz_mysql::{Json, MysqlRow, MysqlTransaction};
 use chrono::{Local, NaiveDateTime};
 use serde_json::{Value, json};
@@ -90,10 +89,7 @@ async fn task_status(
         }
         Err(error) => {
             if error.downcast_ref::<TaskNotFound>().is_some() {
-                return Err(FastApiError::detail(
-                    StatusCode::NOT_FOUND,
-                    "Task not found",
-                ));
+                return Err(FastApiError::not_found("Task not found"));
             }
             warn!(%error, %task_id, "[cancel] task detail failed");
             Err(FastApiError::unhandled())
@@ -104,13 +100,10 @@ async fn task_status(
 /// The source's 400 for a task that already reached a terminal state.
 fn final_state_error(status: &str) -> Option<FastApiError> {
     FINAL_STATES.contains(&status).then(|| {
-        FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!(
-                "Task is already {}, cannot cancel",
-                status.to_ascii_lowercase()
-            ),
-        )
+        FastApiError::bad_request(format!(
+            "Task is already {}, cannot cancel",
+            status.to_ascii_lowercase()
+        ))
     })
 }
 
@@ -218,10 +211,7 @@ async fn cancel_active_task(
 
     match outcome {
         ChatCancel::Executor => cancel_executor_task(state, task_id, user_id).await,
-        ChatCancel::NotFound => Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Task not found",
-        )),
+        ChatCancel::NotFound => Err(FastApiError::not_found("Task not found")),
         ChatCancel::Final(status) => {
             Err(final_state_error(&status).unwrap_or_else(FastApiError::internal))
         }
@@ -528,10 +518,9 @@ async fn cancel_executor_task(
         // where `str(HTTPException)` renders `<status>: <detail>`.
         let status = error.status().as_u16();
         let detail = error.detail_message().unwrap_or("Internal Server Error");
-        return Err(FastApiError::detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to update task status: {status}: {detail}"),
-        ));
+        return Err(FastApiError::internal_server_error(format!(
+            "Failed to update task status: {status}: {detail}"
+        )));
     }
     // The source registers `_call_executor_cancel` as a `BackgroundTasks`
     // entry, which runs after the response. The target has no post-response
@@ -557,6 +546,7 @@ fn internal(error: impl std::fmt::Display) -> FastApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
     use brz_json::FieldState as _;
     use serde_json::json;
 

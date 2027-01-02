@@ -29,8 +29,8 @@ export function StandInIcon({
     >
       <defs>
         <g id={figureId}>
-          <circle cx="8" cy="10" r="3.8" />
-          <path d="M1 24v-4a7 7 0 0 1 14 0v4Z" />
+          <circle cx="8" cy="8.6" r="3.65" />
+          <path d="M1 22q0-7.5 7-7.5t7 7.5q-7 2-14 0Z" />
         </g>
         <mask
           id={shadowMaskId}

@@ -37,6 +37,7 @@ function emptySession(scope: string): Session {
       account: null,
       assistants: [],
       conversations: [],
+      byDevice: new Map(),
       latest: new Map(),
       failures: [],
     },
@@ -45,12 +46,41 @@ function emptySession(scope: string): Session {
   }
 }
 
+// Reconcile both a directory refresh and a chat restored from the report switcher.
+// The most recent conversation for this role may be a different task.
+function refreshAssistantChat(session: Session): Session {
+  const { chat, directory } = session
+  if (!chat?.item) return session
+  const { address, inventorySnapshot } = chat.item
+  const device = directory.byDevice.get(address.deviceId)
+  if (address.deviceId !== chat.assistant.deviceId || device?.ownerId !== chat.assistant.ownerId)
+    return session
+  const match = device.tasks.get(address.taskId)
+  if (
+    match?.roleId !== chat.assistant.id ||
+    !match.item.inventorySnapshot ||
+    match.item.inventorySnapshot <= (inventorySnapshot ?? 0)
+  )
+    return session
+  return { ...session, chat: { ...chat, item: match.item } }
+}
+
 function useSession(scope: string, directoryVisible: boolean) {
   const [session, setSession] = useState(() => emptySession(scope))
   if (scope !== session.scope) setSession(emptySession(scope))
   const update = useCallback(
     (change: (previous: Session) => Session) => {
-      setSession(previous => (previous.scope === scope ? change(previous) : previous))
+      setSession(previous => {
+        if (previous.scope !== scope) return previous
+        const next = change(previous)
+        // A first send can return a task before its new directory has been read.
+        if (
+          next.directory.byDevice === previous.directory.byDevice &&
+          next.chat?.draft === previous.chat?.draft
+        )
+          return next
+        return refreshAssistantChat(next)
+      })
     },
     [scope]
   )

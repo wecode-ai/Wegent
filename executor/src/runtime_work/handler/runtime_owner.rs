@@ -166,8 +166,7 @@ impl RuntimeWorkRpcHandler {
             }
         };
         connection.authenticated_user_id = Some(owner.ok_or_else(|| {
-            AppIpcError::new(
-                "permission_denied",
+            AppIpcError::permission_denied(
                 "Connected account does not match its authenticated credential",
             )
         })?);
@@ -472,10 +471,7 @@ impl RuntimeWorkRpcHandler {
             .authenticated_user_id
             .filter(|id| *id > 0)
             .ok_or_else(|| {
-                AppIpcError::new(
-                    "permission_denied",
-                    "Connected account identity is unavailable",
-                )
+                AppIpcError::permission_denied("Connected account identity is unavailable")
             })
     }
 
@@ -608,10 +604,7 @@ impl RuntimeWorkRpcHandler {
             return Self::local_connection_user(connection);
         };
         user.filter(|id| *id > 0).ok_or_else(|| {
-            AppIpcError::new(
-                "permission_denied",
-                "Connected account identity is unavailable",
-            )
+            AppIpcError::permission_denied("Connected account identity is unavailable")
         })
     }
 
@@ -645,10 +638,7 @@ impl RuntimeWorkRpcHandler {
                 .and_then(|identity| identity["id"].as_i64())
                 .filter(|id| *id > 0)
                 .ok_or_else(|| {
-                    AppIpcError::new(
-                        "permission_denied",
-                        "Connected account identity is unavailable",
-                    )
+                    AppIpcError::permission_denied("Connected account identity is unavailable")
                 })?
         } else {
             self.connected_runtime_user(&connection).await?
@@ -700,8 +690,7 @@ impl RuntimeWorkRpcHandler {
     pub(super) fn verify_local_stand_in_owner(&self, user: i64) -> Result<(), AppIpcError> {
         if let Some(connection) = self.backend_connection_snapshot()? {
             if connection.authenticated_user_id != Some(user) {
-                return Err(AppIpcError::new(
-                    "permission_denied",
+                return Err(AppIpcError::permission_denied(
                     "The requested owner must match the connected account",
                 ));
             }
@@ -726,8 +715,7 @@ impl RuntimeWorkRpcHandler {
         let connection = self.require_runtime_connection()?;
         let user = self.connected_runtime_user(&connection).await?;
         if config["userId"].as_i64() != Some(user) {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "The requested owner must match the connected account",
             ));
         }
@@ -739,7 +727,7 @@ pub(super) fn runtime_user(payload: &Value) -> Result<i64, AppIpcError> {
     payload["userId"]
         .as_i64()
         .filter(|user| *user >= 0)
-        .ok_or_else(|| AppIpcError::new("bad_request", "userId is required"))
+        .ok_or_else(|| AppIpcError::bad_request("userId is required"))
 }
 
 /// Owner carried by Runtime-created execution requests.

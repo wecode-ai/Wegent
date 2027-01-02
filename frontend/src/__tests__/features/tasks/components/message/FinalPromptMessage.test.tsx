@@ -42,11 +42,7 @@ jest.mock('@/hooks/useTranslation', () => ({
   }),
 }))
 
-jest.mock('@/features/theme/ThemeProvider', () => ({
-  useTheme: () => ({
-    theme: 'light',
-  }),
-}))
+jest.mock('@/features/theme/ThemeProvider')
 
 jest.mock('@/components/common/EnhancedMarkdown', () => ({
   __esModule: true,

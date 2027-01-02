@@ -36,7 +36,6 @@ use brz_redis::RedisService;
 use std::sync::Arc;
 use std::time::Duration;
 
-use brz_http_server::StatusCode;
 use brz_redis::Redis as _;
 use serde_json::{Map, Value};
 
@@ -119,10 +118,7 @@ impl RpcRequest {
         let (Some(user_id), Some(device_id), Some(Value::Object(rpc_payload))) =
             (user_id, device_id, object.get("payload"))
         else {
-            return Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                REQUIRED_FIELDS_DETAIL,
-            ));
+            return Err(FastApiError::unprocessable_entity(REQUIRED_FIELDS_DETAIL));
         };
 
         // `int(user_id)`: a truthy value that does not convert raises in the
@@ -420,6 +416,7 @@ fn parse_int_literal(text: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
     use serde_json::json;
 
     fn request_body() -> Value {

@@ -19,7 +19,8 @@ import {
   MessageSquare,
   Users,
 } from 'lucide-react'
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useTaskSession } from '@/features/tasks/session/TaskSession'
 import type { ProjectTask, Task } from '@/types/api'
@@ -286,17 +287,15 @@ export default function SearchDialog({
         }
       }}
     >
-      <DialogContent
+      <DialogPanel
         className="sm:max-w-[678px] max-h-[440px] flex flex-col"
         aria-describedby={undefined}
+        heading={
+          scopedSearch
+            ? t('projects:search.title', { name: projectName })
+            : t('common:tasks.search_placeholder_chat')
+        }
       >
-        <DialogHeader>
-          <DialogTitle>
-            {scopedSearch
-              ? t('projects:search.title', { name: projectName })
-              : t('common:tasks.search_placeholder_chat')}
-          </DialogTitle>
-        </DialogHeader>
         <div className="relative">
           <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-text-muted" />
           <input
@@ -416,7 +415,7 @@ export default function SearchDialog({
             </div>
           ) : null}
         </div>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

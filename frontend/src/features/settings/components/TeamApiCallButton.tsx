@@ -9,14 +9,8 @@ import { Copy, ExternalLink, KeyRound, Plug } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -404,12 +398,11 @@ export function TeamApiCallButton({
       )}
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-w-3xl">
-          <DialogHeader>
-            <DialogTitle>{t('teams.api_call.title', { name: teamDisplayName })}</DialogTitle>
-            <DialogDescription>{t('teams.api_call.description')}</DialogDescription>
-          </DialogHeader>
-
+        <DialogPanel
+          className="max-w-3xl"
+          heading={t('teams.api_call.title', { name: teamDisplayName })}
+          description={t('teams.api_call.description')}
+        >
           <div className="space-y-4">
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="rounded-md border border-border bg-surface p-3">
@@ -492,7 +485,7 @@ export function TeamApiCallButton({
                 : t('teams.api_call.copy_sample', { language: activeLanguageLabel })}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
     </>
   )

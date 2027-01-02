@@ -6,7 +6,6 @@ import { findRuntimeProvider, resolveRuntimeProvider, supportsRuntimeCapability 
 import { PersonalPipelineConfirmation } from '@/components/chat/PersonalPipelineConfirmation'
 import { memo, useCallback, useLayoutEffect, useId, useMemo, useRef, useState } from 'react'
 import { ComposerCatalogContext } from '@/components/chat/composer/ComposerCatalogContext'
-import { ModelSelector } from '@/components/chat/composer/ModelSelector'
 import { useRuntimeComposerCatalog } from '@/components/chat/composer/useRuntimeComposerCatalog'
 import { requestUserInputPayloadKey } from '@/components/chat/requestUserInputMessages'
 import { PluginWorkspaceConversationResult } from '@/components/plugins/PluginWorkspaceConversationResult'
@@ -17,6 +16,10 @@ import { findWorkbenchDevice } from '@/lib/workbench-device'
 import { cn } from '@/lib/utils'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { ChevronRight, Loader2, MessageCircle } from 'lucide-react'
+import {
+  createComposerAvailability,
+  ComposerAvailabilityContext,
+} from '@/components/chat/composer/composerAvailability'
 import { BrowserMentionChatInput } from './BrowserMentionChatInput'
 import { CentralHarnessTerminal } from './CentralHarnessTerminal'
 import {
@@ -44,11 +47,7 @@ import {
 import { runtimeProjectWorkKey } from '@/lib/runtime-project'
 import { TaskIssueShare, type TaskIssueShareHandle } from '@/features/todo/TaskIssueShare'
 import type { LocalHarnessModelOption } from '@/features/local-harness/localHarnessModels'
-import { WorkbenchHarnessModelSelector } from './WorkbenchHarnessModelSelector'
-import {
-  WorkbenchHarnessSelector,
-  type WorkbenchHarnessSelectorProps,
-} from './WorkbenchHarnessSelector'
+import type { WorkbenchHarnessSelectorProps } from './WorkbenchHarnessSelector'
 import { useWorkbenchParallelModels } from './useWorkbenchParallelModels'
 import { useDesktopConversationMessageActions } from './useDesktopConversationMessageActions'
 import { requestOpenCloudDeviceSettings } from './workbenchShellEvents'
@@ -140,6 +139,7 @@ function DesktopWorkbenchConversationSurface({
   showPageTopBar: boolean
 }) {
   const issueShareRef = useRef<TaskIssueShareHandle>(null)
+  const [composerAvailability] = useState(createComposerAvailability)
   const conversationFindSurfaceRef = useRef<HTMLDivElement>(null)
   const [issueShareToolbarHost, setIssueShareToolbarHost] = useState<HTMLDivElement | null>(null)
   const {
@@ -176,15 +176,12 @@ function DesktopWorkbenchConversationSurface({
     retryConversationToolCatalog,
     setToolMenuOpen,
     requiresConversationToolSelection,
-    showToolRequiredModelOverride,
     selectedConversationToolUnavailable,
     canLaunchParallelTasks,
     pendingRequestUserInput,
     paneQueuedMessages,
     paneGuidanceMessages,
     paneIsBusy,
-    setProjectMenuOpenSignal,
-    setProjectMenuAnchorElement,
     hasConversation,
     isCreatingWorktree,
     hasMainBackground,
@@ -196,9 +193,7 @@ function DesktopWorkbenchConversationSurface({
     composerDisabled,
     inlineComposerDisabledReason,
     projectChatWithModelSelectorSignal,
-    emptyProjectWork,
     popoutComposerPlaceholder,
-    selectTaskSuggestion,
     projectSpaceContext,
     addSelectionToConversation,
     pauseCurrentResponse,
@@ -221,7 +216,7 @@ function DesktopWorkbenchConversationSurface({
       currentRuntimeTask,
       currentProject,
       currentRuntimeProjectWork,
-      paneModelChat,
+      paneProjectWork,
       paneSession,
       connectionEventSubscriptions,
       deviceApi,
@@ -400,6 +395,13 @@ function DesktopWorkbenchConversationSurface({
         ? {
             conversationToolLabel,
             conversationTools,
+            ownershipKey: model.ownershipKey,
+            toolIndex: model.toolIndex,
+            refreshModels: model.refreshPaneModels,
+            loadingModels: model.paneModelCatalogLoading,
+            scopeKey: paneSession.scopeKey,
+            deviceId: model.toolDeviceId,
+            requiresSelection: requiresConversationToolSelection,
             setup: model.toolSetup,
             boundAgentTab: model.boundAgentTab,
             onError: paneSession.setError,
@@ -415,6 +417,13 @@ function DesktopWorkbenchConversationSurface({
       canSwitchTools,
       conversationToolLabel,
       conversationTools,
+      model.ownershipKey,
+      model.toolIndex,
+      model.refreshPaneModels,
+      model.paneModelCatalogLoading,
+      paneSession.scopeKey,
+      model.toolDeviceId,
+      requiresConversationToolSelection,
       model.toolSetup,
       model.boundAgentTab,
       paneSession.setError,
@@ -426,10 +435,6 @@ function DesktopWorkbenchConversationSurface({
       setToolMenuOpen,
     ]
   )
-  const newChatToolSelector = useMemo(
-    () => (!hasTask && toolMenu ? <WorkbenchHarnessSelector {...toolMenu} /> : null),
-    [hasTask, toolMenu]
-  )
   const selectionSharingMounted = hasTask && paneVisible && workbenchVisible
   const messageActions = useDesktopConversationMessageActions(
     model,
@@ -440,9 +445,17 @@ function DesktopWorkbenchConversationSurface({
     enabled:
       canLaunchParallelTasks &&
       !hasTask &&
+      !requiresConversationToolSelection &&
+      activeNewChatLauncher === 'conversation' &&
       !paneSession.goalDraftActive &&
       supportsRuntimeCapability(activeNewChatRuntime, 'supportsParallelLaunch'),
-    projectChat: paneModelChat,
+    projectChat: projectChatWithModelSelectorSignal,
+    tools: model.toolIndex,
+    selectedToolId,
+    ownershipKey: model.ownershipKey,
+    deviceId: model.toolDeviceId,
+    scopeKey: paneSession.scopeKey,
+    chooseTool: chooseConversationTool,
     submit: submitWorkbenchInput,
     setError: paneSession.setError,
   })
@@ -456,13 +469,17 @@ function DesktopWorkbenchConversationSurface({
     if (centralHarnessError) setCentralHarnessError(null)
     else paneSession.clearError()
   }, scopeKey)
-  const handleFillSupervisorDraft = useCallback(
-    (suggestion: { message: string }) => {
-      if (!suggestion.message.trim()) return
-      draftStore.append(scopeKey, suggestion.message)
+  const appendSuggestion = useCallback(
+    (text: string) => {
+      if (!text.trim()) return
+      draftStore.append(scopeKey, text)
       onDraftEdit()
     },
     [draftStore, scopeKey, onDraftEdit]
+  )
+  const handleFillSupervisorDraft = useCallback(
+    (suggestion: { message: string }) => appendSuggestion(suggestion.message),
+    [appendSuggestion]
   )
   const handleAcceptSupervisorSuggestion = useCallback(
     (suggestion: Parameters<typeof resolveTaskSupervisorSuggestion>[0]) =>
@@ -501,23 +518,27 @@ function DesktopWorkbenchConversationSurface({
   const harnessId = selectedHarnessPreference?.id
   const workbenchPicker = useMemo(
     () => ({
-      toolMenu: hasTask ? toolMenu : undefined,
+      toolMenu,
+      parallelTasks: parallelComposer.tasks,
       nativeCliSession,
       harness:
-        hasTask && activeNewChatLauncher !== 'conversation' && harnessId
+        activeNewChatLauncher !== 'conversation' && harnessId
           ? {
               harnessId,
               models: harnessModelOptions,
               selectedModel: selectedHarnessModel,
               selectionUnavailable: missingHarnessModel,
-              onModelChange: (option: LocalHarnessModelOption | null) =>
-                selectHandoffHarnessModel(option?.key ?? null),
+              onModelChange: hasTask
+                ? (option: LocalHarnessModelOption | null) =>
+                    selectHandoffHarnessModel(option?.key ?? null)
+                : saveNewChatModel,
             }
           : undefined,
     }),
     [
       hasTask,
       toolMenu,
+      parallelComposer.tasks,
       nativeCliSession,
       activeNewChatLauncher,
       harnessId,
@@ -525,34 +546,21 @@ function DesktopWorkbenchConversationSurface({
       selectedHarnessModel,
       missingHarnessModel,
       selectHandoffHarnessModel,
+      saveNewChatModel,
     ]
   )
-  const harnessModelSelector = useMemo(() => {
-    if (hasTask || activeNewChatLauncher === 'conversation' || !harnessId) return undefined
-    return (
-      <WorkbenchHarnessModelSelector
-        compact
-        harnessId={harnessId}
-        models={harnessModelOptions}
-        selectedModel={selectedHarnessModel}
-        onModelChange={saveNewChatModel}
-      />
-    )
-  }, [
-    hasTask,
-    activeNewChatLauncher,
-    harnessId,
-    harnessModelOptions,
-    saveNewChatModel,
-    selectedHarnessModel,
-  ])
-  const newTaskChat = useMemo(
-    () =>
-      parallelComposer.selection
-        ? { ...projectChatWithModelSelectorSignal, parallelSelection: parallelComposer.selection }
-        : projectChatWithModelSelectorSignal,
-    [parallelComposer.selection, projectChatWithModelSelectorSignal]
-  )
+  const selectionError =
+    selectedConversationToolUnavailable && !requiresConversationToolSelection
+      ? t('workbench.conversation_tool_model_required')
+      : parallelComposer.selectionError
+  const requiredSelection = requiresConversationToolSelection
+    ? 'tool'
+    : selectedConversationToolUnavailable ||
+        selectionError ||
+        projectChatWithModelSelectorSignal.isModelSelectionReady === false
+      ? 'model'
+      : undefined
+  const draftError = centralHarnessError ?? paneSession.error
   const composerContextHeader = useMemo(
     () =>
       (projectSpaceContext || hasTask) && (
@@ -680,41 +688,23 @@ function DesktopWorkbenchConversationSurface({
                 centralHarnessStarting || composerDisabled || !paneVisible || !workbenchVisible,
               submitDisabled:
                 selectedConversationToolUnavailable ||
+                Boolean(selectionError) ||
                 centralHarnessStarting ||
                 paneSession.status.isSubmitting,
-              error:
-                selectedConversationToolUnavailable && !requiresConversationToolSelection
-                  ? t('workbench.conversation_tool_model_required')
-                  : (centralHarnessError ?? paneSession.error),
-              onDismissError:
-                selectedConversationToolUnavailable && !requiresConversationToolSelection
-                  ? undefined
-                  : dismissNewChatError,
+              // Goal submission requires an objective even with attachments.
+              requireText: paneSession.goalDraftActive,
+              error: selectionError ?? draftError,
+              onDismissError: selectionError ? undefined : dismissNewChatError,
               placeholder: showComposerProjectMenuAction
                 ? 'values' in popoutComposerPlaceholder
                   ? t(popoutComposerPlaceholder.key, popoutComposerPlaceholder.values)
                   : t(popoutComposerPlaceholder.key)
                 : t('workbench.input_placeholder', '随心输入'),
-              projectChat: newTaskChat,
+              projectChat: projectChatWithModelSelectorSignal,
               runtimeTokenMetricsAddress:
                 paneVisible && workbenchVisible ? currentRuntimeTask : null,
-              projectWork: emptyProjectWork,
+              projectWork: paneProjectWork,
               projectWorkBarMiddleContext: projectSpaceContext,
-              projectWorkBarTrailingContext: newChatToolSelector,
-              toolbarLeadingContext: presentation === 'popout' ? newChatToolSelector : undefined,
-              modelSelectorOverride: showToolRequiredModelOverride ? (
-                <ModelSelector
-                  models={[]}
-                  selectedModel={null}
-                  selectedModelOptions={{}}
-                  disabled
-                  emptyTriggerLabel={t('workbench.conversation_tool_selection_required')}
-                  onSelectModel={ignoreUnavailableAction}
-                  onSelectModelOption={ignoreUnavailableAction}
-                />
-              ) : (
-                harnessModelSelector
-              ),
               showWorkspaceMenu: showComposerProjectMenuAction,
               onCompactContext:
                 activeNewChatProvider &&
@@ -731,7 +721,13 @@ function DesktopWorkbenchConversationSurface({
       />
     )
     if (!draftHost || hasTask || pendingRequestUserInput) return input
-    draftPortal = createPortal(input, draftHost, scopeKey)
+    draftPortal = createPortal(
+      <ComposerAvailabilityContext.Provider value={composerAvailability}>
+        {input}
+      </ComposerAvailabilityContext.Provider>,
+      draftHost,
+      scopeKey
+    )
     return <div className="contents" ref={placeDraft} />
   }
   return (
@@ -1099,12 +1095,36 @@ function DesktopWorkbenchConversationSurface({
               connectorAuthCard={connectorAuthCard}
               compact={presentation === 'popout'}
               projectName={currentProject?.name}
-              showWorkbenchBackground={hasMainBackground}
-              onOpenProjectSelector={anchorElement => {
-                setProjectMenuAnchorElement(anchorElement)
-                setProjectMenuOpenSignal(signal => signal + 1)
+              guidance={{
+                owner: model.ownershipKey,
+                active: paneActive,
+                availability: composerAvailability,
+                draftStore,
+                scopeKey,
+                editable: model.canEditDraft,
+                hasPendingSetup: Boolean(
+                  pendingSupervisorConfig || model.paneContext.hasExplicitPendingProject
+                ),
+                location: !currentProject
+                  ? { kind: 'standalone', device: activeDevice }
+                  : model.paneContext.paneProjectWorkspace
+                    ? {
+                        kind: 'project',
+                        workspace: model.paneContext.paneProjectWorkspace,
+                        devices,
+                        executionMode: paneProjectWork.executionMode,
+                      }
+                    : { kind: 'pending' },
+                requiredSelection,
+                controls: projectChatWithModelSelectorSignal,
+                hasParallelTasks: Boolean(parallelComposer.tasks?.count),
+                hasComments: paneSession.codeCommentContexts.length > 0,
+                goal: paneSession.goalDraftActive,
+                error: draftError,
               }}
-              onSelectSuggestion={selectTaskSuggestion}
+              showWorkbenchBackground={hasMainBackground}
+              onOpenProjectSelector={anchor => composerAvailability.projects.read()?.(anchor)}
+              onSelectSuggestion={appendSuggestion}
               composer={
                 rightPanelExpanded ? null : (
                   <>

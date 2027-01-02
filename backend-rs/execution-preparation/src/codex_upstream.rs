@@ -4,7 +4,6 @@
 
 //! Provider transport and request policy for an authorized Codex Model CRD.
 
-use brz_http_server::StatusCode;
 use serde_json::{Map, Value};
 use wegent_http_compat::FastApiError;
 
@@ -130,14 +129,12 @@ pub fn wework_model_config_options(
         .and_then(Value::as_str);
     if let Some(mode) = mode {
         if !["auto", "standard", "passthrough"].contains(&mode) {
-            return Err(FastApiError::detail(
-                StatusCode::BAD_REQUEST,
+            return Err(FastApiError::bad_request(
                 "codex_request_mode must be auto, standard or passthrough",
             ));
         }
         if mode == "passthrough" && upstream_api_format != "openai-responses" {
-            return Err(FastApiError::detail(
-                StatusCode::BAD_REQUEST,
+            return Err(FastApiError::bad_request(
                 "Codex passthrough requires an OpenAI Responses model",
             ));
         }

@@ -7,6 +7,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
 };
+use wegent_protocol::JsonFields;
 
 use serde_json::{json, Map, Value};
 use wegent_execution_contracts::model_request_headers::apply_wework_headers;
@@ -28,6 +29,7 @@ use crate::{
 pub struct ClaudeLaunchContext<'a> {
     pub task_identity_environment: BTreeMap<String, String>,
     pub additional_instructions: Option<&'a str>,
+    pub away_instructions: Option<&'a str>,
     pub artifact_instructions: &'a str,
     pub control_instructions: Option<&'a str>,
 }
@@ -98,7 +100,11 @@ pub fn build_claude_command(
         .arg("--verbose")
         .arg("--include-partial-messages")
         .arg("--disallowedTools")
-        .arg("EnterWorktree")
+        .arg(if launch.away_instructions.is_some() {
+            "EnterWorktree,AskUserQuestion"
+        } else {
+            "EnterWorktree"
+        })
         .arg("--permission-mode")
         .arg(if approval {
             "default"
@@ -142,11 +148,7 @@ pub fn build_claude_command(
 }
 
 fn claude_permission_mode(request: &ExecutionRequest) -> &str {
-    match request
-        .extra
-        .get("claude_permission_mode")
-        .and_then(Value::as_str)
-    {
+    match request.extra.get_str("claude_permission_mode") {
         Some(mode @ ("acceptEdits" | "plan" | "auto" | "bypassPermissions")) => mode,
         Some("default") | Some(_) | None => "bypassPermissions",
     }
@@ -280,7 +282,7 @@ pub fn execution_system_prompt(
             .map(str::trim)
             .filter(|value| !value.is_empty())
     };
-    if request.extra.get("enable_tools").and_then(Value::as_bool) == Some(false) {
+    if request.extra.get_bool("enable_tools") == Some(false) {
         return base_prompt.map(ToOwned::to_owned);
     }
     Some(
@@ -290,6 +292,7 @@ pub fn execution_system_prompt(
             Some(launch.artifact_instructions),
             launch.control_instructions,
             Some(wegent_mcp_runtime::mcp_environment::AVAILABILITY_INSTRUCTIONS),
+            launch.away_instructions,
         ]
         .into_iter()
         .flatten()
@@ -308,6 +311,7 @@ mod instruction_tests {
             let launch = ClaudeLaunchContext {
                 task_identity_environment: BTreeMap::new(),
                 additional_instructions,
+                away_instructions: None,
                 artifact_instructions: "Artifact routing",
                 control_instructions: Some("Personal control routing"),
             };
@@ -358,6 +362,7 @@ mod instruction_tests {
         let launch = ClaudeLaunchContext {
             task_identity_environment: BTreeMap::new(),
             additional_instructions: None,
+            away_instructions: None,
             artifact_instructions: "Artifact routing",
             control_instructions: None,
         };
@@ -615,10 +620,7 @@ fn model_values(request: &ExecutionRequest) -> BTreeMap<String, String> {
     let mut values = BTreeMap::new();
     collect_bot_agent_env(&request.bot, &mut values);
     collect_string_fields(request.model_config.as_object(), &mut values);
-    collect_string_fields(
-        request.model_config.get("env").and_then(Value::as_object),
-        &mut values,
-    );
+    collect_string_fields(request.model_config.get_object("env"), &mut values);
     values
 }
 

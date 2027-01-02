@@ -54,7 +54,7 @@ impl RuntimeWorkRpcHandler {
             let name = lookup["name"]
                 .as_str()
                 .filter(|name| !name.is_empty())
-                .ok_or_else(|| AppIpcError::new("bad_request", "Model name is required"))?;
+                .ok_or_else(|| AppIpcError::bad_request("Model name is required"))?;
             let provider = lookup["provider"].as_str();
             if lookup["paged"] == true {
                 return model_index::search_page(name, provider, lookup["cursor"].as_str());

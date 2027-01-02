@@ -124,6 +124,27 @@ describe('createProjectChatClient', () => {
     )
   })
 
+  it('reads addressed questions outside the newest page without joining a live room', async () => {
+    const client = createProjectChatClient(testSocketOptions())
+    const older = { ...message, taskId: 'issue-1', messageId: 'older' }
+    const recent = { ...message, taskId: 'issue-1' }
+    socket.emit.mockImplementationOnce((_event, payload, ack) => {
+      const messages = payload.messageIds
+        ? [older, recent, { ...older, taskId: 'other' }, { ...older, projectId: 'other' }]
+        : [recent]
+      ack({ ok: true, result: { messages, latestSequence: 7, currentUserId: '1' } })
+    })
+    const listeners = socket.on.mock.calls.length
+    const preview = await client.subscribe('project-1', 'issue-1', 0, vi.fn(), undefined, {
+      previewMessageIds: ['older', 'missing'],
+    })
+    expect(preview.snapshot.messages).toEqual([older])
+    expect(socket.emit.mock.calls[0][1].messageIds).toEqual(['older', 'missing'])
+    preview.unsubscribe()
+    expect(socket.on.mock.calls).toHaveLength(listeners)
+    expect(socket.emit).toHaveBeenCalledTimes(1)
+  })
+
   it('subscribes through the authenticated runtime socket and returns history', async () => {
     socket.emit.mockImplementationOnce((event, payload, ack) => {
       expect(event).toBe('wework:project_chat:subscribe')

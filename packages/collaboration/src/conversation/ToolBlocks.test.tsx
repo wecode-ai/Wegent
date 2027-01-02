@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, type ReactNode } from 'react'
-import { setupTestRoot } from '../test/setupTestRoot'
+import { setupTestRoot, queryByTestId } from '../test/setupTestRoot'
 import { describe, expect, it, vi } from 'vitest'
 import { createCollaborationTranslator } from '../i18n'
 import { ConversationTranslationProvider } from './ConversationTranslation'
@@ -14,12 +14,10 @@ import { MarkdownServicesProvider, browserMarkdownServices } from '../markdown/M
 
 const view = setupTestRoot()
 function render(children: ReactNode) {
-  act(() =>
-    view.root.render(
-      <ConversationTranslationProvider translate={createCollaborationTranslator('en')}>
-        {children}
-      </ConversationTranslationProvider>
-    )
+  view.renderSync(
+    <ConversationTranslationProvider translate={createCollaborationTranslator('en')}>
+      {children}
+    </ConversationTranslationProvider>
   )
 }
 function block(id: string): ToolBlock {
@@ -70,10 +68,8 @@ describe('shared tool output without a desktop host', () => {
       />
     )
 
-    const toggle = view.container.querySelector<HTMLButtonElement>(
-      '[data-testid="connection-event-provider-result-toggle"]'
-    )!
-    const output = () => view.container.querySelector('[data-testid="generic-tool-output"]')
+    const toggle = view.queryByTestId<HTMLButtonElement>('connection-event-provider-result-toggle')!
+    const output = () => view.queryByTestId('generic-tool-output')
     expect(view.container.textContent).toContain('2 total, 1 ready')
     expect(output()).toBeNull()
     act(() => toggle.click())
@@ -127,7 +123,7 @@ describe('shared tool output without a desktop host', () => {
           forceExpanded
         />
       )
-      expect(view.container.querySelector('[data-testid="auto-approval-review"]')).not.toBeNull()
+      expect(view.queryByTestId('auto-approval-review')).not.toBeNull()
       expect(view.container.textContent).toContain('Check the authorized destination')
       expect(view.container.textContent).toContain(
         status === 'done'
@@ -146,11 +142,9 @@ describe('shared tool output without a desktop host', () => {
         isStreaming={false}
       />
     )
-    const summary = view.container.querySelector('[data-testid="processing-summary-header"]')
+    const summary = view.queryByTestId('processing-summary-header')
     expect(summary?.textContent).toContain(count === 1 ? 'Called 1 tool' : 'Called 2 tools')
-    const toggle = view.container.querySelector<HTMLButtonElement>(
-      '[data-testid="processing-summary-toggle"]'
-    )!
+    const toggle = view.queryByTestId<HTMLButtonElement>('processing-summary-toggle')!
     act(() => toggle.click())
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
   })
@@ -172,15 +166,11 @@ describe('shared tool output without a desktop host', () => {
         />
       </MarkdownServicesProvider>
     )
-    expect(view.container.querySelector('[data-testid="web-search-sources-chip"]')?.textContent).toBe(
-      'Sources'
-    )
+    expect(view.queryByTestId('web-search-sources-chip')?.textContent).toBe('Sources')
     vi.useFakeTimers()
     try {
       await act(async () => {
-        const trigger = view.container.querySelector<HTMLButtonElement>(
-          '[data-testid="web-search-sources-chip"]'
-        )!
+        const trigger = view.queryByTestId<HTMLButtonElement>('web-search-sources-chip')!
         trigger.dispatchEvent(
           new PointerEvent('pointerenter', {
             bubbles: true,
@@ -194,9 +184,7 @@ describe('shared tool output without a desktop host', () => {
     } finally {
       vi.useRealTimers()
     }
-    const link = document.querySelector<HTMLAnchorElement>(
-      '[data-testid="web-search-source-popup-row"]'
-    )!
+    const link = queryByTestId<HTMLAnchorElement>('web-search-source-popup-row')!
     await act(async () => link.click())
     expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith('https://example.com/docs')
   })
@@ -214,9 +202,9 @@ describe('shared tool output without a desktop host', () => {
     }
     render(<ToolBlockItem block={search} forceExpanded />)
     expect(
-      view.container.querySelector('[data-testid="web-search-activity-results"]')?.textContent
+      view.queryByTestId('web-search-activity-results')?.textContent
     ).toContain('antigravity.google plans | antigravity.google')
-    expect(view.container.querySelector('[data-testid="web-search-source-icon"]')).not.toBeNull()
+    expect(view.queryByTestId('web-search-source-icon')).not.toBeNull()
     expect(view.container.textContent).not.toContain('Tool returned no content')
     expect(getWebSearchSourceItems([search])).toEqual([
       expect.objectContaining({
@@ -232,9 +220,7 @@ describe('shared tool output without a desktop host', () => {
         forceExpanded
       />
     )
-    expect(
-      view.container.querySelector('[data-testid="web-search-error-output"]')?.textContent
-    ).toBe('Quota exceeded')
+    expect(view.queryByTestId('web-search-error-output')?.textContent).toBe('Quota exceeded')
   })
   it('does not expose a working ignore button without a runtime handler', () => {
     const request: ToolBlock = {
@@ -254,9 +240,7 @@ describe('shared tool output without a desktop host', () => {
       },
     }
     render(<ToolBlocksDisplay blocks={[request]} isStreaming forceExpanded />)
-    const ignore = view.container.querySelector<HTMLButtonElement>(
-      '[data-testid="request-user-input-ignore-button"]'
-    )
+    const ignore = view.queryByTestId<HTMLButtonElement>('request-user-input-ignore-button')
     expect(ignore).not.toBeNull()
     expect(ignore?.disabled).toBe(true)
   })
@@ -346,7 +330,7 @@ describe('shared tool output without a desktop host', () => {
       ).toContain('Could not create report.md')
       if (decision !== 'Allow') {
         expect(
-          view.container.querySelector('[data-testid="processing-summary-header"]')?.textContent
+          view.queryByTestId('processing-summary-header')?.textContent
         ).toContain('Tool activity')
       }
     }
@@ -361,20 +345,16 @@ describe('shared tool output without a desktop host', () => {
     const show = () =>
       render(<ToolBlocksDisplay blocks={[review]} isStreaming={false} forceExpanded />)
     show()
-    const details = view.container.querySelector<HTMLElement>(
-      '[data-testid="auto-approval-review-details"]'
-    )!
+    const details = view.queryByTestId('auto-approval-review-details')!
     expect(details.getAttribute('aria-expanded')).toBe('false')
     act(() => details.click())
     render(<div>Other conversation</div>)
     show()
+    expect(view.queryByTestId('auto-approval-review-details')?.getAttribute('aria-expanded')).toBe(
+      'true'
+    )
     expect(
-      view.container
-        .querySelector<HTMLElement>('[data-testid="auto-approval-review-details"]')
-        ?.getAttribute('aria-expanded')
-    ).toBe('true')
-    expect(
-      view.container.querySelector('[data-testid="auto-approval-review-evidence"]')?.textContent
+      view.queryByTestId('auto-approval-review-evidence')?.textContent
     ).toContain('Private data is outside the task')
   })
 })
@@ -401,12 +381,10 @@ describe('automatic retry presentation', () => {
       <ToolBlocksDisplay blocks={[block('completed-command'), retry]} isStreaming forceExpanded />
     )
     expect(
-      view.container.querySelector('[data-testid="processing-summary-header"]')?.textContent
+      view.queryByTestId('processing-summary-header')?.textContent
     ).toContain(expected + ' (2/5)')
-    expect(
-      view.container.querySelector('[data-testid="runtime-reconnecting-open-proxy-settings"]')
-    ).toBeNull()
-    expect(view.container.querySelector('[data-testid="assistant-error-card"]')).toBeNull()
+    expect(view.queryByTestId('runtime-reconnecting-open-proxy-settings')).toBeNull()
+    expect(view.queryByTestId('assistant-error-card')).toBeNull()
     render(
       <ToolBlocksDisplay
         blocks={[block('completed-command'), { ...retry, status: 'done' }]}
@@ -435,7 +413,7 @@ describe('automatic retry presentation', () => {
       />
     )
     expect(
-      view.container.querySelector('[data-testid="processing-summary-header"]')?.textContent
+      view.queryByTestId('processing-summary-header')?.textContent
     ).toContain('Reconnecting… (3/5)')
     expect(view.container.textContent).not.toContain('Reconnecting... 3/5')
   })
@@ -455,12 +433,10 @@ describe('automatic retry presentation', () => {
         },
       }
       render(<ToolBlockItem block={retry} />)
-      const status = () => view.container.querySelector('[data-testid="runtime-overload-wait-status"]')
+      const status = () => view.queryByTestId('runtime-overload-wait-status')
       expect(status()?.textContent).toContain('10s')
       expect(status()?.textContent).toContain('(2/4)')
-      expect(
-        view.container.querySelector('[data-testid="runtime-reconnecting-open-proxy-settings"]')
-      ).toBeNull()
+      expect(view.queryByTestId('runtime-reconnecting-open-proxy-settings')).toBeNull()
       act(() => vi.advanceTimersByTime(10_000))
       expect(status()?.textContent).toContain('Retrying the same model')
       expect(status()?.textContent).toContain('(2/4)')

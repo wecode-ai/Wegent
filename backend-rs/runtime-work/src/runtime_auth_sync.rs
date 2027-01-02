@@ -8,7 +8,6 @@ use crate::{
     http_compat::FastApiError,
     runtime_rpc, runtime_rpc_policy,
 };
-use brz_http_server::StatusCode;
 use serde_json::{Value, json};
 const REPLACE: &str = "runtime.codex.auth.replace";
 
@@ -20,7 +19,7 @@ pub async fn replace_codex_auth(
     content: String,
     digest: &str,
 ) -> Result<&'static str, FastApiError> {
-    let unavailable = || FastApiError::detail(StatusCode::NOT_FOUND, "Device unavailable");
+    let unavailable = || FastApiError::not_found("Device unavailable");
     let row: DeviceKindRow = app
         .mysql
         .fetch_optional(
@@ -46,10 +45,7 @@ pub async fn replace_codex_auth(
         .ok()
         .and_then(|result| receipt(&result, digest))
         .ok_or_else(|| {
-            FastApiError::detail(
-                StatusCode::BAD_GATEWAY,
-                "Device did not confirm authentication replacement",
-            )
+            FastApiError::bad_gateway("Device did not confirm authentication replacement")
         })
 }
 

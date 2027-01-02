@@ -235,7 +235,7 @@ pub(super) async fn executor_download(
 
 /// Maps a response-header construction failure to a 500.
 fn attachment_header_error(error: brz_http_server::HeaderBlockError) -> FastApiError {
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+    FastApiError::internal_server_error(error.to_string())
 }
 
 /// `get_storage_backend` configuration for the `minio`/`s3` backends

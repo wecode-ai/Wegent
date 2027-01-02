@@ -6,19 +6,9 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { createVersionMutationQueue } from '../versionMutationQueue'
 
-function deferred<T>() {
-  let resolve!: (value: T) => void
-  let reject!: (cause: unknown) => void
-  const promise = new Promise<T>((nextResolve, nextReject) => {
-    resolve = nextResolve
-    reject = nextReject
-  })
-  return { promise, reject, resolve }
-}
-
 describe('project version mutation queue', () => {
   it('serializes concurrent setting categories and passes the previous response version', async () => {
-    const firstResponse = deferred<{ version: number }>()
+    const firstResponse = Promise.withResolvers<{ version: number }>()
     const update = vi
       .fn<(category: string, version: number) => Promise<{ version: number }>>()
       .mockImplementationOnce(() => firstResponse.promise)
@@ -66,7 +56,7 @@ it('observes authoritative versions and keeps a newer source version while older
   const queue = createVersionMutationQueue<{ version: number }>(2)
   const snapshots: number[] = []
   const stop = queue.subscribe(() => snapshots.push(queue.getSnapshot()), 3)
-  const first = deferred<{ version: number }>()
+  const first = Promise.withResolvers<{ version: number }>()
   const update = vi.fn(async (version: number) => ({ version: version + 1 }))
   const pendingFirst = queue.enqueue(
     () => first.promise,

@@ -12,6 +12,7 @@ use std::{
     },
     time::Duration,
 };
+use wegent_protocol::JsonFields;
 
 use futures_util::{stream, StreamExt, TryStreamExt};
 use serde_json::{json, Value};
@@ -660,15 +661,9 @@ async fn drain_available_runtime_work<T>(
         write_executor_error_line("Runtime capacity is missing the agent category");
         return;
     };
-    let limit = capacity.get("limit").and_then(Value::as_u64).unwrap_or(0);
-    let active = capacity
-        .get("active")
-        .and_then(Value::as_u64)
-        .unwrap_or(limit);
-    let queued = capacity
-        .get("queued")
-        .and_then(Value::as_u64)
-        .unwrap_or(limit);
+    let limit = capacity.get_u64("limit").unwrap_or(0);
+    let active = capacity.get_u64("active").unwrap_or(limit);
+    let queued = capacity.get_u64("queued").unwrap_or(limit);
     let available = limit.saturating_sub(active.saturating_add(queued));
     if available == 0 {
         return;
@@ -709,7 +704,7 @@ async fn drain_available_runtime_work<T>(
             }
         };
         for intent in work.workspace_cleanup_intents {
-            if intent.get("action").and_then(Value::as_str) == Some("release") {
+            if intent.get_str("action") == Some("release") {
                 match client
                     .claim_workspace_cleanup(&intent, client.config.heartbeat_timeout)
                     .await
@@ -735,14 +730,13 @@ async fn drain_available_runtime_work<T>(
                 Ok(response) => response,
                 Err(error) => runtime_error_response(error),
             };
-            if response.get("success").and_then(Value::as_bool) != Some(true) {
+            if response.get_bool("success") != Some(true) {
                 write_executor_error_line(&format_executor_log(
                     "workspace cleanup intent deferred",
                     &[(
                         "error",
                         response
-                            .get("error")
-                            .and_then(Value::as_str)
+                            .get_str("error")
                             .unwrap_or("Runtime rejected workspace cleanup")
                             .to_owned(),
                     )],
@@ -766,14 +760,13 @@ async fn drain_available_runtime_work<T>(
             write_executor_error_line("runtime task pull returned no payload");
             return;
         };
-        let method =
-            if payload.get("dispatchKind").and_then(Value::as_str) == Some("collaboration_group") {
-                "runtime.collaboration.dispatch"
-            } else if payload.get("runtimeAction").and_then(Value::as_str) == Some("send") {
-                "runtime.tasks.send"
-            } else {
-                "runtime.tasks.create"
-            };
+        let method = if payload.get_str("dispatchKind") == Some("collaboration_group") {
+            "runtime.collaboration.dispatch"
+        } else if payload.get_str("runtimeAction") == Some("send") {
+            "runtime.tasks.send"
+        } else {
+            "runtime.tasks.create"
+        };
         let response = match handler
             .handle_runtime_rpc(json!({
                 "method": method,
@@ -784,7 +777,7 @@ async fn drain_available_runtime_work<T>(
             Ok(response) => response,
             Err(error) => runtime_error_response(error),
         };
-        let accepted = response.get("success").and_then(Value::as_bool) == Some(true);
+        let accepted = response.get_bool("success") == Some(true);
         if let Err(error) = client
             .acknowledge_runtime_task(&task, accepted, &response, client.config.heartbeat_timeout)
             .await
@@ -924,7 +917,7 @@ async fn local_app_ipc_server(config: DeviceConfig) -> Result<AppIpcServer, Stri
             ("elapsed_ms", started.elapsed().as_millis().to_string()),
         ],
     );
-    let server = AppIpcServer::new()
+    let server = AppIpcServer::new_with_event_channels(runtime_event_tx.clone(), event_hub.clone())
         .with_device_id(app_ipc_device_id)
         .with_device_name(backend_config.device_name)
         .with_runtime_instance_id(runtime_instance_id)
@@ -1007,17 +1000,11 @@ fn normalize_local_task_request(request: &mut ExecutionRequest, config: &LocalBa
     {
         request.auth_token = Some(config.auth_token.clone());
     }
-    if personal_credentials
-        && request
-            .runtime_auth_token
-            .as_deref()
-            .unwrap_or("")
-            .trim()
-            .is_empty()
-        && !config.runtime_auth_token.trim().is_empty()
-    {
-        request.runtime_auth_token = Some(config.runtime_auth_token.clone());
-    }
+    crate::runtime_work::bind_runtime_token(
+        request,
+        config.authenticated_user_id,
+        &config.runtime_auth_token,
+    );
     if request.device_id.as_deref().unwrap_or("").trim().is_empty() {
         request.device_id = Some(config.device_id.clone());
     }

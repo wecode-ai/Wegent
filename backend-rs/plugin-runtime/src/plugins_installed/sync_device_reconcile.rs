@@ -67,8 +67,8 @@ pub(in crate::plugins_installed) async fn reconcile_device_plugins(
                     .with_isolation_level(MysqlIsolationLevel::ReadCommitted),
                 async |transaction| {
                     let mut session = &mut *transaction;
-                    let (user_id, personal_key_id) = match &actor.api_key {
-                        Some(api_key) => {
+                    let (user_id, personal_key_id) = match actor {
+                        auth::SyncDeviceUser::DeviceKey { key: api_key, .. } => {
                             match auth::verify_personal_api_key_on(&mut session, api_key).await? {
                                 Some((user, id)) => (user.id, Some(id)),
                                 None => {
@@ -79,24 +79,21 @@ pub(in crate::plugins_installed) async fn reconcile_device_plugins(
                                 }
                             }
                         }
-                        None => match session_user(&mut session, &actor.user_name).await? {
-                            Ok(user) => (user.id, None),
-                            Err(rejection) => {
-                                slot = Some(ReconcileSession::Rejected(rejection));
-                                return Err(request_session_rollback());
+                        auth::SyncDeviceUser::Session(identity) => {
+                            match session_user(&mut session, identity).await? {
+                                Ok(id) => (id, None),
+                                Err(rejection) => {
+                                    slot = Some(ReconcileSession::Rejected(rejection));
+                                    return Err(request_session_rollback());
+                                }
                             }
-                        },
+                        }
                     };
                     let normalized_device_id = match device_id {
                         Ok(id) if !id.is_empty() => id,
                         result => {
                             slot = Some(ReconcileSession::Rejected(result.err().unwrap_or_else(
-                                || {
-                                    FastApiError::detail(
-                                        brz_http_server::StatusCode::BAD_REQUEST,
-                                        "device_id is required",
-                                    )
-                                },
+                                || FastApiError::bad_request("device_id is required"),
                             )));
                             return Err(request_session_rollback());
                         }
@@ -139,10 +136,7 @@ pub(in crate::plugins_installed) async fn reconcile_device_plugins(
         } => (user_id, personal_key_id, binding, request_id),
     };
     let Some(binding) = binding else {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::NOT_FOUND,
-            "Device not found",
-        ));
+        return Err(FastApiError::not_found("Device not found"));
     };
     let device_id = binding.canonical_id().to_owned();
     // Reconcile builtin intent before any installation lease or payload snapshot.
@@ -158,7 +152,7 @@ pub(in crate::plugins_installed) async fn reconcile_device_plugins(
         tracing::warn!(user_id, %error, "automatic builtin reconciliation failed; continuing account plugin sync");
     }
     let legacy = periodic::Report::default();
-    let (report, versioned) = match personal_key_id.filter(|_| actor.legacy_candidate) {
+    let (report, versioned) = match personal_key_id.filter(|_| actor.legacy_candidate()) {
         Some(key_id) => {
             let (supported, eligibility) =
                 legacy_timer_binding(state, user_id, &binding, &request_id, key_id).await;
@@ -237,8 +231,7 @@ pub(in crate::plugins_installed) async fn reconcile_device_plugins(
             return Err(error);
         }
         if result.scope.as_str() != Some("plugins") {
-            return Err(FastApiError::detail(
-                brz_http_server::StatusCode::CONFLICT,
+            return Err(FastApiError::conflict(
                 "Update the desktop runtime to reconcile plugins",
             ));
         }
@@ -268,8 +261,7 @@ pub(in crate::plugins_installed) async fn reconcile_device_plugins(
         response.insert("sync".to_string(), result.response("merge"));
         return Ok(Value::Object(response));
     }
-    Err(FastApiError::detail(
-        brz_http_server::StatusCode::CONFLICT,
+    Err(FastApiError::conflict(
         "Plugin installations changed during reconciliation; refresh again",
     ))
 }
@@ -575,12 +567,12 @@ pub(super) fn reconciliation_failure<'a>(
             .and_then(|failure| failure.conflict)
     {
         return (
-            FastApiError::detail(StatusCode::CONFLICT, format!("{detail} ({explanation})")),
+            FastApiError::conflict(format!("{detail} ({explanation})")),
             reason,
         );
     }
     (
-        FastApiError::detail(StatusCode::BAD_GATEWAY, detail),
+        FastApiError::bad_gateway(detail),
         failure_reason(result, failed),
     )
 }

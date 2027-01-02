@@ -1,8 +1,5 @@
 import { Tooltip } from '@/components/ui/tooltip'
-import {
-  changeRequestVisualStatus,
-  type ChangeRequestVisualStatus,
-} from '@/features/workbench/changeRequestStatus'
+import { changeRequestVisualStatus } from '@/features/workbench/changeRequestStatus'
 import type { ResourceObservation } from '@/features/workbench/resourceObservation'
 import { useTranslation } from '@/hooks/useTranslation'
 import { openExternalUrl } from '@/lib/external-links'
@@ -12,141 +9,14 @@ import { Popover, PopoverContent, PopoverTrigger } from '@wegent/collaboration/c
 import { controlPopup } from '@wegent/collaboration/controls/recipes'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { useCollaborationPortalTheme } from '@wegent/collaboration/theme'
-import {
-  CircleCheck,
-  CircleDot,
-  CircleX,
-  Clock3,
-  GitMerge,
-  GitPullRequest,
-  Loader2,
-  TriangleAlert,
-  type LucideIcon,
-} from 'lucide-react'
 import { useState } from 'react'
+import { ChangeRequestStatusGlyph } from './ChangeRequestStatusGlyph'
 import { ResourceObservationStatus } from './ResourceObservationStatus'
-
-interface ChangeRequestStatusGlyphConfig {
-  mainClassName: string
-  badgeIcon?: LucideIcon
-  badgeClassName?: string
-  badgeIconClassName?: string
-}
 
 interface ChangeRequestStatusSnapshot {
   changeRequest: ChangeRequest | null
   stale?: boolean
   observation?: ResourceObservation
-}
-
-const statusGlyphs: Record<ChangeRequestVisualStatus, ChangeRequestStatusGlyphConfig> = {
-  draft: { mainClassName: 'text-text-muted' },
-  open: { mainClassName: 'text-success wework:text-green-500' },
-  checks_pending: {
-    mainClassName: 'text-success wework:text-green-500',
-    badgeIcon: Clock3,
-    badgeClassName: 'text-text-muted',
-  },
-  checks_passed: {
-    mainClassName: 'text-success wework:text-green-500',
-    badgeIcon: CircleCheck,
-    badgeClassName: 'text-success wework:text-green-500',
-  },
-  checks_failed: {
-    mainClassName: 'text-success wework:text-green-500',
-    badgeIcon: CircleX,
-    badgeClassName: 'text-destructive wework:text-red-500',
-  },
-  merge_conflict: {
-    mainClassName: 'text-destructive wework:text-red-500',
-    badgeIcon: TriangleAlert,
-    badgeClassName: 'text-destructive wework:text-red-500',
-  },
-  merge_queue_queued: {
-    mainClassName: 'text-warning wework:text-amber-500',
-    badgeIcon: Clock3,
-    badgeClassName: 'text-warning wework:text-amber-500',
-  },
-  merge_queue_checking: {
-    mainClassName: 'text-warning wework:text-amber-500',
-    badgeIcon: Loader2,
-    badgeClassName: 'text-warning wework:text-amber-500',
-    badgeIconClassName: 'animate-spin',
-  },
-  merge_queue_failed: {
-    mainClassName: 'text-destructive wework:text-red-500',
-    badgeIcon: CircleX,
-    badgeClassName: 'text-destructive wework:text-red-500',
-  },
-  merge_queue_timed_out: {
-    mainClassName: 'text-destructive wework:text-red-500',
-    badgeIcon: Clock3,
-    badgeClassName: 'text-destructive wework:text-red-500',
-  },
-  merge_queue_conflicting: {
-    mainClassName: 'text-destructive wework:text-red-500',
-    badgeIcon: TriangleAlert,
-    badgeClassName: 'text-destructive wework:text-red-500',
-  },
-  merge_queue_removed: {
-    mainClassName: 'text-text-muted',
-    badgeIcon: CircleDot,
-    badgeClassName: 'text-text-muted',
-  },
-  closed: { mainClassName: 'text-destructive wework:text-red-500' },
-  merged: { mainClassName: 'text-success wework:text-violet-500' },
-}
-
-export function ChangeRequestStatusGlyph({
-  changeRequest,
-  size = 'compact',
-  className,
-  mainIconTestId,
-}: {
-  changeRequest: ChangeRequest
-  size?: 'compact' | 'environment'
-  className?: string
-  mainIconTestId?: string
-}) {
-  const status = changeRequestVisualStatus(changeRequest)
-  const config = statusGlyphs[status]
-  const MainIcon = status === 'merged' ? GitMerge : GitPullRequest
-  const BadgeIcon = config.badgeIcon
-  const environmentSize = size === 'environment'
-
-  return (
-    <span
-      className={cn(
-        'relative flex shrink-0 items-center justify-center',
-        environmentSize ? 'h-[18px] w-[18px]' : 'h-4 w-4',
-        config.mainClassName,
-        className
-      )}
-      aria-hidden="true"
-    >
-      <MainIcon
-        data-testid={mainIconTestId}
-        className={cn(environmentSize ? 'h-[18px] w-[18px]' : 'h-3.5 w-3.5', config.mainClassName)}
-      />
-      {BadgeIcon ? (
-        <span
-          className={cn(
-            'absolute -bottom-1 -right-1 flex items-center justify-center rounded-full bg-background',
-            environmentSize ? 'h-3.5 w-3.5' : 'h-3 w-3',
-            config.badgeClassName
-          )}
-        >
-          <BadgeIcon
-            className={cn(
-              environmentSize ? 'h-3.5 w-3.5' : 'h-3 w-3',
-              'fill-background',
-              config.badgeIconClassName
-            )}
-          />
-        </span>
-      ) : null}
-    </span>
-  )
 }
 
 export function ChangeRequestStatusIcon({
@@ -184,16 +54,16 @@ export function ChangeRequestStatusIcon({
       onClick={event => event.stopPropagation()}
     >
       <Popover open={open} onOpenChange={setOpen}>
-        <Tooltip label={`${prefix}${changeRequest.number} · ${label}`}>
+        <Tooltip label={`${prefix}${changeRequest.number} · ${label}`} disabled={open}>
           <PopoverTrigger
             render={<button type="button" />}
             data-testid={testId}
             aria-label={`${prefix}${changeRequest.number} · ${label}`}
             aria-expanded={open}
-            className="flex h-6 w-6 items-center justify-center rounded-md hover:bg-muted"
+            className="group/request flex h-6 w-6 items-center justify-center rounded-md keyboard:focus-visible:ring-2 keyboard:focus-visible:ring-focus"
           >
             <ChangeRequestStatusGlyph
-              changeRequest={changeRequest}
+              status={status}
               size={glyphSize}
               mainIconTestId={mainIconTestId}
             />

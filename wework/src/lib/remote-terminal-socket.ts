@@ -52,6 +52,13 @@ export interface RemoteTerminalClientOptions {
 
 export type RemoteTerminalClientFactory = (sessionId: string) => RemoteTerminalClient
 
+export function closeRemoteTerminal(client: RemoteTerminalClient) {
+  void client
+    .close()
+    .catch(error => console.error('Failed to close remote terminal:', error))
+    .finally(() => client.dispose())
+}
+
 export function createRemoteTerminalClient(
   sessionId: string,
   options?: RemoteTerminalClientOptions
@@ -71,7 +78,8 @@ export function createRemoteTerminalClient(
   })
   const consumerId = crypto.randomUUID()
   let protocolVersion: TerminalProtocolVersion | null = null
-  let negotiating = false
+  let attaching: Promise<void> | null = null
+  let resumeSequence = 0
   let disposed = false
   let legacySequence = 0
   let pendingCharacters = 0
@@ -136,7 +144,7 @@ export function createRemoteTerminalClient(
   ): boolean => {
     if (disposed || !payload || payload.session_id !== sessionId) return false
     if (event === 'output' && typeof payload.data !== 'string') return false
-    if (negotiating) {
+    if (attaching) {
       if (negotiationError) return false
       const characters = typeof payload.data === 'string' ? payload.data.length : 0
       if (
@@ -169,44 +177,53 @@ export function createRemoteTerminalClient(
   client.socket.on('terminal:output', receiveOutput)
   client.socket.on('terminal:exit', receiveExit)
 
-  return {
-    async attach(lastAcknowledgedSequence = 0) {
-      if (disposed) throw new Error('Terminal client is disposed')
-      if (negotiating) throw new Error('Terminal attach is already in progress')
-      negotiating = true
-      negotiationError = null
-      try {
-        const result = await emitWithAck(
-          client,
-          'terminal:attach',
-          terminalPayload({
-            protocol_version: protocolVersion ?? 2,
-            ...(protocolVersion !== 1 ? { last_acked_sequence: lastAcknowledgedSequence } : {}),
-          })
-        )
-        if (disposed) throw new Error('Terminal client is disposed')
-        if (negotiationError) throw negotiationError
-        const selected = result.protocol_version === undefined ? 1 : result.protocol_version
-        if (selected !== 1 && selected !== 2) throw new Error('Unsupported terminal protocol')
-        if (
-          (protocolVersion !== null && selected !== protocolVersion) ||
-          (protocolVersion === null && selected === 1 && lastAcknowledgedSequence > 0)
-        ) {
-          throw new Error('Terminal protocol changed; open a new terminal session')
-        }
-        protocolVersion = selected
-        pendingEvents.forEach(({ event, payload, acknowledge }) => {
-          if (dispatch(event, payload)) acknowledge?.()
+  async function negotiate(lastAcknowledgedSequence: number) {
+    negotiationError = null
+    try {
+      const result = await emitWithAck(
+        client,
+        'terminal:attach',
+        terminalPayload({
+          protocol_version: protocolVersion ?? 2,
+          ...(protocolVersion !== 1 ? { last_acked_sequence: lastAcknowledgedSequence } : {}),
         })
-      } finally {
-        negotiating = false
-        pendingEvents.length = 0
-        pendingCharacters = 0
+      )
+      if (disposed) throw new Error('Terminal client is disposed')
+      if (negotiationError) throw negotiationError
+      const selected = result.protocol_version === undefined ? 1 : result.protocol_version
+      if (selected !== 1 && selected !== 2) throw new Error('Unsupported terminal protocol')
+      if (
+        (protocolVersion !== null && selected !== protocolVersion) ||
+        (protocolVersion === null && selected === 1 && lastAcknowledgedSequence > 0)
+      ) {
+        throw new Error('Terminal protocol changed; open a new terminal session')
       }
-    },
+      protocolVersion = selected
+      pendingEvents.forEach(({ event, payload, acknowledge }) => {
+        if (dispatch(event, payload)) acknowledge?.()
+      })
+    } finally {
+      attaching = null
+      pendingEvents.length = 0
+      pendingCharacters = 0
+    }
+  }
+
+  async function attach(lastAcknowledgedSequence = 0) {
+    if (disposed) throw new Error('Terminal client is disposed')
+    if (attaching) throw new Error('Terminal attach is already in progress')
+    if (protocolVersion !== 1) resumeSequence = Math.max(resumeSequence, lastAcknowledgedSequence)
+    attaching = negotiate(lastAcknowledgedSequence)
+    return attaching
+  }
+
+  return {
+    attach,
     async ack(sequence: number) {
       if (protocolVersion === 1) return
       if (protocolVersion === null) throw new Error('Terminal session is not attached')
+      // A disconnect may lose the reply even when the executor has already retired the output.
+      resumeSequence = Math.max(resumeSequence, sequence)
       await emitWithAck(client, 'terminal:ack', terminalPayload({ sequence }))
     },
     async write(data: string) {
@@ -221,7 +238,10 @@ export function createRemoteTerminalClient(
     },
     async close() {
       if (disposed) return
-      await emitWithAck(client, 'terminal:close', terminalPayload({}))
+      // A tab may close before its lazy widget mounts. Only an attached consumer can close the PTY.
+      if (attaching) await attaching
+      if (protocolVersion === null || !client.socket.connected) await attach(resumeSequence)
+      if (!disposed) await emitWithAck(client, 'terminal:close', terminalPayload({}))
     },
     onOutput(handler: (payload: RemoteTerminalOutputPayload) => void) {
       outputHandlers.add(handler)

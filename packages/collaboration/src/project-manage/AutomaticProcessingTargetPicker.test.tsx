@@ -32,10 +32,8 @@ it('navigates multiple options, contains Escape in the picker and restores its t
       </DialogSurface>
     )
   }
-  await act(async () => view.root.render(<Dialog />))
-  const trigger = view.container.querySelector<HTMLButtonElement>(
-    '[data-testid="automatic-processing-target"]'
-  )!
+  await view.render(<Dialog />)
+  const trigger = view.queryByTestId<HTMLButtonElement>('automatic-processing-target')!
   const option = (id: string) =>
     view.container.querySelector<HTMLButtonElement>(
       `[data-testid="automatic-processing-target-option-${id === 'a' ? 'agent' : 'collaboration_group'}-${id}"]`

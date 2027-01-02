@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AssistantMarkdownImage } from './AssistantMarkdownImage'
 import { AssistantMarkdown } from './AssistantMarkdown'
 import {
@@ -10,27 +10,17 @@ import {
   type MarkdownServices,
 } from './MarkdownServices'
 
-let container: HTMLDivElement
-let root: Root
-beforeEach(() => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
 afterEach(() => {
-  act(() => root.unmount())
-  container.remove()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
+
+const view = setupTestRoot('sync')
 async function render(src: string, services: Partial<MarkdownServices> = {}) {
-  await act(() =>
-    root.render(
-      <MarkdownServicesProvider value={{ ...browserMarkdownServices, ...services }}>
-        <AssistantMarkdownImage src={src} alt="Resource" />
-      </MarkdownServicesProvider>
-    )
+  await view.renderSync(
+    <MarkdownServicesProvider value={{ ...browserMarkdownServices, ...services }}>
+      <AssistantMarkdownImage src={src} alt="Resource" />
+    </MarkdownServicesProvider>
   )
 }
 
@@ -47,13 +37,13 @@ describe('platform Markdown image resolution', () => {
     expect(fetchAttachmentBlob).not.toHaveBeenCalled()
     expect(readLocalFile).not.toHaveBeenCalled()
     expect(renderMarkdownImage).not.toHaveBeenCalled()
-    expect(container.querySelector('[data-testid="assistant-markdown-image-error"]')).not.toBeNull()
+    expect(view.queryByTestId('assistant-markdown-image-error')).not.toBeNull()
   })
   it('lets the owner resolve relative images without fetching them from the browser origin', async () => {
     const resolveImageUrl = vi.fn().mockResolvedValue('http://127.0.0.1:5000/session/image.png')
     await render('../images/test.png', { resolveImageUrl })
     expect(resolveImageUrl).toHaveBeenCalledWith('../images/test.png')
-    expect(container.querySelector('img')?.getAttribute('src')).toBe(
+    expect(view.container.querySelector('img')?.getAttribute('src')).toBe(
       'http://127.0.0.1:5000/session/image.png'
     )
   })
@@ -61,7 +51,7 @@ describe('platform Markdown image resolution', () => {
     const renderMarkdownImage = vi.fn(() => <span>Wrong local image owner</span>)
     const resolveImageUrl = vi.fn().mockResolvedValue('https://example.test/owned.png')
     await render('/workspace/owned.png', { resolveImageUrl, renderMarkdownImage })
-    expect(container.querySelector('img')?.getAttribute('src')).toBe(
+    expect(view.container.querySelector('img')?.getAttribute('src')).toBe(
       'https://example.test/owned.png'
     )
     expect(renderMarkdownImage).not.toHaveBeenCalled()
@@ -77,41 +67,37 @@ describe('platform Markdown image resolution', () => {
       readMarkdownImage,
       renderMarkdownImage,
     })
-    expect(container.querySelector('img')?.getAttribute('src')).toBe('blob:owned-image')
+    expect(view.container.querySelector('img')?.getAttribute('src')).toBe('blob:owned-image')
     expect(renderMarkdownImage).not.toHaveBeenCalled()
-    await act(() =>
-      root.render(
-        <MarkdownServicesProvider value={{ ...browserMarkdownServices, renderMarkdownImage }}>
-          <AssistantMarkdown content={'[![linked](/workspace/image.png)](https://example.test/)'} />
-        </MarkdownServicesProvider>
-      )
+    await view.renderSync(
+      <MarkdownServicesProvider value={{ ...browserMarkdownServices, renderMarkdownImage }}>
+        <AssistantMarkdown content={'[![linked](/workspace/image.png)](https://example.test/)'} />
+      </MarkdownServicesProvider>
     )
-    expect(container.querySelector('a')?.getAttribute('href')).toBe('https://example.test/')
+    expect(view.container.querySelector('a')?.getAttribute('href')).toBe('https://example.test/')
     expect(renderMarkdownImage).not.toHaveBeenCalled()
   })
   it('passes standard image title entities to the local renderer without replacing the alt label', async () => {
-    await act(() =>
-      root.render(
-        <MarkdownServicesProvider
-          value={{
-            ...browserMarkdownServices,
-            renderMarkdownImage: image => (
-              <img src="https://example.test/rendered.png" alt={image.alt} title={image.title} />
-            ),
-          }}
-        >
-          <AssistantMarkdown
-            content={'![Generated image](<file:///workspace/image.png> "A &quot;cat&quot;&#10;on a mat")'}
-          />
-        </MarkdownServicesProvider>
-      )
+    await view.renderSync(
+      <MarkdownServicesProvider
+        value={{
+          ...browserMarkdownServices,
+          renderMarkdownImage: image => (
+            <img src="https://example.test/rendered.png" alt={image.alt} title={image.title} />
+          ),
+        }}
+      >
+        <AssistantMarkdown
+          content={'![Generated image](<file:///workspace/image.png> "A &quot;cat&quot;&#10;on a mat")'}
+        />
+      </MarkdownServicesProvider>
     )
-    expect(container.querySelector('img')?.getAttribute('title')).toBe('A "cat"\non a mat')
-    expect(container.querySelector('img')?.getAttribute('alt')).toBe('Generated image')
+    expect(view.container.querySelector('img')?.getAttribute('title')).toBe('A "cat"\non a mat')
+    expect(view.container.querySelector('img')?.getAttribute('alt')).toBe('Generated image')
   })
   it('preserves direct desktop image URLs when no platform resolver is supplied', async () => {
     await render('https://example.test/image.png')
-    expect(container.querySelector('img')?.getAttribute('src')).toBe(
+    expect(view.container.querySelector('img')?.getAttribute('src')).toBe(
       'https://example.test/image.png'
     )
   })
@@ -119,10 +105,8 @@ describe('platform Markdown image resolution', () => {
     await render('missing.png', {
       resolveImageUrl: vi.fn().mockRejectedValue(new Error('Device offline')),
     })
-    expect(
-      container.querySelector('[data-testid="assistant-markdown-image-error"]')?.textContent
-    ).toContain('Resource')
-    expect(container.querySelector('img')).toBeNull()
+    expect(view.queryByTestId('assistant-markdown-image-error')?.textContent).toContain('Resource')
+    expect(view.container.querySelector('img')).toBeNull()
   })
   it('does not replace a newer image with a late result from the old document', async () => {
     let complete!: (url: string) => void
@@ -138,7 +122,7 @@ describe('platform Markdown image resolution', () => {
     await render('old.png', { resolveImageUrl })
     await render('new.png', { resolveImageUrl })
     await act(() => complete('http://127.0.0.1:5000/old.png'))
-    expect(container.querySelector('img')?.getAttribute('src')).toBe(
+    expect(view.container.querySelector('img')?.getAttribute('src')).toBe(
       'http://127.0.0.1:5000/new.png'
     )
   })

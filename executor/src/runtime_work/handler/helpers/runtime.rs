@@ -108,7 +108,7 @@ fn side_source_thread(payload: &Value) -> Result<Option<SideSourceThread>, AppIp
         .or_else(|| string_field(source, "thread_id"))
         .or_else(|| handle.and_then(runtime_session_id_from_handle))
         .filter(|thread_id| !thread_id.trim().is_empty())
-        .ok_or_else(|| AppIpcError::new("bad_request", "sideSource threadId is required"))?;
+        .ok_or_else(|| AppIpcError::bad_request("sideSource threadId is required"))?;
     let thread_path = string_field(source, "threadPath")
         .or_else(|| string_field(source, "thread_path"))
         .or_else(|| string_field(source, "path"))
@@ -123,7 +123,7 @@ fn side_source_thread(payload: &Value) -> Result<Option<SideSourceThread>, AppIp
     let workspace_path = string_field(source, "workspacePath")
         .or_else(|| string_field(source, "workspace_path"))
         .filter(|path| !path.trim().is_empty())
-        .ok_or_else(|| AppIpcError::new("bad_request", "sideSource workspacePath is required"))?;
+        .ok_or_else(|| AppIpcError::bad_request("sideSource workspacePath is required"))?;
     Ok(Some(SideSourceThread {
         thread_id,
         thread_path,
@@ -145,6 +145,12 @@ fn runtime_has_provider_transcript_reader(runtime: &str) -> bool {
 }
 
 pub(super) fn has_provider_history_evidence(link: &RuntimeTaskLink) -> bool {
+    if link.thread_id.as_deref().is_some_and(|thread_id| {
+        link.runtime_handle[crate::runtime_work::runtime_handle_messages::PROVIDER_HISTORY_THREAD_ID]
+            == thread_id
+    }) {
+        return true;
+    }
     [
         ("completedTranscriptThreadId", "completedTranscriptMessages"),
         ("transcriptSnapshotThreadId", "transcriptSnapshotMessages"),

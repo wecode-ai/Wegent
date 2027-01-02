@@ -7,6 +7,7 @@
 //! results and explicitly decides the next Issue state or round.
 
 use super::*;
+use wegent_protocol::JsonFields;
 
 #[path = "collaboration_round_assignment.rs"]
 mod round_assignment;
@@ -43,9 +44,7 @@ impl LocalTaskStore {
         let manager_payload = manager
             .execution_payload
             .as_ref()
-            .filter(|payload| {
-                payload.get("dispatch_role").and_then(Value::as_str) == Some("manager")
-            })
+            .filter(|payload| payload.get_str("dispatch_role") == Some("manager"))
             .ok_or_else(|| {
                 TaskRuntimeError::Invalid(
                     "submit_workflow_plan requires a collaboration manager execution".to_owned(),
@@ -54,8 +53,7 @@ impl LocalTaskStore {
         super::project_coordination_commands::authorize_execution_on(&transaction, &manager)?;
         let round_id = required_string(plan, "round_id")?;
         let assignments = plan
-            .get("items")
-            .and_then(Value::as_array)
+            .get_array("items")
             .filter(|items| !items.is_empty())
             .ok_or_else(|| {
                 TaskRuntimeError::Invalid("workflow plan items must not be empty".to_owned())
@@ -232,8 +230,7 @@ impl LocalTaskStore {
             }
         }
         let manager_context = source_payload
-            .get("collaboration_manager_context")
-            .and_then(Value::as_str)
+            .get_str("collaboration_manager_context")
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .ok_or_else(|| {
@@ -420,10 +417,7 @@ fn dispatch_assignments(
         })?;
     let mut dispatched = Vec::with_capacity(assignments.len());
     for assignment in assignments {
-        let assignee_type = assignment
-            .get("assignee_type")
-            .and_then(Value::as_str)
-            .unwrap_or("agent");
+        let assignee_type = assignment.get_str("assignee_type").unwrap_or("agent");
         let assignment_id = required_string(assignment, "assignment_id")?;
         let assignee_id = required_string(assignment, "assignee_id")?;
         let title = required_string(assignment, "title")?;
@@ -456,7 +450,7 @@ fn dispatch_assignments(
                 {
                     return Err(TaskRuntimeError::Invalid("RUNNER_CONFIGURATION_REQUIRED: configure the assigned member before automatic execution".into()));
                 }
-                let selected_model_id = assignment.get("model_id").and_then(Value::as_str);
+                let selected_model_id = assignment.get_str("model_id");
                 let mut payload = json!({
                     "message": collaboration_assignment_prompt(title, instructions),
                     "workflow_task_title": title,
@@ -716,13 +710,11 @@ fn required_string<'a>(value: &'a Value, key: &str) -> Result<&'a str, TaskRunti
 fn group_agent<'a>(group: &'a Value, agent_id: &str) -> Result<&'a Value, TaskRuntimeError> {
     reject_group_leader(group, "agent", agent_id)?;
     group
-        .get("members")
-        .and_then(Value::as_array)
+        .get_array("members")
         .into_iter()
         .flatten()
         .find(|member| {
-            member.get("kind").and_then(Value::as_str) == Some("agent")
-                && member.get("id").and_then(Value::as_str) == Some(agent_id)
+            member.get_str("kind") == Some("agent") && member.get_str("id") == Some(agent_id)
         })
         .ok_or_else(|| {
             TaskRuntimeError::Invalid(
@@ -734,18 +726,15 @@ fn group_agent<'a>(group: &'a Value, agent_id: &str) -> Result<&'a Value, TaskRu
 fn validate_group_human(group: &Value, human_id: &str) -> Result<String, TaskRuntimeError> {
     reject_group_leader(group, "human", human_id)?;
     group
-        .get("members")
-        .and_then(Value::as_array)
+        .get_array("members")
         .into_iter()
         .flatten()
         .find(|member| {
-            member.get("kind").and_then(Value::as_str) == Some("human")
-                && member.get("id").and_then(Value::as_str) == Some(human_id)
+            member.get_str("kind") == Some("human") && member.get_str("id") == Some(human_id)
         })
         .map(|member| {
             member
-                .get("name")
-                .and_then(Value::as_str)
+                .get_str("name")
                 .filter(|value| !value.trim().is_empty())
                 .unwrap_or(human_id)
                 .to_owned()
@@ -764,8 +753,7 @@ fn reject_group_leader(
 ) -> Result<(), TaskRuntimeError> {
     let leader = group.get("leader").filter(|leader| leader.is_object());
     let is_leader = leader.is_some_and(|leader| {
-        leader.get("kind").and_then(Value::as_str) == Some(assignee_type)
-            && leader.get("id").and_then(Value::as_str) == Some(assignee_id)
+        leader.get_str("kind") == Some(assignee_type) && leader.get_str("id") == Some(assignee_id)
     });
     if is_leader {
         Err(TaskRuntimeError::Invalid(
@@ -973,8 +961,7 @@ fn source_manager_execution(
 fn agent_display_name(agent: &LoopItem) -> String {
     agent
         .metadata
-        .get("display_name")
-        .and_then(Value::as_str)
+        .get_str("display_name")
         .or(agent.title.as_deref())
         .or(agent.name.as_deref())
         .unwrap_or("AI")

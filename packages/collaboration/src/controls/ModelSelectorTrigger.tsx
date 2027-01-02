@@ -14,6 +14,7 @@ interface ModelSelectorTriggerProps {
   disabled: boolean
   isMobile: boolean
   label: string
+  executionToolLabel?: string
   leadingIcon?: ReactNode
   highlightedLabel?: { text: string; persistent: boolean }
   shortcut?: string | null
@@ -55,6 +56,7 @@ export function ModelSelectorTrigger({
   disabled,
   isMobile,
   label,
+  executionToolLabel,
   leadingIcon,
   highlightedLabel,
   shortcut,
@@ -73,7 +75,7 @@ export function ModelSelectorTrigger({
       buttonRef.current = element
       onButtonChange?.(element)
     },
-    [buttonRef, onButtonChange],
+    [buttonRef, onButtonChange]
   )
   return (
     <Tooltip
@@ -102,7 +104,7 @@ export function ModelSelectorTrigger({
             : 'flex h-11 min-w-11 max-w-full items-center gap-1 overflow-hidden rounded-full px-2 text-sm font-normal leading-[18px] text-text-primary hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50 md:h-8 md:min-w-8',
           !isMobile &&
             'transition-[background-color,color,opacity] duration-200 [transition-timing-function:cubic-bezier(0.2,0,0,1)] motion-reduce:transition-none',
-          buttonClassName,
+          buttonClassName
         )}
         aria-haspopup="dialog"
         aria-controls={open ? popupId : undefined}
@@ -111,6 +113,17 @@ export function ModelSelectorTrigger({
       >
         <span className="flex min-w-0 flex-1 items-center gap-1">
           {leadingIcon}
+          {executionToolLabel && (
+            <>
+              <span className="max-w-[65%] truncate font-medium">
+                {executionToolLabel}
+              </span>
+              <span className="shrink-0 text-text-secondary" aria-hidden="true">
+                {' '}
+                ·{' '}
+              </span>
+            </>
+          )}
           <span className="min-w-0 truncate">
             <TriggerLabel label={label} highlightedLabel={highlightedLabel} />
           </span>

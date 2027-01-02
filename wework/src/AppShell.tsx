@@ -18,6 +18,7 @@ import {
 import { RuntimeTaskCloseGuard } from '@/features/workbench/RuntimeTaskCloseGuard'
 import { getWorkbenchBackground, useOptionalAppearance } from '@/features/appearance'
 import { ChromeTitlebar } from '@/components/topnav/ChromeTitlebar'
+import { WorkbenchStatusLayout } from '@/components/layout/WorkbenchStatusBar'
 import { useChromeTabs } from '@/components/topnav/useChromeTabs'
 import {
   getDesktopWindowLabel,
@@ -30,6 +31,8 @@ import { LocalRuntimeNotice } from '@/features/local-runtime/LocalRuntimeNotice'
 import { MacOSTitleBarDragRegion } from '@/components/layout/MacOSTitleBarDragRegion'
 import { CodexHomeInitializer } from '@/features/local-runtime/CodexHomeInitializer'
 import { useCloudConnection } from '@/features/cloud-connection/useCloudConnection'
+import { Button } from '@wegent/collaboration/markdown/Button'
+import { ArrowLeftRight, Undo2 } from 'lucide-react'
 import { CloudModelCatalogSyncDialogHost } from '@/features/model-settings/cloudModelCatalogSync'
 import { cn } from '@/lib/utils'
 import { createHttpClient } from '@/api/http'
@@ -120,42 +123,41 @@ function AppShellContent() {
   const isMainWindow = currentWindowLabel === 'main'
   const isWorkspaceWindow = currentWindowLabel?.startsWith('workspace-') === true
   const isolatedWindow = isIsolatedSurfaceWindow()
-  const localExecutorCloudInput = useMemo(
-    () =>
-      !isPopoutWindow && !isWorkspaceWindow && !isolatedWindow
-        ? {
-            apiBaseUrl: cloudConnection.apiBaseUrl,
-            backendUrl: cloudConnection.backendUrl,
-            socketBaseUrl: cloudConnection.socketBaseUrl,
-            isConnected: cloudConnection.isConnected,
-            restorePluginScope:
-              cloudConnection.credentialMode === 'desktop_refresh' &&
-              (cloudConnection.status === 'restoring' ||
-                cloudConnection.status === 'error' ||
-                cloudConnection.status === 'connecting'),
-            token: cloudConnection.token,
-            user: cloudConnection.user,
-            preferencesLoaded: appPreferences?.loaded ?? false,
-          }
-        : undefined,
-    [
-      isPopoutWindow,
-      isWorkspaceWindow,
-      isolatedWindow,
-      cloudConnection.apiBaseUrl,
-      cloudConnection.backendUrl,
-      cloudConnection.socketBaseUrl,
-      cloudConnection.isConnected,
-      cloudConnection.credentialMode,
-      cloudConnection.status,
-      cloudConnection.token,
-      cloudConnection.user,
-      appPreferences?.loaded,
-    ]
-  )
+  const localExecutorCloudInput = useMemo(() => {
+    if (isPopoutWindow || isWorkspaceWindow || isolatedWindow) return undefined
+    // The device stays registered to the direct login across temporary UI identities.
+    if (cloudConnection.impersonation) return 'keep-registration' as const
+    return {
+      apiBaseUrl: cloudConnection.apiBaseUrl,
+      backendUrl: cloudConnection.backendUrl,
+      socketBaseUrl: cloudConnection.socketBaseUrl,
+      isConnected: cloudConnection.isConnected,
+      restorePluginScope:
+        cloudConnection.credentialMode === 'desktop_refresh' &&
+        (cloudConnection.status === 'restoring' ||
+          cloudConnection.status === 'error' ||
+          cloudConnection.status === 'connecting'),
+      token: cloudConnection.token,
+      user: cloudConnection.user,
+      preferencesLoaded: appPreferences?.loaded ?? false,
+    }
+  }, [
+    isPopoutWindow,
+    isWorkspaceWindow,
+    isolatedWindow,
+    cloudConnection.apiBaseUrl,
+    cloudConnection.backendUrl,
+    cloudConnection.socketBaseUrl,
+    cloudConnection.isConnected,
+    cloudConnection.credentialMode,
+    cloudConnection.impersonation,
+    cloudConnection.status,
+    cloudConnection.token,
+    cloudConnection.user,
+    appPreferences?.loaded,
+  ])
   const cloudApiBaseUrl = cloudConnection.apiBaseUrl
   const cloudToken = cloudConnection.token
-  const titlebarOverlaysContent = false
   const showChromeTitlebar = (isDesktop || isElectron) && !isPopoutWindow
   const isIsolatedSurface = isolatedWindow || deviceSurfaceExtension.isIsolatedSurface(path, search)
   const workspaceTabStorageScope = useMemo(
@@ -389,6 +391,39 @@ function AppShellContent() {
     )
   }
 
+  const { impersonation } = cloudConnection
+  const identityLabel =
+    impersonation &&
+    t('impersonation.active', {
+      actor: impersonation.actorName,
+      target: cloudConnection.user?.user_name,
+    })
+  const identityControl = impersonation && (
+    <div
+      role="status"
+      data-testid="impersonation-banner"
+      className="electron-titlebar-interactive-region relative z-chrome mx-1 flex shrink-0 items-center gap-1 rounded-lg bg-muted text-sm text-text-primary"
+    >
+      <span className="sr-only">{identityLabel}</span>
+      <span aria-hidden="true" className="flex min-w-0 items-center gap-2 pl-2 max-md:hidden">
+        <ArrowLeftRight className="size-4 shrink-0 text-text-secondary" />
+        <span className="max-w-[min(14vw,12rem)] truncate font-medium">
+          {cloudConnection.user?.user_name}
+        </span>
+      </span>
+      <Button
+        variant="unstyled"
+        aria-label={t('impersonation.exit')}
+        tooltip={identityLabel}
+        data-testid="impersonation-exit"
+        onClick={impersonation.exit}
+        className="flex h-7 shrink-0 items-center justify-center gap-1 rounded-lg px-2 text-sm hover:bg-text-primary/10"
+      >
+        <Undo2 aria-hidden="true" className="size-4" />
+        <span className="max-lg:sr-only">{t('impersonation.exit')}</span>
+      </Button>
+    </div>
+  )
   const shell = (
     <NotificationTaskSourceProvider key={ownershipKey}>
       <WorkspaceTabsProvider
@@ -404,10 +439,11 @@ function AppShellContent() {
       >
         <RuntimeInteractionsProvider accountKey={ownershipKey}>
           <WorkspaceAssignmentProvider enabled={showChromeTitlebar}>
-            <div
-              data-testid="app-shell"
+            <WorkbenchStatusLayout
+              enabled={showChromeTitlebar}
+              ready={workbenchStartupReady}
               className={cn(
-                'workspace-shell',
+                'workspace-shell flex flex-col',
                 isDesktop ? 'fixed inset-0' : 'h-dvh',
                 isPopoutWindow
                   ? 'overflow-visible bg-transparent'
@@ -415,12 +451,18 @@ function AppShellContent() {
                     ? 'overflow-hidden bg-[rgb(var(--color-titlebar))]'
                     : hasWorkbenchBackground
                       ? 'overflow-hidden bg-transparent'
-                      : 'overflow-hidden bg-surface',
-                titlebarOverlaysContent ? 'relative' : 'flex flex-col'
+                      : 'overflow-hidden bg-surface'
               )}
             >
-              {showChromeTitlebar && (
-                <ChromeTitlebar showWorkspacePortals={activeAppKey !== 'wework'} />
+              {showChromeTitlebar ? (
+                <ChromeTitlebar
+                  identityControl={identityControl}
+                  showWorkspacePortals={activeAppKey !== 'wework'}
+                />
+              ) : (
+                identityControl && (
+                  <div className="absolute right-2 top-2 z-chrome">{identityControl}</div>
+                )
               )}
               {isDesktop && !isPopoutWindow && !isWorkspaceWindow ? (
                 <RuntimeTaskCloseGuard />
@@ -429,9 +471,8 @@ function AppShellContent() {
               <div
                 data-testid="app-route-host"
                 className={cn(
-                  'workspace-route-host relative min-h-0',
-                  isPopoutWindow ? 'overflow-visible' : 'overflow-hidden',
-                  titlebarOverlaysContent ? 'h-full' : 'flex-1'
+                  'workspace-route-host relative min-h-0 flex-1',
+                  isPopoutWindow ? 'overflow-visible' : 'overflow-hidden'
                 )}
               >
                 <span aria-hidden="true" className="workspace-view-indicator" />
@@ -446,7 +487,7 @@ function AppShellContent() {
                 <BrowserAgentApprovalNotice />
               )}
               {isElectron && !isPopoutWindow && !isWorkspaceWindow && <PluginPythonRuntimeNotice />}
-            </div>
+            </WorkbenchStatusLayout>
           </WorkspaceAssignmentProvider>
         </RuntimeInteractionsProvider>
       </WorkspaceTabsProvider>

@@ -584,7 +584,7 @@ fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-fn json_rpc_response(value: Value, session_id: &str) -> Response {
+fn json_rpc_response(value: crate::mcp_response::McpResponse, session_id: &str) -> Response {
     let mut response = Json(value).into_response();
     response
         .headers_mut()
@@ -647,7 +647,7 @@ mod tests {
                         let count = initial["count"].as_u64().unwrap_or_default() + 1;
                         let report = json!({
                             "ok": true,
-                            "value": {"state": {"count": count}, "result": count}
+                            "value": {"state": {"count": count}, "result": [count, payload["approvalScope"]]}
                         });
                         axum::Json(json!({
                             "ok": true,
@@ -741,10 +741,15 @@ mod tests {
             }
         };
 
-        assert_eq!(run_script(session_a.clone(), 10).await, json!(1));
-        assert_eq!(run_script(session_a.clone(), 11).await, json!(2));
-        // Session B must not inherit session A's script state.
-        assert_eq!(run_script(session_b.clone(), 12).await, json!(1));
+        let first = run_script(session_a.clone(), 10).await;
+        let scope = first[1].as_str().unwrap();
+        assert!(Uuid::parse_str(scope).is_ok());
+        assert_eq!(first[0], json!(1));
+        assert_eq!(run_script(session_a.clone(), 11).await, json!([2, scope]));
+        // Session B must not inherit session A's script state or app access.
+        let second = run_script(session_b.clone(), 12).await;
+        assert_eq!(second[0], json!(1));
+        assert_ne!(second[1], scope);
 
         // Rotating the host bridge token resets script state without restarting the MCP endpoint.
         std::fs::write(
@@ -752,7 +757,7 @@ mod tests {
             json!({"address": address.to_string(), "token": "bridge-token-2"}).to_string(),
         )
         .unwrap();
-        assert_eq!(run_script(session_a.clone(), 13).await, json!(1));
+        assert_eq!(run_script(session_a.clone(), 13).await, json!([1, scope]));
 
         // Closing session A removes its server state.
         let closed = client

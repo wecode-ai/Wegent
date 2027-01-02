@@ -11,7 +11,7 @@ mod source;
 #[cfg(test)]
 mod tests;
 
-use brz_http_server::{Binary, HttpResponse, StatusCode};
+use brz_http_server::{Binary, HttpResponse};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -74,18 +74,24 @@ async fn declare_artifact(
     let is_subscription = subtask.is_subscription;
     let token = extract_authorization_token(authorization);
     let mut source = subtask.source(format!("{:x}", Sha256::digest(token.as_bytes())))?;
-    let (workspace_root, cloud_base) =
-        source::workspace_root(state, user.id, &source, task_id, subtask_id).await?;
-    source.workspace_root = workspace_root;
-    source::validate_declared_root(&source.workspace_root, &request.workspace_root)?;
-    let snapshot = if let Some(base) = cloud_base.as_deref().filter(|_| is_subscription) {
-        Some(
-            files::subscription_snapshot(state, base, &source, task_id, subtask_id, &request)
-                .await?,
-        )
-    } else {
+    let snapshot = if let Some(device) = source.executor_name.strip_prefix("device-") {
+        let query = models::ArtifactQuery::new(&source, task_id, subtask_id);
+        let root = source::device_workspace_root(state, user.id, device, &query).await?;
+        source::validate_declared_root(&root, &request.workspace_root)?;
         None
+    } else {
+        source::cloud_declaration(
+            state,
+            &source::manager_url(),
+            &source,
+            task_id,
+            subtask_id,
+            &request,
+            is_subscription,
+        )
+        .await?
     };
+    source.workspace_root.clone_from(&request.workspace_root);
     repository::declare(
         &state.mysql,
         subtask_id,
@@ -134,15 +140,12 @@ async fn download_artifact(
 }
 
 fn not_found() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Artifact not found")
+    FastApiError::not_found("Artifact not found")
 }
 
 fn internal(error: impl std::fmt::Display) -> FastApiError {
     tracing::error!(%error, "artifact metadata operation failed");
-    FastApiError::detail(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Artifact operation failed",
-    )
+    FastApiError::internal_server_error("Artifact operation failed")
 }
 
 use std::sync::Arc;

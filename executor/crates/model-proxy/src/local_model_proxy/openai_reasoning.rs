@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::HashSet;
+use wegent_protocol::JsonFields;
 
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -23,17 +24,13 @@ pub(super) fn normalize_official_reasoning_history(
         status: axum::http::StatusCode::BAD_REQUEST,
         detail: format!("Invalid Codex Responses request: {error}"),
     })?;
-    let strip_orphan_reasoning_ids = !request
-        .get("store")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let strip_orphan_reasoning_ids = !request.get_bool("store").unwrap_or(false);
     let mut changed =
         usize::from(super::request_policy::strip_incompatible_responses_history_ids(&mut request));
     let mut normalized_reasoning_items = 0usize;
     let mut new_foreign_keys = HashSet::new();
     let previous_response_key = request
-        .get("previous_response_id")
-        .and_then(Value::as_str)
+        .get_str("previous_response_id")
         .map(foreign_previous_response_key);
     if model_switched
         || previous_response_key
@@ -51,28 +48,24 @@ pub(super) fn normalize_official_reasoning_history(
     // The persisted switch marker survives executor restarts. History before
     // the latest marker belongs to the previous provider; later items belong
     // to the current provider and must keep their native sealed reasoning.
-    let switch_boundary = request
-        .get("input")
-        .and_then(Value::as_array)
-        .and_then(|items| {
-            items
-                .iter()
-                .rposition(super::request_identity::item_contains_model_switch_marker)
-        });
+    let switch_boundary = request.get_array("input").and_then(|items| {
+        items
+            .iter()
+            .rposition(super::request_identity::item_contains_model_switch_marker)
+    });
     if let Some(items) = request.get_mut("input").and_then(Value::as_array_mut) {
         let original = std::mem::take(items);
         let mut retained = Vec::with_capacity(original.len());
         for (index, mut item) in original.into_iter().enumerate() {
             let encrypted_state = super::request_identity::has_encrypted_model_state(&item);
             let before_switch_boundary = switch_boundary.is_some_and(|boundary| index < boundary);
-            if item.get("type").and_then(Value::as_str) == Some("reasoning") {
+            if item.get_str("type") == Some("reasoning") {
                 let key = history_item_key(&item);
                 let known_foreign = known_foreign_keys.contains(&key);
                 let foreign_encrypted_state =
                     encrypted_state && (model_switched || before_switch_boundary || known_foreign);
                 let content_has_text = item
-                    .get("content")
-                    .and_then(Value::as_array)
+                    .get_array("content")
                     .is_some_and(|content| !content.is_empty());
                 if known_foreign || content_has_text || foreign_encrypted_state {
                     normalized_reasoning_items += sanitize_foreign_reasoning_item(&mut item);
@@ -115,11 +108,7 @@ fn sanitize_foreign_reasoning_item(item: &mut Value) -> usize {
     let Some(object) = item.as_object_mut() else {
         return 0;
     };
-    let content = object
-        .get("content")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let content = object.get_array("content").cloned().unwrap_or_default();
     let summary = reasoning_summary(&content);
     if !summary.is_empty() && summary_is_empty(object.get("summary")) {
         object.insert("summary".to_owned(), Value::Array(summary));
@@ -134,11 +123,7 @@ fn normalize_reasoning_item(item: &mut Value, strip_orphan_reasoning_ids: bool) 
     let Some(object) = item.as_object_mut() else {
         return 0;
     };
-    let content = object
-        .get("content")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let content = object.get_array("content").cloned().unwrap_or_default();
     if !content.is_empty() {
         let summary = reasoning_summary(&content);
         if !summary.is_empty() && summary_is_empty(object.get("summary")) {
@@ -171,11 +156,7 @@ fn normalize_reasoning_item(item: &mut Value, strip_orphan_reasoning_ids: bool) 
 }
 
 fn history_item_key(item: &Value) -> String {
-    if let Some(id) = item
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-    {
+    if let Some(id) = item.get_str("id").filter(|value| !value.is_empty()) {
         return format!("id:{id}");
     }
     let mut normalized = item.clone();
@@ -194,9 +175,9 @@ fn foreign_previous_response_key(response_id: &str) -> String {
 fn reasoning_summary(content: &[Value]) -> Vec<Value> {
     content
         .iter()
-        .filter(|part| part.get("type").and_then(Value::as_str) == Some("reasoning_text"))
+        .filter(|part| part.get_str("type") == Some("reasoning_text"))
         .filter_map(|part| {
-            let text = part.get("text").and_then(Value::as_str)?;
+            let text = part.get_str("text")?;
             (!text.is_empty()).then(|| serde_json::json!({ "type": "summary_text", "text": text }))
         })
         .collect()
@@ -208,8 +189,7 @@ fn summary_is_empty(summary: Option<&Value>) -> bool {
 
 fn has_usable_encrypted_content(object: &Map<String, Value>) -> bool {
     object
-        .get("encrypted_content")
-        .and_then(Value::as_str)
+        .get_str("encrypted_content")
         .is_some_and(|value| !value.is_empty() && value.trim() == value)
 }
 

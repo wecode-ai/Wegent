@@ -1,4 +1,5 @@
 use super::*;
+use wegent_protocol::JsonFields;
 
 pub(super) fn request_tool_diagnostic_fields(body: &[u8]) -> Vec<(&'static str, String)> {
     #[derive(serde::Deserialize)]
@@ -30,10 +31,9 @@ pub(super) fn request_tool_diagnostic_fields(body: &[u8]) -> Vec<(&'static str, 
     let mut relevant_tool_names = relevant_tool_names.into_iter().collect::<Vec<_>>();
     relevant_tool_names.sort();
     let tool_search = tools.iter().find(|tool| {
-        let tool_type = tool.get("type").and_then(Value::as_str);
+        let tool_type = tool.get_str("type");
         let name = tool
-            .get("name")
-            .and_then(Value::as_str)
+            .get_str("name")
             .or_else(|| tool.pointer("/function/name").and_then(Value::as_str));
         tool_type == Some("tool_search")
             || matches!(name, Some("tool_search"))
@@ -41,8 +41,7 @@ pub(super) fn request_tool_diagnostic_fields(body: &[u8]) -> Vec<(&'static str, 
     });
     let tool_search_wire_name = tool_search
         .and_then(|tool| {
-            tool.get("name")
-                .and_then(Value::as_str)
+            tool.get_str("name")
                 .or_else(|| tool.pointer("/function/name").and_then(Value::as_str))
         })
         .unwrap_or(if tool_search_present { "native" } else { "" });
@@ -86,21 +85,15 @@ pub(super) fn collect_tool_diagnostics(
     relevant_tool_names: &mut HashSet<String>,
     tool_search_present: &mut bool,
 ) {
-    let tool_type = tool.get("type").and_then(Value::as_str).unwrap_or_default();
+    let tool_type = tool.get_str("type").unwrap_or_default();
     let name = tool
-        .get("name")
-        .and_then(Value::as_str)
+        .get_str("name")
         .or_else(|| tool.pointer("/function/name").and_then(Value::as_str));
     if tool_type == "namespace" {
         if let Some(name) = name {
             namespace_names.insert(name.to_owned());
         }
-        for nested in tool
-            .get("tools")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
+        for nested in tool.get_array("tools").into_iter().flatten() {
             collect_tool_diagnostics(
                 nested,
                 namespace_names,
@@ -195,23 +188,14 @@ impl RequestThreadIdentity {
             .map(str::to_owned)
             .or_else(|| {
                 metadata
-                    .get("x-codex-turn-metadata")
-                    .and_then(Value::as_str)
+                    .get_str("x-codex-turn-metadata")
                     .and_then(|value| serde_json::from_str::<Value>(value).ok())
-                    .and_then(|value| {
-                        value
-                            .get("parent_thread_id")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                    })
+                    .and_then(|value| value.get_str("parent_thread_id").map(str::to_owned))
             });
         Some(RequestThreadIdentity {
             member_model: None,
             thread_id,
-            turn_id: metadata
-                .get("turn_id")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
+            turn_id: metadata.get_str("turn_id").map(str::to_owned),
             parent_thread_id,
         })
     }
@@ -340,11 +324,7 @@ pub(super) fn prepare_model_switch_request(
         &[
             (
                 "requested_model",
-                object
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
+                object.get_str("model").unwrap_or_default().to_owned(),
             ),
             (
                 "upstream_model",
@@ -371,41 +351,32 @@ pub(super) fn request_contains_model_switch_marker(body: &[u8]) -> bool {
 
 pub(super) fn contains_model_switch_marker(request: &Value) -> bool {
     request
-        .get("input")
-        .and_then(Value::as_array)
+        .get_array("input")
         .into_iter()
         .flatten()
         .any(item_contains_model_switch_marker)
 }
 
 pub(super) fn item_contains_model_switch_marker(item: &Value) -> bool {
-    if item.get("role").and_then(Value::as_str) != Some("developer") {
+    if item.get_str("role") != Some("developer") {
         return false;
     }
-    item.get("content")
-        .and_then(Value::as_array)
+    item.get_array("content")
         .into_iter()
         .flatten()
-        .filter_map(|content| content.get("text").and_then(Value::as_str))
+        .filter_map(|content| content.get_str("text"))
         .any(|text| text.contains("<model_switch>"))
 }
 
 pub(super) fn has_encrypted_model_state(item: &Value) -> bool {
-    let item_type = item.get("type").and_then(Value::as_str);
+    let item_type = item.get_str("type");
     let direct = item
-        .get("encrypted_content")
-        .and_then(Value::as_str)
+        .get_str("encrypted_content")
         .is_some_and(|value| !value.is_empty());
-    let nested = item
-        .get("content")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .any(|part| {
-            part.get("encrypted_content")
-                .and_then(Value::as_str)
-                .is_some_and(|value| !value.is_empty())
-        });
+    let nested = item.get_array("content").into_iter().flatten().any(|part| {
+        part.get_str("encrypted_content")
+            .is_some_and(|value| !value.is_empty())
+    });
     matches!(
         item_type,
         Some(

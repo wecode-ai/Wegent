@@ -57,10 +57,10 @@ struct Identity {
     plugins_id: i64,
 }
 fn invalid(detail: &'static str) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, detail)
+    FastApiError::unprocessable_entity(detail)
 }
 fn conflict(detail: &'static str) -> FastApiError {
-    FastApiError::detail(StatusCode::CONFLICT, detail)
+    FastApiError::conflict(detail)
 }
 fn db_error(e: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%e,"plugin submission initialization failed");

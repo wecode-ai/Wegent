@@ -74,7 +74,7 @@ pub(super) async fn accept(
             .await
             .map_err(internal_error)?
             .ok_or_else(denied)?;
-        requester = session_user_in_transaction(tx, &login)
+        requester = wegent_identity::auth::user_by_name_in_transaction(tx, &login)
             .await
             .map_err(session_auth_error)?;
         if requester.id != r.requester_id {

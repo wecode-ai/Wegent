@@ -6,6 +6,7 @@ use std::{
     fs,
     path::{Component, Path, PathBuf},
 };
+use wegent_protocol::JsonFields;
 
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -247,8 +248,7 @@ impl IssueProvider {
             tags.retain(|label| !label.starts_with(CREATOR_LABEL_PREFIX));
             if let Some(creator_label) = current.as_ref().and_then(|item| {
                 item.metadata
-                    .get("creator_label")
-                    .and_then(Value::as_str)
+                    .get_str("creator_label")
                     .map(ToOwned::to_owned)
                     .or_else(|| {
                         (item.created_by_user_id > 0)
@@ -957,12 +957,10 @@ impl ProviderConfig {
     ) -> Result<Self, TaskRuntimeError> {
         let value = project
             .metadata
-            .get("provider_config")
-            .and_then(Value::as_object)
+            .get_object("provider_config")
             .ok_or_else(|| invalid("provider_config must be an object"))?;
         let repository = value
-            .get("repository")
-            .and_then(Value::as_str)
+            .get_str("repository")
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .ok_or_else(|| invalid("provider_config.repository is required"))?;

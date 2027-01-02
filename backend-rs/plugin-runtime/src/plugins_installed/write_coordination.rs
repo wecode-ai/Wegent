@@ -762,10 +762,7 @@ pub(super) fn http_error(error: MysqlError) -> FastApiError {
         && reason == "installed_plugin_not_found"
     {
         // `installed_write_name` raises `HTTPException(404, detail)`.
-        return FastApiError::detail(
-            brz_http_server::StatusCode::NOT_FOUND,
-            "Installed plugin not found",
-        );
+        return FastApiError::not_found("Installed plugin not found");
     }
     if let MysqlError::InvalidQuery { reason } = &error
         && matches!(
@@ -776,7 +773,7 @@ pub(super) fn http_error(error: MysqlError) -> FastApiError {
                 | "plugin_write_conflict"
         )
     {
-        return FastApiError::detail(brz_http_server::StatusCode::SERVICE_UNAVAILABLE, reason)
+        return FastApiError::service_unavailable(reason)
             .with_header("cache-control", "no-store".to_string());
     }
     tracing::error!(

@@ -3,7 +3,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use serde_json::{json, Map, Value};
-use std::{collections::BTreeMap, env, time::Duration};
+use std::{
+    collections::BTreeMap,
+    env,
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
+use wegent_protocol::JsonFields;
 
 mod diagnostics;
 
@@ -160,8 +166,7 @@ pub fn build_deferred_mcp_proxy_request(
     let server = resolve_mcp_server_config(mcp_servers, &parsed.server_name)
         .ok_or(InteractiveMcpError::MissingServerConfig)?;
     let server_url = server
-        .get("url")
-        .and_then(Value::as_str)
+        .get_str("url")
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or(InteractiveMcpError::MissingServerUrl)?;
@@ -384,8 +389,7 @@ pub fn build_interactive_form_answer_payload(answer: &Value) -> Value {
 pub fn build_interactive_form_answer_query(answer: &Value) -> Result<Value, InteractiveMcpError> {
     let payload = build_interactive_form_answer_payload(answer);
     let tool_use_id = payload
-        .get("tool_use_id")
-        .and_then(Value::as_str)
+        .get_str("tool_use_id")
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
@@ -478,8 +482,7 @@ fn mcp_timeout_seconds(server: &Value) -> Option<u64> {
         return Some(seconds);
     }
     server
-        .get("timeout")
-        .and_then(Value::as_u64)
+        .get_u64("timeout")
         .filter(|seconds| *seconds > 0)
         .map(mcp_timeout_value_to_seconds)
 }
@@ -492,18 +495,32 @@ fn mcp_timeout_value_to_seconds(timeout: u64) -> u64 {
     }
 }
 
+fn shared_mcp_http_client() -> Result<reqwest::Client, reqwest::Error> {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    static INIT_LOCK: Mutex<()> = Mutex::new(());
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let _guard = INIT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = reqwest::Client::builder().build()?;
+    let _ = CLIENT.set(client.clone());
+    Ok(client)
+}
+
 async fn call_streamable_http_mcp(
     request: &DeferredMcpProxyRequest,
     client_version: &str,
 ) -> Result<Value, String> {
     let timeout = Duration::from_secs(request.timeout_seconds.unwrap_or(300));
-    let client = reqwest::Client::builder()
-        .timeout(timeout)
-        .build()
-        .map_err(|error| {
-            diagnostics::log_http_error(request, "initialize", "client", &error);
-            format!("failed to build MCP HTTP client: {error}")
-        })?;
+    let client = shared_mcp_http_client().map_err(|error| {
+        diagnostics::log_http_error(request, "initialize", "client", &error);
+        format!("failed to build MCP HTTP client: {error}")
+    })?;
     let initialize = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -515,13 +532,20 @@ async fn call_streamable_http_mcp(
         }
     });
     let (_initialize_result, session_id) =
-        send_mcp_json_rpc(&client, request, initialize, None).await?;
+        send_mcp_json_rpc(&client, request, timeout, initialize, None).await?;
     let initialized = json!({
         "jsonrpc": "2.0",
         "method": "notifications/initialized",
         "params": {}
     });
-    let _ = send_mcp_json_rpc(&client, request, initialized, session_id.as_deref()).await;
+    let _ = send_mcp_json_rpc(
+        &client,
+        request,
+        timeout,
+        initialized,
+        session_id.as_deref(),
+    )
+    .await;
     let call = json!({
         "jsonrpc": "2.0",
         "id": 2,
@@ -531,22 +555,22 @@ async fn call_streamable_http_mcp(
             "arguments": request.arguments
         }
     });
-    let (result, _) = send_mcp_json_rpc(&client, request, call, session_id.as_deref()).await?;
+    let (result, _) =
+        send_mcp_json_rpc(&client, request, timeout, call, session_id.as_deref()).await?;
     Ok(result)
 }
 
 async fn send_mcp_json_rpc(
     client: &reqwest::Client,
     request: &DeferredMcpProxyRequest,
+    timeout: Duration,
     payload: Value,
     session_id: Option<&str>,
 ) -> Result<(Value, Option<String>), String> {
-    let method = payload
-        .get("method")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
+    let method = payload.get_str("method").unwrap_or("unknown");
     let mut builder = client
         .post(&request.server_url)
+        .timeout(timeout)
         .header("Accept", "application/json, text/event-stream")
         .header("Content-Type", "application/json");
     for (key, value) in header_map(&request.headers) {
@@ -594,7 +618,7 @@ async fn send_mcp_json_rpc(
             request,
             method,
             "json_rpc",
-            json!({"code": error.get("code").and_then(Value::as_i64)}),
+            json!({"code": error.get_i64("code")}),
         );
         return Err(format!("MCP JSON-RPC error: {error}"));
     }
@@ -667,12 +691,11 @@ fn tool_done_event(
 
 fn collect_text_content(result: &Value) -> Vec<String> {
     result
-        .get("content")
-        .and_then(Value::as_array)
+        .get_array("content")
         .map(|items| {
             items
                 .iter()
-                .filter_map(|item| item.get("text").and_then(Value::as_str))
+                .filter_map(|item| item.get_str("text"))
                 .map(ToOwned::to_owned)
                 .collect()
         })
@@ -684,8 +707,7 @@ fn contains_waiting_for_user_payload(value: &Value) -> bool {
         Value::Object(object) => {
             is_waiting_for_user_payload(object)
                 || object
-                    .get("text")
-                    .and_then(Value::as_str)
+                    .get_str("text")
                     .is_some_and(text_contains_waiting_for_user_payload)
                 || object
                     .get("content")
@@ -702,12 +724,9 @@ fn contains_waiting_for_user_payload(value: &Value) -> bool {
 }
 
 fn is_waiting_for_user_payload(object: &Map<String, Value>) -> bool {
-    object
-        .get("__deferred_user_input__")
-        .and_then(Value::as_bool)
-        == Some(true)
-        && object.get("success").and_then(Value::as_bool) == Some(true)
-        && object.get("status").and_then(Value::as_str) == Some("waiting_for_user_response")
+    object.get_bool("__deferred_user_input__") == Some(true)
+        && object.get_bool("success") == Some(true)
+        && object.get_str("status") == Some("waiting_for_user_response")
 }
 
 fn text_contains_waiting_for_user_payload(text: &str) -> bool {
@@ -739,8 +758,7 @@ fn resolve_mcp_server_config<'a>(mcp_servers: &'a Value, server_name: &str) -> O
         Value::Array(items) => {
             let normalized_target = normalize_mcp_server_name(server_name);
             items.iter().find(|item| {
-                item.get("name")
-                    .and_then(Value::as_str)
+                item.get_str("name")
                     .is_some_and(|name| normalize_mcp_server_name(name) == normalized_target)
             })
         }

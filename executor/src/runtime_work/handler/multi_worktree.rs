@@ -294,8 +294,7 @@ pub(super) fn plan_task_worktrees_with_context_blocking(
         if let Some(&group_idx) = groups_by_fingerprint.get(&candidate.repo_root_fingerprint) {
             let existing = &mut groups[group_idx];
             if existing.plan.target_commit != candidate.target_commit {
-                return Err(AppIpcError::new(
-                    "bad_request",
+                return Err(AppIpcError::bad_request(
                     "Conflicting target branches or commits for the same Git repository in one task",
                 ));
             }

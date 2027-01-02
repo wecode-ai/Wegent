@@ -61,6 +61,21 @@ fn personal_task_window(
     )
 }
 
+// Avoid materializing potentially large status.result trees even inside MySQL.
+// Keep non-object statuses and the typed fileHash field for CRD decode parity.
+const PERSONAL_TASK_JSON: &str = "JSON_OBJECT(
+    'metadata', JSON_EXTRACT(task.json, '$.metadata'),
+    'spec', JSON_EXTRACT(task.json, '$.spec'),
+    'status', IF(JSON_TYPE(JSON_EXTRACT(task.json, '$.status')) = 'OBJECT',
+        JSON_OBJECT(
+            'status', JSON_EXTRACT(task.json, '$.status.status'),
+            'fileHash', JSON_EXTRACT(task.json, '$.status.fileHash'),
+            'createdAt', JSON_EXTRACT(task.json, '$.status.createdAt'),
+            'updatedAt', JSON_EXTRACT(task.json, '$.status.updatedAt'),
+            'completedAt', JSON_EXTRACT(task.json, '$.status.completedAt')
+        ), JSON_EXTRACT(task.json, '$.status'))
+)";
+
 /// Apply the history window before the cursor, then read only the requested rows.
 /// The derived LIMIT prevents a cursor from opening an older history window.
 pub fn personal_task_candidates_statement(
@@ -71,8 +86,8 @@ pub fn personal_task_candidates_statement(
 ) -> String {
     let window = personal_task_window(table, client_origin, indexes);
     let mut sql = format!(
-        "SELECT task.id, task.user_id, task.kind, task.name, task.namespace, \
-         task.json, task.is_active, task.created_at, task.updated_at, \
+        "SELECT task.id, task.user_id, {PERSONAL_TASK_JSON} AS json, \
+         task.created_at, task.updated_at, \
          task.project_id, task.client_origin, task.is_group_chat \
          FROM ({window}) AS recent \
          JOIN `{table}` AS task ON task.id = recent.id"

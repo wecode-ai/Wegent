@@ -209,6 +209,19 @@ fn restore_env(key: &str, value: Option<OsString>) {
     }
 }
 
+// Registration and heartbeat tests need the event hub, but must not open a
+// task store under another concurrent test's process-wide executor home.
+fn registration_runner(
+    config: LocalBackendConfig,
+    transport: RuntimeWorkPollTransport,
+) -> LocalBackendRunner<RuntimeWorkPollTransport> {
+    let (tx, _) = broadcast::channel(super::super::RUNTIME_EVENT_BUFFER_CAPACITY);
+    let handler = Arc::new(RouteRegistrationRuntimeWorkHandler);
+    let hub = ExecutorEventHub::new(tx).with_runtime_work_handler(handler.clone());
+    hub.ensure_started();
+    LocalBackendRunner::new_for_app_sidecar_with_event_hub(config, transport, handler, hub, None)
+}
+
 fn backend_config(device_id: &str) -> LocalBackendConfig {
     LocalBackendConfig {
         authenticated_user_id: None,
@@ -323,9 +336,8 @@ async fn runtime_work_poll_continues_after_one_pull_preflight_failure() {
 async fn heartbeat_reconnects_when_an_event_relay_marks_the_connection_unavailable() {
     let transport = RuntimeWorkPollTransport::default();
     let connection_status = Arc::new(AtomicBool::new(true));
-    let runner =
-        LocalBackendRunner::new_for_app_sidecar(backend_config("local-device"), transport.clone())
-            .with_connection_status(Arc::clone(&connection_status));
+    let runner = registration_runner(backend_config("local-device"), transport.clone())
+        .with_connection_status(Arc::clone(&connection_status));
 
     let mark_disconnected = async {
         sleep(Duration::from_millis(10)).await;
@@ -352,7 +364,7 @@ async fn heartbeat_reconnect_requires_consecutive_missing_confirmations() {
     let mut config = backend_config("local-device");
     config.heartbeat_interval = Duration::ZERO;
     config.heartbeat_timeout = Duration::from_millis(10);
-    let runner = LocalBackendRunner::new_for_app_sidecar(config, transport.clone())
+    let runner = registration_runner(config, transport.clone())
         .with_connection_status(Arc::new(AtomicBool::new(true)));
 
     let was_healthy =
@@ -383,7 +395,7 @@ async fn remote_task_consent_supersedes_pending_heartbeat_without_renewing_deadl
     let mut config = backend_config("local-device");
     config.device_type = "app".to_owned();
     config.heartbeat_timeout = Duration::from_secs(30);
-    let mut runner = LocalBackendRunner::new_for_app_sidecar(config, transport)
+    let mut runner = registration_runner(config, transport)
         .with_connection_status(Arc::clone(&connection_status));
     runner.client.remote_task_access = access.clone();
 
@@ -449,15 +461,16 @@ async fn socket_close_invalidates_ready_status_and_reconnects_before_heartbeat()
     let transport = RuntimeWorkPollTransport::default();
     let connection_status = Arc::new(AtomicBool::new(true));
     let route_slot = Arc::new(TestMutex::new(Some("app-record-42".to_owned())));
-    let runner =
-        LocalBackendRunner::new_for_app_sidecar(backend_config("local-device"), transport.clone())
-            .with_connection_status(Arc::clone(&connection_status))
-            .with_device_route_id_slot(Arc::clone(&route_slot));
+    let runner = registration_runner(backend_config("local-device"), transport.clone())
+        .with_connection_status(Arc::clone(&connection_status))
+        .with_device_route_id_slot(Arc::clone(&route_slot));
     *runner.registered_device.lock().unwrap() = Some(RegisteredDevice {
         route_id: "app-record-42".to_owned(),
         record_id: Some(42),
         device_type: "app".to_owned(),
     });
+    let hub = runner.runtime_event_hub.as_ref().unwrap();
+    let mut events = hub.subscribe_from_now();
     runner.register_handlers();
     let on_close = transport
         .close_handler
@@ -477,6 +490,12 @@ async fn socket_close_invalidates_ready_status_and_reconnects_before_heartbeat()
             .expect("closed transport must reconnect before the heartbeat interval");
     assert!(!stable_connection);
     assert_eq!(transport.disconnect_calls.load(AtomicOrdering::Acquire), 1);
+    let disconnected = tokio::time::timeout(Duration::from_secs(1), events.receiver.recv())
+        .await
+        .expect("connection loss must invalidate local status")
+        .unwrap();
+    assert_eq!(disconnected["event"], "executor.backend.status_changed");
+    assert!(hub.subscribe_after(events.resume_after).replay.is_empty());
 }
 
 #[tokio::test]
@@ -489,10 +508,9 @@ async fn socket_close_during_registration_cannot_publish_ready_status() {
         .store(true, AtomicOrdering::Release);
     let connection_status = Arc::new(AtomicBool::new(false));
     let route_slot = Arc::new(TestMutex::new(None));
-    let runner =
-        LocalBackendRunner::new_for_app_sidecar(backend_config("local-device"), transport.clone())
-            .with_connection_status(Arc::clone(&connection_status))
-            .with_device_route_id_slot(Arc::clone(&route_slot));
+    let runner = registration_runner(backend_config("local-device"), transport.clone())
+        .with_connection_status(Arc::clone(&connection_status))
+        .with_device_route_id_slot(Arc::clone(&route_slot));
     runner.register_handlers();
 
     let result = runner.connect_and_register().await;
@@ -511,7 +529,7 @@ async fn rejected_registration_clears_the_previous_plugin_route() {
     let transport = RuntimeWorkPollTransport::default();
     *transport.register_ack.lock().unwrap() = Some(json!({"success": false}));
     let route_slot = Arc::new(TestMutex::new(Some("app-record-41".to_owned())));
-    let runner = LocalBackendRunner::new_for_app_sidecar(backend_config("local-device"), transport)
+    let runner = registration_runner(backend_config("local-device"), transport)
         .with_device_route_id_slot(Arc::clone(&route_slot));
     runner.register_handlers();
 
@@ -546,7 +564,7 @@ fn local_project_request_keeps_device_without_backend_context() {
 
 #[test]
 fn project_group_execution_keeps_callback_without_borrowing_device_login() {
-    let config = backend_config("local-device");
+    let mut config = backend_config("local-device");
     let mut request = ExecutionRequest {
         auth_token: Some("dispatch-only".into()),
         ..Default::default()
@@ -555,6 +573,16 @@ fn project_group_execution_keeps_callback_without_borrowing_device_login() {
     normalize_local_task_request(&mut request, &config);
     assert_eq!(request.auth_token.as_deref(), Some("dispatch-only"));
     assert!(request.runtime_auth_token.is_none());
+    request
+        .extra
+        .insert("user_id".into(), serde_json::json!(73));
+    config.authenticated_user_id = Some(42);
+    normalize_local_task_request(&mut request, &config);
+    assert!(request.runtime_auth_token.is_none());
+    config.authenticated_user_id = Some(73);
+    normalize_local_task_request(&mut request, &config);
+    assert_eq!(request.runtime_auth_token.as_deref(), Some("runtime-token"));
+    assert_eq!(request.auth_token.as_deref(), Some("dispatch-only"));
     request.auth_token = None;
     normalize_local_task_request(&mut request, &config);
     assert!(request.auth_token.is_none());

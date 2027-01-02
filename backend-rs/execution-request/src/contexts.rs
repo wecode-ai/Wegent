@@ -6,12 +6,8 @@
 //! (`app/services/context/context_service.py`) and the executor attachment
 //! payload built from them (`chat/trigger/unified.py:55-63`).
 //!
-//! The create flow issues four of them at distinct source positions:
-//! `prepare_execution_request`'s generation-context enrichment
-//! (`request_preparation.py:868-880`, the user subtask's attachments and the
-//! task's ready attachments), `build_execution_request`'s `current_contexts`
-//! (`unified.py:306`) and `_process_contexts`' attachment payload
-//! (`unified.py:464`).
+//! The current turn shares one post-write snapshot for knowledge selection
+//! and executor attachments. Generation hooks can request earlier reads.
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult, MysqlTransaction};
 use serde_json::{Map, Value};
 
@@ -217,14 +213,34 @@ pub fn attachments_by_subtask_statement() -> String {
     )
 }
 
+// Keep the attachment predicate in MySQL so it follows the column's collation.
+// The executor downloads binary data separately. Only inline prompts need content.
+fn current_contexts_statement(inline: bool) -> String {
+    let content = if inline {
+        "CASE WHEN context_type = 'attachment' AND status = 'ready' THEN image_base64 END AS subtask_contexts_image_base64, \
+         CASE WHEN context_type = 'attachment' AND status = 'ready' THEN extracted_text END AS subtask_contexts_extracted_text"
+    } else {
+        "NULL AS subtask_contexts_image_base64, NULL AS subtask_contexts_extracted_text"
+    };
+    format!(
+        "SELECT id AS subtask_contexts_id, subtask_id AS subtask_contexts_subtask_id, \
+         user_id AS subtask_contexts_user_id, \
+         CASE WHEN context_type = 'attachment' THEN 'attachment' ELSE context_type END AS subtask_contexts_context_type, \
+         name AS subtask_contexts_name, status AS subtask_contexts_status, \
+         type_data AS subtask_contexts_type_data, created_at AS subtask_contexts_created_at, \
+         {content} FROM subtask_contexts WHERE subtask_id = ? ORDER BY created_at"
+    )
+}
+
 /// Current-turn contexts must be visible immediately after the writer commits.
 pub(super) async fn current_contexts_by_subtask<M: Mysql>(
     mysql: &M,
     subtask_id: i64,
+    inline: bool,
 ) -> MysqlResult<Vec<SubtaskContextRow>> {
     mysql
         .with_transaction(async |tx| {
-            tx.fetch_all(contexts_by_subtask_statement(), (subtask_id,))
+            tx.fetch_all(current_contexts_statement(inline), (subtask_id,))
                 .await
         })
         .await
@@ -427,19 +443,31 @@ pub(super) fn order_attachment_contexts(
     mut contexts: Vec<SubtaskContextRow>,
     attachment_ids: &[i64],
 ) -> Vec<SubtaskContextRow> {
-    if attachment_ids.is_empty() {
+    contexts.retain(|context| context.context_type == "attachment");
+    if attachment_ids.is_empty() || contexts.len() < 2 {
         return contexts;
     }
 
-    // Stable sorting keeps unrequested contexts in their original order.
-    // Each stored row appears once, matching the attachment linking deduplication.
+    // Stable sorting preserves unrequested rows and the first requested position wins.
+    let mut positions = std::collections::HashMap::with_capacity(attachment_ids.len());
+    for (index, id) in attachment_ids.iter().enumerate() {
+        positions.entry(*id).or_insert(index);
+    }
     contexts.sort_by_key(|context| {
-        attachment_ids
-            .iter()
-            .position(|id| *id == context.id)
+        positions
+            .get(&context.id)
+            .copied()
             .unwrap_or(attachment_ids.len())
     });
     contexts
+}
+
+pub(super) fn inline_attachments(shell_type: &str, model_config: &Map<String, Value>) -> bool {
+    !model_config
+        .get("modelType")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("video"))
+        && !matches!(shell_type, "ClaudeCode" | "Agno" | "CodeX" | "Codex")
 }
 
 /// Prepare attachment metadata and inline content for the current user turn.
@@ -455,8 +483,7 @@ pub(super) fn attachment_prompt(
         .get("modelType")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let inline = !model_type.eq_ignore_ascii_case("video")
-        && !matches!(shell_type, "ClaudeCode" | "Agno" | "CodeX" | "Codex");
+    let inline = inline_attachments(shell_type, model_config);
     let supports_image = model_supports_image(model_type, model_config);
     let mut metadata = String::new();
     let mut image_headers = String::new();

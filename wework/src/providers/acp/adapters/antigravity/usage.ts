@@ -1,3 +1,4 @@
+import { formatUsageResetTime, isEnglishLocale } from '../../../usageWindow'
 import { requestLocalExecutor } from '@/desktop/localExecutor'
 import { isDesktopRuntime } from '@/lib/runtime-environment'
 import type {
@@ -26,70 +27,9 @@ export interface AntigravityUsageResponse {
   groups?: AntigravityUsageGroup[]
 }
 
-const MILLISECONDS_PER_SECOND = 1000
-
 function clampPercent(value: number): number {
   if (!Number.isFinite(value)) return 0
   return Math.min(100, Math.max(0, Math.round(value)))
-}
-
-function isEnglishLocale(locale?: string): boolean {
-  const candidate = locale?.trim()
-  if (candidate) {
-    return candidate.toLowerCase().startsWith('en')
-  }
-  if (typeof navigator === 'undefined') {
-    return false
-  }
-  return navigator.language.toLowerCase().startsWith('en')
-}
-
-function isSameLocalDate(a: Date, b: Date): boolean {
-  return (
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate()
-  )
-}
-
-export function formatAntigravityUsageResetTime(
-  resetsAt: number | null,
-  now = new Date(),
-  locale?: string
-): string | null {
-  if (typeof resetsAt !== 'number' || !Number.isFinite(resetsAt)) {
-    return null
-  }
-
-  const resetDate = new Date(resetsAt * MILLISECONDS_PER_SECOND)
-  if (Number.isNaN(resetDate.getTime())) {
-    return null
-  }
-
-  if (isEnglishLocale(locale)) {
-    const time = resetDate.toLocaleTimeString('en-US', {
-      hour: 'numeric',
-      minute: '2-digit',
-    })
-    if (isSameLocalDate(resetDate, now)) {
-      return time
-    }
-    const date = resetDate.toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-    })
-    return `${date}, ${time}`
-  }
-
-  const time = resetDate.toLocaleTimeString('zh-CN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  })
-  if (isSameLocalDate(resetDate, now)) {
-    return time
-  }
-  return `${resetDate.getMonth() + 1}月${resetDate.getDate()}日 ${time}`
 }
 
 function normalizeGroupTitle(rawName: string): string {
@@ -212,16 +152,16 @@ export async function getAntigravityUsageAvailability(
   }
 }
 
-export async function getAntigravityUsageDisplay(
-  request: LocalExecutorRequest = requestLocalExecutor
-): Promise<RuntimeUsageDisplay> {
-  const response = await request<AntigravityUsageResponse>('runtime.runner.acp_provider.usage')
-  return formatAntigravityUsageDisplay(response)
-}
-
 export const antigravityUsageService: RuntimeProviderUsageService = {
+  promotePendingRead: true,
   getUsageAvailability: () => getAntigravityUsageAvailability(),
-  getUsageDisplay: () => getAntigravityUsageDisplay(),
+  async getUsageDisplay({ readOnly }) {
+    const response = await requestLocalExecutor<AntigravityUsageResponse>(
+      'runtime.runner.acp_provider.usage',
+      { readOnly }
+    )
+    return formatAntigravityUsageDisplay(response)
+  },
   getEmptyUsageDisplay: emptyAntigravityUsageDisplay,
-  formatUsageResetTime: formatAntigravityUsageResetTime,
+  formatUsageResetTime,
 }

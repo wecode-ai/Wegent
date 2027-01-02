@@ -327,14 +327,12 @@ fn auth_error_response(
         } => crate::http_compat::FastApiError::unauthorized("User not found or inactive"),
         brz_http_server::AuthFailure::InvalidCredentials {
             challenge: RESPONSE_USERNAME_REQUIRED,
-        } => crate::http_compat::FastApiError::detail(
-            brz_http_server::StatusCode::BAD_REQUEST,
+        } => crate::http_compat::FastApiError::bad_request(
             "Username is required for service key authentication (use wegent-username header)",
         ),
         brz_http_server::AuthFailure::InvalidCredentials {
             challenge: RESPONSE_INVALID_USERNAME,
-        } => crate::http_compat::FastApiError::detail(
-            brz_http_server::StatusCode::BAD_REQUEST,
+        } => crate::http_compat::FastApiError::bad_request(
             "Username can only contain letters, numbers, underscores, and hyphens",
         ),
         brz_http_server::AuthFailure::InvalidCredentials {
@@ -344,10 +342,7 @@ fn auth_error_response(
             username.unwrap_or_default()
         )),
         brz_http_server::AuthFailure::Internal | brz_http_server::AuthFailure::Unavailable => {
-            crate::http_compat::FastApiError::detail(
-                brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
-                "Internal server error",
-            )
+            crate::http_compat::FastApiError::internal_server_error("Internal server error")
         }
         brz_http_server::AuthFailure::InvalidCredentials {
             challenge: RESPONSE_UNVERIFIABLE_AUTH,
@@ -492,6 +487,7 @@ async fn cached_user_by_name(
 /// `verify_jwt_token_with_db`: decode a user-session JWT and load the user.
 async fn verify_jwt_token_with_db(
     config: &AuthConfig,
+    mysql: &impl brz_mysql::Mysql,
     user_reader: &dyn UserByIdReader,
     token: &str,
 ) -> Result<Option<UserRecord>, AuthError> {
@@ -501,8 +497,23 @@ async fn verify_jwt_token_with_db(
     let Some(user_name) = claims.username() else {
         return Ok(None);
     };
+    if claims.act.is_some() {
+        // A cached target alone cannot establish the operator's current authority.
+        return crate::identity_auth::session_user_by_claims(mysql, &claims)
+            .await
+            .map(|user| user.map(UserRecord::from))
+            .map_err(AuthError::dependency);
+    }
     let user = cached_user_by_name(user_reader, &user_name).await?;
-    Ok(user.filter(|user| user.is_active))
+    Ok(user.filter(|user| {
+        user.is_active
+            && user.auth_source != crate::identity_auth::BOT_AUTH_SOURCE
+            && claims
+                .user_id
+                .as_ref()
+                .and_then(|id| id.as_i64())
+                .is_none_or(|id| user.id == id)
+    }))
 }
 
 /// `verify_task_token` fallback: `type=task_token` JWT resolving a user id.
@@ -534,13 +545,14 @@ async fn verify_task_token_user(
 /// API key itself) reaches neither verifier's database read.
 async fn jwt_fallback(
     config: &AuthConfig,
+    mysql: &impl brz_mysql::Mysql,
     user_reader: &dyn UserByIdReader,
     headers: &impl crate::headers::Headers,
 ) -> Result<Option<CurrentUser>, AuthError> {
     let Some(token) = bearer_token(headers).filter(|token| !is_api_key(token)) else {
         return Ok(None);
     };
-    if let Some(user) = verify_jwt_token_with_db(config, user_reader, &token).await? {
+    if let Some(user) = verify_jwt_token_with_db(config, mysql, user_reader, &token).await? {
         return Ok(Some(session_user(user)));
     }
     if let Some(user) = verify_task_token_user(config, user_reader, &token).await? {
@@ -578,7 +590,7 @@ pub async fn get_current_user_flexible(
 
     // Fallback: JWT Bearer token when no API key is present.
     let Some(api_key) = api_key else {
-        return jwt_fallback(config, user_reader, headers)
+        return jwt_fallback(config, mysql, user_reader, headers)
             .await?
             .ok_or(AuthError::ApiKeyRequired);
     };

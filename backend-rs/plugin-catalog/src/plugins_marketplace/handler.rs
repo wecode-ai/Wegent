@@ -4,7 +4,7 @@
 
 //! `GET /api/plugins/marketplace` handlers (source
 //! `app/api/endpoints/installed_plugins.py` + `PluginMarketplaceService`).
-use brz_http_server::{HttpResponse, StatusCode};
+use brz_http_server::HttpResponse;
 use serde_json::json;
 
 use super::detail::{self, DetailError};
@@ -103,9 +103,9 @@ fn attach_request_id<T>(
     request_id: Option<&str>,
 ) -> Result<HttpResponse<T>, FastApiError> {
     match request_id {
-        Some(request_id) => reply.header("x-request-id", request_id).map_err(|error| {
-            FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
-        }),
+        Some(request_id) => reply
+            .header("x-request-id", request_id)
+            .map_err(|error| FastApiError::internal_server_error(error.to_string())),
         None => Ok(reply),
     }
 }
@@ -114,7 +114,7 @@ fn attach_request_id<T>(
 /// application's unhandled-exception 500.
 fn detail_error(error: DetailError) -> FastApiError {
     match error {
-        DetailError::NotFound(detail) => FastApiError::detail(StatusCode::NOT_FOUND, detail),
+        DetailError::NotFound(detail) => FastApiError::not_found(detail),
         DetailError::Database(error) => {
             tracing::error!(%error, "marketplace detail query failed");
             FastApiError::unhandled()
@@ -124,8 +124,7 @@ fn detail_error(error: DetailError) -> FastApiError {
 
 /// Source `python_exception_handler` 500 response shape.
 fn internal_error() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
+    FastApiError::internal_server_error(
         json!({"error_code": 500, "detail": "Internal server error"}).to_string(),
     )
 }

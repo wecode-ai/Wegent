@@ -20,8 +20,6 @@
 //! unmatched-route response: no authentication or validation runs before the
 //! 404.
 
-use brz_http_server::StatusCode;
-
 use crate::http_compat::FastApiError;
 
 /// `POST /api/v1/method.callAnon/getPasswordPolicy`: return FastAPI's
@@ -31,7 +29,7 @@ use crate::http_compat::FastApiError;
     access = public
 )]
 async fn get_policy() -> Result<(), FastApiError> {
-    Err(FastApiError::detail(StatusCode::NOT_FOUND, "Not Found"))
+    Err(FastApiError::not_found("Not Found"))
 }
 
 /// `POST /api/v1/method.callAnon/sendForgotPasswordEmail`: return
@@ -41,12 +39,13 @@ async fn get_policy() -> Result<(), FastApiError> {
     access = public
 )]
 async fn send_forgot_email_post() -> Result<(), FastApiError> {
-    Err(FastApiError::detail(StatusCode::NOT_FOUND, "Not Found"))
+    Err(FastApiError::not_found("Not Found"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     mod get_policy_probe {
         brz_http_server::registry!(group = method_call_anon_get_policy_probe, dependencies());

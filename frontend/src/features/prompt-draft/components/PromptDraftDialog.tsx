@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Copy } from 'lucide-react'
 import { modelApis, type UnifiedModel } from '@/apis/models'
 import { taskApis } from '@/apis/tasks'
+import { accountDraftKey } from '@/apis/user'
 import {
   clearPromptDraft,
   appendPromptDraftVersion,
@@ -20,14 +21,8 @@ import { useTranslation } from '@/hooks/useTranslation'
 import { useToast } from '@/hooks/use-toast'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import {
   GroupedModelSelect,
   type ModelCascadeLabels,
@@ -111,7 +106,10 @@ export function PromptDraftDialog({ open, onOpenChange, taskId }: PromptDraftDia
   const copyResetTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const requestVersionRef = useRef(0)
   const openRef = useRef(open)
-  const conversationStorageKey = taskId ? `task-${taskId}` : null
+  const conversationStorageKey = useMemo(
+    () => (taskId ? accountDraftKey(`task-${taskId}`) : null),
+    [taskId]
+  )
 
   const currentVersion = useMemo(() => {
     if (!versionsState) return null
@@ -443,15 +441,12 @@ export function PromptDraftDialog({ open, onOpenChange, taskId }: PromptDraftDia
   return (
     <>
       <Dialog open={open} onOpenChange={handleOpenChange}>
-        <DialogContent
+        <DialogPanel
           data-testid="prompt-draft-dialog"
           className="max-w-[720px] max-h-[80vh] overflow-hidden flex flex-col"
+          heading={t('promptDraft.dialogTitle')}
+          description={t('promptDraft.dialogDescription')}
         >
-          <DialogHeader>
-            <DialogTitle>{t('promptDraft.dialogTitle')}</DialogTitle>
-            <DialogDescription>{t('promptDraft.dialogDescription')}</DialogDescription>
-          </DialogHeader>
-
           <div className="space-y-4 flex-1 min-h-0 overflow-y-auto pr-1">
             <div className="space-y-2">
               <Label>{t('promptDraft.modelLabel')}</Label>
@@ -606,7 +601,7 @@ export function PromptDraftDialog({ open, onOpenChange, taskId }: PromptDraftDia
               {t('promptDraft.close')}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
     </>
   )

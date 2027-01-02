@@ -13,7 +13,7 @@ use brz_mysql::{
     FromMysqlRow, Mysql, MysqlArgs, MysqlExecution, MysqlResult, MysqlRouteKey, MysqlRouting,
     MysqlService, MysqlTransaction, MysqlTransactionService,
 };
-use brz_redis::{EncodeRedisArg, EncodeRedisArgs, FromRedisBulk, Redis, RedisResult, RedisValues};
+use brz_redis::{EncodeRedisArg, Redis, RedisResult};
 use chrono::NaiveDateTime;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -47,61 +47,7 @@ impl Redis for NoRedis {
         }
         Ok(0)
     }
-    async fn get<K, R>(&self, _key: K) -> RedisResult<Option<R>>
-    where
-        K: EncodeRedisArg + Send,
-        R: FromRedisBulk + Send,
-    {
-        unreachable!("the completion issues no Redis read")
-    }
-
-    async fn set<K, V>(&self, _key: K, _value: V) -> RedisResult<()>
-    where
-        K: EncodeRedisArg + Send,
-        V: EncodeRedisArg + Send,
-    {
-        unreachable!("the completion issues no Redis write")
-    }
-
-    async fn mget<K, R>(&self, _keys: K) -> RedisResult<Vec<Option<R>>>
-    where
-        K: EncodeRedisArgs + Send,
-        R: FromRedisBulk + Send,
-    {
-        unreachable!("the completion issues no Redis read")
-    }
-
-    async fn del_many<K>(&self, _keys: K) -> RedisResult<i64>
-    where
-        K: EncodeRedisArgs + Send,
-    {
-        unreachable!("the completion issues no Redis write")
-    }
-
-    async fn pfcount<K>(&self, _keys: K) -> RedisResult<i64>
-    where
-        K: EncodeRedisArgs + Send,
-    {
-        unreachable!("the completion issues no Redis read")
-    }
-
-    async fn hget<K, F, R>(&self, _key: K, _field: F) -> RedisResult<Option<R>>
-    where
-        K: EncodeRedisArg + Send,
-        F: EncodeRedisArg + Send,
-        R: FromRedisBulk + Send,
-    {
-        unreachable!("the completion issues no Redis read")
-    }
-
-    async fn hmget<K, F, R>(&self, _key: K, _fields: F) -> RedisResult<RedisValues<R>>
-    where
-        K: EncodeRedisArg + Send,
-        F: EncodeRedisArgs + Send,
-        R: FromRedisBulk + Send,
-    {
-        unreachable!("the completion issues no Redis read")
-    }
+    wegent_backend_test_support::redis_stubs!(reject "completion must not read or write Redis");
 }
 
 fn tables() -> Tables {
@@ -163,6 +109,12 @@ impl RecordingTransaction {
 }
 
 impl MysqlTransaction for RecordingTransaction {
+    wegent_backend_test_support::mysql_read_stubs! {
+        transaction;
+        fetch_one => panic!("the completion reads no single-row query"),
+        fetch_all => Ok(Vec::new()),
+    }
+
     async fn execute<S, A>(&mut self, sql: S, _: A) -> MysqlResult<MysqlExecution>
     where
         S: AsRef<str> + Send,
@@ -185,15 +137,6 @@ impl MysqlTransaction for RecordingTransaction {
         Ok(None)
     }
 
-    async fn fetch_one<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<T>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        panic!("the completion reads no single-row query")
-    }
-
     fn fetch<'a, S, A, T>(
         &'a mut self,
         _: S,
@@ -205,15 +148,6 @@ impl MysqlTransaction for RecordingTransaction {
         T: FromMysqlRow + Send + 'a,
     {
         futures_util::stream::once(async { panic!("the completion does not stream") })
-    }
-
-    async fn fetch_all<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<Vec<T>>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        Ok(Vec::new())
     }
 }
 
@@ -237,6 +171,12 @@ impl BoundaryLog {
 }
 
 impl Mysql for BoundaryLog {
+    wegent_backend_test_support::mysql_read_stubs! {
+        shared;
+        fetch_all => Ok(Vec::new()),
+        fetch_one => panic!("the completion reads no single-row query"),
+    }
+
     type Transaction = RecordingTransaction;
 
     fn with_route<R: MysqlRouting + 'static>(&self, _: R) -> MysqlService {
@@ -261,15 +201,6 @@ impl Mysql for BoundaryLog {
         )
     }
 
-    async fn fetch_all<S, A, T>(&self, _: S, _: A) -> MysqlResult<Vec<T>>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        Ok(Vec::new())
-    }
-
     async fn execute<S, A>(&self, sql: S, _: A) -> MysqlResult<MysqlExecution>
     where
         S: AsRef<str> + Send,
@@ -279,15 +210,6 @@ impl Mysql for BoundaryLog {
             "statement outside the handler's transaction: {}",
             normalize(sql.as_ref())
         )
-    }
-
-    async fn fetch_one<S, A, T>(&self, _: S, _: A) -> MysqlResult<T>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        panic!("the completion reads no single-row query")
     }
 
     fn fetch<'a, S, A, T>(&'a self, _: S, _: A) -> impl futures_util::Stream<Item = MysqlResult<T>>
@@ -516,6 +438,12 @@ struct RecordingMysql {
 }
 
 impl Mysql for RecordingMysql {
+    wegent_backend_test_support::mysql_read_stubs! {
+        shared;
+        fetch_all => Ok(Vec::new()),
+        fetch_one => panic!("the post-commit block reads no single-row query"),
+    }
+
     type Transaction = MysqlTransactionService;
 
     fn with_route<R: MysqlRouting + 'static>(&self, _: R) -> MysqlService {
@@ -542,30 +470,12 @@ impl Mysql for RecordingMysql {
         Ok(None)
     }
 
-    async fn fetch_all<S, A, T>(&self, _: S, _: A) -> MysqlResult<Vec<T>>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        Ok(Vec::new())
-    }
-
     async fn execute<S, A>(&self, _: S, _: A) -> MysqlResult<MysqlExecution>
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
     {
         panic!("the post-commit block writes only through its own helpers")
-    }
-
-    async fn fetch_one<S, A, T>(&self, _: S, _: A) -> MysqlResult<T>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        panic!("the post-commit block reads no single-row query")
     }
 
     fn fetch<'a, S, A, T>(&'a self, _: S, _: A) -> impl futures_util::Stream<Item = MysqlResult<T>>

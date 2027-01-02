@@ -4,7 +4,6 @@
 
 //! Stored authorization for the external Connector App API.
 
-use brz_http_server::StatusCode;
 use brz_mysql::{Mysql, MysqlError, MysqlResult};
 use serde::Serialize;
 
@@ -38,7 +37,7 @@ pub async fn lookup<M: Mysql>(
         .as_ref()
         .map(service::row_to_app)
         .filter(|app| app.slug == slug && service::is_visible(app, &user))
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Connector app not found"))?;
+        .ok_or_else(|| FastApiError::not_found("Connector app not found"))?;
     let status = match app.auth_type.as_str() {
         "none" => AuthorizationStatus::NotRequired,
         "oauth2" => {
@@ -52,8 +51,7 @@ pub async fn lookup<M: Mysql>(
             }
         }
         _ => {
-            return Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
+            return Err(FastApiError::unprocessable_entity(
                 "Connector app does not use OAuth",
             ));
         }

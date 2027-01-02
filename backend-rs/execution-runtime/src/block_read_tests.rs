@@ -4,9 +4,7 @@
 
 //! Block hydration regression tests using the real session loader.
 use super::session;
-use brz_redis::{
-    EncodeRedisArg, EncodeRedisArgs, FromRedisBulk, FromRedisValue, RedisValues, Value,
-};
+use brz_redis::{EncodeRedisArg, EncodeRedisArgs, FromRedisBulk, FromRedisValue, Value};
 
 /// `LRANGE` is an arbitrary command here, so the default `command` path
 /// rejects it like a failed dependency read.
@@ -26,88 +24,12 @@ fn block_entry() -> String {
     r#"{"id":"b1","type":"text","content":"","status":"done","timestamp":1,"_content_key":"chat:streaming:block_content:5:b1"}"#.to_string()
 }
 
-macro_rules! required_redis_items {
-    () => {
-        async fn get<K, R>(&self, _key: K) -> brz_redis::RedisResult<Option<R>>
-        where
-            K: EncodeRedisArg + Send,
-            R: FromRedisBulk + Send,
-        {
-            Ok(None)
-        }
-
-        async fn set<K, V>(&self, _key: K, _value: V) -> brz_redis::RedisResult<()>
-        where
-            K: EncodeRedisArg + Send,
-            V: EncodeRedisArg + Send,
-        {
-            Ok(())
-        }
-
-        async fn del_many<K>(&self, _keys: K) -> brz_redis::RedisResult<i64>
-        where
-            K: EncodeRedisArgs + Send,
-        {
-            Ok(0)
-        }
-
-        async fn pfcount<K>(&self, _keys: K) -> brz_redis::RedisResult<i64>
-        where
-            K: EncodeRedisArgs + Send,
-        {
-            Ok(0)
-        }
-
-        async fn hget<K, F, R>(&self, _key: K, _field: F) -> brz_redis::RedisResult<Option<R>>
-        where
-            K: EncodeRedisArg + Send,
-            F: EncodeRedisArg + Send,
-            R: FromRedisBulk + Send,
-        {
-            Ok(None)
-        }
-
-        async fn hmget<K, F, R>(
-            &self,
-            _key: K,
-            _fields: F,
-        ) -> brz_redis::RedisResult<RedisValues<R>>
-        where
-            K: EncodeRedisArg + Send,
-            F: EncodeRedisArgs + Send,
-            R: FromRedisBulk + Send,
-        {
-            Err(brz_redis::RedisError::new(
-                brz_redis::ErrorKind::ClientError,
-                "stub does not serve HMGET",
-            ))
-        }
-    };
-}
-
 impl brz_redis::Redis for FailingListRedis {
-    required_redis_items!();
-
-    async fn mget<K, R>(&self, _keys: K) -> brz_redis::RedisResult<Vec<Option<R>>>
-    where
-        K: EncodeRedisArgs + Send,
-        R: FromRedisBulk + Send,
-    {
-        Ok(Vec::new())
-    }
+    wegent_backend_test_support::redis_stubs!(get, set, del_many, pfcount, hget, hmget, mget);
 }
 
 impl brz_redis::Redis for EmptyListRedis {
-    required_redis_items!();
-
-    async fn mget<K, R>(&self, _keys: K) -> brz_redis::RedisResult<Vec<Option<R>>>
-    where
-        K: EncodeRedisArgs + Send,
-        R: FromRedisBulk + Send,
-    {
-        Ok(Vec::new())
-    }
-
+    wegent_backend_test_support::redis_stubs!(get, set, del_many, pfcount, hget, hmget, mget);
     async fn lrange<K, R>(&self, _key: K, _start: i64, _stop: i64) -> brz_redis::RedisResult<Vec<R>>
     where
         K: EncodeRedisArg + Send,
@@ -118,8 +40,7 @@ impl brz_redis::Redis for EmptyListRedis {
 }
 
 impl brz_redis::Redis for FailingHydrationRedis {
-    required_redis_items!();
-
+    wegent_backend_test_support::redis_stubs!(get, set, del_many, pfcount, hget, hmget);
     async fn lrange<K, R>(&self, _key: K, _start: i64, _stop: i64) -> brz_redis::RedisResult<Vec<R>>
     where
         K: EncodeRedisArg + Send,
@@ -142,8 +63,7 @@ impl brz_redis::Redis for FailingHydrationRedis {
 }
 
 impl brz_redis::Redis for HydratedContentRedis {
-    required_redis_items!();
-
+    wegent_backend_test_support::redis_stubs!(get, set, del_many, pfcount, hget, hmget);
     async fn lrange<K, R>(&self, _key: K, _start: i64, _stop: i64) -> brz_redis::RedisResult<Vec<R>>
     where
         K: EncodeRedisArg + Send,

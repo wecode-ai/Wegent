@@ -14,6 +14,7 @@
 //! `resolve_workspace_repo_fields` only touches a Workspace when the row
 //! references one.
 //!
+use wegent_protocol::JsonFields;
 mod arguments;
 use std::collections::HashMap;
 
@@ -97,7 +98,7 @@ pub(crate) async fn call(
     let Some(request) = params.and_then(Value::as_object) else {
         return protocol::error_body(id, protocol::INVALID_PARAMS, "Invalid arguments");
     };
-    let Some(name) = request.get("name").and_then(Value::as_str) else {
+    let Some(name) = request.get_str("name") else {
         return protocol::error_body(id, protocol::INVALID_PARAMS, "Invalid arguments");
     };
     let failure = |text: String| {
@@ -113,10 +114,7 @@ pub(crate) async fn call(
         return failure(format!("Unknown tool: {name}"));
     };
     let empty = Map::new();
-    let arguments = request
-        .get("arguments")
-        .and_then(Value::as_object)
-        .unwrap_or(&empty);
+    let arguments = request.get_object("arguments").unwrap_or(&empty);
     let checked = match arguments::validate(tool, arguments) {
         Ok(values) => values,
         Err(message) => return failure(message),
@@ -240,7 +238,7 @@ async fn get_subscription(
     user: i64,
     arguments: &Map<String, Value>,
 ) -> Result<String, String> {
-    let Some(subscription_id) = arguments.get("subscription_id").and_then(Value::as_i64) else {
+    let Some(subscription_id) = arguments.get_i64("subscription_id") else {
         return Err("subscription_id: Input should be a valid integer".to_string());
     };
 
@@ -364,8 +362,7 @@ fn serialize_item(
 /// The serialized item's `trigger_type`.
 fn item_trigger_type(converted: &Value) -> String {
     converted
-        .get("trigger_type")
-        .and_then(Value::as_str)
+        .get_str("trigger_type")
         .unwrap_or("cron")
         .to_string()
 }
@@ -383,10 +380,7 @@ pub(crate) fn describe_trigger(trigger_type: &str, config: &Value) -> String {
         "cron" => format!(
             "Cron表达式: `{}` (时区: {})",
             string_field("expression"),
-            config
-                .get("timezone")
-                .and_then(Value::as_str)
-                .unwrap_or("UTC")
+            config.get_str("timezone").unwrap_or("UTC")
         ),
         "interval" => {
             let unit = string_field("unit");
@@ -398,24 +392,18 @@ pub(crate) fn describe_trigger(trigger_type: &str, config: &Value) -> String {
             };
             format!(
                 "每 {} {}执行",
-                config.get("value").and_then(Value::as_i64).unwrap_or(0),
+                config.get_i64("value").unwrap_or(0),
                 unit_zh
             )
         }
         "one_time" => format!(
             "一次性执行于 {} (时区: {})",
             string_field("execute_at"),
-            config
-                .get("timezone")
-                .and_then(Value::as_str)
-                .unwrap_or("UTC")
+            config.get_str("timezone").unwrap_or("UTC")
         ),
         "event" => format!(
             "事件触发: {}",
-            config
-                .get("event_type")
-                .and_then(Value::as_str)
-                .unwrap_or("event")
+            config.get_str("event_type").unwrap_or("event")
         ),
         _ => String::new(),
     }

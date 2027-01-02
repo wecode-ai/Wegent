@@ -3,7 +3,6 @@
 
 //! Import only the explicitly enabled actions at activation, never on model turns.
 
-use brz_http_server::StatusCode;
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Duration};
@@ -44,15 +43,11 @@ fn actions<'de, D: Deserializer<'de>>(input: D) -> Result<BTreeMap<String, Actio
 }
 
 pub(super) fn unavailable() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::BAD_GATEWAY,
-        "Cannot load private connector catalog",
-    )
+    FastApiError::bad_gateway("Cannot load private connector catalog")
 }
 
 pub(super) fn mismatch() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::UNPROCESSABLE_ENTITY,
+    FastApiError::unprocessable_entity(
         "Connector profile does not match the deployed actions or authentication fields",
     )
 }

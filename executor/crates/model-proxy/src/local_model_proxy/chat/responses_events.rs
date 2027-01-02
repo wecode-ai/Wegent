@@ -1,5 +1,6 @@
 use super::*;
 use crate::local_model_proxy::responses_stream::accept_responses_event;
+use wegent_protocol::JsonFields;
 
 pub(super) fn extract_custom_tool_input(arguments: &str) -> Option<String> {
     if let Ok(value) = serde_json::from_str::<Value>(arguments) {
@@ -34,7 +35,7 @@ pub(super) fn restore_responses_tool_item(
         }
     }
     if identity.kind != ToolKind::Function {
-        if let Some(item_id) = item.get("id").and_then(Value::as_str) {
+        if let Some(item_id) = item.get_str("id") {
             item["id"] = Value::String(restored_tool_item_id(item_id, &identity.kind));
         }
     }
@@ -42,8 +43,7 @@ pub(super) fn restore_responses_tool_item(
         ToolKind::Custom => {
             item["type"] = Value::String("custom_tool_call".to_owned());
             let input = arguments.and_then(extract_custom_tool_input).or_else(|| {
-                item.get("arguments")
-                    .and_then(Value::as_str)
+                item.get_str("arguments")
                     .and_then(extract_custom_tool_input)
             });
             if let Some(input) = input {
@@ -56,11 +56,9 @@ pub(super) fn restore_responses_tool_item(
         ToolKind::ToolSearch => {
             item["type"] = Value::String("tool_search_call".to_owned());
             item["execution"] = Value::String("client".to_owned());
-            let raw_arguments = arguments.map(str::to_owned).or_else(|| {
-                item.get("arguments")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            });
+            let raw_arguments = arguments
+                .map(str::to_owned)
+                .or_else(|| item.get_str("arguments").map(str::to_owned));
             let parsed_arguments = raw_arguments
                 .as_deref()
                 .and_then(|value| serde_json::from_str::<Value>(value).ok());
@@ -224,17 +222,13 @@ pub(super) fn rewrite_responses_sse_block(
     let mut value = crate::local_model_proxy::sse::json(block)?;
     let ids_normalized = normalize_responses_stream_ids(&mut value);
     // Match Codex's JSON event type dispatch; SSE event headers are optional.
-    let event_type = value.get("type").and_then(Value::as_str)?.to_owned();
+    let event_type = value.get_str("type")?.to_owned();
 
     let rewritten = match event_type.as_str() {
         "response.output_item.added" => {
             if let Some(item) = value.get_mut("item") {
                 if let Some(identity) = state.bridged_identity(item) {
-                    let item_id = item
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned();
+                    let item_id = item.get_str("id").unwrap_or_default().to_owned();
                     state.start_call(&item_id, identity.clone());
                     restore_responses_tool_item(item, &identity, None);
                 }
@@ -242,12 +236,8 @@ pub(super) fn rewrite_responses_sse_block(
             Some(crate::local_model_proxy::sse::rewrite_data(block, &value))
         }
         "response.function_call_arguments.delta" => {
-            let item_id = value
-                .get("item_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            if let Some(delta) = value.get("delta").and_then(Value::as_str) {
+            let item_id = value.get_str("item_id").unwrap_or_default().to_owned();
+            if let Some(delta) = value.get_str("delta") {
                 state.append_arguments(&item_id, delta);
             }
             if state.identity(&item_id).is_some_and(|identity| {
@@ -260,12 +250,8 @@ pub(super) fn rewrite_responses_sse_block(
             None
         }
         "response.function_call_arguments.done" => {
-            let item_id = value
-                .get("item_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let arguments = value.get("arguments").and_then(Value::as_str);
+            let item_id = value.get_str("item_id").unwrap_or_default().to_owned();
+            let arguments = value.get_str("arguments");
             state.finish_arguments(&item_id, arguments);
             if state
                 .identity(&item_id)
@@ -305,11 +291,7 @@ pub(super) fn rewrite_responses_sse_block(
         }
         "response.output_item.done" => {
             if let Some(item) = value.get_mut("item") {
-                let item_id = item
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
+                let item_id = item.get_str("id").unwrap_or_default().to_owned();
                 let identity = state
                     .identity(&item_id)
                     .cloned()
@@ -325,11 +307,7 @@ pub(super) fn rewrite_responses_sse_block(
             if let Some(response) = value.get_mut("response") {
                 if let Some(output) = response.get_mut("output").and_then(Value::as_array_mut) {
                     for item in output {
-                        let item_id = item
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned();
+                        let item_id = item.get_str("id").unwrap_or_default().to_owned();
                         let identity = state
                             .identity(&item_id)
                             .cloned()

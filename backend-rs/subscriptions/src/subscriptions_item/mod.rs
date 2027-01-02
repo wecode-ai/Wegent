@@ -28,6 +28,7 @@
 //! personal-index keys; the transaction then commits.
 
 use std::collections::HashMap;
+use wegent_protocol::JsonFields;
 
 use chrono::{NaiveDateTime, Utc};
 use serde_json::Value;
@@ -128,16 +129,13 @@ pub(crate) async fn subscription_repo_fields(
             .await
             .map_err(internal_error)?;
     } else if let Some(reference) = document.pointer("/spec/workspaceRef")
-        && let Some(name) = reference.get("name").and_then(Value::as_str)
+        && let Some(name) = reference.get_str("name")
         && let Some(workspace) = state
             .task_store
             .workspace_for_edit(
                 user_id,
                 name,
-                reference
-                    .get("namespace")
-                    .and_then(Value::as_str)
-                    .unwrap_or("default"),
+                reference.get_str("namespace").unwrap_or("default"),
             )
             .await
             .map_err(internal_error)?
@@ -186,18 +184,12 @@ async fn toggle_subscription(
 
 /// The source's 404 (`HTTPException(404, "Subscription not found")`).
 fn not_found() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::NOT_FOUND,
-        "Subscription not found",
-    )
+    FastApiError::not_found("Subscription not found")
 }
 
 /// The source's 409 for an internal Code Wiki scheduler row.
 fn code_wiki_rejected() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::CONFLICT,
-        "Code Wiki scheduled updates must be managed from the Code Wiki",
-    )
+    FastApiError::conflict("Code Wiki scheduled updates must be managed from the Code Wiki")
 }
 
 /// A dependency failure renders the framework's 500 handler body.
@@ -212,8 +204,7 @@ fn code_wiki_id(document: &Value) -> Option<i64> {
     document
         .get("spec")?
         .get("codeWikiRef")?
-        .get("id")
-        .and_then(Value::as_i64)
+        .get_i64("id")
         .filter(|id| *id > 0)
 }
 

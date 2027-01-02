@@ -18,15 +18,13 @@
 //! 3. `build_lite_task_list` —
 //!    `list_api_workspaces_by_refs` (one `(user, namespace, name) IN` probe
 //!    through the configured workspace repository), `_batch_query_teams` (one
-//!    `kinds` `(name, namespace, user_id) IN` probe), and
-//!    `userReader.get_by_id` direct SQL lookup;
+//!    `kinds` `(name, namespace, user_id) IN` probe), and device display names;
 //! 4. the cursor response `{"items", "next_cursor", "has_more"}` with the
 //!    cursor retaining the last returned task's `(created_at, id)` payload.
 //!    Only its ID determines pagination. The store limits history to the
 //!    owner's 10,000 newest personal-task IDs.
 
 use base64::Engine as _;
-use brz_http_server::StatusCode;
 use chrono::NaiveDateTime;
 use serde::Deserialize;
 
@@ -174,12 +172,7 @@ fn decode_cursor(cursor: &str) -> Result<Option<i64>, crate::http_compat::FastAp
     if cursor.is_empty() {
         return Ok(None);
     }
-    let invalid = || {
-        crate::http_compat::FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid task cursor",
-        )
-    };
+    let invalid = || crate::http_compat::FastApiError::unprocessable_entity("Invalid task cursor");
     // Source `padding = "=" * (-len(cursor) % 4)` pads the unpadded cursor up
     // to the next multiple of four; `URL_SAFE` rejects any other count.
     let padding = "=".repeat((4 - cursor.len() % 4) % 4);
@@ -395,10 +388,6 @@ async fn build_lite_task_list(
     let workspace_data =
         batch_query_workspaces(&*state.task_store, i64::from(user_id), &workspace_refs).await?;
     let team_data = batch_query_teams(&state.mysql, &team_refs, i64::from(user_id)).await?;
-    // `userReader.get_by_id` result only feeds `user_name`, which the lite
-    // projection does not return; the registered reader (public direct SQL,
-    // or a deployment's cached reader) keeps the source dependency topology.
-    let _ = state.user_reader.get_by_id(i64::from(user_id)).await;
     let device_data = device_display_names(&state.mysql, i64::from(user_id), &device_ids)
         .await
         .unwrap_or_default();
@@ -414,15 +403,13 @@ async fn build_lite_task_list(
 
 fn internal_error(error: brz_mysql::MysqlError) -> crate::http_compat::FastApiError {
     tracing::error!(%error, "tasks/lite/personal dependency failure");
-    crate::http_compat::FastApiError::detail(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Internal server error",
-    )
+    crate::http_compat::FastApiError::internal_server_error("Internal server error")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[test]
     fn cursor_keeps_its_wire_format_and_uses_only_the_id_as_the_boundary() {

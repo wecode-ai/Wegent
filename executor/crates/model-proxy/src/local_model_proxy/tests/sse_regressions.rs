@@ -370,14 +370,17 @@ async fn sse_regression_harness_preserves_utf8_and_multiline_crlf_events() {
         (
             "openai-responses",
             vec![
-                json!({"type":"response.output_text.delta","delta":"中文"}),
+                json!({"type":"response.reasoning_summary_text.delta","output_index":2,"delta":"plan"}),
+                json!({"type":"response.output_text.delta","output_index":3,"delta":"中文"}),
+                json!({"type":"response.output_item.done","output_index":3}),
+                json!({"type":"response.output_item.done","output_index":2}),
                 json!({"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1}}}),
             ],
         ),
         (
             "openai-chat-completions",
             vec![
-                json!({"choices":[{"delta":{"content":"中文"}}]}),
+                json!({"choices":[{"delta":{"reasoning_content":"plan","content":"中文"}}]}),
                 json!({"choices":[{"delta":{},"finish_reason":"stop"}]}),
             ],
         ),
@@ -399,12 +402,31 @@ async fn sse_regression_harness_preserves_utf8_and_multiline_crlf_events() {
         .into_iter()
         .map(|chunk| String::from_utf8(chunk.unwrap().to_vec()).unwrap())
         .collect::<String>();
-        assert!(
-            parsed_events(&output)
-                .iter()
-                .any(|event| event["type"] == "content_block_delta"
-                    && event["delta"]["text"] == "中文"),
-            "{format}: {output}"
-        );
+        let events = parsed_events(&output);
+        let blocks = events
+            .iter()
+            .filter(|event| {
+                event["type"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("content_block_")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(blocks.len(), 6, "{format}: {output}");
+        for (index, (field, text)) in [("thinking", "plan"), ("text", "中文")]
+            .into_iter()
+            .enumerate()
+        {
+            let [start, delta, stop] = &blocks[index * 3..index * 3 + 3] else {
+                unreachable!()
+            };
+            assert_eq!(start["content_block"]["type"], field);
+            assert_eq!(delta["delta"]["type"], format!("{field}_delta"));
+            assert_eq!(delta["delta"][field], text);
+            assert_eq!(stop["type"], "content_block_stop");
+            for event in [start, delta, stop] {
+                assert_eq!(event["index"], index);
+            }
+        }
     }
 }

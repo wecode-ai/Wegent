@@ -35,7 +35,7 @@ fn aggregation_ms() -> i64 {
 }
 
 fn invalid(message: &str) -> AppIpcError {
-    AppIpcError::new("bad_request", message)
+    AppIpcError::bad_request(message)
 }
 
 pub(super) fn issue_is_terminal(status: &Value) -> bool {
@@ -43,7 +43,7 @@ pub(super) fn issue_is_terminal(status: &Value) -> bool {
 }
 
 fn denied(message: &str) -> AppIpcError {
-    AppIpcError::new("permission_denied", message)
+    AppIpcError::permission_denied(message)
 }
 
 fn source_from_args(args: &Value) -> Result<Value, AppIpcError> {

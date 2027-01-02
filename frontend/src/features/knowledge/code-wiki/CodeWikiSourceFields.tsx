@@ -8,13 +8,8 @@ import { type Dispatch, type SetStateAction, useEffect, useState } from 'react'
 import { AlertCircle, CheckCircle2, Loader2, Users } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { RepositorySelector } from '@/features/tasks/components/selector'
 import { SimpleConfigRow } from '@/features/settings/components/team-edit/SimpleConfigLayout'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -185,7 +180,7 @@ export function CodeWikiSourceFields({ value, repository, onChange }: CodeWikiSo
           ) : (
             <div className="space-y-2">
               {inferredType === null && url !== '' && (
-                <Select
+                <SelectField
                   value={urlSourceType}
                   onValueChange={next =>
                     onChange(draft => ({
@@ -193,18 +188,15 @@ export function CodeWikiSourceFields({ value, repository, onChange }: CodeWikiSo
                       urlSourceType: next as CodeWikiSourceType,
                     }))
                   }
+                  className="bg-base"
+                  data-testid="code-wiki-source-type"
                 >
-                  <SelectTrigger className="bg-base" data-testid="code-wiki-source-type">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {SOURCE_TYPES.map(type => (
-                      <SelectItem key={type} value={type}>
-                        {type}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  {SOURCE_TYPES.map(type => (
+                    <SelectItem key={type} value={type}>
+                      {type}
+                    </SelectItem>
+                  ))}
+                </SelectField>
               )}
               <Input
                 value={urlInput}
@@ -262,15 +254,15 @@ export function CodeWikiLanguageSetting({
   return (
     <SimpleConfigRow label={t('codeWiki.create.language')}>
       {onLanguageChange ? (
-        <Select value={language} onValueChange={onLanguageChange}>
-          <SelectTrigger className="min-h-11 bg-base" data-testid="code-wiki-language">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="zh">{t('codeWiki.create.languageZh')}</SelectItem>
-            <SelectItem value="en">{t('codeWiki.create.languageEn')}</SelectItem>
-          </SelectContent>
-        </Select>
+        <SelectField
+          value={language}
+          onValueChange={onLanguageChange}
+          className="min-h-11 bg-base"
+          data-testid="code-wiki-language"
+        >
+          <SelectItem value="zh">{t('codeWiki.create.languageZh')}</SelectItem>
+          <SelectItem value="en">{t('codeWiki.create.languageEn')}</SelectItem>
+        </SelectField>
       ) : (
         <p className="text-sm text-text-primary">
           {language === 'zh'

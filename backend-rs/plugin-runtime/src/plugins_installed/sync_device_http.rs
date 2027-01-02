@@ -41,8 +41,8 @@ async fn sync_installed_plugins_to_device(
                 Some("periodic") => "periodic",
                 Some("registration") => "registration",
                 Some(_) => "explicit_other",
-                None if actor.legacy_candidate => "legacy_candidate",
-                None if actor.api_key.is_some() => "unmarked_key",
+                None if actor.legacy_candidate() => "legacy_candidate",
+                None if matches!(actor, auth::SyncDeviceUser::DeviceKey { .. }) => "unmarked_key",
                 None => "unmarked_session",
             };
             let result = SOURCE
@@ -68,7 +68,10 @@ async fn sync_installed_plugins_to_device(
             let source = "manual";
             let result = SOURCE
                 .scope(source, async {
-                    let user_id = request_session_user(state, &actor.user_name).await?;
+                    let auth::SyncDeviceUser::Session(identity) = &actor else {
+                        return Err(FastApiError::unauthorized(auth::INVALID_API_KEY_DETAIL));
+                    };
+                    let user_id = request_session_user(state, identity).await?;
                     sync_device(state, user_id, device_id?).await
                 })
                 .await;

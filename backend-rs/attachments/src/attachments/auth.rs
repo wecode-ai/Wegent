@@ -78,25 +78,28 @@ impl brz_http_server::Authenticator<AttachmentUser> for crate::auth::AppAuthenti
         arena: &brz_http_server::EphemeralBytesArena,
     ) -> brz_http_server::Response {
         use brz_http_server::IntoHttpError as _;
-        crate::http_compat::FastApiError::detail(
-            brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
-            "Internal Server Error",
-        )
-        .into_http_error(arena)
+        crate::http_compat::FastApiError::internal_server_error("Internal Server Error")
+            .into_http_error(arena)
     }
 }
 
-/// `get_current_user`'s `db.query(User).filter(User.user_name ==
-/// username).first()` statement, rendered exactly as SQLAlchemy labels it.
-const USER_BY_NAME_QUERY: &str = "SELECT users.id AS users_id, users.user_name AS users_user_name, \
-     users.password_hash AS users_password_hash, users.email AS users_email, \
-     users.git_info AS users_git_info, users.is_active AS users_is_active, \
-     users.`role` AS users_role, users.auth_source AS users_auth_source, \
-     users.preferences AS users_preferences, users.created_at AS users_created_at, \
-     users.updated_at AS users_updated_at \
-     FROM users \
-     WHERE users.user_name = ? \
-     LIMIT 1";
+impl From<crate::auth::UserRow> for UserRow {
+    fn from(row: crate::auth::UserRow) -> Self {
+        Self {
+            users_id: row.id,
+            users_user_name: row.user_name,
+            users_password_hash: row.users_password_hash,
+            users_email: row.email,
+            users_git_info: Some(row.git_info),
+            users_is_active: row.is_active,
+            users_role: row.role,
+            users_auth_source: row.auth_source,
+            users_preferences: row.preferences,
+            users_created_at: row.created_at,
+            users_updated_at: row.updated_at,
+        }
+    }
+}
 
 /// Algorithm from settings (`HS256`); shared with the download-token
 /// credential, which `_resolve_user_from_download_token` decodes with the
@@ -109,10 +112,9 @@ pub(super) fn algorithm(config: &AuthConfig) -> Algorithm {
     }
 }
 
-/// `verify_token` with key rotation: the active key, then legacy keys.
-/// Returns the verified `sub` username.
-fn verify_token(config: &AuthConfig, token: &str) -> Option<String> {
-    crate::auth::verify_token(config, token).ok()
+/// Keep the original actor and subject IDs through the database lookup.
+fn verify_token(config: &AuthConfig, token: &str) -> Option<crate::auth::SessionClaims> {
+    crate::auth::decode_session_claims(config, token).filter(|claims| claims.username().is_some())
 }
 
 /// `get_current_user_optional`: `None` for every failure mode (invalid,
@@ -128,17 +130,17 @@ where
     let Some(token) = crate::auth::bearer_credential(authorization) else {
         return Ok(None);
     };
-    let Some(username) = verify_token(config, token) else {
+    let Some(claims) = verify_token(config, token) else {
         return Ok(None);
     };
-    let user: Option<UserRow> = match mysql.fetch_optional(USER_BY_NAME_QUERY, (username,)).await {
+    let user = match crate::auth::session_user_by_claims(mysql, &claims).await {
         Ok(user) => user,
         Err(error) => {
             tracing::error!(%error, "optional session user lookup failed");
             return Ok(None);
         }
     };
-    Ok(user.filter(|user| user.users_is_active != 0))
+    Ok(user.filter(|user| user.is_active != 0).map(UserRow::from))
 }
 
 #[cfg(test)]
@@ -177,10 +179,20 @@ mod tests {
     #[test]
     fn verifies_sessions_and_rejects_service_tokens() {
         let token = token_for(serde_json::json!({"sub": "yuxuan25"}));
-        assert_eq!(verify_token(&config(), &token).as_deref(), Some("yuxuan25"));
+        assert_eq!(
+            verify_token(&config(), &token)
+                .and_then(|claims| claims.sub)
+                .as_deref(),
+            Some("yuxuan25")
+        );
 
         let wework = token_for(serde_json::json!({"sub": "u", "token_use": "wework_access"}));
-        assert_eq!(verify_token(&config(), &wework).as_deref(), Some("u"));
+        assert_eq!(
+            verify_token(&config(), &wework)
+                .and_then(|claims| claims.sub)
+                .as_deref(),
+            Some("u")
+        );
 
         let scoped = token_for(serde_json::json!({"sub": "u", "scope": "read"}));
         assert!(verify_token(&config(), &scoped).is_none());
@@ -202,7 +214,9 @@ mod tests {
             jsonwebtoken::encode(&header, &serde_json::json!({"sub": "legacy-user"}), &key).unwrap()
         };
         assert_eq!(
-            verify_token(&config, &legacy).as_deref(),
+            verify_token(&config, &legacy)
+                .and_then(|claims| claims.sub)
+                .as_deref(),
             Some("legacy-user")
         );
     }

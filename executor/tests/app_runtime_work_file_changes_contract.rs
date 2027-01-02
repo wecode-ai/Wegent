@@ -4,34 +4,22 @@
 
 #[path = "support/runtime_rpc.rs"]
 mod runtime_rpc;
-use runtime_rpc::{temp_path, RuntimeRpc};
+use runtime_rpc::{temp_path, RuntimeEnv, RuntimeRpc};
 
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::OnceLock,
 };
-use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 use serde_json::{json, Value};
-use tokio::sync::{Mutex, MutexGuard};
 use wegent_executor::runtime_work::RuntimeWorkRpcHandler;
-
-async fn env_lock() -> MutexGuard<'static, ()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(())).lock().await
-}
 
 #[tokio::test]
 async fn runtime_transcript_preserves_assistant_file_changes_from_codex_items() {
-    let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-file-changes-home", "dir"),
-    );
+    let _lock = RuntimeEnv::isolated().await;
     let fake_codex = write_fake_codex(&temp_path("runtime-file-changes-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
@@ -61,11 +49,7 @@ async fn runtime_transcript_preserves_assistant_file_changes_from_codex_items() 
 
 #[tokio::test]
 async fn runtime_transcript_normalizes_codex_file_change_items_without_backend_subtask_id() {
-    let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-codex-file-change-home", "dir"),
-    );
+    let _lock = RuntimeEnv::isolated().await;
     let fake_codex =
         write_fake_file_change_codex(&temp_path("runtime-codex-file-change-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -121,11 +105,7 @@ async fn runtime_transcript_normalizes_codex_file_change_items_without_backend_s
 
 #[tokio::test]
 async fn runtime_transcript_normalizes_codex_rich_turn_items() {
-    let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-rich-transcript-home", "dir"),
-    );
+    let _lock = RuntimeEnv::isolated().await;
     let fake_codex = write_fake_rich_codex(&temp_path("runtime-rich-transcript-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
@@ -185,11 +165,7 @@ async fn runtime_transcript_normalizes_codex_rich_turn_items() {
 
 #[tokio::test]
 async fn runtime_transcript_preserves_codex_web_search_actions() {
-    let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-web-search-home", "dir"),
-    );
+    let _lock = RuntimeEnv::isolated().await;
     let fake_codex = write_fake_web_search_codex(&temp_path("runtime-web-search-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
 
@@ -233,11 +209,7 @@ async fn runtime_transcript_preserves_codex_web_search_actions() {
 
 #[tokio::test]
 async fn runtime_transcript_keeps_interrupted_commentary_visible() {
-    let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-interrupted-commentary-home", "dir"),
-    );
+    let _lock = RuntimeEnv::isolated().await;
     let fake_codex = write_fake_interrupted_commentary_codex(&temp_path(
         "runtime-interrupted-commentary-log",
         "jsonl",
@@ -276,11 +248,7 @@ async fn runtime_transcript_keeps_interrupted_commentary_visible() {
 
 #[tokio::test]
 async fn runtime_transcript_merges_multiple_codex_file_change_items_in_one_turn() {
-    let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-merged-file-changes-home", "dir"),
-    );
+    let _lock = RuntimeEnv::isolated().await;
     let fake_codex =
         write_fake_multi_patch_codex(&temp_path("runtime-merged-file-changes-log", "jsonl"));
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());
@@ -332,11 +300,7 @@ async fn runtime_transcript_merges_multiple_codex_file_change_items_in_one_turn(
 
 #[tokio::test]
 async fn runtime_transcript_accumulates_codex_file_changes_and_uses_move_target_path() {
-    let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-accumulated-file-changes-home", "dir"),
-    );
+    let _lock = RuntimeEnv::isolated().await;
     let log_path = temp_path("runtime-accumulated-file-changes-log", "jsonl");
     let fake_codex = write_fake_accumulated_file_changes_codex(&log_path);
     let handler = RuntimeWorkRpcHandler::new("device-1", fake_codex.display().to_string());

@@ -5,7 +5,10 @@ import { waitForValue } from '../modules/wait.mjs'
 import { verifyComputerUseHostMenu } from '../modules/computer-use-host-menu.mjs'
 import { verifyComputerUseCancellation } from '../modules/computer-use-cancellation.mjs'
 import { createComputerUseLateEnable } from '../modules/computer-use-late-enable.mjs'
-import { verifyComputerUseScriptState } from '../modules/computer-use-script-state.mjs'
+import {
+  verifyComputerUseConversation,
+  verifyComputerUseScriptState,
+} from '../modules/computer-use-script-state.mjs'
 import {
   revokeComputerUseApp,
   verifyComputerUseAppAccess,
@@ -271,6 +274,14 @@ export function createDesktopScenario(options) {
       if (runtime) {
         await verifyBridge(runtime)
         const target = await workbenchWindow(control, runtime)
+        if (appAccess)
+          await verifyComputerUseConversation(
+            control,
+            executorBinary,
+            join(executorHome, 'runtime', RUNTIME_FILE),
+            target,
+            uiTimeoutMs
+          )
         if (appAccess) await verifyComputerUseAppAccess(control, runtime, uiTimeoutMs, target)
         await verifyComputerUseScriptState({
           executorBinary,

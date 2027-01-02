@@ -4,7 +4,6 @@
 //! Save a per-user proxy, preserving other fields in the existing Kind.
 use super::*;
 use crate::json_compat::python_json_value;
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 use brz_mysql::{MysqlError, MysqlTransaction};
 use serde_json::{Value, json};
@@ -166,8 +165,7 @@ async fn update_user_proxy_config(
     #[auth] user: SessionUser,
     body: ProxyRequest,
 ) -> Result<UserProxyConfigResponse, FastApiError> {
-    let url =
-        validate(&body.proxy_url).map_err(|m| FastApiError::detail(StatusCode::BAD_REQUEST, m))?;
+    let url = validate(&body.proxy_url).map_err(FastApiError::bad_request)?;
     mysql
         .with_transaction(async |tx| save(tx, user.0.id, url).await)
         .await

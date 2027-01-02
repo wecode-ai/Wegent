@@ -1,11 +1,16 @@
 // @vitest-environment node
 
-import type { DeviceInfo, ProjectWithTasks } from '@/types/api'
+import type { DeviceInfo, ProjectWithTasks, RuntimeDeviceWorkspace } from '@/types/api'
 import type { WorkspaceTarget } from '@/types/workspace-files'
 import { describe, expect, test, vi } from 'vitest'
 import {
+  getLocalRuntimeSourceIdentity,
+  qualifyLocalRuntimeSource,
+} from './local-runtime-sidebar-identity'
+import {
   createLocalFileWorkspaceTarget,
   getRuntimeWorkProjectRoots,
+  resolveProjectRuntimeWorkspaceTarget,
   reuseRuntimeWorkProjectIndex,
   resolveRuntimeWorkspaceContext,
   resolveWorkspaceTarget,
@@ -29,6 +34,33 @@ test('workspace roots follow inventory changes but survive task-only updates', (
   reuseRuntimeWorkProjectIndex(first, next)
   expect(getRuntimeWorkProjectRoots(next, 0)).toBe(roots)
   expect(getRuntimeWorkProjectRoots(inventory('/new'), 0)).toEqual(['/new'])
+})
+
+test('local workspace identity survives projection only for the original device and host', () => {
+  const identity = {
+    deviceId: 'local',
+    runtimeInstanceId: 'native',
+    provenance: 'local-ipc',
+  } as const
+  const workspace = { deviceId: 'local', available: true, workspacePath: '/repo', tasks: [] }
+  const local = qualifyLocalRuntimeSource(workspace, identity)
+  const project = { id: 0, key: 'repo', name: 'Repo' }
+  const targetIdentity = (candidate: RuntimeDeviceWorkspace) => {
+    const target = resolveProjectRuntimeWorkspaceTarget({
+      currentProject: { ...project, tasks: [] },
+      runtimeWork: {
+        projects: [{ project, deviceWorkspaces: [candidate] }],
+        chats: [],
+        totalTasks: 0,
+      },
+    })
+    return target && getLocalRuntimeSourceIdentity(target)
+  }
+  expect(targetIdentity(local)).toEqual(identity)
+  expect(targetIdentity(workspace)).toBeUndefined()
+  expect(targetIdentity({ ...local, deviceId: 'another' })).toBeUndefined()
+  expect(targetIdentity({ ...local, remoteHostId: 'remote' })).toBeUndefined()
+  expect(targetIdentity({ ...local, workspaceSource: 'remote' })).toBeUndefined()
 })
 
 function createApi() {

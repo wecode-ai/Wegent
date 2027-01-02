@@ -11,6 +11,10 @@ import { desktopComposerCatalogEvents, desktopComposerCatalogStore } from './des
 export interface ComposerCatalogBinding {
   appsStore: ComposerCatalogStore<LocalDeviceApp>
   catalogEvents: ComposerCatalogEvents
+  listCapabilities?: (needs: {
+    skills: boolean
+    plugins: boolean
+  }) => Promise<{ skills: LocalDeviceSkill[]; apps: LocalDeviceApp[] }>
   listApps?: () => Promise<LocalDeviceApp[]>
   listSkills?: () => Promise<LocalDeviceSkill[]>
   nativeCommandsStore?: ComposerCatalogStore<RuntimeComposerCommand>

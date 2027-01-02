@@ -108,7 +108,8 @@ export function CollaborationApp({
     error,
   } = state
   const issueUnavailable =
-    selectedIssueLoad?.status === 'unavailable' && selectedIssueLoad.issueId === host.location.issueId
+    selectedIssueLoad?.status === 'unavailable' &&
+    selectedIssueLoad.issueId === host.location.issueId
   const project = issueUnavailable ? null : loadedProject
   const issues = issueUnavailable ? emptyIssues : loadedIssues
   const openingIssue =
@@ -124,7 +125,8 @@ export function CollaborationApp({
           bodyMissing: selectedIssue.detail_loaded === false,
           retry:
             selectedIssueLoad?.status === 'failed' && selectedIssueLoad.issueId === selectedIssue.id
-              ? () => void commands.loadSelectedIssue(selectedIssue.id, selectedIssue.cloud_project_id)
+              ? () =>
+                  void commands.loadSelectedIssue(selectedIssue.id, selectedIssue.cloud_project_id)
               : null,
         }
       : null
@@ -333,6 +335,7 @@ export function CollaborationApp({
         startAtLabel={messages.startTime}
         dueAtLabel={messages.endTime}
         projectKey={project.project_key}
+        projectStore={project.project_store}
         searchPlaceholder={messages.searchIssues}
         createLabel={messages.createIssue}
         allLabel={locale === 'zh-CN' ? '全部' : 'All'}
@@ -406,7 +409,9 @@ export function CollaborationApp({
               type="button"
               variant="outline"
               data-testid="issue-unavailable-home"
-              onClick={() => host.navigate({ projectId: null, issueId: null, view: 'board', rootView: 'home' })}
+              onClick={() =>
+                host.navigate({ projectId: null, issueId: null, view: 'board', rootView: 'home' })
+              }
             >
               {messages.projects}
             </ControlButton>
@@ -464,7 +469,11 @@ export function CollaborationApp({
               translate={translate}
               retry={
                 openingIssue.status === 'failed'
-                  ? () => void commands.loadSelectedIssue(openingIssue.issueId, host.location.projectId ?? undefined)
+                  ? () =>
+                      void commands.loadSelectedIssue(
+                        openingIssue.issueId,
+                        host.location.projectId ?? undefined
+                      )
                   : null
               }
             />
@@ -679,7 +688,7 @@ export function CollaborationApp({
                       variant="primary"
                       ref={actionRefs.add}
                       type="button"
-                      className="relative z-10 ml-2 flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg bg-text-primary px-3 text-sm font-medium text-background"
+                      className="relative z-10 ml-2 flex h-8 items-center gap-1.5 whitespace-nowrap rounded-lg bg-text-primary px-3 text-sm font-medium text-background max-md:min-w-11"
                       data-testid={collaborationTestIds.createIssue}
                       aria-label={messages.createIssue}
                       onClick={requestIssueCreate}

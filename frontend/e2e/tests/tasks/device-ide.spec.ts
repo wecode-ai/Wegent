@@ -8,9 +8,22 @@ import { mkdtemp, readFile, rm, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { expect, test, type APIRequestContext, type Browser, type Page } from '@playwright/test'
+import {
+  expect,
+  test as baseTest,
+  type APIRequestContext,
+  type Browser,
+  type Page,
+} from '@playwright/test'
 import { buildStorageState, getJwtExpiryMs } from '../../utils/auth-state'
-import { ideOrigin, ideResolver, startIdeProxy, webOrigin } from '../../utils/ide-proxy'
+import {
+  createIdeCertificate,
+  type IdeCertificate,
+  ideOrigin,
+  ideResolver,
+  startIdeProxy,
+  webOrigin,
+} from '../../utils/ide-proxy'
 import {
   artifactApiUrl,
   artifactHeaders,
@@ -23,9 +36,21 @@ const run = promisify(execFile)
 
 // Headless Shell exited with SIGTRAP during both device and project restores.
 // Run the same flow in full Chromium's headless mode.
+const test = baseTest.extend<object, { ideTls: IdeCertificate }>({
+  ideTls: [async ({}, use) => use(await createIdeCertificate()), { scope: 'worker' }],
+})
+
 test.use({
   channel: 'chromium',
-  launchOptions: { args: [ideResolver, '--no-proxy-server'] },
+  launchOptions: async ({ ideTls }, use) => {
+    await use({
+      args: [
+        ideResolver,
+        '--no-proxy-server',
+        '--ignore-certificate-errors-spki-list=' + ideTls.pin,
+      ],
+    })
+  },
 })
 
 async function codeServerBinary(root: string): Promise<string> {
@@ -66,6 +91,7 @@ test('opens a remote Executor IDE from the device card', async ({
   page,
   request,
   browser,
+  ideTls,
 }, testInfo) => {
   test.setTimeout(120_000)
   await page.addInitScript(() => localStorage.setItem('user_onboarding_completed', 'true'))
@@ -149,7 +175,7 @@ test('opens a remote Executor IDE from the device card', async ({
     await expect(ide.locator('.monaco-workbench')).toBeVisible({ timeout: 30_000 })
     await ide.close()
     const { url, path } = await launch.json()
-    await verifyBookmarks(browser, request, root, device.id, token, new URL(url), path)
+    await verifyBookmarks(browser, request, ideTls, device.id, token, new URL(url), path)
   } finally {
     try {
       await device?.close()
@@ -164,7 +190,7 @@ test('opens a remote Executor IDE from the device card', async ({
 async function verifyBookmarks(
   browser: Browser,
   request: APIRequestContext,
-  root: string,
+  tls: IdeCertificate,
   device: string,
   token: string,
   gateway: URL,
@@ -189,10 +215,9 @@ async function verifyBookmarks(
   const { id } = await created.json()
   expect(Number.isSafeInteger(id)).toBe(true)
   try {
-    const edge = await startIdeProxy(root, device, gateway)
+    const edge = await startIdeProxy(tls, device, gateway)
     try {
       const context = await browser.newContext({
-        ignoreHTTPSErrors: true,
         storageState: buildStorageState(webOrigin, token, getJwtExpiryMs(token)),
       })
       try {

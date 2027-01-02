@@ -9,6 +9,7 @@ use std::{
     path::{Component, Path, PathBuf},
     time::SystemTime,
 };
+use wegent_protocol::JsonFields;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -348,8 +349,7 @@ fn read_bundled_plugin_version(plugin_root: &Path) -> Result<String, String> {
     let manifest_path = plugin_root.join(".codex-plugin/plugin.json");
     let manifest = read_manifest(&manifest_path)?;
     let version = manifest
-        .get("version")
-        .and_then(Value::as_str)
+        .get_str("version")
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
@@ -680,12 +680,7 @@ fn newest_cached_plugin(codex_home: &Path, plugin_name: &str) -> Result<Option<P
 fn cached_plugin_name_matches(path: &Path, expected_name: &str) -> bool {
     read_manifest(&path.join(".codex-plugin/plugin.json"))
         .ok()
-        .and_then(|manifest| {
-            manifest
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
+        .and_then(|manifest| manifest.get_str("name").map(str::to_owned))
         .as_deref()
         == Some(expected_name)
 }
@@ -695,15 +690,12 @@ fn manifest_entries_by_name(path: &Path) -> Result<HashMap<String, Value>, Strin
         return Ok(HashMap::new());
     }
     let manifest = read_manifest(path)?;
-    let plugins = manifest
-        .get("plugins")
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            format!(
-                "Marketplace {} must contain a plugins array",
-                path.display()
-            )
-        })?;
+    let plugins = manifest.get_array("plugins").ok_or_else(|| {
+        format!(
+            "Marketplace {} must contain a plugins array",
+            path.display()
+        )
+    })?;
     Ok(plugins
         .iter()
         .filter_map(|plugin| {
@@ -715,9 +707,7 @@ fn manifest_entries_by_name(path: &Path) -> Result<HashMap<String, Value>, Strin
 
 fn local_plugin_source(marketplace_root: &Path, entry: &Value) -> Option<PathBuf> {
     let source = entry.get("source")?;
-    let relative = source
-        .as_str()
-        .or_else(|| source.get("path").and_then(Value::as_str))?;
+    let relative = source.as_str().or_else(|| source.get_str("path"))?;
     let relative = Path::new(relative);
     if relative.is_absolute()
         || relative.components().any(|component| {
@@ -813,13 +803,10 @@ fn append_manifest_entry(path: &Path, entry: Value) -> Result<(), String> {
                 path.display()
             )
         })?;
-    let plugin_name = entry
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let plugin_name = entry.get_str("name").unwrap_or_default();
     if plugins
         .iter()
-        .any(|plugin| plugin.get("name").and_then(Value::as_str) == Some(plugin_name))
+        .any(|plugin| plugin.get_str("name") == Some(plugin_name))
     {
         return Ok(());
     }
@@ -950,8 +937,7 @@ fn hash_file(path: &Path, relative: &str, hasher: &mut Sha256) -> Result<(), Str
 fn marketplace_plugin_names(path: &Path) -> Result<Vec<String>, String> {
     let manifest = read_manifest(path)?;
     let mut names = manifest
-        .get("plugins")
-        .and_then(Value::as_array)
+        .get_array("plugins")
         .ok_or_else(|| {
             format!(
                 "Marketplace {} must contain a plugins array",
@@ -961,8 +947,7 @@ fn marketplace_plugin_names(path: &Path) -> Result<Vec<String>, String> {
         .iter()
         .map(|plugin| {
             plugin
-                .get("name")
-                .and_then(Value::as_str)
+                .get_str("name")
                 .filter(|name| !name.trim().is_empty())
                 .map(str::to_owned)
                 .ok_or_else(|| {
@@ -980,8 +965,7 @@ fn marketplace_plugin_names(path: &Path) -> Result<Vec<String>, String> {
 fn marketplace_default_plugin_names(path: &Path) -> Result<Vec<String>, String> {
     let manifest = read_manifest(path)?;
     let mut names = manifest
-        .get("plugins")
-        .and_then(Value::as_array)
+        .get_array("plugins")
         .ok_or_else(|| {
             format!(
                 "Marketplace {} must contain a plugins array",
@@ -995,7 +979,7 @@ fn marketplace_default_plugin_names(path: &Path) -> Result<Vec<String>, String> 
                 .and_then(Value::as_str)
                 == Some("INSTALLED_BY_DEFAULT")
         })
-        .filter_map(|plugin| plugin.get("name").and_then(Value::as_str))
+        .filter_map(|plugin| plugin.get_str("name"))
         .map(str::to_owned)
         .collect::<Vec<_>>();
     names.sort();

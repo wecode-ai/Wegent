@@ -7,13 +7,8 @@ import { useEffect, useRef, useState } from 'react'
 import client, { ApiError } from '@/apis/client'
 import { knowledgePermissionApi } from '@/apis/knowledge-permission'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogDescription } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { useUser } from '@/features/common/UserContext'
 import { useTranslation } from '@/hooks/useTranslation'
 import { isManager } from '@/types/base-role'
@@ -111,7 +106,7 @@ function KnowledgeAccessSession(props: KnowledgeAccessDialogProps) {
         if (!open) props.onClose()
       }}
     >
-      <DialogContent
+      <DialogPanel
         onCloseAutoFocus={event => {
           event.preventDefault()
           if (props.restoreFocus) {
@@ -126,12 +121,10 @@ function KnowledgeAccessSession(props: KnowledgeAccessDialogProps) {
           className: 'min-h-11 min-w-11 flex items-center justify-center',
           'data-testid': 'close-knowledge-access',
         }}
+        heading={t('document.navigation.permissionDetails')}
+        headerClassName="pr-10 text-left"
+        headingClassName="text-lg font-semibold"
       >
-        <DialogHeader className="pr-10 text-left">
-          <DialogTitle className="text-lg font-semibold">
-            {t('document.navigation.permissionDetails')}
-          </DialogTitle>
-        </DialogHeader>
         <DialogDescription className="text-xs leading-relaxed text-text-muted">
           {t('document.navigation.permissionDescription')}
         </DialogDescription>
@@ -170,7 +163,7 @@ function KnowledgeAccessSession(props: KnowledgeAccessDialogProps) {
             }}
           />
         )}
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

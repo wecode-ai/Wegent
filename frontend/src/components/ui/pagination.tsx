@@ -6,13 +6,8 @@
 
 import { ChevronLeft, ChevronRight, MoreHorizontal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { useTranslation } from '@/hooks/useTranslation'
 
 interface PaginationProps {
@@ -171,22 +166,19 @@ export function Pagination({
       {showPageSizeSelector && onPageSizeChange && (
         <div className="flex items-center gap-2">
           <span className="text-xs text-text-muted">{t('document.pagination.pageSize')}</span>
-          <Select
+          <SelectField
             value={String(pageSize)}
             onValueChange={value => onPageSizeChange(Number(value))}
             disabled={disabled}
+            className="h-8 w-[72px] text-xs"
+            data-testid="pagination-page-size"
           >
-            <SelectTrigger className="h-8 w-[72px] text-xs" data-testid="pagination-page-size">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {pageSizeOptions.map(size => (
-                <SelectItem key={size} value={String(size)} className="text-xs">
-                  {size}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            {pageSizeOptions.map(size => (
+              <SelectItem key={size} value={String(size)} className="text-xs">
+                {size}
+              </SelectItem>
+            ))}
+          </SelectField>
         </div>
       )}
     </div>

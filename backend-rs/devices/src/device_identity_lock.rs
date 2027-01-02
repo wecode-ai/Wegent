@@ -150,9 +150,7 @@ fn release_outcome(released: i64) -> Result<(), RedisError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use brz_redis::{
-        EncodeRedisArg, EncodeRedisArgs, FromRedisBulk, FromRedisValue, RedisResult, RedisValues,
-    };
+    use brz_redis::{EncodeRedisArg, EncodeRedisArgs, FromRedisBulk, FromRedisValue, RedisResult};
 
     #[test]
     fn identity_lock_key_matches_the_source_prefix() {
@@ -180,6 +178,7 @@ mod tests {
     }
 
     impl Redis for LockRedis {
+        wegent_backend_test_support::redis_stubs!(mget, del_many, pfcount, hget, hmget);
         async fn get<K, R>(&self, _key: K) -> RedisResult<Option<R>>
         where
             K: EncodeRedisArg + Send,
@@ -230,49 +229,6 @@ mod tests {
             R: FromRedisValue + Send,
         {
             R::from_redis_value(&brz_redis::Value::Int(1))
-        }
-
-        async fn mget<K, R>(&self, _keys: K) -> RedisResult<Vec<Option<R>>>
-        where
-            K: EncodeRedisArgs + Send,
-            R: FromRedisBulk + Send,
-        {
-            Ok(Vec::new())
-        }
-
-        async fn del_many<K>(&self, _keys: K) -> RedisResult<i64>
-        where
-            K: EncodeRedisArgs + Send,
-        {
-            Ok(0)
-        }
-
-        async fn pfcount<K>(&self, _keys: K) -> RedisResult<i64>
-        where
-            K: EncodeRedisArgs + Send,
-        {
-            Ok(0)
-        }
-
-        async fn hget<K, F, R>(&self, _key: K, _field: F) -> RedisResult<Option<R>>
-        where
-            K: EncodeRedisArg + Send,
-            F: EncodeRedisArg + Send,
-            R: FromRedisBulk + Send,
-        {
-            Ok(None)
-        }
-
-        async fn hmget<K, F, R>(&self, _key: K, _fields: F) -> RedisResult<RedisValues<R>>
-        where
-            K: EncodeRedisArg + Send,
-            F: EncodeRedisArgs + Send,
-            R: FromRedisBulk + Send,
-        {
-            Err(brz_redis::RedisError::new(
-                brz_redis::ErrorKind::ClientError,
-                "stub does not serve HMGET",
-            ))
         }
     }
 

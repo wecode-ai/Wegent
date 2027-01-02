@@ -22,9 +22,11 @@
 use jsonwebtoken::{Algorithm, EncodingKey, Header};
 use serde::Serialize;
 
-use crate::auth::{SessionUser, UserRow};
+use crate::auth::UserRow;
 use crate::config::AuthConfig;
 use crate::http_compat::FastApiError;
+
+use wegent_identity::task_token::runtime_lifetime;
 
 /// `expires_delta_minutes = 1440` (24 hours) in `create_wegent_runtime_auth_token`.
 const EXPIRES_DELTA_MINUTES: i64 = 1440;
@@ -40,7 +42,7 @@ const TASK_TOKEN_TYPE: &str = "task_token";
 #[brz_http_server::post("/api/users/me/wegent-runtime-token")]
 async fn create_wegent_runtime_auth_token(
     #[inject(auth)] auth: &AuthConfig,
-    #[auth] user: SessionUser,
+    #[auth] user: wegent_identity::auth::DirectAccountSession,
 ) -> Result<WegentRuntimeAuthTokenResponse, FastApiError> {
     runtime_token_response(auth, &user.0)
 }
@@ -63,7 +65,7 @@ fn runtime_token_response(
         auth_token: create_task_token(config, user),
         // `token_type: str = "bearer"` (the model default).
         token_type: "bearer",
-        expires_in: EXPIRES_DELTA_MINUTES * 60,
+        expires_in: runtime_lifetime(EXPIRES_DELTA_MINUTES * 60),
     })
 }
 
@@ -91,7 +93,9 @@ struct TaskTokenClaims<'a> {
 /// `settings.SECRET_KEY` and `settings.ALGORITHM` (`AuthConfig`), the same
 /// material the session verifier accepts.
 fn create_task_token(config: &AuthConfig, user: &UserRow) -> String {
-    let exp = (chrono::Utc::now() + chrono::Duration::minutes(EXPIRES_DELTA_MINUTES)).timestamp();
+    let exp = (chrono::Utc::now()
+        + chrono::Duration::seconds(runtime_lifetime(EXPIRES_DELTA_MINUTES * 60)))
+    .timestamp();
     let claims = TaskTokenClaims {
         task_id: 0,
         subtask_id: 0,

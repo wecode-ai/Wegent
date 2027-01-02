@@ -6,6 +6,7 @@
 use super::{sql, subtask_column};
 use brz_mysql::{Json, MysqlResult, MysqlRow, MysqlTransaction};
 use serde_json::{Map, Value, json};
+use wegent_protocol::JsonFields;
 use wegent_task_store::task_store_pipeline::{
     PipelineStage, completed_bot_identity, member_bot_exists, pipeline_stage,
 };
@@ -139,15 +140,9 @@ async fn strategy_team<T: MysqlTransaction>(
     let Some(team_ref) = team_ref else {
         return Ok(None);
     };
-    let name = team_ref
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let namespace = team_ref
-        .get("namespace")
-        .and_then(Value::as_str)
-        .unwrap_or("default");
-    let Some(owner) = team_ref.get("user_id").and_then(Value::as_i64) else {
+    let name = team_ref.get_str("name").unwrap_or_default();
+    let namespace = team_ref.get_str("namespace").unwrap_or("default");
+    let Some(owner) = team_ref.get_i64("user_id") else {
         return Ok(None);
     };
     let team: Option<MysqlRow> = mysql

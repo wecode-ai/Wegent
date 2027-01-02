@@ -10,13 +10,8 @@ import { Card } from '@/components/ui/card'
 import { Tag } from '@/components/ui/tag'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import {
   UserIcon,
   PencilIcon,
@@ -29,24 +24,10 @@ import { ChevronLeftIcon, ChevronRightIcon } from '@heroicons/react/24/solid'
 import { Loader2, Puzzle } from 'lucide-react'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { adminApis, AdminUser, AdminUserCreate, AdminUserUpdate, UserRole } from '@/apis/admin'
 import UnifiedAddButton from '@/components/common/UnifiedAddButton'
 
@@ -269,8 +250,6 @@ const UserList: React.FC = () => {
       user_name: user.user_name,
       email: user.email || '',
       role: user.role,
-      auth_source:
-        user.auth_source === 'unknown' ? 'password' : (user.auth_source as 'password' | 'oidc'),
     })
     setIsEditDialogOpen(true)
   }
@@ -396,7 +375,7 @@ const UserList: React.FC = () => {
                     >
                       <PencilIcon className="w-4 h-4" />
                     </Button>
-                    {user.auth_source !== 'oidc' && (
+                    {user.auth_source !== 'oidc' && user.auth_source !== 'bot' && (
                       <Button
                         variant="ghost"
                         size="icon"
@@ -479,7 +458,12 @@ const UserList: React.FC = () => {
             )}
             {/* Add Button */}
             <div className="flex justify-center">
-              <UnifiedAddButton onClick={() => setIsCreateDialogOpen(true)}>
+              <UnifiedAddButton
+                onClick={() => {
+                  resetForm()
+                  setIsCreateDialogOpen(true)
+                }}
+              >
                 {t('admin:users.create_user')}
               </UnifiedAddButton>
             </div>
@@ -498,11 +482,10 @@ const UserList: React.FC = () => {
       )}
       {/* Create User Dialog */}
       <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t('admin:users.create_user')}</DialogTitle>
-            <DialogDescription>{t('admin:users.description')}</DialogDescription>
-          </DialogHeader>
+        <DialogPanel
+          heading={t('admin:users.create_user')}
+          description={t('admin:users.description')}
+        >
           <div className="space-y-4 py-4">
             <div className="space-y-2">
               <Label htmlFor="username">{t('admin:users.form.username')} *</Label>
@@ -515,20 +498,16 @@ const UserList: React.FC = () => {
             </div>
             <div className="space-y-2">
               <Label htmlFor="auth_source">{t('admin:users.form.auth_source')}</Label>
-              <Select
+              <SelectField
                 value={formData.auth_source}
                 onValueChange={value =>
                   setFormData({ ...formData, auth_source: value as 'password' | 'oidc' })
                 }
+                placeholder={t('admin:users.form.auth_source_select')}
               >
-                <SelectTrigger>
-                  <SelectValue placeholder={t('admin:users.form.auth_source_select')} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="password">{t('admin:users.auth_sources.password')}</SelectItem>
-                  <SelectItem value="oidc">{t('admin:users.auth_sources.oidc')}</SelectItem>
-                </SelectContent>
-              </Select>
+                <SelectItem value="password">{t('admin:users.auth_sources.password')}</SelectItem>
+                <SelectItem value="oidc">{t('admin:users.auth_sources.oidc')}</SelectItem>
+              </SelectField>
             </div>
             {formData.auth_source === 'password' && (
               <div className="space-y-2">
@@ -554,18 +533,14 @@ const UserList: React.FC = () => {
             </div>
             <div className="space-y-2">
               <Label htmlFor="role">{t('admin:users.form.role')}</Label>
-              <Select
+              <SelectField
                 value={formData.role}
                 onValueChange={value => setFormData({ ...formData, role: value as UserRole })}
+                placeholder={t('admin:users.form.role_select')}
               >
-                <SelectTrigger>
-                  <SelectValue placeholder={t('admin:users.form.role_select')} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="user">{t('admin:users.roles.user')}</SelectItem>
-                  <SelectItem value="admin">{t('admin:users.roles.admin')}</SelectItem>
-                </SelectContent>
-              </Select>
+                <SelectItem value="user">{t('admin:users.roles.user')}</SelectItem>
+                <SelectItem value="admin">{t('admin:users.roles.admin')}</SelectItem>
+              </SelectField>
             </div>
           </div>
           <DialogFooter>
@@ -577,20 +552,18 @@ const UserList: React.FC = () => {
               {t('admin:common.create')}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       {/* Edit User Dialog */}
       <Dialog open={isEditDialogOpen} onOpenChange={setIsEditDialogOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t('admin:users.edit_user')}</DialogTitle>
-          </DialogHeader>
+        <DialogPanel heading={t('admin:users.edit_user')}>
           <div className="space-y-4 py-4">
             <div className="space-y-2">
               <Label htmlFor="edit-username">{t('admin:users.form.username')}</Label>
               <Input
                 id="edit-username"
+                disabled={selectedUser?.auth_source === 'bot'}
                 value={formData.user_name}
                 onChange={e => setFormData({ ...formData, user_name: e.target.value })}
                 placeholder={t('admin:users.form.username_placeholder')}
@@ -608,18 +581,15 @@ const UserList: React.FC = () => {
             </div>
             <div className="space-y-2">
               <Label htmlFor="edit-role">{t('admin:users.form.role')}</Label>
-              <Select
+              <SelectField
+                disabled={selectedUser?.auth_source === 'bot'}
                 value={formData.role}
                 onValueChange={value => setFormData({ ...formData, role: value as UserRole })}
+                placeholder={t('admin:users.form.role_select')}
               >
-                <SelectTrigger>
-                  <SelectValue placeholder={t('admin:users.form.role_select')} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="user">{t('admin:users.roles.user')}</SelectItem>
-                  <SelectItem value="admin">{t('admin:users.roles.admin')}</SelectItem>
-                </SelectContent>
-              </Select>
+                <SelectItem value="user">{t('admin:users.roles.user')}</SelectItem>
+                <SelectItem value="admin">{t('admin:users.roles.admin')}</SelectItem>
+              </SelectField>
             </div>
           </div>
           <DialogFooter>
@@ -631,18 +601,17 @@ const UserList: React.FC = () => {
               {t('common:actions.save')}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       {/* Reset Password Dialog */}
       <Dialog open={isResetPasswordDialogOpen} onOpenChange={setIsResetPasswordDialogOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t('admin:users.confirm.reset_password_title')}</DialogTitle>
-            <DialogDescription>
-              {t('admin:users.confirm.reset_password_message', { name: selectedUser?.user_name })}
-            </DialogDescription>
-          </DialogHeader>
+        <DialogPanel
+          heading={t('admin:users.confirm.reset_password_title')}
+          description={t('admin:users.confirm.reset_password_message', {
+            name: selectedUser?.user_name,
+          })}
+        >
           <div className="space-y-4 py-4">
             <div className="space-y-2">
               <Label htmlFor="new-password">{t('admin:users.form.new_password')}</Label>
@@ -664,26 +633,21 @@ const UserList: React.FC = () => {
               {t('common:actions.reset')}
             </Button>
           </DialogFooter>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       {/* Delete Confirmation Dialog */}
-      <AlertDialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('admin:users.confirm.delete_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('admin:users.confirm.delete_message', { name: selectedUser?.user_name })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction onClick={handleDeleteUser} className="bg-error hover:bg-error/90">
-              {t('common:actions.delete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmationDialog
+        open={isDeleteDialogOpen}
+        onOpenChange={setIsDeleteDialogOpen}
+        title={t('admin:users.confirm.delete_title')}
+        description={t('admin:users.confirm.delete_message', { name: selectedUser?.user_name })}
+      >
+        <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+        <AlertDialogAction onClick={handleDeleteUser} className="bg-error hover:bg-error/90">
+          {t('common:actions.delete')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
     </div>
   )
 }

@@ -6,6 +6,7 @@
 
 use brz_mysql::{MysqlResult, MysqlTransaction};
 use serde_json::{Value, json};
+use wegent_protocol::JsonFields;
 
 use super::super::{
     execution_conversation_task_id, execution_executor_type, execution_runtime_selection,
@@ -163,8 +164,7 @@ pub async fn open_accepted_activity<T: MysqlTransaction>(
         }
         if !metadata.contains_key("run_id") {
             let active_ai_run_id = origin
-                .get("run_id")
-                .and_then(Value::as_str)
+                .get_str("run_id")
                 .filter(|run_id| !run_id.is_empty())
                 .or_else(|| {
                     issue
@@ -172,11 +172,10 @@ pub async fn open_accepted_activity<T: MysqlTransaction>(
                         .and_then(|issue| issue.metadata.0.get("ai_state"))
                         .filter(|state| {
                             matches!(
-                                state.get("status").and_then(Value::as_str),
+                                state.get_str("status"),
                                 Some("running" | "pending" | "queued")
                             ) && state
-                                .get("runtime_task_id")
-                                .and_then(Value::as_str)
+                                .get_str("runtime_task_id")
                                 .is_none_or(|task_id| task_id.is_empty() || task_id == conversation)
                         })
                         .and_then(|state| state.get("run_id"))

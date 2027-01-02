@@ -260,10 +260,7 @@ pub(super) fn pending(source: &Value, state: &Value) -> bool {
 }
 
 fn denied() -> AppIpcError {
-    AppIpcError::new(
-        "permission_denied",
-        "Connector watch requires the owning assistant and account",
-    )
+    AppIpcError::permission_denied("Connector watch requires the owning assistant and account")
 }
 
 fn configuration_changed() -> AppIpcError {

@@ -9,7 +9,7 @@ use crate::resource_library_listings::{
 };
 use crate::skills::{sanitize_source, update::require_manageable};
 use crate::{ResourceLibraryState, auth::SessionUser, http_compat::FastApiError};
-use brz_http_server::{Query, StatusCode};
+use brz_http_server::Query;
 use brz_mysql::{FromMysqlRow, Json};
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
@@ -73,8 +73,7 @@ async fn get_skill_for_edit(
     )
     .await?;
     if row.user_id == 0 {
-        return Err(FastApiError::detail(
-            StatusCode::FORBIDDEN,
+        return Err(FastApiError::forbidden(
             "System skills use public management",
         ));
     }
@@ -174,10 +173,10 @@ async fn invoke_skill(
                 .prompt
                 .filter(|p| !p.is_empty())
                 .ok_or_else(|| {
-                    FastApiError::detail(
-                        StatusCode::BAD_REQUEST,
-                        format!("Skill '{}' has no prompt content", body.skill_name),
-                    )
+                    FastApiError::bad_request(format!(
+                        "Skill '{}' has no prompt content",
+                        body.skill_name
+                    ))
                 })?;
             return Ok(InvokeSkillResponse { prompt });
         }
@@ -248,10 +247,7 @@ async fn list_public_skills(
     let skip = query.skip.unwrap_or(0);
     let limit = query.limit.unwrap_or(100);
     if skip < 0 || !(1..=100).contains(&limit) {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid pagination",
-        ));
+        return Err(FastApiError::unprocessable_entity("Invalid pagination"));
     }
     let defaults = default_skill_ids_for_user(state, i64::from(user.id))
         .await

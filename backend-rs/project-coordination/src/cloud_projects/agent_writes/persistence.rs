@@ -57,10 +57,7 @@ pub(super) async fn existing(
         ));
     }
     if agent.version != input.version {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            "Project chat AI changed",
-        ));
+        return Err(FastApiError::conflict("Project chat AI changed"));
     }
     if agent.created_by_user_id != Some(user) {
         let can_edit = agent.bot_config().wegent_team_id().is_none()

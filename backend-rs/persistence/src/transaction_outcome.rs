@@ -350,8 +350,8 @@ mod tests {
     use wegent_http_compat::FastApiError;
 
     use brz_mysql::{
-        FromMysqlRow, Mysql, MysqlArgs, MysqlExecution, MysqlResult, MysqlRouteKey, MysqlRouting,
-        MysqlService, MysqlTransaction,
+        Mysql, MysqlArgs, MysqlExecution, MysqlResult, MysqlRouteKey, MysqlRouting, MysqlService,
+        MysqlTransaction,
     };
 
     #[test]
@@ -384,6 +384,14 @@ mod tests {
     struct RecordingTransaction;
 
     impl Mysql for RecordingMysql {
+        wegent_backend_test_support::mysql_read_stubs! {
+            shared;
+            fetch_optional => Ok(None),
+            fetch_all => Ok(Vec::new()),
+            fetch_one => Err(MysqlError::RowNotFound),
+            fetch => futures_util::stream::empty(),
+        }
+
         type Transaction = RecordingTransaction;
 
         fn with_route<R: MysqlRouting + 'static>(&self, _: R) -> MysqlService {
@@ -392,24 +400,6 @@ mod tests {
 
         fn route<K: MysqlRouteKey>(&self, _: K) -> Self {
             self.clone()
-        }
-
-        async fn fetch_optional<S, A, T>(&self, _: S, _: A) -> MysqlResult<Option<T>>
-        where
-            S: AsRef<str> + Send,
-            A: MysqlArgs + Send,
-            T: FromMysqlRow + Send,
-        {
-            Ok(None)
-        }
-
-        async fn fetch_all<S, A, T>(&self, _: S, _: A) -> MysqlResult<Vec<T>>
-        where
-            S: AsRef<str> + Send,
-            A: MysqlArgs + Send,
-            T: FromMysqlRow + Send,
-        {
-            Ok(Vec::new())
         }
 
         async fn execute<S, A>(&self, _: S, _: A) -> MysqlResult<MysqlExecution>
@@ -421,28 +411,6 @@ mod tests {
                 rows_affected: 0,
                 last_insert_id: 0,
             })
-        }
-
-        async fn fetch_one<S, A, T>(&self, _: S, _: A) -> MysqlResult<T>
-        where
-            S: AsRef<str> + Send,
-            A: MysqlArgs + Send,
-            T: FromMysqlRow + Send,
-        {
-            Err(MysqlError::RowNotFound)
-        }
-
-        fn fetch<'a, S, A, T>(
-            &'a self,
-            _: S,
-            _: A,
-        ) -> impl futures_util::Stream<Item = MysqlResult<T>> + Send + 'a
-        where
-            S: AsRef<str> + Send + 'a,
-            A: MysqlArgs + Send + 'a,
-            T: FromMysqlRow + Send + 'a,
-        {
-            futures_util::stream::empty()
         }
 
         async fn with_transaction<T, F>(&self, operation: F) -> MysqlResult<T>
@@ -464,6 +432,14 @@ mod tests {
     }
 
     impl MysqlTransaction for RecordingTransaction {
+        wegent_backend_test_support::mysql_read_stubs! {
+            transaction;
+            fetch_optional => Ok(None),
+            fetch_one => Err(MysqlError::RowNotFound),
+            fetch => futures_util::stream::empty(),
+            fetch_all => Ok(Vec::new()),
+        }
+
         async fn execute<S, A>(&mut self, _: S, _: A) -> MysqlResult<MysqlExecution>
         where
             S: AsRef<str> + Send,
@@ -473,46 +449,6 @@ mod tests {
                 rows_affected: 0,
                 last_insert_id: 0,
             })
-        }
-
-        async fn fetch_optional<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<Option<T>>
-        where
-            S: AsRef<str> + Send,
-            A: MysqlArgs + Send,
-            T: FromMysqlRow + Send,
-        {
-            Ok(None)
-        }
-
-        async fn fetch_one<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<T>
-        where
-            S: AsRef<str> + Send,
-            A: MysqlArgs + Send,
-            T: FromMysqlRow + Send,
-        {
-            Err(MysqlError::RowNotFound)
-        }
-
-        fn fetch<'a, S, A, T>(
-            &'a mut self,
-            _: S,
-            _: A,
-        ) -> impl futures_util::Stream<Item = MysqlResult<T>> + Send + 'a
-        where
-            S: AsRef<str> + Send + 'a,
-            A: MysqlArgs + Send + 'a,
-            T: FromMysqlRow + Send + 'a,
-        {
-            futures_util::stream::empty()
-        }
-
-        async fn fetch_all<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<Vec<T>>
-        where
-            S: AsRef<str> + Send,
-            A: MysqlArgs + Send,
-            T: FromMysqlRow + Send,
-        {
-            Ok(Vec::new())
         }
     }
 

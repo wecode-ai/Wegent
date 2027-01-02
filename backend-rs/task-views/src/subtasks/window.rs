@@ -24,7 +24,7 @@ pub(super) struct Cursor {
 }
 
 pub(super) fn invalid(reason: &str) -> FastApiError {
-    FastApiError::detail(brz_http_server::StatusCode::UNPROCESSABLE_ENTITY, reason)
+    FastApiError::unprocessable_entity(reason)
 }
 
 impl Cursor {

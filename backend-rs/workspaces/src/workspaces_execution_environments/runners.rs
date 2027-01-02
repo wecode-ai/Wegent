@@ -38,8 +38,7 @@ async fn machine(tx: &mut impl MysqlTransaction, workspace: i64) -> Result<i64, 
         .map_err(internal_error)?;
     if let Some((id, source)) = principal {
         if source.as_deref() != Some("runner") {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
+            return Err(FastApiError::conflict(
                 "Workspace machine identity conflicts with an existing account",
             ));
         }
@@ -60,9 +59,7 @@ async fn register_runner(
     let display = body["name"]
         .as_str()
         .filter(|v| (1..=100).contains(&v.chars().count()))
-        .ok_or_else(|| {
-            FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid runner name")
-        })?;
+        .ok_or_else(|| FastApiError::unprocessable_entity("Invalid runner name"))?;
     let mut bytes = [0; 32];
     getrandom::getrandom(&mut bytes).map_err(|_| FastApiError::internal())?;
     let secret = URL_SAFE_NO_PAD.encode(bytes);

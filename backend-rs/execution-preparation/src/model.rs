@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! `parse_model_string` (`app/services/openapi/helpers.py`).
-use brz_http_server::StatusCode;
 
 use crate::http_compat::FastApiError;
 
@@ -21,13 +20,10 @@ pub struct ModelString {
 pub fn parse_model_string(model: &str) -> Result<ModelString, FastApiError> {
     let parts: Vec<&str> = model.split('#').collect();
     if parts.len() < 2 {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!(
-                "Invalid model format: '{model}'. Expected format: \
+        return Err(FastApiError::bad_request(format!(
+            "Invalid model format: '{model}'. Expected format: \
                  'namespace#team_name' or 'namespace#team_name#model_id'"
-            ),
-        ));
+        )));
     }
     Ok(ModelString {
         namespace: parts[0].to_string(),
@@ -39,6 +35,7 @@ pub fn parse_model_string(model: &str) -> Result<ModelString, FastApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[test]
     fn parses_the_recorded_model_string() {

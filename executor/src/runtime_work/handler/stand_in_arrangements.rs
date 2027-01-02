@@ -276,8 +276,7 @@ impl RuntimeWorkRpcHandler {
             .ok_or_else(|| arrangement_error("Missing arrangement snapshot"))?;
         // The store also requires an exact match with the persisted snapshot.
         if matches!(scope, ArrangementScope::Only(_)) && !id.starts_with(SCOPED_SNAPSHOT_PREFIX) {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Expected a scoped arrangement snapshot",
             ));
         }

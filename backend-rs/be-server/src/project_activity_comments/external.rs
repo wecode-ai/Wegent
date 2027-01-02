@@ -50,10 +50,9 @@ impl ExternalIssue<'_> {
 
 fn recipient_error(error: FastApiError) -> FastApiError {
     match error.status() {
-        StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Mentioned user cannot view this issue",
-        ),
+        StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => {
+            FastApiError::unprocessable_entity("Mentioned user cannot view this issue")
+        }
         _ => error,
     }
 }

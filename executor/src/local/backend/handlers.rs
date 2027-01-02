@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use wegent_protocol::JsonFields;
 
 impl<T, R> LocalBackendRunner<T, R>
 where
@@ -211,7 +212,7 @@ where
             let pages = Arc::clone(&pages);
             let command_handler = Arc::clone(&command_handler);
             Box::pin(async move {
-                if let Some(command_key) = payload.get("command_key").and_then(Value::as_str) {
+                if let Some(command_key) = payload.get_str("command_key") {
                     if crate::local::git_commands::review::supports(command_key)
                         && matches!(payload["args"][0].as_str(), Some("summary" | "file"))
                     {
@@ -266,8 +267,7 @@ where
                     }
                     if command_key == "environment_prepare" {
                         let args = payload
-                            .get("args")
-                            .and_then(Value::as_array)
+                            .get_array("args")
                             .map(|items| {
                                 items
                                     .iter()
@@ -276,10 +276,7 @@ where
                                     .collect::<Vec<_>>()
                             })
                             .unwrap_or_default();
-                        let timeout_seconds = payload
-                            .get("timeout_seconds")
-                            .and_then(Value::as_f64)
-                            .unwrap_or(60.0);
+                        let timeout_seconds = payload.get_f64("timeout_seconds").unwrap_or(60.0);
                         let result = execute_environment_prepare(&args, timeout_seconds).await;
                         return Some(serde_json::to_value(result).unwrap_or_else(
                             |error| json!({"success": false, "error": error.to_string()}),
@@ -292,8 +289,7 @@ where
                             .and_then(Value::as_str)
                             .map(str::to_owned);
                         let args = payload
-                            .get("args")
-                            .and_then(Value::as_array)
+                            .get_array("args")
                             .map(|items| {
                                 items
                                     .iter()
@@ -337,11 +333,7 @@ where
             let connection_snapshot = Arc::clone(&connection_snapshot);
             let remote_task_access = remote_task_access.clone();
             Box::pin(async move {
-                let method = payload
-                    .get("method")
-                    .and_then(Value::as_str)
-                    .unwrap_or("<missing>")
-                    .to_owned();
+                let method = payload.get_str("method").unwrap_or("<missing>").to_owned();
                 if method.starts_with("runtime.runner.acp_provider.") {
                     return Some(runtime_error_response(AppIpcError::new(
                         "forbidden",
@@ -384,8 +376,7 @@ where
                     return Some(store.resume(cursor));
                 }
                 let request_id = payload
-                    .get("request_id")
-                    .and_then(Value::as_str)
+                    .get_str("request_id")
                     .filter(|value| !value.trim().is_empty())
                     .unwrap_or("-")
                     .to_owned();
@@ -405,7 +396,14 @@ where
                         ) || (method == "runtime.tasks.send"
                             && payload.get("personalRuntimeContinuationUserId").is_some()));
                     let compiled = payload.get("compiledContinuation").is_some();
-                    let result = if role_result
+                    let result = if method == "runtime.plugin.active" {
+                        let active = super::socket_transport::inbound_socket_binding().is_some()
+                            && crate::plugin_account_auth::broker::runtime::active(
+                                &payload["payload"],
+                            )
+                            .unwrap_or(false);
+                        Ok(serde_json::json!({"active":active}))
+                    } else if role_result
                         || method == "runtime.a2a.turn"
                         || method == "runtime.codex.auth.replace"
                         || control
@@ -463,8 +461,7 @@ where
                                     }
                                 }
                             }
-                            None => Err(AppIpcError::new(
-                                "permission_denied",
+                            None => Err(AppIpcError::permission_denied(
                                 "A current device connection is required",
                             )),
                         }
@@ -479,10 +476,7 @@ where
                     ))
                 };
                 // Successful RPC methods may return an accepted/status projection.
-                let logical_success = response
-                    .get("success")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
+                let logical_success = response.get_bool("success").unwrap_or(true);
                 let logical_error = response.get("error").cloned();
                 let logical_error_code = response.get("code").cloned();
                 let response = encoder.encode(response, transfer.as_ref()).await;
@@ -494,8 +488,7 @@ where
                         (
                             "ok",
                             response
-                                .get("success")
-                                .and_then(Value::as_bool)
+                                .get_bool("success")
                                 .unwrap_or(logical_success)
                                 .to_string(),
                         ),
@@ -564,11 +557,7 @@ where
                     "device capability sync started",
                     &[(
                         "mode",
-                        payload
-                            .get("mode")
-                            .and_then(Value::as_str)
-                            .unwrap_or("merge")
-                            .to_owned(),
+                        payload.get_str("mode").unwrap_or("merge").to_owned(),
                     )],
                 ));
                 let response = match capability_sync_handler {
@@ -591,7 +580,7 @@ where
                         "error": "Capability sync handler is not available",
                     }),
                 };
-                if response.get("success").and_then(Value::as_bool) == Some(true) {
+                if response.get_bool("success") == Some(true) {
                     connector_sync_trigger.notify_one();
                 }
                 log_capability_sync_items(&response, "skills", "skill");
@@ -602,11 +591,7 @@ where
                         ("elapsed_ms", started_at.elapsed().as_millis().to_string()),
                         (
                             "ok",
-                            response
-                                .get("success")
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false)
-                                .to_string(),
+                            response.get_bool("success").unwrap_or(false).to_string(),
                         ),
                         (
                             "error",
@@ -660,11 +645,7 @@ where
                     return Some(json!({"success": false, "error": "session_id is required"}));
                 };
                 let consumer_id = value_string(payload.get("consumer_id"));
-                let Some(data) = payload
-                    .get("data")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                else {
+                let Some(data) = payload.get_str("data").map(str::to_owned) else {
                     return Some(json!({"success": false, "error": "data is required"}));
                 };
                 let result = handler
@@ -890,44 +871,26 @@ pub(super) fn log_capability_sync_items(response: &Value, field: &str, capabilit
         return;
     };
     for item in items {
-        let status = item
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown");
+        let status = item.get_str("status").unwrap_or("unknown");
         let fields = [
             ("type", capability_type.to_owned()),
             (
                 "id",
                 item.get("id").map(Value::to_string).unwrap_or_default(),
             ),
-            (
-                "name",
-                item.get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-            ),
+            ("name", item.get_str("name").unwrap_or_default().to_owned()),
             ("status", status.to_owned()),
             (
                 "stage",
-                item.get("stage")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
+                item.get_str("stage").unwrap_or_default().to_owned(),
             ),
             (
                 "error_code",
-                item.get("error_code")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
+                item.get_str("error_code").unwrap_or_default().to_owned(),
             ),
             (
                 "error",
-                item.get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
+                item.get_str("error").unwrap_or_default().to_owned(),
             ),
         ];
         if status == "failed" || status == "error" {

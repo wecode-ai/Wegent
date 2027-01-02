@@ -17,17 +17,6 @@ export interface TodoWorkType {
   defaultAssignee: TodoPrincipal
 }
 
-export interface TodoWorkflowStatus {
-  key: TodoViewState
-  name: string
-}
-
-export interface TodoWorkflowConfig {
-  version: 1
-  statuses: TodoWorkflowStatus[]
-  workTypes: TodoWorkType[]
-}
-
 export interface LocalWorkItem {
   id: string
   projectId: number
@@ -61,7 +50,6 @@ export interface TodoWorkItemEvent {
 }
 
 const STORE_PREFIX = 'wework:todo:work-items'
-const WORKFLOW_PREFIX = 'wework:todo:workflow'
 
 function scope(userId: number | undefined): string {
   return String(userId ?? 'local').replace(/[^a-zA-Z0-9_-]/g, '_')
@@ -141,11 +129,6 @@ export async function hydrateLocalWorkItems(userId: number | undefined): Promise
   return loadLocalWorkItems(userId)
 }
 
-export function saveLocalWorkItems(userId: number | undefined, items: LocalWorkItem[]): void {
-  const contents = JSON.stringify(items)
-  window.localStorage.setItem(storageKey(userId), contents)
-}
-
 export function createLocalWorkItemId(): string {
   return (
     globalThis.crypto?.randomUUID?.() ?? `todo-${Date.now()}-${Math.random().toString(36).slice(2)}`
@@ -171,8 +154,4 @@ function normalizeWorkItem(item: LocalWorkItem): LocalWorkItem {
         }
       : undefined,
   }
-}
-
-export function saveTodoWorkflow(projectId: number, config: TodoWorkflowConfig): void {
-  window.localStorage.setItem(`${WORKFLOW_PREFIX}:${projectId}`, JSON.stringify(config))
 }

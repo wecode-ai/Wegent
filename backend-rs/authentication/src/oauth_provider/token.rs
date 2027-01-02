@@ -3,6 +3,7 @@
 
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use brz_http_server::Response;
 use brz_mysql::MysqlTransaction;
 use std::collections::BTreeMap;
 use wegent_backend_persistence::transaction_outcome::{Completion, run};
@@ -14,19 +15,14 @@ pub(super) fn invalid_grant(message: &str) -> FastApiError {
     Failure::new(StatusCode::BAD_REQUEST, "invalid_grant", message).response()
 }
 
-async fn form(content_type: &str, body: &[u8]) -> Result<Form> {
+async fn form(content_type: &str, body: &[u8], required: &str) -> Result<Form> {
     let mime = content_type.split(';').next().unwrap_or_default().trim();
     let mut form: Form = if mime.eq_ignore_ascii_case("application/x-www-form-urlencoded") {
         url::form_urlencoded::parse(body)
             .map(|(k, v)| (k.into_owned(), v.into_owned()))
             .collect()
     } else if mime.eq_ignore_ascii_case("multipart/form-data") {
-        let malformed = || {
-            FastApiError::detail(
-                StatusCode::BAD_REQUEST,
-                "There was an error parsing the body",
-            )
-        };
+        let malformed = || FastApiError::bad_request("There was an error parsing the body");
         let data: brz_http_server::Multipart =
             brz_http_server::__private::multipart(body, Some(content_type.as_bytes()))
                 .await
@@ -36,9 +32,9 @@ async fn form(content_type: &str, body: &[u8]) -> Result<Form> {
         Form::new()
     };
     form.retain(|_, v| !v.is_empty());
-    if !form.contains_key("grant_type") {
+    if !form.contains_key(required) {
         return Err(FastApiError::request_validation(
-            json!([{"type":"missing","loc":["body","grant_type"],"msg":"Field required","input":null}]),
+            json!([{"type":"missing","loc":["body",required],"msg":"Field required","input":null}]),
         ));
     }
     Ok(form)
@@ -105,21 +101,10 @@ fn grant(fields: &Form) -> Result<Grant<'_>> {
     }
 }
 
-#[brz_http_server::post("/api/external/oauth/token",access=public,api_log=false)]
-async fn token(
-    #[inject(mysql)] mysql: &MysqlService,
-    #[inject(redis)] redis: &Option<RedisService>,
-    #[header("authorization")] auth: Option<&str>,
-    #[header("content-type")] content_type: Option<&str>,
-    body: &[u8],
-) -> Result<HttpResponse<Value>> {
-    let mut fields = form(content_type.unwrap_or_default(), body).await?;
-    let (id, secret) = credentials(auth.unwrap_or_default(), &mut fields)?;
-    let grant = grant(&fields)?;
-    let entry = registration(mysql, &id).await?;
+fn authenticate<'a>(entry: &'a Registration, secret: Option<&str>) -> Result<&'a Issuer> {
     let issuer = entry.validated_issuer().map_err(Failure::response)?;
     if matches!(entry.client.client_type, ClientType::Confidential) {
-        let actual = hex_sha256(secret.as_deref().unwrap_or_default().as_bytes());
+        let actual = hex_sha256(secret.unwrap_or_default().as_bytes());
         let expected = entry
             .client
             .client_secret_hash
@@ -129,6 +114,56 @@ async fn token(
             return Err(invalid_client("Client authentication failed"));
         }
     }
+    Ok(issuer)
+}
+
+#[brz_http_server::post("/api/external/oauth/revoke",access=public,api_log=false)]
+async fn revoke(
+    #[inject(mysql)] mysql: &MysqlService,
+    #[header("authorization")] auth: Option<&str>,
+    #[header("content-type")] content_type: Option<&str>,
+    body: &[u8],
+) -> Result<Response> {
+    let mut fields = form(content_type.unwrap_or_default(), body, "token").await?;
+    let (id, secret) = credentials(auth.unwrap_or_default(), &mut fields)?;
+    if fields.get("token_type_hint").map(String::as_str) == Some("access_token") {
+        return Err(Failure::new(
+            StatusCode::BAD_REQUEST,
+            "unsupported_token_type",
+            "Access token revocation is not supported",
+        )
+        .response());
+    }
+    let entry = registration(mysql, &id).await?;
+    authenticate(&entry, secret.as_deref())?;
+    // A rotated token still identifies its family. Unknown or foreign tokens match no rows.
+    mysql
+        .execute(
+            "UPDATE oauth_refresh_tokens AS target
+         JOIN oauth_refresh_tokens AS presented ON presented.family_id=target.family_id
+         SET target.revoked_at=UTC_TIMESTAMP()
+         WHERE presented.token_hash=? AND presented.client_kind_id=?
+         AND target.revoked_at='1970-01-01 00:00:00'",
+            (hex_sha256(fields["token"].as_bytes()), entry.id),
+        )
+        .await
+        .map_err(internal)?;
+    Ok(Response::empty(StatusCode::OK))
+}
+
+#[brz_http_server::post("/api/external/oauth/token",access=public,api_log=false)]
+async fn token(
+    #[inject(mysql)] mysql: &MysqlService,
+    #[inject(redis)] redis: &Option<RedisService>,
+    #[header("authorization")] auth: Option<&str>,
+    #[header("content-type")] content_type: Option<&str>,
+    body: &[u8],
+) -> Result<HttpResponse<Value>> {
+    let mut fields = form(content_type.unwrap_or_default(), body, "grant_type").await?;
+    let (id, secret) = credentials(auth.unwrap_or_default(), &mut fields)?;
+    let grant = grant(&fields)?;
+    let entry = registration(mysql, &id).await?;
+    let issuer = authenticate(&entry, secret.as_deref())?;
     let pair = match grant {
         Grant::Code(code, uri, verifier) => {
             let user = authorization::redeem(redis.as_ref(), entry.id, code, uri, verifier).await?;
@@ -249,6 +284,7 @@ mod tests {
         let mut fields = form(
             "application/x-www-form-urlencoded; charset=utf-8",
             b"grant_type=refresh_token&client_id=example",
+            "grant_type",
         )
         .await
         .unwrap();

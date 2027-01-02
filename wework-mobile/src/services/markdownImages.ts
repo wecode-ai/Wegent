@@ -22,14 +22,20 @@ export function resolveMarkdownResource(
 // Timeline attachments, Markdown images and visualizations share one queue.
 export function createBoundedImageLoader(
   store: MobileFileStore,
-  enqueue = createMarkdownReadQueue()
+  enqueue = createMarkdownReadQueue(),
+  accessRevision: (request: MobileFileRequest) => number = () => 0
 ) {
   const pending = new Map<string, ReturnType<typeof start>>()
 
-  function start(key: string, request: MobileFileRequest) {
+  function start(key: string, request: MobileFileRequest, revision: number) {
     const controller = new AbortController()
     const readers = { count: 0, lease: undefined as MobileFileLease | undefined }
+    function checkAccess() {
+      if (accessRevision(request) !== revision) throw new Error('此设备的文件访问权限已失效')
+    }
     const read = enqueue(controller.signal, async () => {
+      // Store invalidation cannot see requests still waiting for a queue slot.
+      checkAccess()
       const lease = await store.acquire(request, {
         signal: controller.signal,
         complete: true,
@@ -46,7 +52,7 @@ export function createBoundedImageLoader(
     }).finally(() => {
       if (pending.get(key)?.controller === controller) pending.delete(key)
     })
-    const entry = { controller, read, readers }
+    const entry = { controller, read, readers, revision, checkAccess }
     pending.set(key, entry)
     return entry
   }
@@ -55,24 +61,28 @@ export function createBoundedImageLoader(
   return async (request: MobileFileRequest, signal: AbortSignal): Promise<MobileFileLease> => {
     throwIfAborted(signal)
     const key = mobileFileKey(request)
-    const entry = pending.get(key) ?? start(key, request)
+    const revision = accessRevision(request)
+    const current = pending.get(key)
+    const entry = current?.revision === revision ? current : start(key, request, revision)
     entry.readers.count++
     let released = false
     const release = () => {
       if (released) return
       released = true
       if (--entry.readers.count) return
-      if (pending.get(key) === entry) {
-        pending.delete(key)
-        entry.controller.abort()
-      }
+      if (pending.get(key) === entry) pending.delete(key)
+      if (!entry.readers.lease) entry.controller.abort()
       entry.readers.lease?.release()
     }
     signal.addEventListener('abort', release, { once: true })
     try {
       const lease = await entry.read
       throwIfAborted(signal)
+      entry.checkAccess()
       return { ...lease, release }
+    } catch (error) {
+      release()
+      throw error
     } finally {
       signal.removeEventListener('abort', release)
     }

@@ -3,7 +3,9 @@
 
 use super::*;
 use base64::Engine as _;
+use brz_http_server::StatusCode;
 use serde_json::json;
+use std::time::Duration;
 
 fn config() -> wegent_backend_config::AuthConfig {
     wegent_backend_config::AuthConfig {
@@ -494,35 +496,51 @@ async fn spawn_mock_manager(
     headers: &'static str,
     body: &'static str,
 ) -> (std::net::SocketAddr, tokio::sync::oneshot::Receiver<String>) {
+    let (address, [rx]) = spawn_manager_responses([(status, headers, body)]).await;
+    (address, rx)
+}
+
+async fn spawn_manager_responses<const N: usize>(
+    responses: [(u16, &'static str, &'static str); N],
+) -> (
+    std::net::SocketAddr,
+    [tokio::sync::oneshot::Receiver<String>; N],
+) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut senders = Vec::new();
+    let rx = std::array::from_fn(|_| {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        senders.push(tx);
+        rx
+    });
     tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut request = Vec::new();
-        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-            let mut buffer = [0; 2048];
-            let count = socket.read(&mut buffer).await.unwrap();
-            if count == 0 {
-                break;
+        for ((status, headers, body), tx) in responses.into_iter().zip(senders) {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let mut buffer = [0; 2048];
+                let count = socket.read(&mut buffer).await.unwrap();
+                if count == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..count]);
             }
-            request.extend_from_slice(&buffer[..count]);
+            let request_text = String::from_utf8_lossy(&request);
+            let first_line = request_text.lines().next().unwrap_or_default().to_owned();
+            let _ = tx.send(first_line);
+            let response = format!(
+                "HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
         }
-        let request_text = String::from_utf8_lossy(&request);
-        let first_line = request_text.lines().next().unwrap_or_default().to_owned();
-        let _ = tx.send(first_line);
-        let response = format!(
-            "HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n{body}",
-            body.len()
-        );
-        let _ = socket.write_all(response.as_bytes()).await;
     });
     (address, rx)
 }
 
-#[tokio::test]
-async fn workspace_root_and_executor_file_proxy_via_executor_manager() {
+fn manager_fixture() -> (DeviceArtifactState, models::Source) {
     let mysql =
         brz_mysql::MysqlService::connect_lazy("mysql://test:test@127.0.0.1:1/test").unwrap();
     let state = DeviceArtifactState {
@@ -541,6 +559,149 @@ async fn workspace_root_and_executor_file_proxy_via_executor_manager() {
         workspace_root: "/workspace/42".into(),
         workspace_binding_id: "b".repeat(64),
     };
+    (state, source)
+}
+
+#[tokio::test]
+async fn cloud_subscription_validates_the_binding_and_reads_the_snapshot_in_one_request() {
+    use sha2::{Digest, Sha256};
+
+    let (state, mut source) = manager_fixture();
+    source.workspace_root.clear();
+    let report = "report";
+    let mut payload = request();
+    payload["relative_path"] = json!("outputs/report.md");
+    payload["file_size"] = json!(report.len());
+    payload["sha256"] = json!(format!("{:x}", Sha256::digest(report.as_bytes())));
+    let mut declaration = models::DeclareRequest::validated(payload).unwrap();
+
+    // The single-use server only returns file bytes; a separate root lookup cannot succeed.
+    let (addr, rx) =
+        spawn_mock_manager(200, "Content-Type: application/octet-stream\r\n", report).await;
+    let snapshot = source::cloud_declaration(
+        &state,
+        &format!("http://{addr}"),
+        &source,
+        42,
+        7,
+        &declaration,
+        true,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(snapshot, report.as_bytes());
+    let line = rx.await.unwrap();
+    assert!(line.contains(&format!("binding_id={}", source.workspace_binding_id)));
+    assert!(line.contains("task_id=42"));
+    assert!(line.contains("subtask_id=7"));
+    assert!(line.contains("root_path=%2Fworkspace%2Foriginal"));
+    assert!(line.contains("path=outputs%2Freport.md"));
+
+    for alias in [
+        "/workspace/./original",
+        "/workspace//original",
+        "/workspace/original/",
+    ] {
+        declaration.workspace_root = alias.to_owned();
+        let (addr, rx) = spawn_mock_manager(
+            200,
+            "Content-Type: application/json\r\n",
+            r#"{"workspace_root":"/workspace/original"}"#,
+        )
+        .await;
+        let error = source::cloud_declaration(
+            &state,
+            &format!("http://{addr}"),
+            &source,
+            42,
+            7,
+            &declaration,
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.status(), StatusCode::FORBIDDEN);
+        assert!(!rx.await.unwrap().contains("path="));
+    }
+}
+
+#[tokio::test]
+async fn oversized_cloud_snapshots_check_ownership_before_returning_the_size_error() {
+    let (state, source) = manager_fixture();
+    let mut payload = request();
+    payload["file_size"] = json!(models::MAX_FILE_BYTES + 1);
+    let declaration = models::DeclareRequest::validated(payload).unwrap();
+    for (status, body, expected) in [
+        (403, "", StatusCode::CONFLICT),
+        (200, r#"{"workspace_root":"/other"}"#, StatusCode::FORBIDDEN),
+        (
+            200,
+            r#"{"workspace_root":"/workspace/original"}"#,
+            StatusCode::PAYLOAD_TOO_LARGE,
+        ),
+    ] {
+        let (addr, mut rx) =
+            spawn_mock_manager(status, "Content-Type: application/json\r\n", body).await;
+        let error = source::cloud_declaration(
+            &state,
+            &format!("http://{addr}"),
+            &source,
+            42,
+            7,
+            &declaration,
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.status(), expected);
+        assert!(!rx.try_recv().unwrap().contains("path="));
+    }
+}
+
+#[tokio::test]
+async fn cloud_snapshot_distinguishes_source_and_file_errors_without_retrying_the_file() {
+    let (state, source) = manager_fixture();
+    let declaration = models::DeclareRequest::validated(request()).unwrap();
+    let root = r#"{"workspace_root":"/workspace/original"}"#;
+    for (file_status, root_status, body, expected) in [
+        (
+            403,
+            200,
+            r#"{"workspace_root":"/other"}"#,
+            StatusCode::FORBIDDEN,
+        ),
+        (403, 403, "", StatusCode::CONFLICT),
+        (404, 404, "", StatusCode::CONFLICT),
+        (404, 200, root, StatusCode::NOT_FOUND),
+        (502, 502, "", StatusCode::SERVICE_UNAVAILABLE),
+        (502, 200, root, StatusCode::BAD_GATEWAY),
+    ] {
+        let (addr, [mut file, mut metadata]) = spawn_manager_responses([
+            (file_status, "", ""),
+            (root_status, "Content-Type: application/json\r\n", body),
+        ])
+        .await;
+        let error = source::cloud_declaration(
+            &state,
+            &format!("http://{addr}"),
+            &source,
+            42,
+            7,
+            &declaration,
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.status(), expected);
+        assert!(file.try_recv().unwrap().contains("root_path="));
+        assert!(!metadata.try_recv().unwrap().contains("path="));
+    }
+}
+
+#[tokio::test]
+async fn workspace_root_and_executor_file_proxy_via_executor_manager() {
+    let (state, source) = manager_fixture();
     let query = models::ArtifactQuery::new(&source, 42, 7);
 
     let (addr, rx) = spawn_mock_manager(
@@ -550,9 +711,15 @@ async fn workspace_root_and_executor_file_proxy_via_executor_manager() {
     )
     .await;
     let manager_url = format!("http://{addr}");
-    let root = source::workspace_root_via_manager(&state, &manager_url, &source, &query)
-        .await
-        .unwrap();
+    let root = source::workspace_root_via_manager(
+        &state,
+        &manager_url,
+        &source,
+        &query,
+        Duration::from_secs(15),
+    )
+    .await
+    .unwrap();
     assert_eq!(root, "/workspace/42");
     let request_line = rx.await.unwrap();
     assert!(
@@ -574,9 +741,15 @@ async fn workspace_root_and_executor_file_proxy_via_executor_manager() {
     ] {
         let (addr, _rx) = spawn_mock_manager(upstream, "", "").await;
         let manager_url = format!("http://{addr}");
-        let err = source::workspace_root_via_manager(&state, &manager_url, &source, &query)
-            .await
-            .unwrap_err();
+        let err = source::workspace_root_via_manager(
+            &state,
+            &manager_url,
+            &source,
+            &query,
+            Duration::from_secs(15),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err.status(), expected, "workspace_root upstream {upstream}");
     }
 
@@ -617,5 +790,23 @@ async fn workspace_root_and_executor_file_proxy_via_executor_manager() {
         .await
         .unwrap_err();
         assert_eq!(err.status(), expected, "executor_file upstream {upstream}");
+    }
+}
+
+#[test]
+fn declaration_shares_one_budget_across_manager_requests() {
+    for (elapsed, remaining) in [(0, 23000), (7311, 15689), (15000, 8000), (22242, 758)] {
+        assert_eq!(
+            source::remaining_budget(Duration::from_millis(elapsed)).unwrap(),
+            Duration::from_millis(remaining)
+        );
+    }
+    for elapsed in [23000, 23001] {
+        assert_eq!(
+            source::remaining_budget(Duration::from_millis(elapsed))
+                .unwrap_err()
+                .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 }

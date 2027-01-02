@@ -4,62 +4,54 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { act, useState } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { setupTestRoot } from '../test/setupTestRoot'
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { IssueConversationDrawers } from "./IssueConversationDrawers";
 
 describe("IssueConversationDrawers", () => {
-  let container: HTMLDivElement;
-  let root: Root;
   let originalGetAnimations: typeof Element.prototype.getAnimations | undefined;
 
   beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     originalGetAnimations = Element.prototype.getAnimations;
     Element.prototype.getAnimations = vi.fn(() => []);
-    container = document.createElement("div");
-    document.body.append(container);
-    root = createRoot(container);
   });
 
   afterEach(() => {
-    act(() => root.unmount());
-    container.remove();
     if (originalGetAnimations)
       Element.prototype.getAnimations = originalGetAnimations;
     else Reflect.deleteProperty(Element.prototype, "getAnimations");
   });
 
+  const view = setupTestRoot('sync')
+
   it("keeps an outside workspace control clickable while an Issue drawer is mounted", async () => {
     const close = vi.fn();
     const switchWorkspaceTab = vi.fn();
-    await act(async () =>
-      root.render(
-        <>
-          <button data-testid="outside-task" onClick={switchWorkspaceTab}>
-            Agents
-          </button>
-          <IssueConversationDrawers
-            label="Issue detail"
-            conversation={null}
-            onClose={close}
-            onCloseConversation={vi.fn()}
-          >
-            {() => <input data-testid="issue-draft" defaultValue="Draft" />}
-          </IssueConversationDrawers>
-        </>
-      )
+    await view.render(
+      <>
+        <button data-testid="outside-task" onClick={switchWorkspaceTab}>
+          Agents
+        </button>
+        <IssueConversationDrawers
+          label="Issue detail"
+          conversation={null}
+          onClose={close}
+          onCloseConversation={vi.fn()}
+        >
+          {() => <input data-testid="issue-draft" defaultValue="Draft" />}
+        </IssueConversationDrawers>
+      </>
     );
-    const outside = container.querySelector('[data-testid="outside-task"]')!;
-    const draft = container.querySelector('[data-testid="issue-draft"]')!;
+    const outside = view.queryByTestId('outside-task')!;
+    const draft = view.queryByTestId('issue-draft')!;
     await act(async () => {
       await vi.waitFor(() => expect(outside.closest("[inert]")).toBeNull());
     });
     await act(async () => outside.click());
     expect(switchWorkspaceTab).toHaveBeenCalledOnce();
     expect(close).not.toHaveBeenCalled();
-    expect(container.querySelector('[data-testid="issue-draft"]')).toBe(draft);
+    expect(view.queryByTestId('issue-draft')).toBe(draft);
   });
 
   it("keeps the Issue open until its exit animation finishes", async () => {
@@ -71,25 +63,23 @@ describe("IssueConversationDrawers", () => {
         finishAnimation = resolve;
       }),
     };
-    await act(async () =>
-      root.render(
-        <IssueConversationDrawers
-          label="Issue detail"
-          conversation={null}
-          onClose={close}
-          onCloseConversation={vi.fn()}
-        >
-          {(requestClose) => <button onClick={requestClose}>Close</button>}
-        </IssueConversationDrawers>,
-      ),
+    await view.render(
+      <IssueConversationDrawers
+        label="Issue detail"
+        conversation={null}
+        onClose={close}
+        onCloseConversation={vi.fn()}
+      >
+        {requestClose => <button onClick={requestClose}>Close</button>}
+      </IssueConversationDrawers>
     );
     Element.prototype.getAnimations = vi.fn(
       () => [animation] as unknown as Animation[],
     );
 
-    await act(async () => container.querySelector("button")?.click());
+    await act(async () => view.container.querySelector("button")?.click());
 
-    expect(container.querySelector('[data-dismissing="true"]')).not.toBeNull();
+    expect(view.container.querySelector('[data-dismissing="true"]')).not.toBeNull();
     expect(close).not.toHaveBeenCalled();
 
     await act(async () => {
@@ -115,14 +105,14 @@ describe("IssueConversationDrawers", () => {
         {requestClose => <button onClick={requestClose}>Close</button>}
       </IssueConversationDrawers>
     )
-    await act(async () => root.render(draw('first-request')))
+    await view.render(draw('first-request'))
     Element.prototype.getAnimations = vi.fn(() => [animation] as unknown as Animation[])
 
-    await act(async () => container.querySelector('button')?.click())
-    const drawer = container.querySelector('[data-testid="issue-conversation-drawers"]')
+    await act(async () => view.container.querySelector('button')?.click())
+    const drawer = view.queryByTestId('issue-conversation-drawers')
     expect(drawer?.hasAttribute('inert')).toBe(true)
 
-    await act(async () => root.render(draw('second-request')))
+    await view.render(draw('second-request'))
     expect(drawer?.hasAttribute('inert')).toBe(false)
 
     await act(async () => {
@@ -131,7 +121,7 @@ describe("IssueConversationDrawers", () => {
     })
     expect(close).not.toHaveBeenCalled()
 
-    await act(async () => container.querySelector('button')?.click())
+    await act(async () => view.container.querySelector('button')?.click())
     expect(close).toHaveBeenCalledOnce()
   })
 
@@ -161,9 +151,9 @@ describe("IssueConversationDrawers", () => {
       );
     }
 
-    await act(async () => root.render(<Harness />));
+    await view.render(<Harness />);
     await act(async () => {
-      container.querySelector("button")?.click();
+      view.container.querySelector("button")?.click();
       await Promise.resolve();
     });
 

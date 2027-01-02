@@ -10,21 +10,18 @@ const messages = {
 }
 
 describe('ProjectCreationAction', () => {
-
   const view = setupTestRoot()
 
   async function renderAction(testId: string) {
     const onSelect = vi.fn()
-    await act(async () => {
-      view.root.render(
-        <ProjectCreationAction
-          className="collaboration-primary-button"
-          messages={messages}
-          testId={testId}
-          onSelect={onSelect}
-        />
-      )
-    })
+    await view.render(
+      <ProjectCreationAction
+        className="collaboration-primary-button"
+        messages={messages}
+        testId={testId}
+        onSelect={onSelect}
+      />
+    )
     return { trigger: view.container.querySelector<HTMLButtonElement>('button')!, onSelect }
   }
 

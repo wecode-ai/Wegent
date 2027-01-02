@@ -294,13 +294,10 @@ async fn resolve_refs(
         });
     }
     if !no_access.is_empty() {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::FORBIDDEN,
-            format!(
-                "Access denied to knowledge base(s): {}",
-                no_access.join(", ")
-            ),
-        ));
+        return Err(FastApiError::forbidden(format!(
+            "Access denied to knowledge base(s): {}",
+            no_access.join(", ")
+        )));
     }
 
     for knowledge_base in &mut resolved {
@@ -340,7 +337,7 @@ async fn resolve_scope(
 /// `ValueError`s; a dependency failure stays a `500`.
 fn scope_error(error: ScopeResolutionError) -> FastApiError {
     match error.value_error_message() {
-        Some(message) => FastApiError::detail(brz_http_server::StatusCode::BAD_REQUEST, message),
+        Some(message) => FastApiError::bad_request(message),
         None => {
             tracing::error!(%error, "knowledge folder scope resolution failed");
             FastApiError::internal()
@@ -615,7 +612,6 @@ pub async fn resolve_chat_contexts(
     items: &[Value],
 ) -> Result<Vec<ResolvedKb>, FastApiError> {
     use super::bound_knowledge::int_value;
-    use brz_http_server::StatusCode;
 
     let items = items.iter().filter(|item| item["type"] == "knowledge_base");
     let mut resolved = Vec::new();
@@ -623,15 +619,8 @@ pub async fn resolve_chat_contexts(
         let data = &item["data"];
         let kb_id = int_value(&data["knowledge_id"])
             .filter(|id| *id > 0)
-            .ok_or_else(|| {
-                FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid knowledge base ID")
-            })?;
-        let forbidden = || {
-            FastApiError::detail(
-                StatusCode::FORBIDDEN,
-                "Knowledge base not found or access denied",
-            )
-        };
+            .ok_or_else(|| FastApiError::bad_request("Invalid knowledge base ID"))?;
+        let forbidden = || FastApiError::forbidden("Knowledge base not found or access denied");
         let kb = accessible_chat_knowledge_base(acl, user_id, kb_id)
             .await?
             .ok_or_else(forbidden)?;
@@ -674,12 +663,7 @@ fn chat_scope_ids(value: Option<&Value>) -> Result<Option<Vec<i64>>, FastApiErro
             .collect::<Option<Vec<_>>>()
     });
     ids.map(|ids| (!ids.is_empty()).then_some(ids))
-        .ok_or_else(|| {
-            FastApiError::detail(
-                brz_http_server::StatusCode::BAD_REQUEST,
-                "Invalid knowledge scope IDs",
-            )
-        })
+        .ok_or_else(|| FastApiError::bad_request("Invalid knowledge scope IDs"))
 }
 
 /// Write current contexts and update the inherited task scope together.

@@ -4,7 +4,7 @@
 
 #[path = "support/runtime_rpc.rs"]
 mod runtime_rpc;
-use runtime_rpc::{temp_path, RuntimeRpc};
+use runtime_rpc::{temp_path, RuntimeEnv, RuntimeRpc};
 
 #[path = "support/codex_state.rs"]
 mod codex_state;
@@ -13,30 +13,15 @@ use codex_state::{write_codex_state_db_thread, CodexStateDbThread};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::OnceLock,
 };
 use wegent_executor_test_support::ScalarEnv as EnvGuard;
 
 use serde_json::json;
-use tokio::sync::{Mutex, MutexGuard};
 use wegent_executor::runtime_work::RuntimeWorkRpcHandler;
-
-async fn env_lock() -> MutexGuard<'static, ()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(())).lock().await
-}
 
 #[tokio::test]
 async fn runtime_task_list_uses_provider_turn_status_without_inheriting_stale_thread_state() {
-    let _lock = env_lock().await;
-    let _home = EnvGuard::set(
-        "WEGENT_EXECUTOR_HOME",
-        temp_path("runtime-native-status-home", "dir"),
-    );
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-native-status-codex-home", "dir"),
-    );
+    let _lock = RuntimeEnv::isolated().await;
     let sqlite_home = temp_path("runtime-native-status-sqlite", "dir");
     let _sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", &sqlite_home);
     let active_rollout = temp_path("runtime-native-active-rollout", "jsonl");
@@ -117,13 +102,8 @@ async fn runtime_task_list_uses_provider_turn_status_without_inheriting_stale_th
 
 #[tokio::test]
 async fn runtime_task_list_ignores_persisted_running_state_when_thread_is_idle() {
-    let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-local-running-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-local-running-codex-home", "dir"),
-    );
+    let _lock = RuntimeEnv::isolated().await;
+    let executor_home = _lock.executor_home();
     let sqlite_home = temp_path("runtime-local-running-sqlite", "dir");
     let _sqlite_home = EnvGuard::set("CODEX_SQLITE_HOME", &sqlite_home);
     write_codex_state_db_thread(
@@ -181,13 +161,8 @@ async fn runtime_task_list_ignores_persisted_running_state_when_thread_is_idle()
 
 #[tokio::test]
 async fn runtime_task_list_ignores_persisted_running_state_when_thread_is_missing() {
-    let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-local-missing-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-local-missing-codex-home", "dir"),
-    );
+    let _lock = RuntimeEnv::isolated().await;
+    let executor_home = _lock.executor_home();
     let index_path = executor_home.join("runtime-work").join("index.json");
     fs::create_dir_all(index_path.parent().unwrap()).unwrap();
     fs::write(
@@ -233,13 +208,8 @@ async fn runtime_task_list_ignores_persisted_running_state_when_thread_is_missin
 
 #[tokio::test]
 async fn runtime_task_list_ignores_persisted_failed_state_when_codex_thread_is_idle() {
-    let _lock = env_lock().await;
-    let executor_home = temp_path("runtime-local-failed-home", "dir");
-    let _home = EnvGuard::set("WEGENT_EXECUTOR_HOME", &executor_home);
-    let _codex_home = EnvGuard::set(
-        "CODEX_HOME",
-        temp_path("runtime-local-failed-codex-home", "dir"),
-    );
+    let _lock = RuntimeEnv::isolated().await;
+    let executor_home = _lock.executor_home();
     let index_path = executor_home.join("runtime-work").join("index.json");
     fs::create_dir_all(index_path.parent().unwrap()).unwrap();
     fs::write(

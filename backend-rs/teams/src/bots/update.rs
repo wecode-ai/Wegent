@@ -29,7 +29,7 @@ use wegent_resource_store::{
 };
 
 pub(super) fn bad(message: impl Into<String>) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, message)
+    FastApiError::bad_request(message)
 }
 pub(super) fn db(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error,"Bot update failed");
@@ -68,7 +68,7 @@ async fn update_bot(
     body: Value,
 ) -> Result<BotItem, FastApiError> {
     let update: Update = serde_json::from_value(body.clone())
-        .map_err(|e| FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
+        .map_err(|e| FastApiError::unprocessable_entity(e.to_string()))?;
     let user = current_user.id as i64;
     let bot = editable_bot(state, user, bot_id, update.team_id).await?;
     apply_update(state, &current_user, bot, update, &body).await

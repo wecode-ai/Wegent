@@ -132,14 +132,6 @@ export const correctionApis = {
   },
 
   /**
-   * Delete correction data from a subtask.
-   * This allows re-running correction with a different model.
-   */
-  async deleteCorrection(subtaskId: number): Promise<{ message: string }> {
-    return apiClient.delete(`/chat/subtasks/${subtaskId}/correction`)
-  },
-
-  /**
    * Apply the improved answer from correction to replace the AI message content.
    * This updates subtask.result.value with the improved answer.
    */

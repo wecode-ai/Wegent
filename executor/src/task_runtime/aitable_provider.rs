@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::process::Command;
+use wegent_protocol::JsonFields;
 
 use super::{LoopItem, TaskProviderKind, TaskRuntimeError};
 use super::{TaskCreate, TaskUpdate};
@@ -432,7 +433,7 @@ impl AITableProvider {
             "--field-id",
             field_id,
         ];
-        let name = payload.get("name").and_then(Value::as_str);
+        let name = payload.get_str("name");
         let config_json = payload
             .get("config")
             .map(serde_json::to_string)
@@ -473,8 +474,7 @@ impl AITableProvider {
     fn config(&self, project: &LoopItem) -> Result<AITableConfig, TaskRuntimeError> {
         let value = project
             .metadata
-            .get("provider_config")
-            .and_then(Value::as_object)
+            .get_object("provider_config")
             .ok_or_else(|| invalid("provider_config must be an object"))?;
         let base_id = required(value, "base_id")?;
         let table_id = value
@@ -486,18 +486,12 @@ impl AITableProvider {
             .ok_or_else(|| invalid("provider_config.table_id is required"))?
             .to_owned();
         let mapping = value
-            .get("board_mapping")
-            .and_then(Value::as_object)
+            .get_object("board_mapping")
             .cloned()
             .unwrap_or_default();
-        let status_mode = value
-            .get("status_mode")
-            .and_then(Value::as_str)
-            .unwrap_or("mapped")
-            .to_owned();
+        let status_mode = value.get_str("status_mode").unwrap_or("mapped").to_owned();
         let status_mapping = value
-            .get("status_mapping")
-            .and_then(Value::as_object)
+            .get_object("status_mapping")
             .cloned()
             .unwrap_or_default();
         Ok(AITableConfig {
@@ -536,8 +530,8 @@ impl AITableProvider {
     async fn enrich_user_cells(&self, fields: &[Value], records: &mut [Value]) {
         let user_fields = fields
             .iter()
-            .filter(|field| field.get("type").and_then(Value::as_str) == Some("user"))
-            .filter_map(|field| field.get("id").and_then(Value::as_str))
+            .filter(|field| field.get_str("type") == Some("user"))
+            .filter_map(|field| field.get_str("id"))
             .collect::<Vec<_>>();
         let mut names = HashMap::new();
         let mut user_ids = Vec::new();
@@ -670,13 +664,10 @@ impl AITableProvider {
             let page = self
                 .list_records(project, None, 100, cursor.as_deref(), None)
                 .await?;
-            if let Some(items) = page.get("items").and_then(Value::as_array) {
+            if let Some(items) = page.get_array("items") {
                 records.extend(items.iter().cloned());
             }
-            cursor = page
-                .get("cursor")
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned);
+            cursor = page.get_str("cursor").map(ToOwned::to_owned);
             if cursor.is_none() {
                 break;
             }
@@ -866,8 +857,7 @@ fn infer_board_mapping(mapping: &mut Map<String, Value>, fields: &[Value]) {
         }
         let field = fields.iter().find(|field| {
             field
-                .get("name")
-                .and_then(Value::as_str)
+                .get_str("name")
                 .is_some_and(|name| names.iter().any(|candidate| name.contains(candidate)))
         });
         if let Some(field_id) = field
@@ -927,8 +917,7 @@ fn view_query_config(view: Option<&Value>) -> Result<ViewQueryConfig, TaskRuntim
         .and_then(|view| view.get("filter").or_else(|| view.get("filters")))
         .filter(|filters| {
             filters
-                .get("operands")
-                .and_then(Value::as_array)
+                .get_array("operands")
                 .is_some_and(|items| !items.is_empty())
         })
         .map(serde_json::to_string)
@@ -970,12 +959,11 @@ fn unwrap(response: Value) -> Value {
 }
 
 fn dws_response_failed(response: &Value) -> bool {
-    if response.get("success").and_then(Value::as_bool) == Some(false) {
+    if response.get_bool("success") == Some(false) {
         return true;
     }
     if response
-        .get("status")
-        .and_then(Value::as_str)
+        .get_str("status")
         .is_some_and(|status| !matches!(status.to_ascii_lowercase().as_str(), "success" | "ok"))
     {
         return true;
@@ -1314,8 +1302,7 @@ fn parent_record_id(
     let field_id = mapping_get(mapping, "parent_field_id")?;
     let value = record.get("cells")?.get(field_id)?;
     if let Some(record_id) = value
-        .get("linkedRecordIds")
-        .and_then(Value::as_array)
+        .get_array("linkedRecordIds")
         .and_then(|ids| ids.first())
         .and_then(Value::as_str)
     {

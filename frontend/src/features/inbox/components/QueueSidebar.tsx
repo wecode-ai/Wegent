@@ -19,13 +19,8 @@ import {
 import { useTranslation } from '@/hooks/useTranslation'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -219,11 +214,12 @@ export function QueueSidebar({
 
       {/* Create queue choice dialog */}
       <Dialog open={choiceDialogOpen} onOpenChange={setChoiceDialogOpen}>
-        <DialogContent className="max-w-sm" data-testid="create-queue-choice-dialog">
-          <DialogHeader>
-            <DialogTitle>{t('create_choice.title')}</DialogTitle>
-            <DialogDescription>{t('create_choice.description')}</DialogDescription>
-          </DialogHeader>
+        <DialogPanel
+          className="max-w-sm"
+          data-testid="create-queue-choice-dialog"
+          heading={t('create_choice.title')}
+          description={t('create_choice.description')}
+        >
           <div className="flex flex-col gap-3 pt-2">
             <button
               className="flex items-start gap-4 rounded-lg border border-border p-4 text-left transition-colors hover:border-primary/50 hover:bg-surface/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
@@ -258,7 +254,7 @@ export function QueueSidebar({
               </div>
             </button>
           </div>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       {/* Template import dialog */}

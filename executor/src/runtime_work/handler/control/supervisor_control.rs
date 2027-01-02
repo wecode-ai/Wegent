@@ -53,8 +53,7 @@ impl RuntimeWorkRpcHandler {
                         .is_some_and(|id| !id.is_null())
             })
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Conversation target changed or is read-only",
             ));
         }
@@ -75,8 +74,7 @@ impl RuntimeWorkRpcHandler {
                     .as_ref()
                     .is_some_and(|state| !matches!(state.status.as_str(), "checking" | "disabled")))
         {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "Supervisor requires a ready session and an idle configured supervisor",
             ));
         }

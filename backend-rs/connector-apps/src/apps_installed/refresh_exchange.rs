@@ -5,6 +5,7 @@
 //! Connector OAuth refresh HTTP exchange and grant validation.
 
 use super::*;
+use wegent_protocol::JsonFields;
 
 /// The refresh request body, in the order the source sends it.
 pub(super) fn refresh_form<'a>(
@@ -150,8 +151,7 @@ async fn parse_token_response(
         match error {
             RefreshError::Provider(message)
                 if !body
-                    .get("error")
-                    .and_then(Value::as_str)
+                    .get_str("error")
                     .is_some_and(|value| !value.trim().is_empty()) =>
             {
                 RefreshError::ProviderUncertain(message)
@@ -264,7 +264,7 @@ async fn send_token_request(
 }
 
 fn rejected_grant(payload: &Value) -> Option<&'static str> {
-    match payload.get("error").and_then(Value::as_str) {
+    match payload.get_str("error") {
         Some("invalid_grant") => Some("invalid_grant"),
         Some("bad_refresh_token") => Some("bad_refresh_token"),
         _ => None,
@@ -276,10 +276,7 @@ fn grant_fields(payload: &Value) -> Result<(TokenGrant, Option<i64>), RefreshErr
     if payload.get("error").is_some_and(|error| !error.is_null()) {
         return Err(RefreshError::Provider("OAuth token endpoint error".into()));
     }
-    let access_token = payload
-        .get("access_token")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let access_token = payload.get_str("access_token").unwrap_or_default();
     if access_token.is_empty() {
         return Err(RefreshError::Provider(
             "OAuth access token is missing".into(),
@@ -309,14 +306,10 @@ fn grant_fields(payload: &Value) -> Result<(TokenGrant, Option<i64>), RefreshErr
             access_token: access_token.to_string(),
             refresh_token,
             token_type: payload
-                .get("token_type")
-                .and_then(Value::as_str)
+                .get_str("token_type")
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned),
-            granted_scopes: payload
-                .get("scope")
-                .and_then(Value::as_str)
-                .map(parse_scope),
+            granted_scopes: payload.get_str("scope").map(parse_scope),
             expires_at: None,
         },
         lifetime,

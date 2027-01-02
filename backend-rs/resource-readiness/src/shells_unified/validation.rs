@@ -2,7 +2,6 @@
 
 //! Submission and polling share the executor callback's five-minute Redis record.
 use super::{ResourceReadinessState, SessionUser, pydantic_datetime};
-use brz_http_server::StatusCode;
 use brz_redis::{Redis, RedisBytes, RedisService};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -52,8 +51,7 @@ fn decode(bytes: Option<RedisBytes>) -> Result<Option<Value>, FastApiError> {
     match serde_json::from_slice::<Value>(&bytes) {
         Ok(value) if value.is_object() => Ok(Some(value)),
         Ok(Value::Null) => Ok(None),
-        _ => Err(FastApiError::detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
+        _ => Err(FastApiError::internal_server_error(
             "Error getting validation status: invalid status data",
         )),
     }
@@ -96,12 +94,7 @@ async fn update(redis: Option<&RedisService>, id: &str, patch: Value) -> Result<
         }
     };
     let mut record = decode(bytes)
-        .map_err(|_| {
-            FastApiError::detail(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to update validation status",
-            )
-        })?
+        .map_err(|_| FastApiError::internal_server_error("Failed to update validation status"))?
         .unwrap_or_else(|| initial(id));
     merge(&mut record, patch);
     save(Some(redis), id, record).await;

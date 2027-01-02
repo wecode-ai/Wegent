@@ -6,6 +6,7 @@ use std::{
     future::{ready, Ready},
     sync::{Arc, Mutex},
 };
+use wegent_protocol::JsonFields;
 
 use serde_json::{json, Value};
 use wegent_execution_contracts::ClaudeJournalObservation;
@@ -239,8 +240,7 @@ impl ShellRuntimeEventSink {
                     }));
                 } else if block["type"] == "tool"
                     && block
-                        .get("parent_tool_use_id")
-                        .and_then(Value::as_str)
+                        .get_str("parent_tool_use_id")
                         .is_some_and(|parent| !parent.is_empty())
                 {
                     let parent = block["parent_tool_use_id"].clone();
@@ -295,6 +295,14 @@ impl EventSink for ShellRuntimeEventSink {
         }
     }
 
+    fn claude_process_started(&self) {
+        self.handler.claude_usage.reset_launch(self.execution_id);
+    }
+
+    fn claude_rate_limits_observed(&self, info: &Value) {
+        self.handler.claude_usage.observe(self.execution_id, info);
+    }
+
     fn claude_journal_observed(&self, observation: ClaudeJournalObservation) {
         if let Ok(mut transcript) = self.transcript.lock() {
             if !transcript.closed {
@@ -312,6 +320,7 @@ impl EventSink for ShellRuntimeEventSink {
         if !active.get(&self.local_task_id).is_some_and(|control| {
             control.execution_id == self.execution_id
                 && (!control.stop_requested
+                    || event.event_type == "thread/tokenUsage/updated"
                     || (event.event_type == "response.incomplete"
                         && event.data["response"]["status"] == "cancelled"))
         }) {
@@ -526,6 +535,7 @@ impl RuntimeWorkRpcHandler {
         let local_task_id = &turn.local_task_id;
         let request = &mut turn.request;
         let protected = request.stand_in_task_permissions.is_some();
+        approvals::validate_workspace_access(request)?;
         let delivered_policy = apply_claude_stand_in_policy_update(request)
             .then_some(delivered_policy)
             .flatten();
@@ -541,8 +551,7 @@ impl RuntimeWorkRpcHandler {
             self.validate_saved_task_grant_account(local_task_id, request)
                 .and_then(|connection| {
                     connection.map(Some).ok_or_else(|| {
-                        AppIpcError::new(
-                            "permission_denied",
+                        AppIpcError::permission_denied(
                             "The protected model requires its original backend account",
                         )
                     })
@@ -563,14 +572,21 @@ impl RuntimeWorkRpcHandler {
         }
         .map_err(invalid_model)?;
         let model_proxy = prepare_claude_model_proxy(request).map_err(invalid_model)?;
+        let quota_owner = (!protected
+            && model_proxy.is_none()
+            && wegent_native_home::instance_home::request_home(request).is_none())
+        .then(|| {
+            backend_connection
+                .as_ref()
+                .map(runtime_owner::connection_owner_key)
+        });
         let mut request = std::mem::take(request);
         let local_task_id = std::mem::take(&mut turn.local_task_id);
         let edit = turn.claude_edit.take();
         let session = local_task_id.clone();
         let command = request
             .extra
-            .get("runtime_command_id")
-            .and_then(Value::as_str)
+            .get_str("runtime_command_id")
             .map(str::to_owned);
         Ok(PreparedShell::new(
             session.clone(),
@@ -591,11 +607,7 @@ impl RuntimeWorkRpcHandler {
                     let completion = guard;
                     if !protected {
                         handler.recall_stand_in_context(&mut request).await;
-                        let approval_required =
-                            crate::runtime_work::stand_in_requires_confirmation(&request);
-                        request
-                            .extra
-                            .insert("claude_tool_approval".into(), json!(approval_required));
+                        approvals::configure_tool_review(&mut request);
                     }
                     let model = string_field(&request.model_config, "model_id").unwrap_or_default();
                     let builder =
@@ -618,10 +630,7 @@ impl RuntimeWorkRpcHandler {
                                     .extra
                                     .get(super::handoff::HANDOFF_SEGMENT_ID_EXTRA)
                                     .and_then(Value::as_str),
-                                request
-                                    .extra
-                                    .get("handoffLaunchToken")
-                                    .and_then(Value::as_str),
+                                request.extra.get_str("handoffLaunchToken"),
                             ) {
                                 handler.fail_handoff_launch(&local_task_id, seg_id, tok);
                             }
@@ -796,6 +805,9 @@ impl RuntimeWorkRpcHandler {
                             },
                         },
                         Ok(()) => {
+                            if let Some(owner) = quota_owner {
+                                handler.claude_usage.begin(execution_id, owner);
+                            }
                             let shell = crate::runner::EngineTurn {
                                 engine: handler.claude_process_engine.clone(),
                                 request: request.clone(),
@@ -1402,7 +1414,7 @@ fn complete_acp_goal(
         .runtime_handle
         .get_mut("goal")
         .and_then(Value::as_object_mut)?;
-    if goal.get("status").and_then(Value::as_str) != Some("active") {
+    if goal.get_str("status") != Some("active") {
         return None;
     }
     goal.insert("status".to_owned(), Value::String("complete".to_owned()));
@@ -1494,8 +1506,7 @@ fn set_claude_goal_in_handle(runtime_handle: &mut Value, goal: Option<Value>) {
 pub(super) fn is_claude_goal_invocation(request: &ExecutionRequest) -> bool {
     request
         .extra
-        .get("claude_goal_invocation")
-        .and_then(Value::as_bool)
+        .get_bool("claude_goal_invocation")
         .unwrap_or(false)
 }
 
@@ -1585,8 +1596,7 @@ fn prepare_claude_cloud_model_route(
         .or_else(|| string_field(selection, "model"))
         .ok_or_else(|| "Claude Code cloud model name is required".to_owned())?;
     let options = selection
-        .get("options")
-        .and_then(Value::as_object)
+        .get_object("options")
         .ok_or_else(|| "Claude Code cloud model options are required".to_owned())?;
     let namespace = options
         .get(CLOUD_MODEL_NAMESPACE_OPTION)
@@ -1610,8 +1620,7 @@ fn prepare_claude_cloud_model_route(
             "Claude Code cloud model resource user ID must be a non-negative integer".to_owned()
         })?;
     let interface = options
-        .get("weworkCloudModelInterfaces")
-        .and_then(Value::as_str)
+        .get_str("weworkCloudModelInterfaces")
         .is_some_and(|interfaces| {
             interfaces
                 .split(',')

@@ -69,6 +69,14 @@ impl Operation {
 
 impl Client {
     pub(super) async fn forward(&self, operation: Operation, body: Bytes) -> Response {
+        let body = if crate::away_mode::enabled() {
+            match crate::away_mode::Harness::Gemini.prepare(body) {
+                Ok(body) => body,
+                Err(error) => return error.into_response(),
+            }
+        } else {
+            body
+        };
         let result = self
             .http
             .post(format!("{}{}", self.origin, operation.0))

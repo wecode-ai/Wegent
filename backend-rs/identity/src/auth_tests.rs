@@ -608,7 +608,7 @@ async fn model_proxy_personal_key_reads_on_the_request_transaction() {
 
 /// Verify the owner is checked again after the bookkeeping transaction.
 #[tokio::test]
-async fn api_key_update_reloads_key_then_owner_after_commit() {
+async fn api_key_update_rechecks_key_and_owner_together_after_commit() {
     let fixture = crate::sql_test_support::mysql_rows::MysqlRows::start_results(|sql| {
         if sql.contains("FROM api_keys") {
             (api_key_sql_schema(), vec![api_key_sql_row(42, "personal")])
@@ -650,22 +650,46 @@ async fn api_key_update_reloads_key_then_owner_after_commit() {
             .any(|sql| sql.starts_with("UPDATE api_keys SET last_used_at=")),
         "reload transaction must follow the last_used_at write: {requests:?}"
     );
-    assert_eq!(reload_begin + 3, requests.len() - 1, "{requests:?}");
-    assert!(
-        requests[reload_begin + 1].contains("WHERE api_keys.id = 7"),
-        "{requests:?}"
-    );
-    assert!(
-        requests[reload_begin + 2].contains("FROM users")
-            && requests[reload_begin + 2].contains("WHERE users.id = 42"),
-        "users reload: {requests:?}"
-    );
+    assert_eq!(reload_begin + 2, requests.len() - 1, "{requests:?}");
+    let recheck = &requests[reload_begin + 1];
+    assert!(recheck.contains("JOIN api_keys ON api_keys.user_id = users.id"));
+    assert!(recheck.contains("WHERE api_keys.id = 7 AND users.id = 42"));
+    assert!(recheck.contains("api_keys.is_active = true"));
+    assert!(recheck.contains("api_keys.key_type = 'personal'"));
+    assert!(recheck.contains("api_keys.expires_at >= UTC_TIMESTAMP(6)"));
     assert!(
         requests
             .last()
             .is_some_and(|sql| sql.eq_ignore_ascii_case("COMMIT")),
         "reload transaction commits: {requests:?}"
     );
+}
+
+#[tokio::test]
+async fn api_key_update_rejects_a_revoked_key_or_disabled_owner_after_commit() {
+    for missing in [true, false] {
+        let fixture = crate::sql_test_support::mysql_rows::MysqlRows::start_results(move |sql| {
+            if sql.contains("FROM api_keys") {
+                (api_key_sql_schema(), vec![api_key_sql_row(42, "personal")])
+            } else {
+                let recheck = sql.contains("JOIN api_keys");
+                let row = user_sql_row(42, "alice", if recheck { 0 } else { 1 });
+                let rows = if recheck && missing {
+                    vec![]
+                } else {
+                    vec![row.clone()]
+                };
+                (row, rows)
+            }
+        })
+        .await;
+        assert!(
+            crate::flexible_auth::verify_api_key(&fixture.mysql, "wg-valid-device-key")
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
 }
 
 /// The deferred principal reloads the owner on the handler's transaction.

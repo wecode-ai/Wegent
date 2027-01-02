@@ -88,8 +88,7 @@ impl RuntimeWorkRpcHandler {
                         .as_deref()
                         != Some(project)
                 {
-                    return Err(AppIpcError::new(
-                        "permission_denied",
+                    return Err(AppIpcError::permission_denied(
                         "Issue does not belong to the selected project space",
                     ));
                 }

@@ -5,7 +5,9 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use wegent_protocol::JsonFields;
 
+use crate::mcp_response::{error_response, result_response, McpResponse};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::{
@@ -128,13 +130,13 @@ async fn run_with_io(
             Err(error) => {
                 write_response(
                     &mut output,
-                    error_response(Value::Null, -32700, error.to_string()),
+                    error_response(Value::Null, -32700, &error.to_string()),
                 )
                 .await?;
                 continue;
             }
         };
-        if request.get("method").and_then(Value::as_str) == Some("notifications/cancelled") {
+        if request.get_str("method") == Some("notifications/cancelled") {
             if let Some(id) = request.get("id") {
                 write_response(
                     &mut output,
@@ -188,7 +190,7 @@ async fn run_with_io(
 /// Serialize and flush one complete JSON-RPC frame without interleaved output.
 async fn write_response(
     output: &mut (impl AsyncWrite + Unpin),
-    response: Value,
+    response: McpResponse,
 ) -> Result<(), String> {
     let mut encoded = serde_json::to_vec(&response).map_err(|error| error.to_string())?;
     encoded.push(b'\n');
@@ -210,12 +212,9 @@ async fn handle_request(
     client: &BridgeClient,
     script_state: &ScriptState,
     request: &Value,
-) -> Option<Value> {
+) -> Option<McpResponse> {
     let id = request.get("id").cloned();
-    let method = request
-        .get("method")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let method = request.get_str("method").unwrap_or_default();
     match method {
         "notifications/initialized" => None,
         "initialize" => id.map(|id| {
@@ -236,39 +235,35 @@ async fn handle_request(
             Some(
                 match bridge_request(client, json!({ "action": "listTools" })).await {
                     Ok(tools) => result_response(id, json!({ "tools": describe_tools(tools) })),
-                    Err(error) => error_response(id, -32000, error),
+                    Err(error) => error_response(id, -32000, &error),
                 },
             )
         }
         "tools/call" => {
             let id = id?;
-            let Some(name) = request.pointer("/params/name").and_then(Value::as_str) else {
-                return Some(error_response(
-                    id,
-                    -32602,
-                    "tools/call requires params.name",
-                ));
+            let (name, arguments) = match crate::tool_schema::call_params(request) {
+                Ok(params) => params,
+                Err(message) => return Some(error_response(id, -32602, message)),
             };
-            let arguments = request
-                .pointer("/params/arguments")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
             let result = if name == "run_script" {
                 script_state.run(client, arguments).await
             } else {
                 bridge_request(
                     client,
-                    json!({ "action": "callTool", "name": name, "arguments": arguments }),
+                    json!({
+                        "action": "callTool", "name": name, "arguments": arguments,
+                        "approvalScope": script_state.approval_scope,
+                    }),
                 )
                 .await
             };
             Some(match result {
                 Ok(result) => result_response(id, mcp_tool_result(result)),
-                Err(error) => error_response(id, -32000, error),
+                Err(error) => error_response(id, -32000, &error),
             })
         }
         "ping" => id.map(|id| result_response(id, json!({}))),
-        _ => id.map(|id| error_response(id, -32601, format!("Unknown method: {method}"))),
+        _ => id.map(|id| error_response(id, -32601, &format!("Unknown method: {method}"))),
     }
 }
 
@@ -299,10 +294,9 @@ async fn bridge_request_with_record(
         ));
     }
     let body: Value = response.json().await.map_err(|error| error.to_string())?;
-    if body.get("ok").and_then(Value::as_bool) != Some(true) {
+    if body.get_bool("ok") != Some(true) {
         return Err(body
-            .get("error")
-            .and_then(Value::as_str)
+            .get_str("error")
             .unwrap_or("Computer use tool failed")
             .to_owned());
     }
@@ -314,7 +308,7 @@ async fn bridge_request_with_record(
 fn describe_tools(mut catalog: Value) -> Value {
     if let Some(tools) = catalog.as_array_mut() {
         for tool in tools {
-            let description = match tool.get("name").and_then(Value::as_str) {
+            let description = match tool.get_str("name") {
                 Some("run_steps") => "Use list_windows to choose pid and window_id. Batch known actions with fresh element_token values or window coordinates. Use delivery_mode:background. Stops at the first failure. Set observe:{} for one final accessibility diff, or observe:{include_screenshot:true} for an image. Use run_script to look up controls or branch between actions.",
                 Some("run_script") => {
                     if let Some(properties) = tool.pointer_mut("/inputSchema/properties").and_then(Value::as_object_mut) {
@@ -339,12 +333,11 @@ fn describe_tools(mut catalog: Value) -> Value {
 
 fn mcp_tool_result(result: Value) -> Value {
     let structured_content = result
-        .get("structuredJson")
-        .and_then(Value::as_str)
+        .get_str("structuredJson")
         .and_then(|value| serde_json::from_str::<Value>(value).ok())
         .filter(|value| !value.is_null());
     let mut content = Vec::new();
-    if let Some(text) = result.get("text").and_then(Value::as_str) {
+    if let Some(text) = result.get_str("text") {
         let duplicates_structure = structured_content.as_ref().is_some_and(|structured| {
             serde_json::from_str::<Value>(text).is_ok_and(|text_json| &text_json == structured)
         });
@@ -352,12 +345,11 @@ fn mcp_tool_result(result: Value) -> Value {
             content.push(json!({ "type": "text", "text": text }));
         }
     }
-    if let Some(images) = result.get("images").and_then(Value::as_array) {
+    if let Some(images) = result.get_array("images") {
         for image in images {
-            if let (Some(data), Some(mime_type)) = (
-                image.get("dataBase64").and_then(Value::as_str),
-                image.get("mimeType").and_then(Value::as_str),
-            ) {
+            if let (Some(data), Some(mime_type)) =
+                (image.get_str("dataBase64"), image.get_str("mimeType"))
+            {
                 content.push(json!({ "type": "image", "data": data, "mimeType": mime_type }));
             }
         }
@@ -367,20 +359,12 @@ fn mcp_tool_result(result: Value) -> Value {
     }
     let mut response = json!({
         "content": content,
-        "isError": result.get("isError").and_then(Value::as_bool).unwrap_or(false)
+        "isError": result.get_bool("isError").unwrap_or(false)
     });
     if let Some(structured_content) = structured_content {
         response["structuredContent"] = structured_content;
     }
     response
-}
-
-fn result_response(id: Value, result: Value) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "result": result })
-}
-
-fn error_response(id: Value, code: i64, message: impl Into<String>) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message.into() } })
 }
 
 #[cfg(test)]

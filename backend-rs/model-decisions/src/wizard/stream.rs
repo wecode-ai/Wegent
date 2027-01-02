@@ -4,7 +4,7 @@
 //! dropping the body cancels the in-flight request.
 
 use super::{
-    FastApiError, KIND_COLUMNS, KindRow, MysqlService, SessionUser, StatusCode, completion::Lines,
+    FastApiError, KIND_COLUMNS, KindRow, MysqlService, SessionUser, completion::Lines,
     extract_and_process_model_config, find_wizard_model,
 };
 use brz_http_server::{Bytes, HttpResponse};
@@ -38,12 +38,9 @@ async fn test_model(
             return Ok(model);
         }
     }
-    find_wizard_model(mysql, uid).await?.ok_or_else(|| {
-        FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "No available models found for testing.",
-        )
-    })
+    find_wizard_model(mysql, uid)
+        .await?
+        .ok_or_else(|| FastApiError::bad_request("No available models found for testing."))
 }
 
 // Like SimpleChatService, share one connection pool across prompt tests.

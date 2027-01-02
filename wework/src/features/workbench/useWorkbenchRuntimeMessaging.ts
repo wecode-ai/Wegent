@@ -2189,7 +2189,7 @@ export function useWorkbenchRuntimeMessaging({
         if (options.launchBatch) {
           options.launchBatch.reconcile ??= created => {
             notifyCreated(created)
-            void refreshWorkLists().catch(error => {
+            void refreshWorkLists({ priority: 'foreground' }).catch(error => {
               console.warn('[Wework] Failed to refresh created runtime tasks', { error })
             })
           }
@@ -2199,6 +2199,7 @@ export function useWorkbenchRuntimeMessaging({
         if (!options.launchBatch && options.refreshWorkListsOnResolve !== false) {
           try {
             await refreshWorkLists({
+              priority: 'foreground',
               refreshDevices:
                 address.deviceId === optimisticAddress.deviceId
                   ? { unlessOnline: address.deviceId }
@@ -2365,6 +2366,9 @@ export function useWorkbenchRuntimeMessaging({
         options?.forceNewTask || !isOptionsLocked,
         options?.additionalSkills
       )
+      if (options?.modelSelection === null && options.nativeModelOptions) {
+        prepared.intent.modelOptions = options.nativeModelOptions
+      }
       if (sequenceAttachmentIds.length) {
         prepared.intent.attachmentIds = [
           ...new Set([...(prepared.intent.attachmentIds ?? []), ...sequenceAttachmentIds]),

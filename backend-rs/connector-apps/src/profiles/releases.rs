@@ -8,7 +8,6 @@ pub(super) mod marketplace;
 
 use std::collections::BTreeSet;
 
-use brz_http_server::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -148,8 +147,7 @@ pub(super) async fn fetch(digest: &str) -> Result<Release, FastApiError> {
 // OAuth client. That registration is not part of the private installation.
 pub(super) async fn artifact(digest: &str) -> Result<Release, FastApiError> {
     if !valid_digest(digest) {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Invalid connector release digest",
         ));
     }

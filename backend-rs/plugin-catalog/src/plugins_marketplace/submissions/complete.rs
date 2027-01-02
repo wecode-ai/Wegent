@@ -5,11 +5,10 @@
 use super::super::{
     db::{PLUGIN_COLUMNS, PluginReleaseRow, PluginRow, UserRepository},
     models::MarketplaceItem,
-    service::{MarketplaceItemInput, marketplace_item, select_installed},
+    service::{MarketplaceItemInput, ReleaseView, marketplace_item, select_installed},
 };
 use super::{
-    FastApiError, StatusCode, Submission, db_error, invalid, notify, owned, release, storage_error,
-    validate,
+    FastApiError, Submission, db_error, invalid, notify, owned, release, storage_error, validate,
 };
 use crate::plugin_release_publish::personal::validate_name;
 use crate::plugin_release_publish::{UploadInfo as Package, analyze_package, scan_report};
@@ -45,10 +44,10 @@ struct Completed {
 }
 
 fn conflict(message: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::CONFLICT, message)
+    FastApiError::conflict(message)
 }
 fn missing() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Submission resources not found")
+    FastApiError::not_found("Submission resources not found")
 }
 
 #[brz_http_server::post("/api/plugins/submissions/:submission_id/complete")]
@@ -225,7 +224,7 @@ async fn render(
         .map_err(db_error)?;
     Ok(marketplace_item(MarketplaceItemInput {
         plugin,
-        release,
+        release: ReleaseView::new(plugin, release),
         user_id: Some(uid),
         device_id: None,
         device_row: None,

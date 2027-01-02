@@ -71,17 +71,16 @@ pub struct ConsumerContext<'a, R: Redis, L: LocalEmit, H: ExecutionLifecycle> {
 
 /// Consume one chat-shell event stream for the synchronous create branch.
 ///
-/// The returned error message is the source's `str(exception)` rendered into
-/// `500 {"detail": "LLM request failed: <message>"}` by the caller.
+/// Keep the transport classification available to the calling endpoint.
 pub async fn collect<R: Redis + Clone, L: LocalEmit + Clone, H: ExecutionLifecycle>(
     ctx: &ConsumerContext<'_, R, L, H>,
     target_url: &str,
     request: &ExecutionRequest,
     request_id: &str,
     message_id: Option<i64>,
-) -> Result<Collected, String> {
+) -> Result<Collected, Failure> {
     let Some(redis) = ctx.redis else {
-        return Err("Connection error.".to_string());
+        return Err(Failure::network("Connection error.".to_string()));
     };
 
     let mut emitter = StatusUpdatingEmitter::with_local_emit(
@@ -123,12 +122,11 @@ pub async fn collect<R: Redis + Clone, L: LocalEmit + Clone, H: ExecutionLifecyc
             if let Some(event) = terminal {
                 // A terminal image row makes its subtask ID available for retry.
                 // All old cancel-key operations must finish before that handoff.
-                ctx.host
-                    .complete(&event, request.is_subscription)
-                    .await
-                    .map_err(|error| error.message)?;
+                ctx.host.complete(&event, request.is_subscription).await?;
                 if event.event_type == "error" {
-                    return Err(event.error.unwrap_or_else(|| "Unknown error".to_string()));
+                    return Err(Failure::terminal_persistence(
+                        event.error.unwrap_or_else(|| "Unknown error".to_string()),
+                    ));
                 }
             }
             Ok(collected)
@@ -139,14 +137,14 @@ pub async fn collect<R: Redis + Clone, L: LocalEmit + Clone, H: ExecutionLifecyc
                 .as_ref()
                 .is_some_and(|value| value.resolve(Err(failure.message.clone())))
             {
-                return Err(failure.message);
+                return Err(failure);
             }
             // An automatic handoff can replay this stream after transport loss.
             // Explicit upstream terminal frames still settle through complete().
             if failure.persist && ctx.acceptance.is_none() {
                 ctx.host.complete_failure(request, &failure).await;
             }
-            Err(failure.message)
+            Err(failure)
         }
     }
 }
@@ -421,7 +419,7 @@ async fn open_and_consume<R: Redis + Clone, L: LocalEmit, H: ExecutionLifecycle>
                             Failure::terminal_persistence("Pipeline Redis is unavailable")
                         })?)
                         .await
-                        .map_err(|error| Failure::terminal_persistence(&error))?;
+                        .map_err(Failure::terminal_persistence)?;
                 }
                 if image_stream && let Some(redis) = ctx.redis {
                     persist_image_blocks(redis, &parsed).await;
@@ -659,7 +657,6 @@ mod tests {
             request.subtask_id,
             &Value::Null,
         )
-        .ok()
         .expect("valid ImageAgent event");
         assert_eq!(terminal_status(&event.event_type), Some("COMPLETED"));
         assert_eq!(event.message_id, Some(2));

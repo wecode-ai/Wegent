@@ -17,6 +17,7 @@
 use brz_mysql::{FromMysqlRow, MysqlResult, MysqlTransaction};
 use chrono::{NaiveDateTime, Utc};
 use serde_json::{Map, Value, json};
+use wegent_protocol::JsonFields;
 
 use crate::loop_tasks::loop_columns::CLOUD_CONTEXT_COLUMNS;
 use crate::loop_tasks::loop_repository::EXECUTION_COLUMNS;
@@ -24,8 +25,8 @@ use crate::project_chat_message::Message;
 use crate::sql_support::StatementArg;
 
 use super::{
-    ExecutionRow, Projected, RuntimeIdentity, UNSET_DELETED_AT, event_seq,
-    execution_runtime_task_id, final_text, projected_view,
+    ExecutionRow, IssueEvent, Projected, RuntimeIdentity, UNSET_DELETED_AT, event_seq,
+    execution_runtime_task_id, projected_view,
 };
 
 #[path = "activity_accepted.rs"]
@@ -269,7 +270,7 @@ pub fn completion_identity_matches(
         && metadata.is_some_and(|metadata| {
             metadata.get("execution_id").is_some()
                 && metadata.contains_key("runtime_completed_at")
-                && metadata.get("kind").and_then(Value::as_str) != Some("task_ai_subagent")
+                && metadata.get_str("kind") != Some("task_ai_subagent")
         })
 }
 
@@ -410,7 +411,7 @@ pub async fn restore_reconciled_completion<T: MysqlTransaction>(
     user_id: i64,
     device_id: &str,
     execution: &ExecutionRow,
-    identity: &RuntimeIdentity<'_>,
+    identity: &IssueEvent<'_>,
 ) -> MysqlResult<Option<Projected>> {
     let Some(sequence) = event_seq(identity.payload) else {
         return Ok(None);
@@ -528,7 +529,7 @@ pub(super) async fn project_completed<T: MysqlTransaction>(
     transaction: &mut T,
     devices: &mut super::ChatProjectionDevices<'_>,
     task_id: &str,
-    identity: &RuntimeIdentity<'_>,
+    identity: &IssueEvent<'_>,
     accepted_terminal: bool,
 ) -> MysqlResult<Discovery> {
     let mut activity = completed_activity_for_turn(
@@ -588,7 +589,7 @@ pub(super) async fn project_completed<T: MysqlTransaction>(
 
 /// `_is_subagent_activity` (`loop_item_executions/service.py:3105`).
 pub fn is_subagent_activity(activity: &Message) -> bool {
-    activity.metadata.0.get("kind").and_then(Value::as_str) == Some("task_ai_subagent")
+    activity.metadata.0.get_str("kind") == Some("task_ai_subagent")
 }
 
 /// Python `metadata.get("execution_id") == execution.id`: `_linked_activity`
@@ -640,13 +641,7 @@ async fn automation_activity_message_id<T: MysqlTransaction>(
         .await?;
     Ok(run
         .and_then(|row| row.metadata)
-        .and_then(|metadata| {
-            metadata
-                .0
-                .get("activity_message_id")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
+        .and_then(|metadata| metadata.0.get_str("activity_message_id").map(str::to_owned))
         .unwrap_or_default())
 }
 
@@ -795,8 +790,7 @@ pub fn reconciled_candidate(
     let bound = activity
         .metadata
         .0
-        .get("runtime_turn_id")
-        .and_then(Value::as_str)
+        .get_str("runtime_turn_id")
         .filter(|value| !value.is_empty());
     if let Some(bound) = bound {
         return (bound == turn_id).then_some(activity);
@@ -844,7 +838,7 @@ pub async fn finish_runtime_activity<T: MysqlTransaction>(
     activities: &impl crate::ProjectionActivities<T>,
     execution: &ExecutionRow,
     status: &str,
-    detail: &str,
+    detail: Option<&str>,
     sequence: Option<i64>,
     reconciled_at: Option<NaiveDateTime>,
 ) -> MysqlResult<Vec<Message>> {
@@ -857,11 +851,13 @@ pub async fn finish_runtime_activity<T: MysqlTransaction>(
     if !matches!(parent.status.as_str(), "pending" | "streaming") {
         return Ok(vec![]);
     }
-    if execution.authorization_revoked() {
+    if execution.authorization_revoked() || (status == "completed" && detail == Some("")) {
         parent.content.clear();
     }
     record_runtime_sequence(&mut parent, sequence);
-    activities.finish(tx, &mut parent, status, detail).await?;
+    activities
+        .finish(tx, &mut parent, status, detail.unwrap_or_default())
+        .await?;
     if let Some(at) = reconciled_at {
         parent
             .metadata

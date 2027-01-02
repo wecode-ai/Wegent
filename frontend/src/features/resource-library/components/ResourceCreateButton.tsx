@@ -9,13 +9,8 @@ import { Building2, ChevronRight, UserRound } from 'lucide-react'
 import { PlusIcon } from '@heroicons/react/24/outline'
 
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -152,16 +147,14 @@ export function ResourceCreateButton({
     <>
       <CreateButton label={label} onClick={() => handleOpenChange(true)} data-testid={testId} />
       <Dialog open={pickerOpen} onOpenChange={handleOpenChange}>
-        <DialogContent className="gap-4 p-5 sm:max-w-[520px]">
-          <DialogHeader className="space-y-1">
-            <DialogTitle className="text-lg">
-              {t('actions.choose_create_target', { action: label })}
-            </DialogTitle>
-            <DialogDescription className="text-sm text-text-secondary">
-              {t('actions.choose_create_target_description')}
-            </DialogDescription>
-          </DialogHeader>
-
+        <DialogPanel
+          className="gap-4 p-5 sm:max-w-[520px]"
+          heading={t('actions.choose_create_target', { action: label })}
+          headerClassName="space-y-1"
+          headingClassName="text-lg"
+          description={t('actions.choose_create_target_description')}
+          descriptionClassName="text-sm text-text-secondary"
+        >
           <div className="space-y-4">
             {includePersonalTarget && (
               <TargetSection title={t('targets.personal_section')}>
@@ -209,7 +202,7 @@ export function ResourceCreateButton({
               </TargetSection>
             )}
           </div>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
     </>
   )

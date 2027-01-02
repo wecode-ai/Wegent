@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -36,8 +35,7 @@ async fn restart_im_channel(
         })?;
     let spec = &row.json.0["spec"];
     if !spec["isEnabled"].as_bool().unwrap_or(true) {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "Cannot restart a disabled channel. Enable it first.",
         ));
     }

@@ -4,7 +4,7 @@
 
 //! `db.get(...)` reads for the loop-item assignment path.
 //!
-//! The source resolves the item, its project and each assignment creator with
+//! The source resolves the item and each assignment creator with
 //! SQLAlchemy's `Session.get`, which renders the mapped table's *unlabeled*
 //! projection (`SELECT loop_items.id, ...`) plus an inline primary key and no
 //! `LIMIT`, unlike the labeled `db.query(...)` statements the shared loop-item
@@ -12,9 +12,7 @@
 use brz_json::JsonProjection;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlResult};
 
-use crate::cloud_projects::WORKSPACE_ID_COLUMN;
-
-use super::loop_repository::{ItemMetadata, ProjectMetadata};
+use super::loop_repository::ItemMetadata;
 
 /// The source's unlabeled `loop_items` projection (`db.get(LoopItem, id)` /
 /// `db.get(CloudProject, id)`): SQLAlchemy renders the primary-key lookup with
@@ -37,18 +35,6 @@ pub struct LoopItemGetRow {
     pub status: Option<String>,
     #[mysql(rename = "metadata")]
     pub metadata: Option<Json<JsonProjection<ItemMetadata>>>,
-}
-
-/// One `db.get(CloudProject, id)` row: the unlabeled `loop_items` projection
-/// with the project polymorphic identity.
-#[derive(Debug, FromMysqlRow)]
-#[allow(dead_code, reason = "mirrors the source db.get projection")]
-pub struct ProjectGetRow {
-    pub id: String,
-    #[mysql(rename = "created_by_user_id")]
-    pub created_by_user_id: i32,
-    #[mysql(rename = "metadata")]
-    pub metadata: Option<Json<JsonProjection<ProjectMetadata>>>,
 }
 
 /// One `db.get(User, user_id)` row: the source's unlabeled `users` projection.
@@ -106,21 +92,6 @@ pub async fn loop_item_access_on(
          JSON_OBJECT('security_level', JSON_EXTRACT(metadata, '$.security_level')) AS metadata \
          FROM loop_items WHERE id = ? AND resource_type = 'task'",
             (item_id,),
-        )
-        .await
-}
-
-/// `db.get(CloudProject, item.cloud_project_id)`: the project row selected with
-/// the source's unlabeled projection.
-pub async fn project<M: Mysql>(mysql: &M, project_id: &str) -> MysqlResult<Option<ProjectGetRow>> {
-    mysql
-        .fetch_optional(
-            &format!(
-                "SELECT {WORKSPACE_ID_COLUMN}, {LOOP_ITEMS_UNLABELED} \nFROM loop_items \n\
-                 WHERE loop_items.id = ? \n\
-                 AND loop_items.resource_type IN ('project')",
-            ),
-            (project_id,),
         )
         .await
 }
@@ -193,24 +164,6 @@ mod tests {
         assert!(LOOP_ITEMS_UNLABELED.contains(
             "loop_items.status, loop_items.priority, loop_items.start_at, loop_items.due_at, loop_items.sort_order"
         ));
-    }
-
-    #[tokio::test]
-    async fn project_uses_the_unlabeled_projection() {
-        let mysql = crate::sql_test_support::KindQueryCapture::default();
-        let _ = project(&mysql, "6202125112230396586")
-            .await
-            .expect("captured");
-        let queries = mysql.queries();
-        assert_eq!(queries.len(), 1);
-        assert_eq!(
-            queries[0].sql,
-            normalize(&format!(
-                "SELECT {WORKSPACE_ID_COLUMN}, {LOOP_ITEMS_UNLABELED} FROM loop_items \
-                 WHERE loop_items.id = ? \
-                 AND loop_items.resource_type IN ('project')"
-            ))
-        );
     }
 
     /// `db.get(User, id)` renders the unlabeled `users` projection with the

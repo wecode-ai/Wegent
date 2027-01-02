@@ -4,7 +4,8 @@
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -470,18 +471,21 @@ const McpProviderModal: React.FC<McpProviderModalProps> = ({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-5xl h-[700px] p-0 overflow-hidden bg-background">
-        <DialogHeader className="px-5 py-4 border-b bg-muted/20 shrink-0">
-          <DialogTitle className="text-lg font-semibold flex items-center gap-2">
+      <DialogPanel
+        className="max-w-5xl h-[700px] p-0 overflow-hidden bg-background"
+        heading={
+          <>
             <Server className="w-5 h-5 text-primary" />
             {t('mcpProviders.title')}
-          </DialogTitle>
-        </DialogHeader>
-
+          </>
+        }
+        headerClassName="px-5 py-4 border-b bg-muted/20 shrink-0"
+        headingClassName="text-lg font-semibold flex items-center gap-2"
+      >
         <div className="h-[calc(700px-72px)]">
           <McpProviderBrowser onImportServer={onImportServer} />
         </div>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

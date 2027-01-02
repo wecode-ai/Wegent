@@ -2,9 +2,24 @@ import { InlineBack } from '../InlineBack'
 import { resolveMarkdownResource } from '@/services/markdownImages'
 import { showErrorAlert } from '@/services/errorAlerts'
 import * as Clipboard from 'expo-clipboard'
-import { useEffect, useRef, useState } from 'react'
-import { Modal, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native'
-import { ActivityIndicator, Portal, Text, useTheme } from 'react-native-paper'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  type GestureResponderEvent,
+  Modal,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  TextInput,
+  View,
+} from 'react-native'
+import {
+  ActivityIndicator,
+  MD3DarkTheme,
+  Portal,
+  Text,
+  ThemeProvider,
+  useTheme,
+} from 'react-native-paper'
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller'
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
 import {
@@ -12,6 +27,7 @@ import {
   workspaceParentPath,
 } from '../../../../packages/chat-core/src/workspace-file-paths'
 import { canPreviewSource, canSearchPreview, canSwitchPreviewMode } from '../../../preview/protocol'
+import { imageSwipeStep } from '../../../preview/imageSwipe'
 import { formatFileSize, mobileFileKey, mobileFileName } from '@/domain/mobileFiles'
 import { mobileTokens } from '@/mobileTokens'
 import type { MobileWorkspaceFileTarget } from '@/domain/mobileFileTarget'
@@ -21,6 +37,7 @@ import type { RuntimeApi } from '@/services/runtimeApi'
 import type { LoadedMobileFile, MobileFileRequest, RecentMobileFile } from '@/types/files'
 import type { WorkspaceGitSelection } from '@/types/workspaceGit'
 import { FileDirectoryBrowser } from './FileDirectoryBrowser'
+import type { ImageNavigation } from './FilePreviewContext'
 import { MobileDocumentPreview } from './MobileDocumentPreview'
 import { MobileVisualizationPreview } from './MobileVisualizationPreview'
 import {
@@ -44,6 +61,7 @@ interface FileBrowserModalProps {
   apiBaseUrl: string
   store: MobileFileStore
   location: FileLocation
+  gallery?: ImageNavigation
   recent: RecentMobileFile[]
   onClose: () => void
   onBack: () => void
@@ -55,12 +73,22 @@ interface FileBrowserModalProps {
 
 export function FileBrowserModal(props: FileBrowserModalProps) {
   const theme = useTheme()
+  return (
+    <ThemeProvider theme={props.gallery ? MD3DarkTheme : theme}>
+      <FileBrowserSheet {...props} />
+    </ThemeProvider>
+  )
+}
+
+function FileBrowserSheet(props: FileBrowserModalProps) {
+  const theme = useTheme()
   const tokens = mobileTokens(theme.dark)
   const { location } = props
+  const fullScreen = location.kind === 'visualization' || !!props.gallery
   return (
     <Modal
       visible
-      presentationStyle={location.kind === 'visualization' ? 'fullScreen' : 'pageSheet'}
+      presentationStyle={fullScreen ? 'fullScreen' : 'pageSheet'}
       animationType="slide"
       allowSwipeDismissal
       onRequestClose={Platform.OS === 'ios' ? props.onClose : props.onBack}
@@ -71,7 +99,7 @@ export function FileBrowserModal(props: FileBrowserModalProps) {
             <SafeAreaView
               testID="file-browser-safe-area"
               edges={
-                Platform.OS === 'ios' && location.kind !== 'visualization'
+                Platform.OS === 'ios' && !fullScreen
                   ? ['right', 'bottom', 'left']
                   : ['top', 'right', 'bottom', 'left']
               }
@@ -121,8 +149,44 @@ export function FileBrowserModal(props: FileBrowserModalProps) {
   )
 }
 
+// The image renderer owns gestures once ready. Keep slow or failed images skippable
+// without claiming taps on Retry or vertical scrolling in the error details.
+function useImageStatusSwipe(gallery?: ImageNavigation) {
+  const start = useRef<{ x: number; y: number } | null>(null)
+  if (!gallery) return
+  return {
+    testID: 'file-preview-image-status',
+    onTouchStart({ nativeEvent: { touches, pageX, pageY } }: GestureResponderEvent) {
+      start.current =
+        touches.length === 1 && (Platform.OS !== 'ios' || pageX > 24)
+          ? { x: pageX, y: pageY }
+          : null
+    },
+    onTouchMove({ nativeEvent: { touches, pageX, pageY } }: GestureResponderEvent) {
+      const point = start.current
+      if (!point) return
+      if (
+        touches.length !== 1 ||
+        Math.abs(pageY - point.y) > Math.max(8, Math.abs(pageX - point.x))
+      )
+        start.current = null
+    },
+    onTouchCancel() {
+      start.current = null
+    },
+    onTouchEnd({ nativeEvent: { touches, pageX, pageY } }: GestureResponderEvent) {
+      const point = start.current
+      start.current = null
+      if (!point || touches.length) return
+      const step = imageSwipeStep(pageX - point.x, pageY - point.y)
+      if (step) gallery.onStep(step)
+    },
+  }
+}
+
 function FilePreviewContent({
   request,
+  gallery,
   store,
   apiBaseUrl,
   recent,
@@ -134,7 +198,9 @@ function FilePreviewContent({
   onClose,
 }: FileBrowserModalProps & { request: MobileFileRequest }) {
   const theme = useTheme()
+  const statusSwipe = useImageStatusSwipe(gallery)
   const [document, setDocument] = useState<LoadedMobileFile | null>(null)
+  const [displayed, setDisplayed] = useState<LoadedMobileFile | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [rendererError, setRendererError] = useState<string | null>(null)
@@ -153,6 +219,11 @@ function FilePreviewContent({
   )
   const sharingAbort = useRef<AbortController | null>(null)
   const resourcesAbort = useRef(new AbortController())
+  // A completed download can still be waiting for native decode or the WebView renderer.
+  const imageReady = !!document && displayed === document && !rendererError && mode === 'preview'
+  useLayoutEffect(() => {
+    gallery?.onDisplayChange(imageReady)
+  }, [gallery, imageReady])
   useEffect(() => () => sharingAbort.current?.abort(), [])
   useEffect(() => () => resourcesAbort.current.abort(), [])
   useEffect(() => {
@@ -162,6 +233,7 @@ function FilePreviewContent({
     setError(null)
     setRendererError(null)
     setDocument(null)
+    setDisplayed(null)
     void store
       .acquire(request, {
         signal: controller.signal,
@@ -191,6 +263,7 @@ function FilePreviewContent({
   }, [store, request, revision, onLoaded])
 
   const refresh = () => {
+    setDisplayed(null)
     store.invalidate(request)
     setRevision(value => value + 1)
   }
@@ -251,6 +324,7 @@ function FilePreviewContent({
     onNavigate({ kind: 'file', request: { kind: 'workspace', target, path } })
   }
   const changeMode = (value: 'preview' | 'source') => {
+    if (value !== mode) setDisplayed(null)
     setRendererError(null)
     setMode(value)
   }
@@ -308,6 +382,25 @@ function FilePreviewContent({
       testID: 'file-diff-open-source',
       onPress: openDiffSource,
     })
+  const browse = (tab: 'files' | 'recent') => {
+    if (workspaceTarget)
+      onNavigate({ kind: 'directory', target: workspaceTarget, ...(tab === 'recent' && { tab }) })
+  }
+  const folder = {
+    label: '浏览工作区文件',
+    icon: 'folder-outline',
+    testID: 'file-preview-folder',
+    disabled: !workspaceTarget,
+    onPress: () => browse('files'),
+  } as const
+  const history = {
+    label: '最近打开的文件',
+    icon: 'time-outline',
+    testID: 'file-preview-history',
+    disabled: !workspaceTarget,
+    onPress: () => browse('recent'),
+  } as const
+  if (gallery) menuActions.push(folder, history)
   const toggleFind = () => {
     setSearchVisible(value => !value)
     setSearch('')
@@ -339,6 +432,7 @@ function FilePreviewContent({
           mobileFileName(request)
         }
         path={displayPath}
+        gallery={gallery}
         detail={document ? formatFileSize(document.size) : undefined}
         onBack={onBack}
         onClose={onClose}
@@ -405,7 +499,7 @@ function FilePreviewContent({
         </View>
       ) : null}
       {loading ? (
-        <View style={styles.center}>
+        <View {...statusSwipe} style={styles.center}>
           <ActivityIndicator color={theme.colors.onSurfaceVariant} />
           <Text variant="bodySmall" style={{ color: theme.colors.onSurfaceVariant }}>
             {progress.total
@@ -418,7 +512,11 @@ function FilePreviewContent({
         </View>
       ) : null}
       {error || rendererError ? (
-        <ScrollView style={styles.screen} contentContainerStyle={styles.errorContent}>
+        <ScrollView
+          {...statusSwipe}
+          style={styles.screen}
+          contentContainerStyle={styles.errorContent}
+        >
           {document && canSwitchPreviewMode(document) ? (
             <FilePreviewModes value={mode} onChange={changeMode} />
           ) : null}
@@ -432,49 +530,43 @@ function FilePreviewContent({
         </ScrollView>
       ) : null}
       {document && !rendererError ? (
-        <MobileDocumentPreview
-          document={document}
-          mode={mode}
-          search={search}
-          wrap={wrap}
-          initialPosition={initialPosition.current}
-          onModeChange={changeMode}
-          onPositionChange={value => onPositionChange(request, value)}
-          onOpenLink={href => onLink(href, owner)}
-          onResolveResource={async href => {
-            const resource = resolveMarkdownResource(href, owner, apiBaseUrl)
-            const lease = await store.acquire(resource, {
-              signal: resourcesAbort.current.signal,
-              complete: true,
-            })
-            return { uri: lease.document.uri, name: lease.document.name, release: lease.release }
-          }}
-          onError={setRendererError}
-        />
+        <View style={styles.screen}>
+          <MobileDocumentPreview
+            document={document}
+            mode={mode}
+            search={search}
+            wrap={wrap}
+            initialPosition={initialPosition.current}
+            onModeChange={changeMode}
+            onImageStep={gallery?.onStep}
+            onImageReady={gallery ? () => setDisplayed(document) : undefined}
+            onPositionChange={value => onPositionChange(request, value)}
+            onOpenLink={href => onLink(href, owner)}
+            onResolveResource={async href => {
+              const resource = resolveMarkdownResource(href, owner, apiBaseUrl)
+              const lease = await store.acquire(resource, {
+                signal: resourcesAbort.current.signal,
+                complete: true,
+              })
+              return { uri: lease.document.uri, name: lease.document.name, release: lease.release }
+            }}
+            onError={setRendererError}
+          />
+          {gallery && mode === 'preview' ? (
+            <View
+              {...statusSwipe}
+              style={StyleSheet.absoluteFill}
+              pointerEvents={imageReady ? 'none' : 'auto'}
+            />
+          ) : null}
+        </View>
       ) : null}
-      <View pointerEvents="box-none" style={styles.floatingActions}>
-        <FileGlassAction
-          label="浏览工作区文件"
-          icon="folder-outline"
-          testID="file-preview-folder"
-          large
-          disabled={!workspaceTarget}
-          onPress={() =>
-            workspaceTarget && onNavigate({ kind: 'directory', target: workspaceTarget })
-          }
-        />
-        <FileGlassAction
-          label="最近打开的文件"
-          icon="time-outline"
-          testID="file-preview-history"
-          large
-          disabled={!workspaceTarget}
-          onPress={() =>
-            workspaceTarget &&
-            onNavigate({ kind: 'directory', target: workspaceTarget, tab: 'recent' })
-          }
-        />
-      </View>
+      {!gallery && (
+        <View pointerEvents="box-none" style={styles.floatingActions}>
+          <FileGlassAction {...folder} large />
+          <FileGlassAction {...history} large />
+        </View>
+      )}
     </KeyboardAvoidingView>
   )
 }

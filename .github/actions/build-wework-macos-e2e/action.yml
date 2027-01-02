@@ -32,6 +32,9 @@ outputs:
   executor-built:
     description: Whether this build compiled the Executor.
     value: ${{ steps.missing-runtimes.outputs.executor }}
+  backend-rs-built:
+    description: Whether this build compiled the Rust backend.
+    value: ${{ steps.missing-runtimes.outputs.backend-rs }}
   executor-opt-level:
     description: Optimization level of the compiled Executor.
     value: ${{ steps.native.outputs.executor-opt-level }}
@@ -75,6 +78,9 @@ runs:
         EXECUTOR_SOURCE_DIGEST: ${{ steps.macos-source.outputs.executor }}
         BACKEND_RS_SOURCE_DIGEST: ${{ steps.macos-source.outputs.backend-rs }}
       run: |
+        # Keep publication and verification keyed to the same tracked inputs.
+        echo "EXECUTOR_SOURCE_DIGEST=$EXECUTOR_SOURCE_DIGEST" >> "$GITHUB_ENV"
+        echo "BACKEND_RS_SOURCE_DIGEST=$BACKEND_RS_SOURCE_DIGEST" >> "$GITHUB_ENV"
         node .github/scripts/macos-e2e-build.mjs restore .ci-artifacts/macos-complete
 
     - name: Set up pnpm
@@ -155,11 +161,12 @@ runs:
         .github/scripts/restore-macos-e2e-runtime-oci.sh \
           "$runtime_root/wegent-executor" wegent-executor "${executor_references[@]}"
         if [[ "$INCLUDE_BACKEND" == "true" ]]; then
+          backend_references=("$BACKEND_SOURCE_REF" "$BACKEND_HEAD_REF")
+          if [[ -n "$CACHE_PR_NUMBER" ]]; then
+            backend_references+=("$BACKEND_SOURCE_REF-pr-$CACHE_PR_NUMBER")
+          fi
           .github/scripts/restore-macos-e2e-runtime-oci.sh \
-            "$runtime_root/wegent-backend-rs" \
-            wegent-backend-rs \
-            "$BACKEND_SOURCE_REF" \
-            "$BACKEND_HEAD_REF"
+            "$runtime_root/wegent-backend-rs" wegent-backend-rs "${backend_references[@]}"
         fi
 
     - name: Check which native runtimes need compilation
@@ -168,7 +175,11 @@ runs:
       shell: bash
       env:
         INCLUDE_BACKEND: ${{ inputs.include-backend }}
+        EXECUTOR_TARGET_KEY: ${{ runner.os }}-${{ runner.arch }}-wework-executor-release-target-v1-${{ hashFiles('executor/Cargo.lock', '.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml') }}
+        BACKEND_TARGET_KEY: ${{ runner.os }}-${{ runner.arch }}-wework-backend-dev-target-v1-${{ hashFiles('backend-rs/Cargo.lock', '.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml') }}
       run: |
+        echo "executor-target-key=$EXECUTOR_TARGET_KEY" >> "$GITHUB_OUTPUT"
+        echo "backend-target-key=$BACKEND_TARGET_KEY" >> "$GITHUB_OUTPUT"
         runtime_root="$HOME/.cache/wegent/wework-macos-e2e-runtimes"
         components=(executor)
         if [[ "$INCLUDE_BACKEND" == true ]]; then
@@ -209,8 +220,9 @@ runs:
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
         path: executor/target
-        key: ${{ runner.os }}-${{ runner.arch }}-wework-executor-release-target-v1-${{ hashFiles('executor/Cargo.lock', '.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml') }}
+        key: ${{ steps.missing-runtimes.outputs.executor-target-key }}
         restore-keys: |
+          ${{ steps.missing-runtimes.outputs.executor-target-key }}-run-
           ${{ runner.os }}-${{ runner.arch }}-wework-executor-release-target-v1-
 
     - name: Restore macOS Backend build dependencies
@@ -219,8 +231,9 @@ runs:
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
       with:
         path: backend-rs/target
-        key: ${{ runner.os }}-${{ runner.arch }}-wework-backend-dev-target-v1-${{ hashFiles('backend-rs/Cargo.lock', '.github/ci/rust-toolchain', '.github/actions/setup-rust-cache/action.yml') }}
+        key: ${{ steps.missing-runtimes.outputs.backend-target-key }}
         restore-keys: |
+          ${{ steps.missing-runtimes.outputs.backend-target-key }}-run-
           ${{ runner.os }}-${{ runner.arch }}-wework-backend-dev-target-v1-
 
     - name: Build native runtimes and install dependencies
@@ -232,9 +245,27 @@ runs:
         WEWORK_BACKEND_RS_TARGET_DIR: ${{ github.workspace }}/backend-rs/target
         INCLUDE_BACKEND: ${{ inputs.include-backend }}
         EXECUTOR_OPT_LEVEL: ${{ steps.macos-source.outputs.executor-opt-level }}
-        WARM_EXECUTOR_TARGET: ${{ steps.macos-executor-target-cache.outputs.cache-hit }}
+        EXECUTOR_PRIMARY: ${{ steps.macos-executor-target-cache.outputs.cache-primary-key }}
+        EXECUTOR_MATCH: ${{ steps.macos-executor-target-cache.outputs.cache-matched-key }}
+        BACKEND_PRIMARY: ${{ steps.macos-backend-target-cache.outputs.cache-primary-key }}
+        BACKEND_MATCH: ${{ steps.macos-backend-target-cache.outputs.cache-matched-key }}
         PREPARE_SIMULATOR_IMAGES: ${{ runner.environment == 'github-hosted' && inputs.optimized-executor == 'true' }}
       run: |
+        # A previous upload may have been interrupted after reserving its key.
+        # A completed upload for this digest is reusable across run attempts.
+        target_is_current() {
+          [[ -n "$1" && ( "$2" == "$1" || "$2" == "$1"-run-* ) ]]
+        }
+        WARM_EXECUTOR_TARGET=false
+        if target_is_current "$EXECUTOR_PRIMARY" "$EXECUTOR_MATCH"; then
+          WARM_EXECUTOR_TARGET=true
+        fi
+        if [[ -n "$EXECUTOR_PRIMARY" && "$WARM_EXECUTOR_TARGET" == false ]]; then
+          echo "save-executor-target=true" >> "$GITHUB_OUTPUT"
+        fi
+        if [[ -n "$BACKEND_PRIMARY" ]] && ! target_is_current "$BACKEND_PRIMARY" "$BACKEND_MATCH"; then
+          echo "save-backend-target=true" >> "$GITHUB_OUTPUT"
+        fi
         children=()
         # actool starts CoreSimulator during icon packaging. Discover installed disk
         # images alongside the build so first-use mounts don't overlap renderer timing.
@@ -284,6 +315,20 @@ runs:
           if ! wait "$child"; then result=1; fi
         done
         exit "$result"
+
+    - name: Save macOS Executor build dependencies
+      if: steps.missing-runtimes.outputs.executor == 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.native.outputs.save-executor-target == 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: executor/target
+        key: ${{ steps.macos-executor-target-cache.outputs.cache-primary-key }}-run-${{ github.run_id }}-${{ github.run_attempt }}
+
+    - name: Save macOS Backend build dependencies
+      if: inputs.include-backend == 'true' && steps.missing-runtimes.outputs.backend-rs == 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.native.outputs.save-backend-target == 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+      with:
+        path: backend-rs/target
+        key: ${{ steps.macos-backend-target-cache.outputs.cache-primary-key }}-run-${{ github.run_id }}-${{ github.run_attempt }}
 
     - name: Save shared macOS pnpm store
       if: steps.macos-build.outputs.cache-hit != 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.macos-pnpm-cache.outputs.cache-hit != 'true'
@@ -406,20 +451,6 @@ runs:
       with:
         path: ~/.cache/wegent/wework-macos-e2e-runtimes/wegent-backend-rs
         key: ${{ steps.macos-backend-rs-runtime-cache.outputs.cache-primary-key }}
-
-    - name: Save macOS Executor build dependencies
-      if: steps.missing-runtimes.outputs.executor == 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.macos-executor-target-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-      with:
-        path: executor/target
-        key: ${{ steps.macos-executor-target-cache.outputs.cache-primary-key }}
-
-    - name: Save macOS Backend build dependencies
-      if: inputs.include-backend == 'true' && steps.missing-runtimes.outputs.backend-rs == 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.macos-backend-target-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
-      with:
-        path: backend-rs/target
-        key: ${{ steps.macos-backend-target-cache.outputs.cache-primary-key }}
 
     - name: Save macOS Electron downloads
       if: steps.macos-build.outputs.cache-hit != 'true' && inputs.save-cache == 'true' && github.ref == 'refs/heads/main' && steps.macos-electron-cache.outputs.cache-hit != 'true'

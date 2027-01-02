@@ -1,3 +1,4 @@
+import { projectComesFirst } from './pendingPriority'
 import { useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import { useWorkspaceTabs } from '@/features/workspace-tabs/workspaceTabsContextValue'
@@ -16,6 +17,7 @@ import { NOTIFICATION_PREFERENCES_CHANGED_EVENT } from './notificationPreference
 import { QuestionDiscussionProvider } from './QuestionDiscussionProvider'
 import { useInteractionDrafts } from './useInteractionDrafts'
 import { readPendingInteractionCache } from './interactionStorage'
+import { countAfter, useSidebarReadTime } from './sidebarReadTime'
 import { usePendingProjectIssues } from './usePendingProjectIssues'
 import { createRuntimeInteractionsSource } from './runtimeInteractionsSource'
 
@@ -29,8 +31,16 @@ export function RuntimeInteractionsProvider({
   const source = useNotificationTaskSource()
   const tabs = useWorkspaceTabs()
   const { t } = useTranslation('common')
-  const { drafts, replyDrafts, setDraft, discardDraft, retainDraft, retainedReply } =
+  const { drafts, answerChoices, replyDrafts, setDraft, discardDraft, retainDraft, retainedReply } =
     useInteractionDrafts(accountKey)
+  // The runtime clears the entire draft on completion. Text editing preserves the selected option.
+  const updateReply = useCallback(
+    (id: string, text: string) => {
+      if (!text) answerChoices.select(id)
+      setDraft(id, text)
+    },
+    [answerChoices, setDraft]
+  )
   const cached = useMemo(
     () => readPendingInteractionCache(`wework.interactions:${accountKey}:pending`),
     [accountKey]
@@ -41,7 +51,7 @@ export function RuntimeInteractionsProvider({
       source,
       tabs,
       t,
-      setDraft,
+      setDraft: updateReply,
       retainDraft,
       retainedReply,
     }),
@@ -53,7 +63,7 @@ export function RuntimeInteractionsProvider({
         source,
         tabs,
         t,
-        setDraft,
+        setDraft: updateReply,
         retainDraft,
         retainedReply,
       }),
@@ -63,7 +73,7 @@ export function RuntimeInteractionsProvider({
     source,
     tabs,
     t,
-    setDraft,
+    setDraft: updateReply,
     retainDraft,
     retainedReply,
   })
@@ -72,10 +82,23 @@ export function RuntimeInteractionsProvider({
     observation.getSnapshot,
     observation.getSnapshot
   )
+  const boardRead = useSidebarReadTime(accountKey, 'board')
+  const pendingRead = useSidebarReadTime(accountKey, 'pending')
   const projectIssues = usePendingProjectIssues(
     snapshot.value,
     snapshot.questionIssues,
     tabs.focusedWindow ? null : source
+  )
+  const { count: assigned, complete } = projectIssues.assignmentCount(boardRead.readAt)
+  const { local, backend } = projectIssues.latestAssignment
+  const assignments = useMemo(
+    () => ({
+      count: assigned,
+      complete,
+      independentReadAt: boardRead.readAt.independent,
+      markAllRead: (independent?: number) => boardRead.markAllRead({ local, backend, independent }),
+    }),
+    [assigned, complete, boardRead, local, backend]
   )
   const refreshInteractions = snapshot.value.refresh
   const refreshProjectIssues = projectIssues.refresh
@@ -86,6 +109,7 @@ export function RuntimeInteractionsProvider({
     () => ({
       ...snapshot.value,
       drafts,
+      answerChoices,
       replyDrafts,
       setDraft,
       discardDraft,
@@ -94,30 +118,62 @@ export function RuntimeInteractionsProvider({
       projectItemsSupported: projectIssues.supported,
       pendingProjectCount: projectIssues.ready ? projectIssues.count : null,
     }),
-    [snapshot.value, drafts, replyDrafts, setDraft, discardDraft, projectIssues, refresh]
+    [
+      snapshot.value,
+      drafts,
+      answerChoices,
+      replyDrafts,
+      setDraft,
+      discardDraft,
+      projectIssues,
+      refresh,
+    ]
   )
   const count = value.pending.length + projectIssues.count
   const { pendingById } = snapshot
-  const firstQuestion = value.pending[0]
+  const firstQuestion = snapshot.topRequest
   const firstIssue = projectIssues.first
   const project =
-    firstIssue && (!firstQuestion || firstIssue.timestamp > firstQuestion.createdAt)
+    firstIssue && (!firstQuestion || projectComesFirst(firstIssue, firstQuestion))
       ? firstIssue
       : undefined
   const request = project ? undefined : firstQuestion
   const questionCount = value.pending.length
   const { pendingProjectCount: projectCount, projectItemsSupported: projectsSupported } = value
+  const unreadCount =
+    countAfter(value.pending, pendingRead.readAt.questions, item => item.createdAt) +
+    projectIssues.unreadCount(pendingRead.readAt.issues)
+  const questions = value.pending[0]?.createdAt
+  const issues = projectIssues.newest
   const queue = useMemo(
     () => ({
+      unread: {
+        count: unreadCount,
+        markAllRead: () => pendingRead.markAllRead({ questions, issues }),
+      },
       count,
       questionCount,
       projectCount,
       projectsSupported,
       request,
       project,
+      findProject: projectIssues.findProject,
       pendingById,
     }),
-    [count, questionCount, projectCount, projectsSupported, request, project, pendingById]
+    [
+      count,
+      questionCount,
+      projectCount,
+      projectsSupported,
+      request,
+      project,
+      projectIssues.findProject,
+      pendingById,
+      unreadCount,
+      questions,
+      issues,
+      pendingRead,
+    ]
   )
   useDOMEvent<StorageEvent>('window', 'storage', store.handleStorage)
   useDOMEvent('window', NOTIFICATION_PREFERENCES_CHANGED_EVENT, store.refreshPreferences)
@@ -126,7 +182,7 @@ export function RuntimeInteractionsProvider({
       <PendingInteractionCountContext.Provider value={value.pending.length}>
         <PendingCommandApprovalContext.Provider value={snapshot.value.pendingCommandApproval}>
           <QuestionDiscussionProvider accountKey={accountKey}>
-            <ProjectAssignmentCountContext.Provider value={projectIssues.assignmentCount}>
+            <ProjectAssignmentCountContext.Provider value={assignments}>
               <PendingQueueContext.Provider value={queue}>
                 <QuestionReceiptContext.Provider value={store.observeQuestionReceipts}>
                   {children}

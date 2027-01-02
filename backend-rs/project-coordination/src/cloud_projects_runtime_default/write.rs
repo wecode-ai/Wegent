@@ -5,7 +5,7 @@ use serde_json::Value;
 use wegent_backend_persistence::transaction_outcome::{self, Completion};
 
 fn invalid(message: impl Into<String>) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, message)
+    FastApiError::unprocessable_entity(message)
 }
 
 #[derive(FromMysqlRow)]

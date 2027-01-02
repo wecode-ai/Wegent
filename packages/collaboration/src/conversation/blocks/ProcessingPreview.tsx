@@ -1,6 +1,6 @@
 import type { OpenSubagent } from './subagentPresentation'
 import { ChevronDown, FileText, Pencil, Search, SquareTerminal, Wrench } from 'lucide-react'
-import type { ReactElement, ReactNode, TransitionEvent } from 'react'
+import type { ReactElement, ReactNode, RefCallback, TransitionEvent } from 'react'
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { CompositedSpinner } from '../../issue-detail/CompositedSpinner'
 import { Button as ControlButton } from '../../markdown/Button'
@@ -165,16 +165,13 @@ export function LiveProcessingPreview({
   onOpenSubagent?: OpenSubagent
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
-  const [expandedRowIds, setExpandedRowIds] = useState<Set<string>>(() => new Set())
-  const hasExpandedDetail = expandedRowIds.size > 0 && rows.some(row => expandedRowIds.has(row.id))
-  const updateExpandedRow = useCallback((rowId: string, expanded: boolean) => {
-    setExpandedRowIds(current => {
-      if (current.has(rowId) === expanded) return current
-      const next = new Set(current)
-      if (expanded) next.add(rowId)
-      else next.delete(rowId)
-      return next
-    })
+  const [expandedCount, setExpandedCount] = useState(0)
+  const hasExpandedDetail = expandedCount > 0
+  // Track mounted details only. A row can lose its preview while staying in the list.
+  const expandedDetailRef = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return
+    setExpandedCount(count => count + 1)
+    return () => setExpandedCount(count => count - 1)
   }, [])
 
   useLayoutEffect(() => {
@@ -211,7 +208,7 @@ export function LiveProcessingPreview({
           approvalState={approvalState}
           onOpenWorkspaceFile={onOpenWorkspaceFile}
           fileEditDurations={fileEditDurations}
-          onExpandedChange={updateExpandedRow}
+          expandedDetailRef={expandedDetailRef}
           stateKey={
             detailStateScopeKey
               ? getProcessingDetailStateKey(detailStateScopeKey, block.id)
@@ -224,7 +221,7 @@ export function LiveProcessingPreview({
       if (block.type !== 'file_changes') elements.set(block, { element, approvalState })
       return element
     }
-  }, [onOpenWorkspaceFile, detailStateScopeKey, updateExpandedRow, onOpenSubagent])
+  }, [onOpenWorkspaceFile, detailStateScopeKey, expandedDetailRef, onOpenSubagent])
 
   // Reasoning deltas update the footer without reconciling the tool history.
   const toolRows = useMemo(
@@ -279,7 +276,7 @@ const LiveProcessingPreviewRow = memo(function LiveProcessingPreviewRow({
   approvalState,
   fileEditDurations,
   onOpenWorkspaceFile,
-  onExpandedChange,
+  expandedDetailRef,
   stateKey,
   onOpenSubagent,
 }: {
@@ -287,14 +284,10 @@ const LiveProcessingPreviewRow = memo(function LiveProcessingPreviewRow({
   approvalState?: ToolApprovalDisplayState
   fileEditDurations?: FileEditDurationsByBlock
   onOpenWorkspaceFile?: (path: string) => void
-  onExpandedChange: (rowId: string, expanded: boolean) => void
+  expandedDetailRef: RefCallback<HTMLDivElement>
   stateKey?: string
   onOpenSubagent?: OpenSubagent
 }) {
-  const handleExpandedChange = useCallback(
-    (expanded: boolean) => onExpandedChange(block.id, expanded),
-    [onExpandedChange, block.id]
-  )
   const isTool = block.type === 'tool'
 
   if (isTool && isContextCompactionToolBlock(block)) {
@@ -312,7 +305,7 @@ const LiveProcessingPreviewRow = memo(function LiveProcessingPreviewRow({
       compact={isTool}
       fileEditDurations={fileEditDurations}
       onOpenWorkspaceFile={isTool ? onOpenWorkspaceFile : undefined}
-      onExpandedChange={handleExpandedChange}
+      expandedDetailRef={expandedDetailRef}
       stateKey={stateKey}
     />
   )

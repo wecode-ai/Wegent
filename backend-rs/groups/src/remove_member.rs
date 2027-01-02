@@ -55,8 +55,7 @@ async fn remove_member(
             .await
             .map_err(internal)?;
         if count.count_1 <= 1 {
-            return Err(FastApiError::detail(
-                StatusCode::BAD_REQUEST,
+            return Err(FastApiError::bad_request(
                 "Cannot remove the last owner. Transfer ownership first.",
             ));
         }

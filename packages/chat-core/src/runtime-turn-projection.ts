@@ -123,13 +123,18 @@ export function retainLivePrefix(
   livePrefixes.set(after, shared)
 }
 
-export function sameTurnsBeforeLast(before: RuntimeConversationTurn[], after: RuntimeConversationTurn[]) {
+export function sameTurnsBeforeLast(
+  before: RuntimeConversationTurn[],
+  after: RuntimeConversationTurn[],
+  indexedOnly = false
+) {
   if (before.length !== after.length) return false
   if (before === after) return true
   const prefix = livePrefixes.get(before)
   const start = prefix && prefix === livePrefixes.get(after) ? prefix.count : 0
   // A late receipt can change the preceding reply while the next one streams.
   const preceding = before.length - 2
+  if (indexedOnly && start < preceding) return false
   if (start <= preceding && before[preceding] !== after[preceding]) return false
   for (let i = start; i < preceding; i++) if (before[i] !== after[i]) return false
   return true

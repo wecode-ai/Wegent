@@ -11,13 +11,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { createGroup, listGroups } from '@/apis/groups'
 import { useUser } from '@/features/common/UserContext'
 import { toast } from 'sonner'
@@ -218,52 +213,46 @@ export function CreateGroupDialog({ isOpen, onClose, onSuccess }: CreateGroupDia
         {/* Parent Group */}
         <div>
           <Label htmlFor="parent_group">{t('groups:groupCreate.parentGroup')}</Label>
-          <Select
+          <SelectField
             value={parentGroup}
             onValueChange={setParentGroup}
             disabled={isSubmitting || loadingGroups}
+            id="parent_group"
+            placeholder={t('groups:groupCreate.noParentGroup')}
           >
-            <SelectTrigger id="parent_group">
-              <SelectValue placeholder={t('groups:groupCreate.noParentGroup')} />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="__none__">{t('groups:groupCreate.noParentGroup')}</SelectItem>
-              {availableGroups.map(group => (
-                <SelectItem key={group.id} value={group.name}>
-                  {group.display_name || group.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            <SelectItem value="__none__">{t('groups:groupCreate.noParentGroup')}</SelectItem>
+            {availableGroups.map(group => (
+              <SelectItem key={group.id} value={group.name}>
+                {group.display_name || group.name}
+              </SelectItem>
+            ))}
+          </SelectField>
           <p className="text-xs text-text-muted mt-1">{t('groups:groupCreate.parentGroupHint')}</p>
         </div>
 
         {/* Visibility */}
         <div>
           <Label htmlFor="visibility">{t('groups:groups.visibility')}</Label>
-          <Select
+          <SelectField
             value={formData.visibility}
             onValueChange={(value: GroupVisibility) =>
               setFormData({ ...formData, visibility: value })
             }
             disabled={isSubmitting}
+            id="visibility"
+            data-testid="visibility-select"
           >
-            <SelectTrigger id="visibility" data-testid="visibility-select">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="internal">
-                <div className="flex flex-col">
-                  <span>{t('groups:groups.internal')}</span>
-                </div>
-              </SelectItem>
-              <SelectItem value="public">
-                <div className="flex flex-col">
-                  <span>{t('groups:groups.public')}</span>
-                </div>
-              </SelectItem>
-            </SelectContent>
-          </Select>
+            <SelectItem value="internal">
+              <div className="flex flex-col">
+                <span>{t('groups:groups.internal')}</span>
+              </div>
+            </SelectItem>
+            <SelectItem value="public">
+              <div className="flex flex-col">
+                <span>{t('groups:groups.public')}</span>
+              </div>
+            </SelectItem>
+          </SelectField>
           <p className="text-xs text-text-muted mt-1">
             {formData.visibility === 'public' && t('groups:groupCreate.visibilityPublicHint')}
             {formData.visibility === 'internal' && t('groups:groupCreate.visibilityInternalHint')}
@@ -274,27 +263,24 @@ export function CreateGroupDialog({ isOpen, onClose, onSuccess }: CreateGroupDia
         {isAdmin && (
           <div>
             <Label htmlFor="level">{t('groups:groups.level')}</Label>
-            <Select
+            <SelectField
               value={formData.level}
               onValueChange={(value: GroupLevel) => setFormData({ ...formData, level: value })}
               disabled={isSubmitting}
+              id="level"
+              data-testid="level-select"
             >
-              <SelectTrigger id="level" data-testid="level-select">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="group">
-                  <div className="flex flex-col">
-                    <span>{t('groups:groups.levels.group')}</span>
-                  </div>
-                </SelectItem>
-                <SelectItem value="organization">
-                  <div className="flex flex-col">
-                    <span>{t('groups:groups.levels.organization')}</span>
-                  </div>
-                </SelectItem>
-              </SelectContent>
-            </Select>
+              <SelectItem value="group">
+                <div className="flex flex-col">
+                  <span>{t('groups:groups.levels.group')}</span>
+                </div>
+              </SelectItem>
+              <SelectItem value="organization">
+                <div className="flex flex-col">
+                  <span>{t('groups:groups.levels.organization')}</span>
+                </div>
+              </SelectItem>
+            </SelectField>
             <p className="text-xs text-text-muted mt-1">
               {formData.level === 'organization' && t('groups:groupCreate.levelOrganizationHint')}
               {formData.level === 'group' && t('groups:groupCreate.levelGroupHint')}

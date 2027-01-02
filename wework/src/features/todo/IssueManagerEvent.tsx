@@ -5,16 +5,21 @@ import {
   createCollaborationTranslator,
   executionDisplayStatus,
   formatIssueTimestamp,
+  IssueDiscussionActions,
+  IssueDiscussionQuote,
+  IssueDiscussionRowContext,
   issueActivitySender,
   issueActivityTimestamp,
   managerActivityPresentation,
 } from '@wegent/collaboration'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { LoaderCircle } from 'lucide-react'
+import { useContext } from 'react'
 import { resolveMessageRunStatus } from './taskActivityMessageUtils'
 
 export function IssueManagerEvent({
   message,
+  flash,
   timestamp = issueActivityTimestamp(message),
   task,
   onOpenExecution,
@@ -22,6 +27,7 @@ export function IssueManagerEvent({
   cancelling = false,
 }: {
   message: ProjectChatMessage
+  flash?: boolean
   timestamp?: string
   task: CloudLoopItem
   onOpenExecution?: () => void
@@ -29,6 +35,7 @@ export function IssueManagerEvent({
   cancelling?: boolean
 }) {
   const { i18n } = useTranslation('common')
+  const row = useContext(IssueDiscussionRowContext)
   const t = createCollaborationTranslator(i18n.language.startsWith('zh') ? 'zh-CN' : 'en')
   const status = resolveMessageRunStatus(task.ai_state, message)
   const presentation = managerActivityPresentation(
@@ -39,6 +46,9 @@ export function IssueManagerEvent({
   return (
     <div
       data-testid={`cloud-task-manager-event-${message.messageId}`}
+      data-message-id={message.messageId}
+      data-activity-sequence={message.sequenceNumber}
+      data-flash={flash || undefined}
       className="flex gap-3 px-3 py-3"
     >
       {presentation.planning ? (
@@ -50,6 +60,7 @@ export function IssueManagerEvent({
         <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-text-muted" />
       )}
       <div className="min-w-0 flex-1">
+        {row && <IssueDiscussionQuote row={row} translate={t} />}
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">
           <div className="min-w-0 flex-1">
             <span className="font-medium">
@@ -89,6 +100,7 @@ export function IssueManagerEvent({
               ) : null}
             </div>
           ) : null}
+          {row && <IssueDiscussionActions row={row} translate={t} />}
         </div>
       </div>
     </div>

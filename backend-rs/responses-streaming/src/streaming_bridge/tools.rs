@@ -13,6 +13,7 @@
 //! exec-name fallback renders under that protocol's own index
 //! (`streaming.py:204-213`, `:399`/`:462`/`:538`).
 use std::collections::HashMap;
+use wegent_protocol::JsonFields;
 
 use brz_json::adapters::python_truthy;
 use serde_json::{Value, json};
@@ -49,11 +50,7 @@ fn tool_input(event: &ExecutionEvent) -> Value {
 }
 
 fn tool_server_label(event: &ExecutionEvent) -> Option<String> {
-    event
-        .data
-        .get("server_label")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
+    event.data.get_str("server_label").map(str::to_owned)
 }
 
 /// `openapi_responses.py:1458-1506`'s TOOL_START branch: record the state and
@@ -64,7 +61,7 @@ pub(super) fn tool_start_chunk(
 ) -> Option<Chunk> {
     let tool_use_id = event.tool_use_id.clone().filter(|id| !id.is_empty())?;
     let protocol = normalize_protocol_type(
-        event.data.get("tool_protocol").and_then(Value::as_str),
+        event.data.get_str("tool_protocol"),
         event.tool_name.as_deref(),
     );
     let name = event.tool_name.clone().unwrap_or_default();
@@ -150,7 +147,7 @@ pub(super) fn tool_result_chunk(
     // against the effective name, so an unnamed `function_call` start whose
     // result name is `exec` classifies as `shell_call` like the source.
     let inferred = normalize_protocol_type(
-        event.data.get("tool_protocol").and_then(Value::as_str),
+        event.data.get_str("tool_protocol"),
         event.tool_name.as_deref(),
     );
     let protocol = normalize_protocol_type(
@@ -163,7 +160,7 @@ pub(super) fn tool_result_chunk(
         None if python_truthy(&saved_arguments) => saved_arguments,
         None => json!({}),
     };
-    let status = if event.data.get("status").and_then(Value::as_str) == Some("failed") {
+    let status = if event.data.get_str("status") == Some("failed") {
         "failed"
     } else {
         "completed"
@@ -181,13 +178,10 @@ pub(super) fn tool_result_chunk(
             },
             output: event.tool_output.clone(),
             status: status.to_string(),
-            error: event.error.clone().or_else(|| {
-                event
-                    .data
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            }),
+            error: event
+                .error
+                .clone()
+                .or_else(|| event.data.get_str("error").map(str::to_string)),
         }),
         "shell_call" => Some(Chunk::ShellCallDone {
             call_id: tool_use_id,

@@ -29,16 +29,8 @@ import {
   type UnifiedSkill,
 } from '@/apis/skills'
 import { getResourceGridClassName } from '@/components/common/resourceCardLayout'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -917,59 +909,49 @@ function InstalledResourceList({
         />
       )}
 
-      <AlertDialog
+      <ConfirmationDialog
         open={pendingRemoval !== null}
         onOpenChange={open => {
           if (!open && removingInstallId === null) setPendingRemoval(null)
         }}
+        title={t(
+          pendingRemoval?.listing.resource_type === 'agent'
+            ? 'actions.remove_added_agent'
+            : 'actions.remove_added_skill'
+        )}
+        description={
+          pendingRemoval?.listing.resource_type === 'agent'
+            ? t('messages.remove_added_agent_confirm', {
+                agent: pendingRemoval?.listing.display_name || pendingRemoval?.listing.name || '',
+              })
+            : t('messages.remove_added_skill_confirm', {
+                skill: pendingRemoval?.listing.display_name || pendingRemoval?.listing.name || '',
+              })
+        }
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {t(
-                pendingRemoval?.listing.resource_type === 'agent'
-                  ? 'actions.remove_added_agent'
-                  : 'actions.remove_added_skill'
-              )}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              {pendingRemoval?.listing.resource_type === 'agent'
-                ? t('messages.remove_added_agent_confirm', {
-                    agent:
-                      pendingRemoval?.listing.display_name || pendingRemoval?.listing.name || '',
-                  })
-                : t('messages.remove_added_skill_confirm', {
-                    skill:
-                      pendingRemoval?.listing.display_name || pendingRemoval?.listing.name || '',
-                  })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel
-              disabled={removingInstallId !== null}
-              onClick={() => setPendingRemoval(null)}
-              data-testid="cancel-remove-installed-resource-button"
-            >
-              {t('actions.cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              className="bg-error text-white hover:bg-error/90"
-              disabled={removingInstallId !== null}
-              onClick={event => {
-                event.preventDefault()
-                void handleRemoveAddedResource()
-              }}
-              data-testid={`confirm-remove-installed-${pendingRemoval?.listing.resource_type || resourceType}-button`}
-            >
-              {t(
-                pendingRemoval?.listing.resource_type === 'agent'
-                  ? 'actions.remove_added_agent'
-                  : 'actions.remove_added_skill'
-              )}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        <AlertDialogCancel
+          disabled={removingInstallId !== null}
+          onClick={() => setPendingRemoval(null)}
+          data-testid="cancel-remove-installed-resource-button"
+        >
+          {t('actions.cancel')}
+        </AlertDialogCancel>
+        <AlertDialogAction
+          className="bg-error text-white hover:bg-error/90"
+          disabled={removingInstallId !== null}
+          onClick={event => {
+            event.preventDefault()
+            void handleRemoveAddedResource()
+          }}
+          data-testid={`confirm-remove-installed-${pendingRemoval?.listing.resource_type || resourceType}-button`}
+        >
+          {t(
+            pendingRemoval?.listing.resource_type === 'agent'
+              ? 'actions.remove_added_agent'
+              : 'actions.remove_added_skill'
+          )}
+        </AlertDialogAction>
+      </ConfirmationDialog>
     </>
   )
 }

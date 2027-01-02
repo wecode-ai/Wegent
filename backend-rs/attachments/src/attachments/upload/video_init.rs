@@ -4,7 +4,6 @@
 //! Initialize a browser's chunked video upload.
 use std::sync::Arc;
 
-use brz_http_server::StatusCode;
 use serde::{Deserialize, Serialize};
 
 use crate::{AttachmentState, auth::SessionUser, http_compat::FastApiError};
@@ -35,12 +34,7 @@ async fn init_weibo_upload(
         .attachment_upload
         .init_video_upload(&request, &user.preferences)
         .await
-        .map_err(|error| {
-            FastApiError::detail(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Weibo init failed: {error}"),
-            )
-        })
+        .map_err(|error| FastApiError::internal_server_error(format!("Weibo init failed: {error}")))
 }
 
 #[cfg(test)]

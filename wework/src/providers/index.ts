@@ -1,6 +1,7 @@
 import type { StandInRole } from '@/api/personalStandIn'
 import type { RuntimeTaskAddress, RuntimeTaskSummary, UnifiedModel } from '@/types/api'
 import type {
+  ManagedProviderCapabilities,
   RuntimeProvider,
   RuntimeProviderCapabilities,
   RuntimeProviderExtensionKey,
@@ -66,6 +67,7 @@ export type {
   ManagedProviderCapabilities,
   ManagedProviderInstance,
   ManagedProviderKind,
+  ManagedProviderPreset,
   ManagedProviderSaveInput,
   ProviderAccountLoginError,
   ProviderAccountLoginPhase,
@@ -126,6 +128,16 @@ export type {
 
 export function listRuntimeProviders(): readonly RuntimeProvider[] {
   return listRegisteredRuntimeProviders()
+}
+
+export function providerConnectionIssue(
+  error: string | undefined,
+  capabilities: ManagedProviderCapabilities
+) {
+  if (error === 'authentication_required' && !capabilities.account)
+    return 'workbench.conversation_provider_sign_in_required'
+  if (error === 'executable_not_found' && capabilities.connectInstalled)
+    return 'workbench.conversation_provider_not_installed'
 }
 
 export function listRuntimeProvidersWith<K extends RuntimeProviderExtensionKey>(

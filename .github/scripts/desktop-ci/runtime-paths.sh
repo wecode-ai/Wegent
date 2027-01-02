@@ -101,6 +101,41 @@ select_shared_feature_checkpoints() {
 classify_path() {
   local path="$1"
 
+  case "$path" in
+    executor/src/runtime_work/store/identity_conversations.rs|\
+    executor/src/runtime_work/store.rs|\
+    executor/src/local/backend/client.rs|\
+    backend-rs/device-lifecycle/src/device_lifecycle.rs|\
+    backend-rs/device-lifecycle/src/device_heartbeat.rs|\
+    executor/src/runtime_work/util.rs|\
+    executor/src/agents/codex.rs|\
+    executor/src/agents/claude_code.rs|\
+    executor/src/local/backend/connection_controller.rs|\
+    executor/src/local/backend/config.rs|\
+    wework/src/features/cloud-connection/localExecutorCloudConnection.ts|\
+    wework/src/features/cloud-connection/localExecutorCloudService.ts|\
+    wework/src/desktop/localExecutor.ts|\
+    executor/src/runtime_work/handler.rs|\
+    executor/src/runtime_work/local_connector_auth/commands.rs|\
+    executor/src/process_environment.rs|executor/src/agents/codex/mcp_reload.rs|executor/src/agents/manager_tools.rs|\
+    executor/src/runtime_work/handler/collaboration_manager.rs|executor/src/runtime_work/handler/execution_control.rs|\
+    executor/src/runtime_work/handler/helpers/routing.rs|executor/src/runtime_work/handler/stand_in_task_results.rs|\
+    backend-rs/be-server/src/background_jobs/project_runtime_rpc.rs|backend-rs/be-server/src/socketio/device_manager_refresh.rs|\
+    backend-rs/be-server/src/mcp/wework_space/workflow/routes.rs|executor/src/local/backend.rs|\
+    executor/src/plugin_account_auth/*|executor/src/plugin_python*|executor/src/agents/task_identity.rs|\
+    executor/src/agents/codex/native_activity.rs|executor/src/local/backend/handlers.rs|executor/src/local/backend/connection.rs|\
+    executor/src/runtime_work/handler/turns.rs|executor/src/runtime_work/handler/runtime_rpc.rs|\
+    executor/src/runtime_work/handler/group_model_turn.rs|executor/src/runtime_work/handler/stand_in_conversations.rs|\
+    backend-rs/identity/src/task_token.rs|backend-rs/users/src/users_me_wegent_runtime_token.rs|\
+    backend-rs/runtime-work/src/runtime_rpc*|backend-rs/be-server/src/socketio/device_pull*|\
+    backend-rs/be-server/src/socketio/handlers/device.rs|backend/app/mcp_server/tools/knowledge.py|\
+    wework/e2e/desktop/runtime-renewal/*|wework/e2e/desktop/checkpoint-scenario-env.mjs)
+      runtime_renewal=true
+      select_target "core:collaboration-remote-agent-dispatch"
+      select_target "core:collaboration-remote-group-coordinate"
+      ;;
+  esac
+
   # The account wrapper and extracted provider retain the same feature gates.
   case "$path" in
     wework/src/features/workbench/OwnedWorkbenchProvider.*)

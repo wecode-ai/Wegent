@@ -14,7 +14,6 @@
 //! with `404`, refuses a Task that is still `RUNNING`/`PENDING` with `400`, and
 //! rewrites that Task's CRD to `PENDING` (plus the requested model labels)
 //! before the paired subtasks are appended.
-use brz_http_server::StatusCode;
 use serde_json::{Map, Value};
 
 use crate::http_compat::FastApiError;
@@ -45,10 +44,9 @@ pub fn continuation_task_id(previous_response_id: &str) -> Result<Option<i64>, F
         return Ok(None);
     };
     suffix.trim().parse::<i64>().map(Some).map_err(|_| {
-        FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!("Invalid previous_response_id format: '{previous_response_id}'"),
-        )
+        FastApiError::bad_request(format!(
+            "Invalid previous_response_id format: '{previous_response_id}'"
+        ))
     })
 }
 
@@ -71,10 +69,9 @@ pub async fn resolve(
         .await
         .map_err(dependency)?;
     let Some(row) = row else {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            format!("Previous response '{previous_response_id}' not found"),
-        ));
+        return Err(FastApiError::not_found(format!(
+            "Previous response '{previous_response_id}' not found"
+        )));
     };
 
     let mut task_json = row.json.0.to_value();
@@ -95,10 +92,7 @@ fn ensure_runnable(task_json: &Value) -> Result<(), FastApiError> {
         .and_then(|status| status.get("status"))
         .and_then(Value::as_str);
     if matches!(status, Some("RUNNING" | "PENDING")) {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Task is still running",
-        ));
+        return Err(FastApiError::bad_request("Task is still running"));
     }
     Ok(())
 }
@@ -177,6 +171,7 @@ fn dependency(error: brz_mysql::MysqlError) -> FastApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     /// Records the statements one `RequestSql` handle receives.
     #[derive(Default)]

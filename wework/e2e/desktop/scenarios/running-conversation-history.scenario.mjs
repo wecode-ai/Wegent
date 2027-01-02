@@ -1,4 +1,11 @@
 import { waitForPersistedComposerInput, waitForWorkbenchTask } from '../modules/workspace-flows.mjs'
+import { ACTIVE_WORKSPACE } from '../modules/workbench-navigation.mjs'
+import {
+  detachTopTab,
+  openPendingTopTab,
+  openWorkspaceWindow,
+  verifySidebarPageTab,
+} from '../modules/sidebar-page-tabs.mjs'
 import { ensureProjectExpandedInActiveSidebar } from '../modules/project-sidebar.mjs'
 import { assertMovedProject, moveTaskToProject } from '../modules/task-project-move.mjs'
 import {
@@ -243,15 +250,7 @@ async function verifyMoveToProject(control, { taskId, executorHome, timeoutMs })
 }
 
 async function openConversationWindow(control, trigger) {
-  const [ready] = await Promise.all([
-    control.awaitReadyAfter(control.readyCount, WORKBENCH_READY_TIMEOUT_MS),
-    trigger(),
-  ])
-  assert.ok(ready.windowLabel.startsWith('workspace-'), 'Expected a separate workspace window')
-  const detached = {
-    command: (...args) => control.commandForWindow(ready.windowLabel, ...args),
-  }
-  control.activateWindow('main')
+  const detached = await openWorkspaceWindow(control, trigger)
   await detached.command('waitFor', EXPAND_WINDOW, { visible: true, enabled: true })
   return detached
 }
@@ -685,6 +684,20 @@ export function createDesktopScenario({
       })
 
       // Open a different task without leaving the history being read in the main window.
+      for (const menuItem of [undefined, `runtime-local-task-menu-open-new-tab-${taskId}`]) {
+        await verifySidebarPageTab(control, {
+          selector: taskRow,
+          menuItem,
+          kind: 'task',
+          verifyPage: () =>
+            waitForWorkbenchTask(control, taskId, 'The tab opened the wrong conversation'),
+        })
+        await waitForWorkbenchTask(
+          control,
+          switchTaskId,
+          'The tab replaced the original conversation'
+        )
+      }
       await control.command('contextMenu', taskRow)
       const menuWindow = await openConversationWindow(control, () =>
         control.command(
@@ -1200,6 +1213,16 @@ export function createDesktopScenario({
         resultDir,
         timeoutMs: uiTimeoutMs,
       })
+      // The isolated app teardown closes this last workspace window with the main window.
+      const pending = `${ACTIVE_WORKSPACE} [data-testid="workspace-tab-select-pending-interactions"]`
+      const pendingTabId = await openPendingTopTab(control)
+      const pendingWindow = await detachTopTab(control, pendingTabId)
+      await pendingWindow.command('waitFor', '[data-testid="runtime-interactions-page"]', {
+        visible: true,
+        timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
+      })
+      await control.command('waitFor', `${pending}[aria-selected="false"]`, { visible: true })
+      await waitForWorkbenchTask(control, taskId, 'Opening Pending replaced the main conversation')
       active = false
     },
 

@@ -40,7 +40,7 @@ export function ComputerUseAppPrompt({ request }: { request: AppRequest }) {
       data-testid="computer-use-app-prompt"
       aria-labelledby="computer-use-app-title"
       aria-busy={busy}
-      className="fixed left-1/2 top-12 z-popover flex max-h-[calc(100dvh-4rem)] w-[445px] max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-col gap-3 overflow-y-auto rounded-2xl border border-border bg-popover p-4 text-sm text-text-primary shadow-lg"
+      className="fixed left-1/2 top-12 z-popover flex max-h-[calc(100dvh-4rem)] w-[520px] max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-col gap-3 overflow-y-auto rounded-2xl border border-border bg-popover p-4 text-sm text-text-primary shadow-lg"
     >
       <div className="flex items-start gap-2" role="status">
         <ShieldAlert aria-hidden className="mt-0.5 size-4 shrink-0" />
@@ -84,7 +84,11 @@ export function ComputerUseAppPrompt({ request }: { request: AppRequest }) {
                     : 'workbench.computer_use_risk_once'
                 )
               : request.canRemember
-                ? t('workbench.computer_use_app_prompt_scope')
+                ? t(
+                    request.canAllowSession
+                      ? 'workbench.computer_use_app_prompt_session_scope'
+                      : 'workbench.computer_use_app_prompt_scope'
+                  )
                 : t('workbench.computer_use_app_prompt_global_scope')}
           </p>
           {!request.risk && (
@@ -121,6 +125,18 @@ export function ComputerUseAppPrompt({ request }: { request: AppRequest }) {
             onClick={() => void decide('always')}
           >
             {t('workbench.computer_use_app_prompt_always')}
+          </Button>
+        )}
+        {request.canAllowSession && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="computer-use-app-session"
+            disabled={busy}
+            onClick={() => void decide('session')}
+          >
+            {t('workbench.computer_use_app_prompt_session')}
           </Button>
         )}
         <Button

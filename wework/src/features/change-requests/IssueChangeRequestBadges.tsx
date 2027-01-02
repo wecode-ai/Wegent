@@ -9,30 +9,10 @@ import {
   getChangeRequestMonitor,
   type ChangeRequestMonitor,
 } from '@/features/workbench/changeRequestMonitor'
-import {
-  changeRequestVisualStatus,
-  type ChangeRequestVisualStatus,
-} from '@/features/workbench/changeRequestStatus'
+import { changeRequestVisualStatus } from '@/features/workbench/changeRequestStatus'
 import { useTranslation } from '@/hooks/useTranslation'
 import { LOCAL_WORKBENCH_DEVICE_ALIAS } from '@/lib/workbench-device'
 import { observationLabelKey } from '@/features/workbench/resourceObservation'
-
-const visuals: Record<ChangeRequestVisualStatus, Pick<CollaborationIssueBadge, 'icon' | 'tone'>> = {
-  draft: { icon: 'git-pull-request', tone: 'neutral' },
-  open: { icon: 'git-pull-request', tone: 'success' },
-  checks_pending: { icon: 'clock', tone: 'warning' },
-  checks_passed: { icon: 'circle-check', tone: 'success' },
-  checks_failed: { icon: 'circle-x', tone: 'danger' },
-  merge_conflict: { icon: 'warning', tone: 'danger' },
-  merge_queue_queued: { icon: 'clock', tone: 'warning' },
-  merge_queue_checking: { icon: 'loader', tone: 'warning' },
-  merge_queue_failed: { icon: 'circle-x', tone: 'danger' },
-  merge_queue_timed_out: { icon: 'clock', tone: 'danger' },
-  merge_queue_conflicting: { icon: 'warning', tone: 'danger' },
-  merge_queue_removed: { icon: 'git-pull-request', tone: 'neutral' },
-  closed: { icon: 'git-pull-request-closed', tone: 'neutral' },
-  merged: { icon: 'git-merge', tone: 'success' },
-}
 
 function createBadgeSnapshotSource(
   monitor: ChangeRequestMonitor | null,
@@ -126,7 +106,8 @@ export function IssueChangeRequestBadges({
       : ''
     const displayRef = inferredPrefix ? `${inferredPrefix}${badge.label}` : badge.label
     const objectIcon: IssueBadgeDisplay['objectIcon'] = target ? 'git-pull-request' : undefined
-    if (!lookupEnabled || !monitor || !target) return { ...badge, displayRef, objectIcon }
+    if (!lookupEnabled || !monitor || !target)
+      return { ...badge, requestStatus: undefined, displayRef, objectIcon }
     const snapshot = monitor.getSnapshot(target)
     const request = snapshot?.changeRequest
     if (!request) {
@@ -139,7 +120,14 @@ export function IssueChangeRequestBadges({
         : t(
             `workbench.environment_change_request_${state === 'unavailable' || state === 'unauthenticated' ? state : 'error'}_${provider}`
           )
-      return { ...badge, displayRef, objectIcon, tooltip, icon: loading ? 'loader' : badge.icon }
+      return {
+        ...badge,
+        requestStatus: undefined,
+        displayRef,
+        objectIcon,
+        tooltip,
+        icon: loading ? 'loader' : badge.icon,
+      }
     }
     const status = changeRequestVisualStatus(request)
     const statusObjectIcon: IssueBadgeDisplay['objectIcon'] =
@@ -160,7 +148,7 @@ export function IssueChangeRequestBadges({
       .join(' · ')
     return {
       ...badge,
-      ...visuals[status],
+      requestStatus: status,
       objectIcon: statusObjectIcon,
       displayRef,
       statusLabel,

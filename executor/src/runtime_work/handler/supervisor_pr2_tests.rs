@@ -87,9 +87,9 @@ fn native_claude_supervisor_rejects_retargeting_after_save_and_restart() {
         "CODEX_HOME",
     ]
     .map(|key| crate::test_env::ScalarEnv::set(key, home.path().to_str().unwrap()));
-    // A regular file suffices for catalog discovery. It must never be executed.
-    let binary = home.path().join("claude");
-    std::fs::write(&binary, "").unwrap();
+    // Catalog discovery checks executable permissions without launching Claude.
+    let binary = home.path().join("claude.exe");
+    crate::test_env::install_executable(&binary, "");
     let _binary = crate::test_env::ScalarEnv::set("CLAUDE_BINARY_PATH", binary.to_str().unwrap());
     let configure =
         |tenant: &str| {
@@ -764,9 +764,8 @@ fn evaluate_task_supervisor_trips_circuit_breaker_and_reset_clears_notice() {
                     async move { ([("content-type", "text/event-stream")], reply) }
                 }),
             );
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
-            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let (base_url, server) = crate::test_http::serve_http(app).await;
+            let base_url = format!("{base_url}/v1");
 
             let (events, _) = broadcast::channel(8);
             let handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(
@@ -1158,9 +1157,8 @@ fn repeat_suppressed_on_turn_complete_auto_correction_unblocks_completion_pendin
                     async move { ([("content-type", "text/event-stream")], reply) }
                 }),
             );
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
-            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let (base_url, server) = crate::test_http::serve_http(app).await;
+            let base_url = format!("{base_url}/v1");
 
             let (events, _) = broadcast::channel(8);
             let handler = RuntimeWorkRpcHandler::with_event_sender_deferred_startup_recovery(

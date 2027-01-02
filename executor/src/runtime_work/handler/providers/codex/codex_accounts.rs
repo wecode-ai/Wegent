@@ -42,7 +42,7 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn switch_codex_account(&self, payload: Value) -> Result<Value, AppIpcError> {
         let account_id = string_field(&payload, "accountId")
             .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| AppIpcError::new("invalid_request", "accountId is required"))?;
+            .ok_or_else(|| AppIpcError::invalid_request("accountId is required"))?;
         let _restart_guard = codex_app_server_restart_gate().write().await;
         self.codex_app_server
             .mutate_auth_if_idle(|| activate_account(account_id.trim()))
@@ -57,7 +57,7 @@ impl RuntimeWorkRpcHandler {
         commit: wegent_execution_contracts::ipc::SocketCommit,
     ) -> Result<Value, AppIpcError> {
         let credentials: Value = serde_json::from_str(auth)
-            .map_err(|_| AppIpcError::new("invalid_request", "Invalid Codex credentials"))?;
+            .map_err(|_| AppIpcError::invalid_request("Invalid Codex credentials"))?;
         if !["/OPENAI_API_KEY", "/tokens/access_token"]
             .iter()
             .any(|key| {
@@ -67,20 +67,14 @@ impl RuntimeWorkRpcHandler {
                     .is_some_and(|value| !value.trim().is_empty())
             })
         {
-            return Err(AppIpcError::new(
-                "invalid_request",
-                "Missing Codex credentials",
-            ));
+            return Err(AppIpcError::invalid_request("Missing Codex credentials"));
         }
         if self.current_codex_turn_count() > 0 {
             return Ok(json!({"status":"busy"}));
         }
         let _guard = codex_app_server_restart_gate().write().await;
         if !commit(&mut || {}) {
-            return Err(AppIpcError::new(
-                "permission_denied",
-                "Device connection changed",
-            ));
+            return Err(AppIpcError::permission_denied("Device connection changed"));
         }
         let result = self
             .codex_app_server
@@ -228,6 +222,7 @@ fn account_store_response(store: &CodexAccountStore) -> Value {
 
 struct ParsedAuthAccount {
     account_type: String,
+    has_usable_credentials: bool,
     email: Option<String>,
     plan_type: Option<String>,
     token_account_id: Option<String>,
@@ -264,6 +259,7 @@ fn parse_auth_account(auth: &[u8]) -> Option<ParsedAuthAccount> {
     }
     Some(ParsedAuthAccount {
         account_type: account_type.to_owned(),
+        has_usable_credentials: auth_has_usable_credentials(&auth),
         email,
         plan_type,
         token_account_id,
@@ -277,6 +273,7 @@ pub(crate) fn read_codex_auth_status() -> Value {
         "runtime": "codex",
         "target_path": target.display().to_string(),
         "exists": false,
+        "quota_available": false,
         "updated_at": null,
         "sha256": null,
         "catalog_scope": null,
@@ -289,7 +286,19 @@ pub(crate) fn read_codex_auth_status() -> Value {
             match fs::read(&target) {
                 Ok(auth) => {
                     let sha256 = format!("{:x}", Sha256::digest(&auth));
-                    let scope = catalog_auth_identity(&auth).unwrap_or_else(|| sha256.clone());
+                    // A model catalog can use an API key, but account limits require a subscription.
+                    let subscription = parse_auth_account(&auth).filter(|account| {
+                        matches!(
+                            account.account_type.as_str(),
+                            "chatgpt" | "chatgptAuthTokens"
+                        )
+                    });
+                    status["quota_available"] = json!(subscription
+                        .as_ref()
+                        .is_some_and(|account| account.has_usable_credentials));
+                    let scope = subscription
+                        .and_then(catalog_auth_identity)
+                        .unwrap_or_else(|| sha256.clone());
                     status["sha256"] = Value::String(sha256);
                     status["catalog_scope"] = Value::String(scope);
                     status["size_bytes"] = json!(auth.len());
@@ -307,14 +316,7 @@ pub(crate) fn read_codex_auth_status() -> Value {
     status
 }
 
-fn catalog_auth_identity(auth: &[u8]) -> Option<String> {
-    let account = parse_auth_account(auth)?;
-    if !matches!(
-        account.account_type.as_str(),
-        "chatgpt" | "chatgptAuthTokens"
-    ) {
-        return None;
-    }
+fn catalog_auth_identity(account: ParsedAuthAccount) -> Option<String> {
     let identity = json!([
         account.account_type,
         account.token_account_id?,
@@ -455,10 +457,15 @@ fn persist_private_file(
 }
 
 fn auth_has_usable_credentials(auth: &Value) -> bool {
-    let has_api_key = normalized_string(auth.get("OPENAI_API_KEY")).is_some();
+    let present = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+    };
+    let has_api_key = present(auth.get("OPENAI_API_KEY"));
     let has_tokens = ["/tokens/access_token", "/tokens/refresh_token"]
         .iter()
-        .any(|key| normalized_string(auth.pointer(key)).is_some());
+        .any(|key| present(auth.pointer(key)));
     match auth.get("auth_mode").and_then(Value::as_str) {
         Some("chatgpt") | Some("chatgptAuthTokens") => !has_api_key && has_tokens,
         Some("apikey") | Some("apiKey") => has_api_key,
@@ -592,19 +599,35 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         env::set_var("WEGENT_CODEX_HOME", home.path());
         assert_eq!(current_codex_account_type().unwrap(), None);
-        for (auth, expected) in [
+        assert_eq!(read_codex_auth_status()["quota_available"], false);
+        for (auth, expected, quota_available) in [
             (
                 br#"{"tokens":{"account_id":"workspace-1"}}"#.as_slice(),
                 Some("chatgpt"),
+                false,
+            ),
+            (
+                br#"{"tokens":{"account_id":"workspace-1","access_token":"tok"}}"#.as_slice(),
+                Some("chatgpt"),
+                true,
+            ),
+            (
+                br#"{"auth_mode":"chatgptAuthTokens","tokens":{"access_token":"tok"}}"#.as_slice(),
+                Some("chatgptAuthTokens"),
+                true,
             ),
             (
                 br#"{"OPENAI_API_KEY":"synthetic-key"}"#.as_slice(),
                 Some("apikey"),
+                false,
             ),
-            (b"invalid".as_slice(), None),
+            (b"invalid".as_slice(), None, false),
         ] {
             fs::write(current_auth_path(), auth).unwrap();
             assert_eq!(current_codex_account_type().unwrap().as_deref(), expected);
+            let status = read_codex_auth_status();
+            assert_eq!(status["exists"], true);
+            assert_eq!(status["quota_available"], quota_available);
             assert_eq!(fs::read(current_auth_path()).unwrap(), auth);
             assert!(!account_store_directory().exists());
         }

@@ -57,8 +57,9 @@ function bufferTranscript(source: LiveTranscript, interval: number) {
   const isCurrent = (value: Snapshot) =>
     value.messages === current.messages && value.turns === current.turns
   const read = () => {
+    if (timer !== undefined) return list
     const latest = source.readDisplaySnapshot()
-    return timer !== undefined || isCurrent(latest) ? list : latest
+    return isCurrent(latest) ? list : latest
   }
   return {
     row,
@@ -66,8 +67,7 @@ function bufferTranscript(source: LiveTranscript, interval: number) {
     isBatched: (value: Snapshot) => value === pending || (value === list && batched),
     isPublished: (value: Snapshot) => value === list,
     subscribe(listener: () => void) {
-      const flush = (atDeadline = false) => {
-        const latest = source.readDisplaySnapshot(atDeadline)
+      const publish = (latest: Snapshot, atDeadline = false) => {
         const tail = latest.messages.at(-1)
         const wasBatched = batched
         batched =
@@ -85,7 +85,9 @@ function bufferTranscript(source: LiveTranscript, interval: number) {
           listener()
         }
       }
-      if (!isCurrent(source.readDisplaySnapshot())) flush()
+      const flush = () => publish(source.readDisplaySnapshot(true), true)
+      const initial = source.readDisplaySnapshot()
+      if (!isCurrent(initial)) publish(initial)
       const unsubscribe = source.subscribe(textOnly => {
         const before = current.messages.at(-1)
         const next = source.readDisplaySnapshot()
@@ -100,9 +102,9 @@ function bufferTranscript(source: LiveTranscript, interval: number) {
           after.content.length > before.content.length
         ) {
           pending = next
-          timer ??= setTimeout(flush, interval, true)
+          timer ??= setTimeout(flush, interval)
         } else {
-          flush()
+          publish(next)
         }
       })
       return () => {

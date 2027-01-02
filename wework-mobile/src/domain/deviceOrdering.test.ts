@@ -6,6 +6,7 @@ import {
   mobileProjectCreatableDevices,
   mobileOperableDevices,
   onlineDevicesFirst,
+  runtimeDeviceIndex,
   selectedOnlineDeviceId,
 } from './deviceOrdering'
 
@@ -36,6 +37,20 @@ describe('onlineDevicesFirst', () => {
       'online-2',
     ])
   })
+})
+
+it('keeps exact device identities and online membership scoped to each snapshot', () => {
+  const offline = device('target', 'offline')
+  const busy = device('target', 'busy')
+  const other = device('Target', 'online')
+  const snapshot = [offline, other, busy, device('target', 'online')]
+  const index = runtimeDeviceIndex(snapshot)
+  expect(index.byId.get('target')).toBe(offline)
+  expect(index.onlineById.get('target')).toBe(busy)
+  expect(index.onlineById.get('Target')).toBe(other)
+  expect(index.onlineDevices).toEqual(snapshot.slice(1))
+  expect(runtimeDeviceIndex(snapshot)).toBe(index)
+  expect(runtimeDeviceIndex([offline, other]).onlineById.has('target')).toBe(false)
 })
 
 describe('selectedOnlineDeviceId', () => {

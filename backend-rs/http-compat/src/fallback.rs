@@ -14,7 +14,7 @@
 //! carry empty bodies, so the fully composed router is wrapped once at the
 //! listener root and every unmatched request is rendered like the source.
 use crate::{FastApiError, LogRequestId};
-use brz_http_server::{ApiMetrics, Handler, IntoHttpError, Request, Response, StatusCode};
+use brz_http_server::{ApiMetrics, Handler, IntoHttpError, Request, Response};
 use brz_http_server::{Context, FromHeader, Header};
 use std::sync::Arc;
 
@@ -201,12 +201,11 @@ where
         let headerless = request.header("origin").is_none();
         let Some(allow) = allowed_methods(path, method, prepared.allowed_methods()) else {
             return source_cors(
-                FastApiError::detail(StatusCode::NOT_FOUND, "Not Found")
-                    .into_http_error(request.response_arena()),
+                FastApiError::not_found("Not Found").into_http_error(request.response_arena()),
                 headerless,
             );
         };
-        let mut error = FastApiError::detail(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed");
+        let mut error = FastApiError::method_not_allowed("Method Not Allowed");
         error = error.with_header("allow", allow);
         source_cors(error.into_http_error(request.response_arena()), headerless)
     }
@@ -227,6 +226,7 @@ pub(super) fn source_cors(response: Response, headerless: bool) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::TcpStream;
 

@@ -51,11 +51,7 @@ jest.mock('@/hooks/useTranslation', () => ({
   }),
 }))
 
-jest.mock('@/hooks/use-toast', () => ({
-  useToast: () => ({
-    toast: jest.fn(),
-  }),
-}))
+jest.mock('@/hooks/use-toast')
 
 describe('ChatToolbarStatus', () => {
   beforeEach(() => {

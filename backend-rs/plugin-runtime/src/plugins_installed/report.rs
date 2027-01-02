@@ -326,10 +326,7 @@ where
 {
     let normalized_device_id = device_id.trim();
     if normalized_device_id.is_empty() {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::BAD_REQUEST,
-            "device_id is required",
-        ));
+        return Err(FastApiError::bad_request("device_id is required"));
     }
     let outcome = mysql
         .with_transaction(async |transaction| {

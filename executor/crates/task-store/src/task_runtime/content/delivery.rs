@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::task_runtime::store::{get_item_from, on_status_changed, runtime_transition_status};
+use wegent_protocol::JsonFields;
 
 #[cfg(test)]
 #[path = "delivery_tests.rs"]
@@ -56,8 +57,7 @@ fn map_delivery(row: &Row<'_>) -> rusqlite::Result<Delivery> {
         delivered_at: row.get(6)?,
         assets: vec![],
         fulfillments: metadata
-            .get("fulfillments")
-            .and_then(serde_json::Value::as_array)
+            .get_array("fulfillments")
             .cloned()
             .unwrap_or_default(),
     })
@@ -93,26 +93,24 @@ fn attach_delivery_to_workflow(
         .ok_or_else(|| TaskRuntimeError::Invalid("Issue has no workflow nodes".to_owned()))?;
     let node = nodes
         .iter_mut()
-        .find(|node| node.get("id").and_then(serde_json::Value::as_str) == Some(workflow_node_id))
+        .find(|node| node.get_str("id") == Some(workflow_node_id))
         .and_then(serde_json::Value::as_object_mut)
         .ok_or_else(|| TaskRuntimeError::Invalid("Workflow node not found".to_owned()))?;
     let requirement_ids = node
-        .get("required_deliverables")
-        .and_then(serde_json::Value::as_array)
+        .get_array("required_deliverables")
         .into_iter()
         .flatten()
-        .filter_map(|requirement| requirement.get("id").and_then(serde_json::Value::as_str))
+        .filter_map(|requirement| requirement.get_str("id"))
         .collect::<std::collections::HashSet<_>>();
     if !requirement_ids.is_empty() && fulfillments.is_empty() {
         return Err(TaskRuntimeError::Invalid(
             "Workflow Delivery must fulfill at least one required deliverable".to_owned(),
         ));
     }
-    for requirement_id in fulfillments.iter().filter_map(|value| {
-        value
-            .get("requirement_id")
-            .and_then(serde_json::Value::as_str)
-    }) {
+    for requirement_id in fulfillments
+        .iter()
+        .filter_map(|value| value.get_str("requirement_id"))
+    {
         if !requirement_ids.contains(requirement_id) {
             return Err(TaskRuntimeError::Invalid(format!(
                 "Unknown workflow deliverable requirement: {requirement_id}"
@@ -137,11 +135,10 @@ fn attach_delivery_to_workflow(
         .ok_or_else(|| {
             TaskRuntimeError::Invalid("Workflow fulfilled deliverables is invalid".to_owned())
         })?;
-    for requirement_id in fulfillments.iter().filter_map(|value| {
-        value
-            .get("requirement_id")
-            .and_then(serde_json::Value::as_str)
-    }) {
+    for requirement_id in fulfillments
+        .iter()
+        .filter_map(|value| value.get_str("requirement_id"))
+    {
         if !fulfilled
             .iter()
             .any(|value| value.as_str() == Some(requirement_id))
@@ -149,10 +146,7 @@ fn attach_delivery_to_workflow(
             fulfilled.push(json!(requirement_id));
         }
     }
-    let version = workflow
-        .get("version")
-        .and_then(serde_json::Value::as_i64)
-        .unwrap_or(1);
+    let version = workflow.get_i64("version").unwrap_or(1);
     workflow.insert("version".to_owned(), json!(version + 1));
     Ok(metadata)
 }
@@ -256,17 +250,14 @@ impl LocalTaskStore {
         }
         // Fulfillment references must remain valid after editing.
         for fulfillment in &detail.delivery.fulfillments {
-            let ids = fulfillment
-                .get("asset_ids")
-                .and_then(serde_json::Value::as_array);
+            let ids = fulfillment.get_array("asset_ids");
             if ids
                 .into_iter()
                 .flatten()
                 .filter_map(serde_json::Value::as_str)
                 .any(|id| !retained.contains(&id.to_owned()))
                 || fulfillment
-                    .get("asset_id")
-                    .and_then(serde_json::Value::as_str)
+                    .get_str("asset_id")
                     .is_some_and(|id| !retained.contains(&id.to_owned()))
             {
                 return Err(invalid(

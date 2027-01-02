@@ -14,16 +14,8 @@ import { KeyIcon, TrashIcon, UserIcon, MagnifyingGlassIcon } from '@heroicons/re
 import { Loader2 } from 'lucide-react'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { adminApis, AdminPersonalKey } from '@/apis/admin'
 
 const PersonalKeyList: React.FC<{ showHeader?: boolean }> = ({ showHeader = true }) => {
@@ -244,41 +236,31 @@ const PersonalKeyList: React.FC<{ showHeader?: boolean }> = ({ showHeader = true
       </div>
 
       {/* Delete Confirmation Dialog */}
-      <AlertDialog
+      <ConfirmationDialog
         open={!!deleteConfirmKey}
         onOpenChange={open => !open && !isDeleting && setDeleteConfirmKey(null)}
+        title={t('personal_keys.delete_confirm_title')}
+        description={t('personal_keys.delete_confirm_message', {
+          name: deleteConfirmKey?.name,
+          owner: deleteConfirmKey?.user_name,
+        })}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('personal_keys.delete_confirm_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('personal_keys.delete_confirm_message', {
-                name: deleteConfirmKey?.name,
-                owner: deleteConfirmKey?.user_name,
-              })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={isDeleting}>
-              {t('common:actions.cancel')}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleDelete}
-              disabled={isDeleting}
-              className="bg-error hover:bg-error/90"
-            >
-              {isDeleting ? (
-                <div className="flex items-center">
-                  <Loader2 className="w-4 h-4 animate-spin mr-2" />
-                  {t('common:actions.deleting')}
-                </div>
-              ) : (
-                t('common:actions.delete')
-              )}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        <AlertDialogCancel disabled={isDeleting}>{t('common:actions.cancel')}</AlertDialogCancel>
+        <AlertDialogAction
+          onClick={handleDelete}
+          disabled={isDeleting}
+          className="bg-error hover:bg-error/90"
+        >
+          {isDeleting ? (
+            <div className="flex items-center">
+              <Loader2 className="w-4 h-4 animate-spin mr-2" />
+              {t('common:actions.deleting')}
+            </div>
+          ) : (
+            t('common:actions.delete')
+          )}
+        </AlertDialogAction>
+      </ConfirmationDialog>
     </div>
   )
 }

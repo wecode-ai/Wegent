@@ -13,7 +13,12 @@ import {
   selectCollaborationProjectView,
 } from '../modules/workspace-flows.mjs'
 import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
-import { ACTIVE_WORKSPACE as ACTIVE, selectDesktopView } from '../modules/workbench-navigation.mjs'
+import {
+  ACTIVE_WORKSPACE as ACTIVE,
+  expectReadDisabled,
+  markSidebarTabRead,
+  selectDesktopView,
+} from '../modules/workbench-navigation.mjs'
 import {
   openInteractionInbox,
   verifyPendingInteractionsTab,
@@ -35,6 +40,7 @@ import {
 
 const MARKER = 'ISSUE_HUMAN_HANDOFF_NATIVE_EXECUTION'
 const QUESTION = '这个 Issue 的交付范围由你决定，请确认只交付内部版本还是公开发布。'
+const PUBLIC_UPDATE = '独立检查仍在进行，依赖发布范围的步骤等待人工答复。'
 const ANSWER = '只交付内部版本，不公开发布。'
 const CALL = 'issue-human-handoff-question'
 const testId = id => `[data-testid=${JSON.stringify(id)}]`
@@ -206,24 +212,19 @@ export function createDesktopScenario({
     )
     await verifyPendingInteractionsTab(control, 0, { expectedProjectCount: 0 })
   }
-  async function verifyQuestionContext(control, surface) {
+  async function verifyQuestionContext(control, surface, sourceId) {
     const deadline = Date.now() + uiTimeoutMs
+    // The execution comment keeps its ID when a later public reply replaces its text.
     const list = scoped('cloud-task-activity-list')
-    const messages = JSON.parse(
-      await control.command('getElementMetrics', `${list} [data-message-id]`, {
-        text: QUESTION,
+    const sourceSelector = `${list} [data-message-id=${JSON.stringify(sourceId)}]`
+    const matches = JSON.parse(
+      await control.command('getElementMetrics', sourceSelector, {
+        text: PUBLIC_UPDATE,
         timeoutMs: uiTimeoutMs,
-        value: JSON.stringify({
-          waitForMatch: true,
-          includeText: true,
-          attributeNames: ['data-message-id'],
-        }),
+        value: JSON.stringify({ waitForMatch: true }),
       })
     )
-    const matches = messages.filter(box => box.text.includes(QUESTION))
     assert.equal(matches.length, 1, 'The question must have a unique source in the activity list')
-    const id = matches[0].attributes['data-message-id']
-    const sourceSelector = `${list} [data-message-id=${JSON.stringify(id)}]`
     const selector = [scoped('cloud-todo-detail-scroll'), surface, sourceSelector].join(', ')
     await until(
       async () => {
@@ -238,7 +239,7 @@ export function createDesktopScenario({
         const card = elements.find(box =>
           box.attributes['data-testid']?.startsWith('issue-human-request-')
         )
-        const source = elements.find(box => box.attributes['data-message-id'] === id)
+        const source = elements.find(box => box.attributes['data-message-id'] === sourceId)
         return {
           height: viewport?.visibleIntersection?.height,
           span: source && card ? source.bottom - card.top : undefined,
@@ -411,7 +412,7 @@ export function createDesktopScenario({
         }
         assert.equal(held.length, 0, 'Independent model work must not be launched twice')
         response.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' })
-        const progress = assistantMessage('独立检查仍在进行，依赖发布范围的步骤等待人工答复。')
+        const progress = assistantMessage(PUBLIC_UPDATE)
         response.write(createSse([responseCreated(id), progress]))
         held.push({ id, response, output: [progress.item] })
         return true
@@ -515,6 +516,17 @@ export function createDesktopScenario({
         await control.command('clickWhenEnabled', filter)
         await control.command('waitFor', scoped(`cloud-todo-card-${foreign.id}`))
         await verifyPendingInteractionsTab(control, 0, { expectedProjectCount: 1 })
+        await markSidebarTabRead(
+          control,
+          'pending',
+          `${PENDING_TAB} ${testId('workspace-tab-pending-count-pending-interactions')}`,
+          'board'
+        )
+        await expectReadDisabled(control, 'pending')
+        await verifyPendingInteractionsTab(control, 0, {
+          expectedProjectCount: 1,
+          expectedUnreadCount: 0,
+        })
         const boardId = await control.command('getAttribute', ACTIVE, {
           value: 'data-workspace-tab-content',
         })
@@ -629,6 +641,8 @@ export function createDesktopScenario({
         const pendingQuestion = `${scoped('interaction-list-item')}[data-interaction-id=${JSON.stringify(interactionId)}]`
         assert.equal(question.recipient_user_id, null)
         assert.equal(question.root_comment_id, root.message_id)
+        assert.ok(question.source_message_id, 'The question must identify its execution comment')
+        assert.equal(question.question, QUESTION)
         assert.equal(question.questions[0].options[0].label, '内部版本')
         assert.ok(question.waiting_since)
         await until(
@@ -667,8 +681,15 @@ export function createDesktopScenario({
         await control.command('clickWhenEnabled', '[data-testid="wework-notifications-pending"]')
         await control.command('waitFor', scoped('runtime-interactions-page'))
         await recordPendingRows(control)
-        await verifyPendingInteractionsTab(control, 1, { expectedProjectCount: 1 })
+        // Only the new question is unread after reload. Both entries still need attention.
+        await verifyPendingInteractionsTab(control, 1, {
+          expectedProjectCount: 1,
+          expectedUnreadCount: 1,
+        })
         const surface = `${ACTIVE} [data-testid="issue-human-request-${question.id}"]`
+        const assignee = `${surface} ${testId(`issue-human-request-assignee-${question.id}`)}`
+        const input = `${surface} ${testId(`request-user-input-custom-${question.questions[0].id}`)}`
+        const submit = `${surface} ${testId('request-user-input-submit-button')}`
         await control.command('waitFor', surface, { text: QUESTION })
         assert.equal(
           (await readQuestions(control, project, issue)).items[0].status,
@@ -680,11 +701,7 @@ export function createDesktopScenario({
         const destination = await readDestination()
         assert.match(destination, /指定接收人.*事项讨论|designated recipient.*issue discussion/i)
         await recordSurface(control, 'issue-handoff-02b-awaiting-explicit-assignment', [surface])
-        await control.command(
-          'select',
-          `${surface} [data-testid="issue-human-request-assignee-${question.id}"]`,
-          { value: String(viewerId) }
-        )
+        await control.command('select', assignee, { value: String(viewerId) })
         const assigned = await until(
           () =>
             rpc(control, 'todos.humanRequests.list', { project_id: project.id, task_id: issue.id }),
@@ -724,6 +741,7 @@ export function createDesktopScenario({
           recipient_name: viewerName,
         })
         assert.equal(returned.waiting_since, returned.updated_at)
+        assert.equal(returned.source_message_id, question.source_message_id)
         assert.deepEqual(
           returned.events
             .filter(event => event.type === 'assigned')
@@ -742,13 +760,13 @@ export function createDesktopScenario({
         )
         await control.command('clickWhenEnabled', pendingQuestion)
         await control.command('waitFor', surface, { text: QUESTION })
-        await verifyQuestionContext(control, surface)
+        await verifyQuestionContext(control, surface, question.source_message_id)
         await recordSurface(control, 'issue-handoff-03-targeted-question', [
           scoped('runtime-interactions-page'),
           pendingQuestion,
           surface,
-          `${surface} ${testId(`issue-human-request-assignee-${question.id}`)}`,
-          `${surface} ${testId('request-user-input-submit-button')}`,
+          assignee,
+          submit,
         ])
         await verifyIssueQuestionReflow(control, {
           contentScope: ACTIVE,
@@ -763,16 +781,22 @@ export function createDesktopScenario({
           value: JSON.stringify({ width: 480, height: 760 }),
         })
         try {
+          // An empty answer disables the submit button and excludes it from pointer hit testing.
+          await control.command('waitFor', `${submit}:disabled`, { timeoutMs: uiTimeoutMs })
+          await control.command('scrollIntoViewAsUser', input, {
+            visible: true,
+            enabled: true,
+            timeoutMs: uiTimeoutMs,
+          })
+          await control.command('fill', input, { value: ANSWER })
+          await control.command('waitFor', submit, { enabled: true, timeoutMs: uiTimeoutMs })
           await control.command('scrollIntoViewAsUser', surface)
           const narrow = await until(
             async () => JSON.parse(await control.command('getElementMetrics', surface))[0],
             value => value?.viewportWidth <= 480 && fullyVisible(value),
             'The narrow question must be hit-testable and fully inside every ancestor scrollport'
           )
-          for (const target of [
-            `${surface} ${testId(`issue-human-request-assignee-${question.id}`)}`,
-            `${surface} ${testId('request-user-input-submit-button')}`,
-          ]) {
+          for (const target of [assignee, submit]) {
             const [metrics] = JSON.parse(await control.command('getElementMetrics', target))
             if (!fullyVisible(metrics)) {
               await recordSurface(control, 'issue-handoff-narrow-control-obscured', [
@@ -795,19 +819,18 @@ export function createDesktopScenario({
           await recordSurface(control, 'issue-handoff-03b-narrow-question', [
             scoped('runtime-interactions-page'),
             surface,
-            `${surface} ${testId(`issue-human-request-assignee-${question.id}`)}`,
-            `${surface} ${testId('request-user-input-submit-button')}`,
+            assignee,
+            submit,
           ])
         } finally {
           await control.command('setMainWindowSize', 'body', { value: previousSize })
         }
-        const input = `${surface} [data-testid="request-user-input-custom-${question.questions[0].id}"]`
-        await control.command('waitFor', `${input}:not(:disabled)`)
-        await control.command('fill', input, { value: ANSWER })
-        await control.command(
-          'clickWhenEnabled',
-          `${surface} [data-testid="request-user-input-submit-button"]`
+        assert.equal(
+          await control.command('getValue', input),
+          ANSWER,
+          'Resize must retain the answer'
         )
+        await control.command('clickWhenEnabled', submit)
         const queued = (
           await until(
             () => readQuestions(control, project, issue),

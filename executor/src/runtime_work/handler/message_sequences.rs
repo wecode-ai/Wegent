@@ -14,7 +14,7 @@ fn queue_error(error: impl std::fmt::Display) -> AppIpcError {
 }
 
 fn invalid_sequence(error: impl std::fmt::Display) -> AppIpcError {
-    AppIpcError::new("bad_request", error.to_string())
+    AppIpcError::bad_request(error.to_string())
 }
 
 #[derive(Default)]
@@ -147,10 +147,7 @@ impl RuntimeWorkRpcHandler {
             })
         });
         if self.store.is_deleted_archived_task_id(task) {
-            return Err(AppIpcError::new(
-                "not_found",
-                "The conversation is unavailable",
-            ));
+            return Err(AppIpcError::not_found("The conversation is unavailable"));
         }
         let context = context.flatten().ok_or_else(|| {
             AppIpcError::new(

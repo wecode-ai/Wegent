@@ -5,7 +5,6 @@
 export { ProjectLinkActions, CopyWebLink } from './WebLinkActions'
 
 export * from './automation'
-export * from './assistant-interaction'
 export type {
   CollaborationMetricEvidence,
   CollaborationMetricReceipt,

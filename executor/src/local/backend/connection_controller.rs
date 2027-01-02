@@ -164,7 +164,6 @@ impl LocalBackendConnectionController {
         offline_scope: Option<PluginAccountScope>,
     ) -> bool {
         let mut state = self.state.lock().await;
-        state.explicitly_disconnected = explicitly_disconnected;
         let owner = BrokerOwner::for_profile(&self.base_config, profile.as_ref(), offline_scope);
         let restoring = state
             .plugin_broker_owner
@@ -186,6 +185,17 @@ impl LocalBackendConnectionController {
                             == resolved_socket_url(&next.connection)
                         && current.connection.auth_token == next.connection.auth_token
                 });
+        // An aborted runner cannot report its own disconnect. Registration
+        // reports a fresh connection, so there is no need to wake on startup.
+        let status_changed = state.explicitly_disconnected != explicitly_disconnected
+            || (!reuse_socket && state.task.is_some());
+        state.explicitly_disconnected = explicitly_disconnected;
+        // Status readers take the same lock and only see the committed profile.
+        if status_changed {
+            if let Some(hub) = &self.runtime_event_hub {
+                hub.notify_backend_status_changed();
+            }
+        }
         if let Ok(mut snapshot) = self.connection_snapshot.lock() {
             if reuse_socket {
                 if let (Some(current), Some(next)) = (snapshot.as_ref(), profile.as_mut()) {
@@ -204,7 +214,20 @@ impl LocalBackendConnectionController {
             if unchanged && state.profile == profile {
                 return false;
             }
-            *snapshot = profile.as_ref().map(|value| value.connection.clone());
+            let next = profile.as_ref().map(|value| &value.connection);
+            let changed = match (snapshot.as_ref(), next) {
+                (Some(old), Some(new)) => {
+                    old.runtime_auth_token != new.runtime_auth_token
+                        || old.authenticated_user_id != new.authenticated_user_id
+                        || old.backend_url != new.backend_url
+                }
+                (old, next) => old.is_some() != next.is_some(),
+            };
+            *snapshot = next.cloned();
+            drop(snapshot);
+            if changed {
+                crate::plugin_account_auth::broker::runtime::local_updated();
+            }
         } else if unchanged && state.profile == profile {
             return false;
         }
@@ -551,8 +574,7 @@ fn connection_profile_from_params(
     params: &Value,
 ) -> Result<Option<LocalBackendConnectionProfile>, AppIpcError> {
     let Some(params) = params.as_object() else {
-        return Err(AppIpcError::new(
-            "bad_request",
+        return Err(AppIpcError::bad_request(
             "Backend connection params must be an object",
         ));
     };
@@ -567,10 +589,7 @@ fn connection_profile_from_params(
         .filter(|id| !id.is_null())
     {
         Some(id) => Some(id.as_i64().filter(|id| *id > 0).ok_or_else(|| {
-            AppIpcError::new(
-                "bad_request",
-                "authenticated_user_id must be a positive integer",
-            )
+            AppIpcError::bad_request("authenticated_user_id must be a positive integer")
         })?),
         None => None,
     };
@@ -606,8 +625,7 @@ fn connection_profile_from_params(
             },
             registration_device_type,
         })),
-        _ => Err(AppIpcError::new(
-            "bad_request",
+        _ => Err(AppIpcError::bad_request(
             "socket_url requires backend_url and auth_token",
         )),
     }
@@ -619,8 +637,7 @@ fn optional_registration_device_type(value: Option<&Value>) -> Result<Option<Str
     };
     match device_type.as_str() {
         "app" | "remote" => Ok(Some(device_type)),
-        _ => Err(AppIpcError::new(
-            "bad_request",
+        _ => Err(AppIpcError::bad_request(
             "device_type must be app or remote",
         )),
     }
@@ -633,10 +650,9 @@ fn optional_connection_field(
     match value {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(value)) if !value.trim().is_empty() => Ok(Some(value.trim().to_owned())),
-        _ => Err(AppIpcError::new(
-            "bad_request",
-            format!("{name} must be a non-empty string or null"),
-        )),
+        _ => Err(AppIpcError::bad_request(format!(
+            "{name} must be a non-empty string or null"
+        ))),
     }
 }
 

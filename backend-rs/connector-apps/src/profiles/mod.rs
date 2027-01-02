@@ -16,7 +16,6 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use brz_http_server::StatusCode;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
@@ -362,7 +361,7 @@ static DEPLOYMENT: LazyLock<Result<Deployment, ()>> = LazyLock::new(|| {
 fn deployment() -> Result<&'static Deployment, FastApiError> {
     DEPLOYMENT
         .as_ref()
-        .map_err(|_| FastApiError::detail(StatusCode::SERVICE_UNAVAILABLE, CONFIG_ERROR))
+        .map_err(|_| FastApiError::service_unavailable(CONFIG_ERROR))
 }
 
 pub(crate) fn managed(app: &ConnectorApp) -> bool {

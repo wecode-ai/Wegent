@@ -68,8 +68,7 @@ fn validate_rounds<'a>(
             .filter(|base| !base.is_empty())
         {
             if !known.contains(base) {
-                return Err(FastApiError::detail(
-                    brz_http_server::StatusCode::CONFLICT,
+                return Err(FastApiError::conflict(
                     "Collaboration round has an invalid manager session",
                 ));
             }
@@ -79,8 +78,7 @@ fn validate_rounds<'a>(
         known.insert(current.clone());
     }
     if !known.contains(task) {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Collaboration activity has an invalid manager session",
         ));
     }

@@ -9,6 +9,7 @@ use crate::task_runtime::{
 };
 use sha2::{Digest, Sha256};
 use std::time::Duration;
+use wegent_protocol::JsonFields;
 
 #[cfg(test)]
 mod tests;
@@ -159,8 +160,7 @@ pub(super) fn local_stand_in_origin(request: &ExecutionRequest) -> Option<Value>
             origin["deviceId"].as_str()?.into(),
             request
                 .extra
-                .get("runtimeLocalTaskId")
-                .and_then(Value::as_str)
+                .get_str("runtimeLocalTaskId")
                 .or_else(|| origin["runtimeTaskId"].as_str())
                 .unwrap_or(&request.task_id)
                 .into(),
@@ -278,14 +278,8 @@ pub(super) async fn list(
         ));
     }
     runtime.get_task(project_id, item_id).await?;
-    let after = arguments
-        .get("after_sequence")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
-    let limit = arguments
-        .get("limit")
-        .and_then(Value::as_i64)
-        .unwrap_or(200);
+    let after = arguments.get_i64("after_sequence").unwrap_or(0);
+    let limit = arguments.get_i64("limit").unwrap_or(200);
     if after < 0 || !(1..=500).contains(&limit) {
         return Err(TaskRuntimeError::Invalid(
             "Invalid comment cursor or limit".to_owned(),

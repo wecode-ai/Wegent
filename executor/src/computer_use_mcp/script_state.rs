@@ -5,8 +5,21 @@ use super::{bridge_request_with_record, read_bridge_record_async, BridgeClient, 
 
 const MAX_STATE_BYTES: usize = 4096;
 
-#[derive(Default)]
-pub(super) struct ScriptState(Mutex<Option<SavedState>>);
+// The transport owns this identity. Tool arguments and native session names
+// never select a conversation's grants. Reconnecting starts a new scope.
+pub(super) struct ScriptState {
+    saved: Mutex<Option<SavedState>>,
+    pub(super) approval_scope: String,
+}
+
+impl Default for ScriptState {
+    fn default() -> Self {
+        Self {
+            saved: Mutex::default(),
+            approval_scope: uuid::Uuid::new_v4().to_string(),
+        }
+    }
+}
 
 struct SavedState {
     bridge: BridgeRecord,
@@ -25,6 +38,7 @@ impl ScriptState {
         let payload = |arguments| {
             json!({
                 "action": "callTool", "name": "run_script", "arguments": arguments,
+                "approvalScope": self.approval_scope,
             })
         };
         let Some(mode) = mode else {
@@ -38,7 +52,7 @@ impl ScriptState {
         let script = args["script"]
             .as_str()
             .ok_or("run_script requires a script string")?;
-        let mut saved = self.0.lock().await;
+        let mut saved = self.saved.lock().await;
         let record = read_bridge_record_async(&client.runtime_path)
             .await
             .inspect_err(|_| *saved = None)?;

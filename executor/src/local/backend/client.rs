@@ -133,6 +133,7 @@ where
                 "persistent device and Runtime identities are required for registration".to_owned(),
             );
         }
+        let sent = chrono::Utc::now().timestamp_millis();
         let response = self
             .transport
             .call(REGISTER_EVENT, self.registration_payload(), timeout)
@@ -142,6 +143,11 @@ where
             return Ok(None);
         }
         let payload = ack_payload(&response);
+        crate::plugin_account_auth::broker::runtime::sync_clock(
+            sent,
+            payload.and_then(|ack| ack["server_time_ms"].as_i64()),
+            true,
+        );
         let route_id = payload
             .and_then(|payload| payload.get("device_route_id"))
             .and_then(Value::as_str)
@@ -166,6 +172,7 @@ where
     }
 
     pub async fn send_heartbeat(&self, timeout: Duration) -> Result<bool, String> {
+        let sent = chrono::Utc::now().timestamp_millis();
         let response = tokio::time::timeout(
             timeout,
             self.transport
@@ -173,7 +180,15 @@ where
         )
         .await
         .map_err(|_| "device:heartbeat timed out".to_owned())??;
-        Ok(ack_success(&response))
+        let success = ack_success(&response);
+        if success {
+            crate::plugin_account_auth::broker::runtime::sync_clock(
+                sent,
+                ack_payload(&response).and_then(|ack| ack["server_time_ms"].as_i64()),
+                false,
+            );
+        }
+        Ok(success)
     }
 
     pub async fn pull_runtime_work(

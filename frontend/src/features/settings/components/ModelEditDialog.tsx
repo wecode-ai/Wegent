@@ -18,14 +18,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { AlertTriangle, Check, ChevronDown, Loader2, RefreshCw } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { EyeIcon, EyeSlashIcon, BeakerIcon } from '@heroicons/react/24/outline'
@@ -1757,14 +1751,11 @@ const ModelEditDialog: React.FC<ModelEditDialogProps> = ({
 
   return (
     <Dialog open={open} onOpenChange={open => !open && onClose()}>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>
-            {isEditing ? t('common:models.edit_title') : t('common:models.create_title')}
-          </DialogTitle>
-          <DialogDescription>{t('common:models.description')}</DialogDescription>
-        </DialogHeader>
-
+      <DialogPanel
+        className="max-w-2xl max-h-[90vh] overflow-y-auto"
+        heading={isEditing ? t('common:models.edit_title') : t('common:models.create_title')}
+        description={t('common:models.description')}
+      >
         <div className="space-y-4 py-4">
           {/* Model ID and Display Name - Two columns */}
           <div className="grid grid-cols-2 gap-4">
@@ -2993,7 +2984,7 @@ const ModelEditDialog: React.FC<ModelEditDialogProps> = ({
             </Button>
           </div>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

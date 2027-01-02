@@ -5,6 +5,7 @@
 //! `CloudProjectUpdate` nested schema decoding: each nested model's
 //! `model_dump()` in declaration order, with the schema defaults filled in.
 use serde_json::{Map, Value};
+use wegent_protocol::JsonFields;
 
 use crate::http_compat::FastApiError;
 
@@ -106,7 +107,7 @@ pub(super) fn board_config_value(value: &Value) -> Result<Value, FastApiError> {
     };
     let status_ids: Vec<String> = statuses
         .iter()
-        .filter_map(|status| status.get("id").and_then(Value::as_str).map(str::to_owned))
+        .filter_map(|status| status.get_str("id").map(str::to_owned))
         .collect();
     if statuses.len() != status_ids.len()
         || status_ids
@@ -419,10 +420,7 @@ pub(crate) fn workflow_definition_value(value: &Value) -> Result<Value, FastApiE
         .unwrap_or(Value::Array(Vec::new()));
     if let Value::Array(items) = &nodes {
         bounded_list(&[FIELD_WORKFLOW_DEFINITION, "nodes"], items.len(), 50)?;
-        let node_ids: Vec<&str> = items
-            .iter()
-            .filter_map(|item| item.get("id").and_then(Value::as_str))
-            .collect();
+        let node_ids: Vec<&str> = items.iter().filter_map(|item| item.get_str("id")).collect();
         if node_ids
             .iter()
             .collect::<std::collections::BTreeSet<_>>()
@@ -560,7 +558,7 @@ pub(super) fn execution_environment_value(value: &Value) -> Result<Value, FastAp
     };
     let primary_count = repositories
         .iter()
-        .filter(|repository| repository.get("primary").and_then(Value::as_bool) == Some(true))
+        .filter(|repository| repository.get_bool("primary") == Some(true))
         .count();
     bounded_list(
         &[FIELD_EXECUTION_ENVIRONMENT, "repositories"],

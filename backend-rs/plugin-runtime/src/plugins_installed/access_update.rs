@@ -53,17 +53,11 @@ struct Update {
     targets: Vec<Target>,
 }
 fn validate(body: &[u8]) -> Result<Update, FastApiError> {
-    let invalid = || {
-        FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid plugin access request",
-        )
-    };
+    let invalid = || FastApiError::unprocessable_entity("Invalid plugin access request");
     let req: Update = serde_json::from_slice(body).map_err(|_| invalid())?;
     if matches!(req.scope, Scope::Restricted) {
         if req.targets.is_empty() {
-            return Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
+            return Err(FastApiError::unprocessable_entity(
                 "Restricted sharing requires at least one member or department",
             ));
         }
@@ -140,8 +134,7 @@ impl Edit<'_> {
         let access =
             grants::validate(tx, &state.entity_resolvers, owner, targets, req.allow_copy).await?;
         if matches!(req.scope, Scope::Restricted) && access.is_empty() {
-            return Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
+            return Err(FastApiError::unprocessable_entity(
                 "Restricted sharing requires at least one member or department",
             ));
         }

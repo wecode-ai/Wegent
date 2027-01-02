@@ -8,6 +8,7 @@ use brz_redis::RedisService;
 pub(super) struct CountQuery {
     #[serde(default)]
     pub(super) unlinked: bool,
+    pub(super) assigned_after_ms: Option<i64>,
 }
 
 #[brz_http_server::get("/api/v1/me/issue-assignment-count")]
@@ -25,9 +26,21 @@ pub(super) async fn assignment_count(
         format!("OR issue.cloud_project_id IN (SELECT loop_items_id FROM ({visible}) AS visible)")
     };
     let invited = collaborator_exists("issue.id", "?");
-    let (count,): (i64,) = mysql.fetch_one(
+    let after = query.assigned_after_ms.filter(|_| query.unlinked);
+    // Both assignment writers emit UTC with six fractional digits and a Z or +00:00
+    // suffix. Legacy creation timestamps use the database's UTC+8 clock.
+    let assigned_ms = if query.unlinked {
+        "TIMESTAMPDIFF(MICROSECOND, '1970-01-01', COALESCE(
+            CAST(LEFT(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(issue.metadata,'$.assigned_at')),'null'),26) AS DATETIME(6)),
+            DATE_SUB(issue.created_at, INTERVAL 8 HOUR)
+        )) DIV 1000"
+    } else {
+        "NULL"
+    };
+    let (count, latest): (i64, Option<i64>) = mysql.fetch_one(
         format!(
-            "SELECT COUNT(*) AS count FROM loop_items AS issue
+            "SELECT COUNT(*) AS count, MAX({assigned_ms}) AS latest_assigned_ms
+             FROM loop_items AS issue
              WHERE issue.assignee_user_id=? AND issue.resource_type='task'
              AND (issue.deleted_at IS NULL OR issue.deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01'))
              AND issue.status NOT IN ('completed','cancelled','archived')
@@ -36,13 +49,14 @@ pub(super) async fn assignment_count(
                   COALESCE(JSON_UNQUOTE(JSON_EXTRACT(issue.metadata,'$.archived')),'false')='false' AND
                   (issue.created_by_user_id=? OR {invited}))
                  {projects}
-             )"
+             )
+             AND (? IS NULL OR {assigned_ms} > ?)"
         ),
-        (user_id, user_id, user_id),
+        (user_id, user_id, user_id, after, after),
     ).await.map_err(internal)?;
     // Distinct fields prevent older servers' totals being added to project counts.
     Ok(if query.unlinked {
-        json!({"unlinked_count": count})
+        json!({"unlinked_count": count, "latest_assigned_ms": latest})
     } else {
         json!({"count": count})
     })

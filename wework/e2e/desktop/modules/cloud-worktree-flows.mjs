@@ -5,6 +5,7 @@ import {
   verifyQueueStaysBlockedAtCapacity,
 } from './runtime-queue-controls.mjs'
 import { assertProjectRunningStatus } from './workspace-flows.mjs'
+import { openWorkspaceOpenerMenu } from './workbench-navigation.mjs'
 import { sep } from 'node:path'
 import { openBottomWorkspaceTerminal } from './conversation-layout.mjs'
 import { verifyWorkspaceFileDrag } from './path-attachment-flows.mjs'
@@ -1032,6 +1033,7 @@ async function verifyTools(context) {
   )
   await verifyGitPanel(context.control, markerName)
 
+  await openWorkspaceOpenerMenu(context.control, 'remote')
   const ideSelector = '[data-testid="open-code-server-titlebar-button"]'
   await context.control.command('waitFor', ideSelector, {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,

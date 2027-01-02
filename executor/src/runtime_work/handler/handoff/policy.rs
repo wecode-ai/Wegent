@@ -7,16 +7,12 @@ use crate::runtime_work::util::execution_request_value;
 
 fn parse_canonical_permission_profile(raw: &Value) -> Result<Value, AppIpcError> {
     let Some(text) = raw.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
-        return Err(AppIpcError::new(
-            "bad_request",
+        return Err(AppIpcError::bad_request(
             "Unsupported handoff permission profile",
         ));
     };
     let canonical = HandoffTaskMetadataPatch::canonical_permission(text).ok_or_else(|| {
-        AppIpcError::new(
-            "bad_request",
-            format!("Unsupported handoff permission profile: {text}"),
-        )
+        AppIpcError::bad_request(format!("Unsupported handoff permission profile: {text}"))
     })?;
     Ok(Value::String(canonical.to_owned()))
 }
@@ -36,8 +32,7 @@ pub(super) fn inherited_task_permission_profile(
             if let Some(raw) = request.get(key).filter(|v| !v.is_null()) {
                 let profile = parse_canonical_permission_profile(raw)?;
                 if admitted.as_ref().is_some_and(|prior| prior != &profile) {
-                    return Err(AppIpcError::new(
-                        "bad_request",
+                    return Err(AppIpcError::bad_request(
                         "Conflicting execution permissions",
                     ));
                 }
@@ -77,12 +72,8 @@ pub(super) fn retry_permission_profile(
     link: &RuntimeTaskLink,
     meta: Option<&Value>,
 ) -> Result<Option<Value>, AppIpcError> {
-    let invalid = || {
-        AppIpcError::new(
-            "storage_error",
-            "Missing or inconsistent handoff permission metadata",
-        )
-    };
+    let invalid =
+        || AppIpcError::storage_error("Missing or inconsistent handoff permission metadata");
     let meta = meta.and_then(Value::as_object).ok_or_else(invalid)?;
     let parse = |raw: &Value| parse_canonical_permission_profile(raw).map_err(|_| invalid());
     let profile = meta.get("permissionProfile").map(parse).transpose()?;
@@ -158,17 +149,14 @@ pub(in crate::runtime_work::handler) fn parse_handoff_target(
         return Ok(None);
     };
     let Some(obj) = target.as_object() else {
-        return Err(AppIpcError::new(
-            "bad_request",
-            "handoffTarget must be an object",
-        ));
+        return Err(AppIpcError::bad_request("handoffTarget must be an object"));
     };
     let runtime = obj
         .get("runtime")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| AppIpcError::new("bad_request", "handoffTarget.runtime is required"))?;
+        .ok_or_else(|| AppIpcError::bad_request("handoffTarget.runtime is required"))?;
     let normalized_runtime = match runtime {
         "codex" | "Codex" => "codex".to_owned(),
         "claude_code" | "ClaudeCode" | "claude" => "claude_code".to_owned(),
@@ -217,8 +205,7 @@ pub(in crate::runtime_work::handler) fn parse_handoff_target(
                 .map(str::to_owned)
         });
     if normalized_runtime == "acp" && provider_instance_id.is_none() {
-        return Err(AppIpcError::new(
-            "bad_request",
+        return Err(AppIpcError::bad_request(
             "handoffTarget.providerInstanceId is required for ACP handoff",
         ));
     }

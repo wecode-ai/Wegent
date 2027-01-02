@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::runtime_work::runtime_handle_messages::iter_user_message_presentations;
+use wegent_protocol::JsonFields;
 
 impl RuntimeWorkRpcHandler {
     /// Read the exact task authorized by the Backend project-session route.
@@ -14,7 +15,7 @@ impl RuntimeWorkRpcHandler {
             .and_then(|fields| fields.get("taskId"))
             .and_then(Value::as_str)
             .filter(|task_id| !task_id.is_empty() && task_id.trim() == *task_id)
-            .ok_or_else(|| AppIpcError::new("bad_request", "A canonical taskId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("A canonical taskId is required"))?;
         if let Err(error) = self.require_device_task_address(task_id, None) {
             if error.code == "not_found" {
                 return Ok(json!({"success": true, "task": null}));
@@ -51,7 +52,7 @@ impl RuntimeWorkRpcHandler {
     /// Read task identity and model configuration without starting a provider or returning profiles.
     pub(super) fn get_task(&self, payload: &Value) -> Result<Value, AppIpcError> {
         let task_id = runtime_task_id(payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?;
         self.require_device_task_address(
             &task_id,
             runtime_session_id_from_payload(payload).as_deref(),
@@ -209,6 +210,7 @@ impl RuntimeWorkRpcHandler {
     }
 
     pub(super) async fn list_tasks(&self, payload: &Value) -> Result<Value, AppIpcError> {
+        self.store.evict_idle_transcript_caches();
         let started_at = Instant::now();
         let project_index = self.load_task_list_project_index(started_at);
         self.list_tasks_with_project_index(payload, &project_index, started_at)
@@ -219,6 +221,7 @@ impl RuntimeWorkRpcHandler {
         &self,
         payload: &Value,
     ) -> Result<wegent_execution_contracts::ipc::AppIpcRuntimeResult, AppIpcError> {
+        self.store.evict_idle_transcript_caches();
         let started_at = Instant::now();
         let project_index = self.load_task_list_project_index(started_at);
         let (result, events) = self
@@ -226,7 +229,7 @@ impl RuntimeWorkRpcHandler {
             .await?;
         self.task_list_encoder
             .encode(result, events)
-            .map_err(|error| AppIpcError::new("serialization_failed", error.to_string()))
+            .map_err(|error| AppIpcError::serialization_failed(error.to_string()))
     }
 
     fn load_task_list_project_index(&self, started_at: Instant) -> Arc<CodexGlobalProjectIndex> {
@@ -333,7 +336,7 @@ impl RuntimeWorkRpcHandler {
         };
         let task_count = workspaces
             .iter()
-            .filter_map(|workspace| workspace.get("tasks").and_then(Value::as_array))
+            .filter_map(|workspace| workspace.get_array("tasks"))
             .map(Vec::len)
             .sum::<usize>();
         log_runtime_work_list_diagnostic(
@@ -371,10 +374,10 @@ impl RuntimeWorkRpcHandler {
                 "localIssueUserIds",
                 &[0],
             )?;
-            match LocalTaskStore::pending_issue_human_requests_at(
-                self.task_store_path.as_ref(),
-                &users,
-            ) {
+            match self
+                .issue_store_pool
+                .pending_issue_human_requests_at(&self.task_store_path, &users)
+            {
                 Ok(pending) => response["localIssueQuestionsPending"] = json!(pending),
                 Err(error) => log_executor_event(
                     "pending Issue question hint failed",
@@ -388,13 +391,13 @@ impl RuntimeWorkRpcHandler {
     fn reconcile_codex_threads_after_cached_list(&self) {
         let handler = self.clone();
         tokio::spawn(async move {
-            if !handler.codex_app_server.binary_available().await {
+            let Some(client) = handler.codex_app_server.startup_client().await else {
                 return;
-            }
+            };
             let started_at = Instant::now();
             // The bootstrap event triggers the authoritative list read; only warm the provider here.
-            handler.ensure_notification_router().await;
-            if let Err(error) = handler.codex_app_server.ensure_started().await {
+            handler.ensure_notification_router_for(&client).await;
+            if let Err(error) = client.ensure_started().await {
                 log_executor_event(
                     "runtime work cached list provider startup failed",
                     &[("error", error)],
@@ -558,7 +561,7 @@ impl RuntimeWorkRpcHandler {
     async fn transcript_response(&self, mut payload: Value) -> Result<Value, AppIpcError> {
         use crate::runtime_work::transcript_transport;
         let task_id = runtime_task_id(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?;
         let requested_session_id = runtime_session_id_from_payload(&payload);
         self.require_device_task_address(&task_id, requested_session_id.as_deref())?;
         let versioned = transcript_transport::requested(&payload)?;
@@ -589,8 +592,7 @@ impl RuntimeWorkRpcHandler {
         };
         if let Some(transfer) = payload.get("transcriptTransfer").cloned() {
             if !versioned {
-                return Err(AppIpcError::new(
-                    "bad_request",
+                return Err(AppIpcError::bad_request(
                     "Transcript transfer requires protocol 2",
                 ));
             }
@@ -627,7 +629,7 @@ impl RuntimeWorkRpcHandler {
         let read_attempt = || {
             self.store
                 .active_handoff_attempt(&canonical_task_id)
-                .map_err(|error| AppIpcError::new("storage_error", error.to_string()))
+                .map_err(|error| AppIpcError::storage_error(error.to_string()))
         };
         let initial_attempt = if initial_segment.is_some() {
             self.reconcile_handoff_before_read(&canonical_task_id);
@@ -689,7 +691,7 @@ impl RuntimeWorkRpcHandler {
             let segments = self
                 .store
                 .handoff_segments_for_page(&canonical_task_id, &handoff_page_anchors(&response))
-                .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?;
+                .map_err(|error| AppIpcError::storage_error(error.to_string()))?;
             // PAGE_SEGMENTS always includes the active segment last.
             let attempt = segments
                 .last()
@@ -761,7 +763,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let started_at = Instant::now();
         let local_task_id = runtime_task_id(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?;
         delay_desktop_e2e_transcript_response().await;
         let limit = transcript_limit(&payload);
         let before_cursor = string_field(&payload, "beforeCursor")
@@ -772,8 +774,7 @@ impl RuntimeWorkRpcHandler {
         let mut after_cursor = string_field(&payload, "afterCursor")
             .or_else(|| string_field(&payload, "after_cursor"));
         if before_cursor.is_some() && after_cursor.is_some() {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "Codex transcript pagination accepts only one cursor at a time",
             ));
         }
@@ -781,8 +782,7 @@ impl RuntimeWorkRpcHandler {
             .or_else(|| bool_field(&payload, "navigation_only"))
             .unwrap_or(false);
         if navigation_only && include_full_content {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "navigationOnly cannot be combined with includeFullContent",
             ));
         }
@@ -834,10 +834,7 @@ impl RuntimeWorkRpcHandler {
         let full_item_content = search_match_requested
             || include_full_content
             || conversation_context_only
-            || payload
-                .get("transcriptProtocolVersion")
-                .and_then(Value::as_u64)
-                == Some(2);
+            || payload.get_u64("transcriptProtocolVersion") == Some(2);
         let refresh = bool_field(&payload, "refresh")
             .or_else(|| bool_field(&payload, "forceRefresh"))
             .unwrap_or(false);
@@ -927,9 +924,7 @@ impl RuntimeWorkRpcHandler {
                                 before_ord,
                                 limit.unwrap_or(20).clamp(10, 50),
                             )
-                            .map_err(|error| {
-                                AppIpcError::new("storage_error", error.to_string())
-                            })?;
+                            .map_err(|error| AppIpcError::storage_error(error.to_string()))?;
                         let next_before_cursor = if has_more {
                             frozen_rows.first().map(|(ord, _)| {
                                 format!("{FROZEN_HANDOFF_BEFORE_CURSOR_PREFIX}{ord}")
@@ -948,7 +943,7 @@ impl RuntimeWorkRpcHandler {
                     if let Some(presentations) = self
                         .store
                         .read_presentations_for_messages(&local_task_id, &frozen_msgs)
-                        .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?
+                        .map_err(|error| AppIpcError::storage_error(error.to_string()))?
                     {
                         attach_user_message_presentations(&mut frozen_msgs, presentations);
                     }
@@ -1242,12 +1237,10 @@ impl RuntimeWorkRpcHandler {
                 let first_frozen_id = self
                     .store
                     .first_frozen_message_id(&local_task_id)
-                    .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?;
+                    .map_err(|error| AppIpcError::storage_error(error.to_string()))?;
                 first_frozen_id.is_some()
                     && (cached_only.is_empty()
-                        || cached_only
-                            .first()
-                            .and_then(|m| m.get("id").and_then(Value::as_str))
+                        || cached_only.first().and_then(|m| m.get_str("id"))
                             != first_frozen_id.as_deref())
             };
             // Case 1: Active-only handoff on initial load with small/empty in-memory slice
@@ -1265,7 +1258,7 @@ impl RuntimeWorkRpcHandler {
                 let (frozen_rows, has_more_frozen) = self
                     .store
                     .read_frozen_handoff_messages_before(&local_task_id, None, frozen_limit)
-                    .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?;
+                    .map_err(|error| AppIpcError::storage_error(error.to_string()))?;
                 let opaque_before = if has_more_frozen {
                     frozen_rows.first().map(|(earliest_ord, _)| {
                         format!("{FROZEN_HANDOFF_BEFORE_CURSOR_PREFIX}{earliest_ord}")
@@ -1275,25 +1268,21 @@ impl RuntimeWorkRpcHandler {
                 };
                 let active_ids: HashSet<String> = cached_only
                     .iter()
-                    .filter_map(|m| m.get("id").and_then(Value::as_str).map(str::to_owned))
+                    .filter_map(|m| m.get_str("id").map(str::to_owned))
                     .collect();
                 let active_start = match frozen_rows.last() {
                     Some((_, message)) => message["messageIndex"]
                         .as_u64()
                         .and_then(|index| index.checked_add(1))
                         .ok_or_else(|| {
-                            AppIpcError::new("storage_error", "Invalid frozen message position")
+                            AppIpcError::storage_error("Invalid frozen message position")
                         })?,
                     None => 0,
                 };
                 let frozen_only: Vec<Value> = frozen_rows
                     .into_iter()
                     .map(|(_, msg)| msg)
-                    .filter(|msg| {
-                        !msg.get("id")
-                            .and_then(Value::as_str)
-                            .is_some_and(|id| active_ids.contains(id))
-                    })
+                    .filter(|msg| !msg.get_str("id").is_some_and(|id| active_ids.contains(id)))
                     .collect();
                 let mut messages = Vec::with_capacity(frozen_only.len() + cached_only.len());
                 messages.extend(frozen_only);
@@ -1311,17 +1300,15 @@ impl RuntimeWorkRpcHandler {
                 let presentations = match self
                     .store
                     .read_presentations_for_messages(&local_task_id, &messages)
-                    .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?
+                    .map_err(|error| AppIpcError::storage_error(error.to_string()))?
                 {
                     Some(rows) => rows,
                     None => {
                         let page_client_ids: HashSet<&str> = messages
                             .iter()
-                            .filter(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+                            .filter(|m| m.get_str("role") == Some("user"))
                             .filter_map(|m| {
-                                m.get("clientUserMessageId")
-                                    .and_then(Value::as_str)
-                                    .or_else(|| m.get("id").and_then(Value::as_str))
+                                m.get_str("clientUserMessageId").or_else(|| m.get_str("id"))
                             })
                             .collect();
                         if page_client_ids.is_empty() {
@@ -1330,8 +1317,7 @@ impl RuntimeWorkRpcHandler {
                             user_message_presentations(link)
                                 .into_iter()
                                 .filter(|p| {
-                                    p.get("clientUserMessageId")
-                                        .and_then(Value::as_str)
+                                    p.get_str("clientUserMessageId")
                                         .is_some_and(|cid| page_client_ids.contains(cid))
                                 })
                                 .collect()
@@ -1395,7 +1381,7 @@ impl RuntimeWorkRpcHandler {
                 stitch_frozen_messages(
                     self.store
                         .read_all_frozen_handoff_messages(&local_task_id)
-                        .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?
+                        .map_err(|error| AppIpcError::storage_error(error.to_string()))?
                         .into_iter(),
                     cached_only,
                 )
@@ -1433,7 +1419,7 @@ impl RuntimeWorkRpcHandler {
             let frozen_bounds = if active_only_handoff {
                 self.store
                     .frozen_handoff_end_and_count(&local_task_id)
-                    .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?
+                    .map_err(|error| AppIpcError::storage_error(error.to_string()))?
             } else {
                 None
             };
@@ -1465,9 +1451,7 @@ impl RuntimeWorkRpcHandler {
                                 start,
                                 global_before,
                             )
-                            .map_err(|error| {
-                                AppIpcError::new("storage_error", error.to_string())
-                            })?;
+                            .map_err(|error| AppIpcError::storage_error(error.to_string()))?;
                         (start, start + msgs.len(), msgs, total)
                     } else {
                         let start = parsed_after_offset.unwrap_or(0);
@@ -1478,16 +1462,14 @@ impl RuntimeWorkRpcHandler {
                                 start,
                                 start.saturating_add(page_limit),
                             )
-                            .map_err(|error| {
-                                AppIpcError::new("storage_error", error.to_string())
-                            })?;
+                            .map_err(|error| AppIpcError::storage_error(error.to_string()))?;
                         (start, start + msgs.len(), msgs, total)
                     };
                 if !slice_msgs.is_empty() {
                     if let Some(presentations) = self
                         .store
                         .read_presentations_for_messages(&local_task_id, &slice_msgs)
-                        .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?
+                        .map_err(|error| AppIpcError::storage_error(error.to_string()))?
                     {
                         attach_user_message_presentations(&mut slice_msgs, presentations);
                     }
@@ -1877,8 +1859,7 @@ impl RuntimeWorkRpcHandler {
             .map_err(|_| AppIpcError::new("history_cursor_invalid", "Invalid frozen position"))?
             .unwrap_or(0);
         let task = &link.local_task_id;
-        let storage_error =
-            |error: std::io::Error| AppIpcError::new("storage_error", error.to_string());
+        let storage_error = |error: std::io::Error| AppIpcError::storage_error(error.to_string());
         let Some((_, count)) = self
             .store
             .frozen_handoff_end_and_count(task)
@@ -1893,10 +1874,7 @@ impl RuntimeWorkRpcHandler {
             .read_visible_messages_in_position_range(task, start, end)
             .map_err(storage_error)?;
         if messages.len() != end - start {
-            return Err(AppIpcError::new(
-                "storage_error",
-                "Incomplete frozen history page",
-            ));
+            return Err(AppIpcError::storage_error("Incomplete frozen history page"));
         }
         for (index, message) in messages.iter_mut().enumerate() {
             message["messageIndex"] = json!(start + index);
@@ -2060,7 +2038,7 @@ fn project_snapshot_fields(link: &RuntimeTaskLink, supervisor_pending: bool) -> 
 
 fn shift_message_index_field(value: &mut Value, delta: u64) {
     if let Some(obj) = value.as_object_mut() {
-        if let Some(idx) = obj.get("messageIndex").and_then(Value::as_u64) {
+        if let Some(idx) = obj.get_u64("messageIndex") {
             obj.insert("messageIndex".to_owned(), json!(idx.saturating_add(delta)));
         }
     }
@@ -2075,8 +2053,7 @@ fn shift_navigation_entries(navs: &mut [Value], delta: usize) {
         shift_message_index_field(nav, delta_u64);
         if let Some(obj) = nav.as_object_mut() {
             if let Some(local_pos) = obj
-                .get("cursor")
-                .and_then(Value::as_str)
+                .get_str("cursor")
                 .and_then(|c| c.strip_prefix("offset:"))
                 .and_then(|s| s.parse::<usize>().ok())
             {
@@ -2221,10 +2198,7 @@ fn frozen_codex_navigation(
             .and_then(|index| rows.get(index))
             .map(|(ordinal, _)| *ordinal)
             .ok_or_else(|| {
-                AppIpcError::new(
-                    "storage_error",
-                    "Frozen navigation lost its ordinal binding",
-                )
+                AppIpcError::storage_error("Frozen navigation lost its ordinal binding")
             })?;
     }
     Ok((turns, rows.len()))
@@ -2340,14 +2314,9 @@ impl RuntimeWorkRpcHandler {
         };
         let expected = link.active_segment_id.as_deref();
         let native = runtime_has_provider_transcript_reader(&link.runtime);
-        let storage_error =
-            |error: std::io::Error| AppIpcError::new("storage_error", error.to_string());
-        let changed = || {
-            AppIpcError::new(
-                "storage_error",
-                "Conversation changed while reading navigation",
-            )
-        };
+        let storage_error = |error: std::io::Error| AppIpcError::storage_error(error.to_string());
+        let changed =
+            || AppIpcError::storage_error("Conversation changed while reading navigation");
         let active = || {
             self.store
                 .active_handoff_attempt(task)
@@ -2373,9 +2342,8 @@ impl RuntimeWorkRpcHandler {
                     let mut after = -1;
                     let mut needs_reply = false;
                     const PAGE: i64 = 1024;
-                    let storage_error = |error: std::io::Error| {
-                        AppIpcError::new("storage_error", error.to_string())
-                    };
+                    let storage_error =
+                        |error: std::io::Error| AppIpcError::storage_error(error.to_string());
                     loop {
                         cancel.check()?;
                         let mut page = store
@@ -2419,17 +2387,10 @@ fn stitch_frozen_messages(
     if frozen_rows.len() == 0 {
         return messages;
     }
-    let active_ids: HashSet<_> = messages
-        .iter()
-        .filter_map(|m| m.get("id").and_then(Value::as_str))
-        .collect();
+    let active_ids: HashSet<_> = messages.iter().filter_map(|m| m.get_str("id")).collect();
     let mut stitched: Vec<Value> = frozen_rows
         .map(|(_, msg)| msg)
-        .filter(|msg| {
-            !msg.get("id")
-                .and_then(Value::as_str)
-                .is_some_and(|id| active_ids.contains(id))
-        })
+        .filter(|msg| !msg.get_str("id").is_some_and(|id| active_ids.contains(id)))
         .collect();
     stitched.extend(messages);
     stitched

@@ -18,9 +18,8 @@
 //!    and the acknowledgement;
 //! 6. the configured post-processor and `DeviceCommandResponse` validation.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use brz_http_server::StatusCode;
 use brz_mysql::{MysqlError, MysqlService};
 use brz_redis::Redis as _;
 use serde_json::{Map, Value};
@@ -105,6 +104,7 @@ impl DeviceType {
 async fn execute_device_command(
     #[inject(state)] state: &DevicesState,
     device_id: String,
+    #[header("x-request-id")] request_id: Option<crate::http_compat::LogRequestId<'_>>,
     body: Value,
     #[auth] user: SessionUser,
 ) -> Result<DeviceCommandResponse, FastApiError> {
@@ -126,7 +126,7 @@ async fn execute_device_command(
         i64::from(user.0.id),
         &device_id,
         request,
-        CommandOrigin::Public,
+        CommandOrigin::Public(request_id.and_then(|id| id.0)),
     )
     .await
     .and_then(response_from_result)
@@ -186,8 +186,8 @@ pub async fn workspace_command(
 }
 
 #[derive(Clone, Copy)]
-enum CommandOrigin {
-    Public,
+enum CommandOrigin<'a> {
+    Public(Option<&'a str>),
     Artifact,
     Workspace,
     GitSync,
@@ -199,8 +199,7 @@ fn check_git_target(device: &DeviceKindRow) -> Result<(), FastApiError> {
         device_kind_type(device)?,
         Some(DeviceType::Remote | DeviceType::Cloud)
     ) {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Only cloud or remote devices support Git credential synchronization",
         ));
     }
@@ -209,8 +208,7 @@ fn check_git_target(device: &DeviceKindRow) -> Result<(), FastApiError> {
         .pointer("/spec/bindShell")
         .is_some_and(|v| v != "claudecode")
     {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Only ClaudeCode devices support Git credential synchronization",
         ));
     }
@@ -241,8 +239,7 @@ pub async fn require_git_target(
         .await?
         .is_some_and(|s| s["status"] == "online")
     {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "The selected device must be online and idle",
         ));
     }
@@ -318,11 +315,17 @@ async fn execute_owned_command(
     user_id: i64,
     device_id: &str,
     request: DeviceCommandRequest,
-    origin: CommandOrigin,
+    origin: CommandOrigin<'_>,
 ) -> Result<Map<String, Value>, FastApiError> {
+    let directory_timing = match origin {
+        CommandOrigin::Public(request_id) if request.command_key == "ls_dirs" => {
+            Some((Instant::now(), request_id))
+        }
+        _ => None,
+    };
     let allow_app = match origin {
         CommandOrigin::Environment => true,
-        CommandOrigin::Public | CommandOrigin::GitSync => false,
+        CommandOrigin::Public(_) | CommandOrigin::GitSync => false,
         CommandOrigin::Artifact => app_artifact_read_allowed(true, &request.command_key),
         CommandOrigin::Workspace if workspace_operation(&request.command_key) => true,
         CommandOrigin::Workspace => return Err(unhandled()),
@@ -333,10 +336,7 @@ async fn execute_owned_command(
         .map_err(|error| mysql_failure(error, "device identity lookup failed"))?;
     let Some(device) = device else {
         tracing::warn!(user_id, device_id, "device command: device not found");
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Device not found or access denied",
-        ));
+        return Err(FastApiError::not_found("Device not found or access denied"));
     };
 
     let device_type = device_kind_type(&device)?;
@@ -353,7 +353,7 @@ async fn execute_owned_command(
     }
 
     let definition = resolve_local_device_command(&request.command_key)
-        .map_err(|error| FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, error.0))?;
+        .map_err(|error| FastApiError::internal_server_error(error.0))?;
     let Some(definition) = definition else {
         return Err(device_command_error(format!(
             "Device command key '{}' is not configured",
@@ -424,16 +424,17 @@ async fn execute_owned_command(
         &socket_id,
         payload,
         timeout_seconds,
+        directory_timing,
     )
     .await?;
 
-    let Value::Object(mut result) = ack_argument(ack) else {
+    let Value::Object(mut result) = ack else {
         return Err(device_command_error(
             "Command RPC returned an invalid response",
         ));
     };
     apply_command_post_processor(&mut result, definition.post_processor.as_deref())
-        .map_err(|error| FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, error.0))?;
+        .map_err(|error| FastApiError::internal_server_error(error.0))?;
 
     tracing::info!(
         user_id,
@@ -515,6 +516,7 @@ async fn call_device(
     socket_id: &str,
     payload: Value,
     timeout_seconds: i64,
+    directory_timing: Option<(Instant, Option<&str>)>,
 ) -> Result<Value, FastApiError> {
     let Some(rpc) = state.socketio_rpc else {
         tracing::error!(user_id, "device command: no Socket.IO RPC subscriber");
@@ -539,16 +541,47 @@ async fn call_device(
         socket_id,
         Some((socket_id, call.id())),
     );
+    let publish_started = directory_timing.map(|_| Instant::now());
     if let Err(error) = redis.publish(SOCKETIO_CHANNEL, message).await {
         tracing::error!(%error, user_id, "device command: RPC publish failed");
         return Err(device_command_error(format!("Command RPC failed: {error}")));
     }
 
     let acknowledgement_seconds = timeout_seconds.saturating_add(SOCKET_ACK_GRACE_SECONDS);
-    match call
+    let published = directory_timing.map(|_| Instant::now());
+    let ack = call
         .wait(Duration::from_secs(acknowledgement_seconds.max(0) as u64))
         .await
+        .map(ack_argument);
+    if let (Some((started, request_id)), Some(publishing), Some(published)) =
+        (directory_timing, publish_started, published)
     {
+        let finished = Instant::now();
+        if finished - started >= Duration::from_secs(3) || matches!(ack, Err(RpcError::Timeout)) {
+            let outcome = match &ack {
+                Ok(_) => "acknowledged",
+                Err(RpcError::Timeout) => "timeout",
+                Err(RpcError::Closed) => "closed",
+                Err(RpcError::Unavailable(_)) => "unavailable",
+            };
+            // Executor time overlaps the RPC wait and is unknown without an acknowledgement.
+            let result = ack.as_ref().ok();
+            tracing::warn!(
+                request_id,
+                user_id,
+                device_id = dispatch_device_id,
+                outcome,
+                before_publish_ms = (publishing - started).as_millis() as u64,
+                publish_ms = (published - publishing).as_millis() as u64,
+                ack_wait_ms = (finished - published).as_millis() as u64,
+                ack_timeout_seconds = acknowledgement_seconds,
+                executor_seconds = result.and_then(|v| v.get("duration")?.as_f64()),
+                executor_timed_out = result.and_then(|v| v.get("timed_out")?.as_bool()),
+                "slow ls_dirs device command"
+            );
+        }
+    }
+    match ack {
         Ok(args) => {
             tracing::info!(
                 user_id,
@@ -698,7 +731,7 @@ fn clamp_positive_int(value: i64, default: i64, upper_bound: i64) -> i64 {
 /// `_format_rpc_error`'s `DeviceCommandError` mapping: `HTTPException(400,
 /// detail=str(exc))`.
 fn device_command_error(message: impl Into<String>) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, message)
+    FastApiError::bad_request(message)
 }
 
 fn unsupported_command_key(key: &str, device_type: DeviceType) -> FastApiError {

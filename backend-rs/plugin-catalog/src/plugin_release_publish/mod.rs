@@ -20,6 +20,7 @@
 pub(crate) mod artifact;
 pub(crate) use service::uuid4;
 mod gitlab;
+pub(crate) use gitlab::close_merge_request;
 mod marketplace;
 mod webhook;
 pub(crate) use marketplace::{
@@ -195,7 +196,7 @@ async fn publish_plugin_release(
 }
 
 fn unprocessable(detail: impl Into<String>) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, detail.into())
+    FastApiError::unprocessable_entity(detail.into())
 }
 
 fn unauthorized_required() -> FastApiError {
@@ -335,8 +336,7 @@ async fn bind_multipart(
         match brz_http_server::__private::multipart(body, content_type.map(str::as_bytes)).await {
             Ok(multipart) => multipart,
             Err(_) => {
-                return Err(FastApiError::detail(
-                    StatusCode::BAD_REQUEST,
+                return Err(FastApiError::bad_request(
                     "There was an error parsing the body",
                 ));
             }
@@ -395,8 +395,7 @@ fn parse_metadata(value: &str) -> Result<PluginReleaseMetadata, FastApiError> {
 fn ensure_protected_master(metadata: &PluginReleaseMetadata) -> Result<(), FastApiError> {
     let project_id = settings::gitlab_project_id();
     if project_id.is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::SERVICE_UNAVAILABLE,
+        return Err(FastApiError::service_unavailable(
             "Plugin publication GitLab project is not configured",
         ));
     }
@@ -416,8 +415,7 @@ fn ensure_protected_master(metadata: &PluginReleaseMetadata) -> Result<(), FastA
 /// `_read_package`: a 50 MiB bound and the empty-package rejection.
 fn bound_package(package: PackagePart) -> Result<Vec<u8>, FastApiError> {
     if package.bytes.len() as i64 > MAX_PLUGIN_PACKAGE_SIZE_BYTES {
-        return Err(FastApiError::detail(
-            StatusCode::PAYLOAD_TOO_LARGE,
+        return Err(FastApiError::payload_too_large(
             "Plugin package is too large",
         ));
     }

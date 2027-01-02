@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
+use wegent_protocol::JsonFields;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -472,11 +473,7 @@ pub(crate) async fn load_codex_transcript_navigation(
             Err(error) => return Err(error),
         };
         let page_backwards_cursor = string_field(&page, "backwardsCursor");
-        let page_turns = page
-            .get("data")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let page_turns = page.get_array("data").cloned().unwrap_or_default();
         for (descending_offset, turn) in page_turns.into_iter().enumerate() {
             let turn_id = string_field(&turn, "id").ok_or_else(|| {
                 "thread/turns/list returned a navigation turn without id".to_owned()
@@ -513,7 +510,7 @@ fn navigation_turn(
     turn_id: String,
     cursor: Option<String>,
 ) -> CodexTranscriptNavigationTurn {
-    let items = turn.get("items").and_then(Value::as_array);
+    let items = turn.get_array("items");
     let preview = |kind: &str| {
         items
             .into_iter()
@@ -770,7 +767,7 @@ fn rollout_turns_reader(
         let turn = &mut turns[turn_index];
         match event_type.as_str() {
             "task_started" | "turn_started" => {
-                if let Some(started_at) = payload.get("started_at").and_then(Value::as_i64) {
+                if let Some(started_at) = payload.get_i64("started_at") {
                     turn["startedAt"] = json!(started_at.saturating_mul(1_000));
                 }
             }
@@ -784,10 +781,10 @@ fn rollout_turns_reader(
             }
             "task_complete" | "turn_complete" => {
                 turn["status"] = Value::String("completed".to_owned());
-                if let Some(completed_at) = payload.get("completed_at").and_then(Value::as_i64) {
+                if let Some(completed_at) = payload.get_i64("completed_at") {
                     turn["completedAt"] = json!(completed_at.saturating_mul(1_000));
                 }
-                if let Some(duration_ms) = payload.get("duration_ms").and_then(Value::as_i64) {
+                if let Some(duration_ms) = payload.get_i64("duration_ms") {
                     turn["durationMs"] = json!(duration_ms);
                 }
             }
@@ -798,8 +795,7 @@ fn rollout_turns_reader(
         }
     }
     turns.retain(|turn| {
-        turn.get("items")
-            .and_then(Value::as_array)
+        turn.get_array("items")
             .is_some_and(|items| !items.is_empty())
     });
     Ok(RolloutTranscript {

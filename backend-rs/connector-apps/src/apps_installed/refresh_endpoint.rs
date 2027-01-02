@@ -12,17 +12,16 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use brz_http_server::StatusCode;
 use brz_mysql::Mysql;
 use chrono::Utc;
 
 use super::connection::{self, ConnectorConnection};
 use super::db::{self, UserRow};
-use super::handler::InstalledAppsUser;
 use super::mcp;
 use super::refresh::{self, RefreshError};
 use super::service::{self, ConnectorApp};
 use crate::ConnectorState;
+use crate::auth::SessionUser;
 use crate::http_compat::FastApiError;
 
 const APP_NOT_FOUND: &str = "Connector app not found";
@@ -33,7 +32,7 @@ const NOT_OAUTH: &str = "Connector app does not use OAuth";
 #[brz_http_server::post("/api/connector-apps/:slug/connection/refresh")]
 async fn refresh_connector_connection(
     #[inject(state)] state: &Arc<ConnectorState>,
-    #[auth] principal: InstalledAppsUser,
+    #[auth] principal: SessionUser,
     #[header("x-request-id")] request_id: Option<crate::LogRequestId<'_>>,
     slug: String,
 ) -> Result<super::models::ConnectionResponse, FastApiError> {
@@ -41,7 +40,7 @@ async fn refresh_connector_connection(
         request_id,
         crate::apps_installed::coordination::scope(
             state,
-            refresh_for(&state.mysql, &principal.into_row(), &slug),
+            refresh_for(&state.mysql, &principal.0.into(), &slug),
         ),
     )
     .await
@@ -62,21 +61,15 @@ where
         .as_ref()
         .map(service::row_to_app)
         .filter(|app| app.slug == slug && service::is_visible(app, user))
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, APP_NOT_FOUND))?;
+        .ok_or_else(|| FastApiError::not_found(APP_NOT_FOUND))?;
     if app.auth_type != "oauth2" {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            NOT_OAUTH,
-        ));
+        return Err(FastApiError::unprocessable_entity(NOT_OAUTH));
     }
     let Some(row) = service::credential_row(mysql, &app, user.users_id)
         .await
         .map_err(internal_error)?
     else {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            CONNECTION_NOT_FOUND,
-        ));
+        return Err(FastApiError::not_found(CONNECTION_NOT_FOUND));
     };
 
     let connection = ConnectorConnection::from_row(&row);
@@ -123,8 +116,7 @@ where
             .await;
         }
         Err(ProbeError::Busy) => {
-            return Err(FastApiError::detail(
-                StatusCode::SERVICE_UNAVAILABLE,
+            return Err(FastApiError::service_unavailable(
                 "MCP upstream busy, try again later",
             ));
         }
@@ -280,13 +272,8 @@ impl ProbeError {
 
 fn map_refresh_error(error: RefreshError) -> FastApiError {
     match error {
-        RefreshError::Rejected => FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Connector authorization was rejected",
-        ),
-        RefreshError::Unavailable => {
-            FastApiError::detail(StatusCode::NOT_FOUND, CONNECTION_NOT_FOUND)
-        }
+        RefreshError::Rejected => FastApiError::bad_request("Connector authorization was rejected"),
+        RefreshError::Unavailable => FastApiError::not_found(CONNECTION_NOT_FOUND),
         _ => FastApiError::internal(),
     }
 }
@@ -299,6 +286,7 @@ fn internal_error(error: impl std::fmt::Display) -> FastApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     /// A rejected grant is a client-visible 400, not an internal failure.
     #[test]

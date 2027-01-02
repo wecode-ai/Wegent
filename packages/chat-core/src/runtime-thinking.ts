@@ -75,28 +75,6 @@ export function getRuntimeMessageActiveThinking(
   );
 }
 
-export function getLatestRuntimeLiveActivity(
-  messages: WorkbenchMessage[],
-): RuntimeLiveActivity {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (message?.role !== "assistant" || message.status !== "streaming")
-      continue;
-
-    return populatedRuntimeLiveActivityOrEmpty({
-      active: true,
-      thinking: compactLiveActivityText(
-        getRuntimeMessageActiveThinking(message),
-      ),
-      processText: compactLiveActivityText(
-        getLatestProcessTextBlock(message.blocks),
-      ),
-      tools: getLatestToolActivities(message.blocks),
-    });
-  }
-  return EMPTY_RUNTIME_LIVE_ACTIVITY;
-}
-
 export function getLatestRuntimeLiveActivityFromTurns(
   turns: RuntimeConversationTurn[],
 ): RuntimeLiveActivity {
@@ -159,32 +137,6 @@ function populatedRuntimeLiveActivityOrEmpty(
   return activity.thinking || activity.processText || activity.tools.length > 0
     ? activity
     : EMPTY_RUNTIME_LIVE_ACTIVITY;
-}
-
-function getLatestProcessTextBlock(
-  blocks: ProcessingBlock[] | undefined,
-): string {
-  if (!blocks?.length) return "";
-  for (let index = blocks.length - 1; index >= 0; index -= 1) {
-    const block = blocks[index];
-    if (block?.type === "text" && block.content.trim())
-      return block.content.trim();
-  }
-  return "";
-}
-
-function getLatestToolActivities(
-  blocks: ProcessingBlock[] | undefined,
-): RuntimeLiveToolActivity[] {
-  if (!blocks?.length) return [];
-  const tools: RuntimeLiveToolActivity[] = [];
-  for (let index = blocks.length - 1; index >= 0; index -= 1) {
-    const block = blocks[index];
-    if (block?.type !== "tool") continue;
-    tools.push(toLiveToolActivity(block));
-    if (tools.length === MAX_LIVE_ACTIVITY_TOOLS) break;
-  }
-  return tools.reverse();
 }
 
 function toLiveToolActivity(block: ToolBlock): RuntimeLiveToolActivity {

@@ -58,8 +58,7 @@ impl RuntimeWorkRpcHandler {
                 .as_str()
                 .is_some_and(|id| id != self.device_id)
             {
-                return Err(AppIpcError::new(
-                    "bad_request",
+                return Err(AppIpcError::bad_request(
                     "device_id conflicts with current_device scope",
                 ));
             }
@@ -358,6 +357,10 @@ fn execution_status(item: &Value) -> &str {
     }
 }
 
+fn is_archived(item: &Value) -> bool {
+    item["status"] == "archived"
+}
+
 fn conversation_summaries(mut page: Value) -> Value {
     if let Some(items) = page["items"].as_array_mut() {
         for item in items {
@@ -371,6 +374,7 @@ fn conversation_summaries(mut page: Value) -> Value {
                 "workspace_path":item["workspacePath"],
                 "project":project,
                 "belongs_to_project":project.is_some(),
+                "archived":is_archived(item),
                 "updated_at":key(item).0
             });
             if let Some(locator) = item.get("match") {
@@ -415,7 +419,7 @@ fn page(mut items: Vec<Value>, args: &Value) -> Result<Value, AppIpcError> {
             .decode(after)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .ok_or_else(|| AppIpcError::new("bad_request", "Invalid conversation cursor"))?;
+            .ok_or_else(|| AppIpcError::bad_request("Invalid conversation cursor"))?;
         items.retain(|item| key(item) < bound);
     }
     let limit = args["count"].as_u64().unwrap_or(20) as usize;
@@ -442,7 +446,7 @@ fn matches_filters(item: &Value, args: &Value) -> Result<bool, AppIpcError> {
     }
     if args["archived"]
         .as_bool()
-        .is_some_and(|archived| archived != (item["status"] == "archived"))
+        .is_some_and(|archived| archived != is_archived(item))
     {
         return Ok(false);
     }
@@ -462,7 +466,7 @@ fn matches_filters(item: &Value, args: &Value) -> Result<bool, AppIpcError> {
     for (name, lower) in [("updated_after", true), ("updated_before", false)] {
         if let Some(time) = args[name].as_str() {
             let time = chrono::DateTime::parse_from_rfc3339(time)
-                .map_err(|_| AppIpcError::new("bad_request", "Invalid time filter"))?
+                .map_err(|_| AppIpcError::bad_request("Invalid time filter"))?
                 .timestamp_millis();
             if (lower && key(item).0 < time) || (!lower && key(item).0 >= time) {
                 return Ok(false);

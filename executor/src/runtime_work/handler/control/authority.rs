@@ -118,8 +118,7 @@ impl RuntimeWorkRpcHandler {
             }
         };
         if context.device_id != self.device_id || !valid_request {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Invalid personal control context",
             ));
         }
@@ -161,12 +160,9 @@ impl RuntimeWorkRpcHandler {
                     external_work_kind_from_origin(origin, delegated_or_scheduled),
                 )
             })
-            .ok_or_else(|| {
-                AppIpcError::new("not_found", "Calling conversation no longer exists")
-            })?;
+            .ok_or_else(|| AppIpcError::not_found("Calling conversation no longer exists"))?;
         if restricted {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Restricted executions cannot control personal conversations",
             ));
         }

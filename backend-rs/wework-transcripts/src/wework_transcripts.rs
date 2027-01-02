@@ -418,11 +418,7 @@ async fn turns_method_not_allowed(transcript_id: &str) -> Result<(), FastApiErro
 /// The `Allow` value is the source route's only method (`GET`), not the target
 /// router's method set.
 fn turns_method_not_allowed_error() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::METHOD_NOT_ALLOWED,
-        "Method Not Allowed",
-    )
-    .with_header("allow", "GET")
+    FastApiError::method_not_allowed("Method Not Allowed").with_header("allow", "GET")
 }
 
 /// `TranscriptEncryptionKeyResponse` (`app.schemas.wework_transcript`):
@@ -668,8 +664,7 @@ pub(crate) async fn retained_archive_floor<M: brz_mysql::Mysql>(
 /// Source `python_exception_handler` 500 response shape. Shared by every
 /// handler in the wework-transcripts group.
 pub(crate) fn internal_error() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
+    FastApiError::internal_server_error(
         serde_json::json!({"error_code": 500, "detail": "Internal server error"}).to_string(),
     )
 }

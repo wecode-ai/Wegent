@@ -326,7 +326,7 @@ impl RuntimeWorkRpcHandler {
                 &mut request,
                 &link.runtime_handle,
             )
-            .map_err(|error| AppIpcError::new("permission_denied", error))?;
+            .map_err(AppIpcError::permission_denied)?;
         }
         let mut payload = self
             .continuation_payload(link, &message, command, request)

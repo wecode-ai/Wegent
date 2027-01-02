@@ -1,27 +1,18 @@
 import { settle } from '@ui-sdk/core/testing'
 // @vitest-environment jsdom
 import { act, useState } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { beforeEach, expect, it, vi } from 'vitest'
 import { createCollaborationTranslator } from '../i18n'
 import { DialogSurface } from './DialogSurface'
 import { Radio, RadioGroup } from './RadioGroup'
 import { ReasoningSlider } from './ReasoningSlider'
 
-let root: Root
-let container: HTMLDivElement
 const close = vi.fn()
 beforeEach(() => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   close.mockClear()
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
 })
-afterEach(() => {
-  act(() => root.unmount())
-  container.remove()
-})
+const view = setupTestRoot('sync')
 function get(id: string) {
   return document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!
 }
@@ -92,7 +83,7 @@ function Host() {
   )
 }
 async function mount() {
-  await act(async () => root.render(<Host />))
+  await view.render(<Host />)
   await act(async () => {
     get('opener').focus()
     get('opener').click()

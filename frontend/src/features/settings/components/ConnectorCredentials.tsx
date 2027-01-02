@@ -10,20 +10,14 @@ import { adminApis } from '@/apis/admin'
 import { ApiError } from '@/apis/client'
 import type { ConnectorCredentialField } from '@/apis/connectorProfiles'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
 import { notifyConnectorAuthorizationChanged } from '../connectorOAuth'
-import { useCurrentConnectorScope } from '../useConnectorScope'
+import { useCurrentApiScope } from '@/hooks/useApiScope'
 
 interface ConnectorCredentialsProps {
   slug: string
@@ -69,7 +63,7 @@ function CredentialDialog({
   const { toast } = useToast()
   const [saving, setSaving] = useState(false)
   const [failed, setFailed] = useState(false)
-  const isCurrent = useCurrentConnectorScope(scope)
+  const isCurrent = useCurrentApiScope(scope)
 
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -119,7 +113,7 @@ function CredentialDialog({
         if (!next && !saving) onClose()
       }}
     >
-      <DialogContent
+      <DialogPanel
         data-testid="connector-credentials-dialog"
         className="max-h-[88dvh] w-[calc(100%-1.5rem)] overflow-y-auto rounded-xl max-md:p-5"
         closeButtonProps={{
@@ -129,15 +123,12 @@ function CredentialDialog({
           className:
             'flex items-center justify-center max-md:right-2 max-md:top-2 max-md:h-11 max-md:w-11',
         }}
+        heading={t('common:integrations.connector_apps.credentials.title', { name })}
+        headerClassName="text-left"
+        headingClassName="break-words pr-10 leading-snug"
+        description={t('common:integrations.connector_apps.credentials.description')}
+        descriptionClassName="leading-relaxed text-text-secondary"
       >
-        <DialogHeader className="text-left">
-          <DialogTitle className="break-words pr-10 leading-snug">
-            {t('common:integrations.connector_apps.credentials.title', { name })}
-          </DialogTitle>
-          <DialogDescription className="leading-relaxed text-text-secondary">
-            {t('common:integrations.connector_apps.credentials.description')}
-          </DialogDescription>
-        </DialogHeader>
         <form method="post" autoComplete="off" className="space-y-4" onSubmit={save}>
           {fields.map(({ key, label, secret }) => (
             <div key={key} className="space-y-2">
@@ -186,7 +177,7 @@ function CredentialDialog({
             </Button>
           </DialogFooter>
         </form>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

@@ -61,14 +61,6 @@ fn rows<'a>(item: &'a Value, key: &str) -> Result<&'a [Value], String> {
         .ok_or_else(|| format!("Missing {key}"))
 }
 
-fn project_tool_input(name: &str) -> Result<&'static Value, String> {
-    super::tools()
-        .iter()
-        .find(|tool| tool["name"] == name)
-        .map(|tool| &tool["inputSchema"])
-        .ok_or_else(|| format!("Missing project capability {name}"))
-}
-
 type Catalog = BTreeMap<String, Value>;
 
 fn catalog(locale: &str) -> Result<&'static Catalog, String> {
@@ -290,10 +282,7 @@ impl<'a> Plan<'a> {
             "instructions":flow["instructions"],"required_tags":flow["executionRequirements"]["requiredTags"],
             "roles":roles,"stages":stages
         });
-        batch::validate(
-            project_tool_input("configure_project_agent_roles")?,
-            &request,
-        )?;
+        batch::validate(input_schema("configure_project_agent_roles")?, &request)?;
         Ok(request)
     }
 
@@ -346,7 +335,7 @@ fn agent_request(agent: &Value, name: String) -> Result<Value, String> {
         resource["max_concurrent_executions"] = limit.clone();
     }
     batch::validate(
-        &project_tool_input("create_project_agent")?["properties"]["agent"],
+        &input_schema("create_project_agent")?["properties"]["agent"],
         &resource,
     )?;
     Ok(resource)
@@ -635,9 +624,8 @@ async fn prebound_cloud_template_reuses_the_catalog_and_surfaces_write_conflicts
             })
             .post(|| async { StatusCode::CONFLICT }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/api/v1", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (url, server) = crate::test_http::serve_http(app).await;
+    let url = format!("{url}/api/v1");
     let project = Project::Backend(BackendToolContext {
         backend_url: &url,
         auth_token: "unit-token",

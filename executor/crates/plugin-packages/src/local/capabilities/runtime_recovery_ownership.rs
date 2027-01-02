@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use wegent_protocol::JsonFields;
 
 impl GlobalCapabilityStore {
     pub(super) fn rebase_retained_runtime_owners(
@@ -219,14 +220,10 @@ impl GlobalCapabilityStore {
                             .get("plugin_runtime_owner_origins")
                             .and_then(|origins| origins.get(runtime.to_string_lossy().as_ref()))
                             .is_some_and(|origin| {
-                                origin.get("key").and_then(Value::as_str) == Some(spec.key.as_str())
-                                    && origin
-                                        .get("path")
-                                        .and_then(Value::as_str)
-                                        .map(Path::new)
-                                        .is_some_and(|path| {
-                                            shared_packages::same_entry(path, &linked)
-                                        })
+                                origin.get_str("key") == Some(spec.key.as_str())
+                                    && origin.get_str("path").map(Path::new).is_some_and(|path| {
+                                        shared_packages::same_entry(path, &linked)
+                                    })
                             })
                         || entry
                             .get("runtime")
@@ -244,9 +241,8 @@ impl GlobalCapabilityStore {
                 continue;
             }
             // Existing personal sources and directories are not implicitly managed.
-            let same_install = entry.get("managed").and_then(Value::as_bool) == Some(true)
-                && entry.get("installed_plugin_id").and_then(Value::as_i64)
-                    == spec.installed_plugin_id;
+            let same_install = entry.get_bool("managed") == Some(true)
+                && entry.get_i64("installed_plugin_id") == spec.installed_plugin_id;
             if !same_install || !self.matches_old_managed_copy(&target, entry, &spec.key)? {
                 return Err(CapabilitySyncError::invalid_payload(
                     "Plugin marketplace entry is occupied by an unrelated source",
@@ -308,8 +304,8 @@ impl GlobalCapabilityStore {
         }
         // Personal author sources must be rejected before any package download.
         // Content ownership of managed copies is checked after cache recovery.
-        let same_install = entry.get("managed").and_then(Value::as_bool) == Some(true)
-            && entry.get("installed_plugin_id").and_then(Value::as_i64) == spec.installed_plugin_id;
+        let same_install = entry.get_bool("managed") == Some(true)
+            && entry.get_i64("installed_plugin_id") == spec.installed_plugin_id;
         let published_source = crate::local::plugin_import::personal_plugin_has_cloud_link(
             &self.personal_marketplace_dir(),
             &spec.name,
@@ -402,7 +398,7 @@ impl GlobalCapabilityStore {
         let Some(entry) = manifest
             .get("plugins")
             .and_then(|plugins| plugins.get(&spec.key))
-            .filter(|entry| entry.get("managed").and_then(Value::as_bool) == Some(true))
+            .filter(|entry| entry.get_bool("managed") == Some(true))
         else {
             return Ok(false);
         };
@@ -549,11 +545,7 @@ impl GlobalCapabilityStore {
         &self,
         entry: &Value,
     ) -> Result<Option<PathBuf>, CapabilitySyncError> {
-        let Some(path) = entry
-            .get("store_path")
-            .and_then(Value::as_str)
-            .map(PathBuf::from)
-        else {
+        let Some(path) = entry.get_str("store_path").map(PathBuf::from) else {
             return Ok(None);
         };
         let root = self.plugin_store_dir();
@@ -605,7 +597,7 @@ pub(super) fn historical_runtime_roots(
     }
     let mut roots = BTreeMap::new();
     for (key, entry) in entries {
-        if entry.get("managed").and_then(Value::as_bool) == Some(true) {
+        if entry.get_bool("managed") == Some(true) {
             collect(key, entry, &mut roots);
         }
     }

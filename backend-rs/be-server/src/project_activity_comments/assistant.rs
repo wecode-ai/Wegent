@@ -2,7 +2,6 @@
 
 //! Verify an assistant's publication against the caller's current Issue binding.
 
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, MysqlResult, MysqlRow, MysqlTransaction};
 use serde_json::{Value, json};
 use wegent_project_coordination::loop_tasks::{
@@ -90,22 +89,14 @@ pub(super) async fn verified<T: MysqlTransaction>(
         .fetch_optional(lock_issue_sql(project_id, item_id), ())
         .await?;
     if issue.is_none() {
-        return Ok(Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Project task not found",
-        )));
+        return Ok(Err(FastApiError::not_found("Project task not found")));
     }
     let aliases = owned_device_aliases_on(transaction, user_id, &source.device_id).await?;
     let sql = binding_sql(project_id, item_id, user_id, &source.task_id, aliases);
     let binding: Option<PublicationBinding> = transaction.fetch_optional(sql, ()).await?;
     Ok(binding
         .map(|binding| binding.publication(source.requires_confirmation))
-        .ok_or_else(|| {
-            FastApiError::detail(
-                StatusCode::FORBIDDEN,
-                "Assistant publication source is unavailable",
-            )
-        }))
+        .ok_or_else(|| FastApiError::forbidden("Assistant publication source is unavailable")))
 }
 
 #[cfg(test)]

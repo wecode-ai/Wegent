@@ -1,5 +1,6 @@
 //! Cloud links and marketplace manifest updates.
 use super::*;
+use wegent_protocol::JsonFields;
 
 pub(super) fn plugin_cloud_link_registry_path(marketplace_root: &Path) -> PathBuf {
     let bundled_marketplaces = marketplace_root.parent();
@@ -75,7 +76,7 @@ pub(super) fn upsert_marketplace_plugin_entry(
         .ok_or_else(|| "Marketplace plugins must be an array".to_owned())?;
     if !plugins
         .iter()
-        .any(|plugin| plugin.get("name").and_then(Value::as_str) == Some(plugin_name))
+        .any(|plugin| plugin.get_str("name") == Some(plugin_name))
     {
         plugins.push(json!({
             "name": plugin_name,
@@ -108,17 +109,14 @@ pub(super) fn marketplace_manifest_contains_plugin(
             .map_err(|error| format!("Failed to read {}: {error}", manifest_path.display()))?,
     )
     .map_err(|error| format!("Invalid marketplace manifest: {error}"))?;
-    if manifest.get("name").and_then(Value::as_str) != Some(PERSONAL_MARKETPLACE_ID) {
+    if manifest.get_str("name") != Some(PERSONAL_MARKETPLACE_ID) {
         return Ok(false);
     }
-    Ok(manifest
-        .get("plugins")
-        .and_then(Value::as_array)
-        .is_some_and(|plugins| {
-            plugins
-                .iter()
-                .any(|plugin| plugin.get("name").and_then(Value::as_str) == Some(plugin_name))
-        }))
+    Ok(manifest.get_array("plugins").is_some_and(|plugins| {
+        plugins
+            .iter()
+            .any(|plugin| plugin.get_str("name") == Some(plugin_name))
+    }))
 }
 
 pub(super) fn remove_marketplace_plugin_entry(
@@ -133,14 +131,14 @@ pub(super) fn remove_marketplace_plugin_entry(
             .map_err(|error| format!("Failed to read {}: {error}", manifest_path.display()))?,
     )
     .map_err(|error| format!("Invalid marketplace manifest: {error}"))?;
-    if manifest.get("name").and_then(Value::as_str) != Some(PERSONAL_MARKETPLACE_ID) {
+    if manifest.get_str("name") != Some(PERSONAL_MARKETPLACE_ID) {
         return Err("Refusing to mutate a non-personal marketplace".to_owned());
     }
     let plugins = manifest
         .get_mut("plugins")
         .and_then(Value::as_array_mut)
         .ok_or_else(|| "Marketplace plugins must be an array".to_owned())?;
-    plugins.retain(|plugin| plugin.get("name").and_then(Value::as_str) != Some(plugin_name));
+    plugins.retain(|plugin| plugin.get_str("name") != Some(plugin_name));
     write_atomic_file(
         manifest_path,
         &serde_json::to_vec_pretty(&manifest)

@@ -2,6 +2,7 @@ export * from '@wegent/collaboration/controls/runtimeModelSelection'
 
 import {
   localHarnessModelOption,
+  harnessOptionCatalog,
   type LocalHarnessModelOption,
 } from '@/features/local-harness/localHarnessModels'
 import { providerExecutionToolId } from '@wegent/chat-core/runtime-model-selection'
@@ -9,15 +10,16 @@ import { isCloudModelType } from '@wegent/chat-core/local-runtime-model'
 import { inferRuntimeName } from '@wegent/collaboration/controls/runtimeModelSelection'
 import { isModelPickerDefault, modelSelectionKeyWithinTool } from '@/lib/model-ui'
 import {
-  OPENCODE_ACP_PROVIDER_ID,
   findRuntimeProvider,
   getDefaultRuntimeProvider,
   getRuntimeProvider,
   getRuntimeProviderForModel,
   getRuntimeProviderForToolId,
   listRuntimeProviders,
+  resolveRuntimeProviderExtension,
   type ConversationExecutionTool,
   type ConversationToolInstance,
+  type ManagedProviderPreset,
 } from '@/providers'
 import {
   RUNTIME_PERMISSION_MODE_OPTION,
@@ -109,15 +111,13 @@ function indexToolModels(models: UnifiedModel[]) {
       >
     }
   >()
-  const harnessByKey = new Map<string, LocalHarnessModelOption>()
   const harnessOptions: LocalHarnessModelOption[] = []
-  const harnessModels: UnifiedModel[] = []
+  const harness = harnessOptionCatalog(harnessOptions)
   for (const model of models) {
     const option = localHarnessModelOption(model)
-    if (option && !harnessByKey.has(option.key)) {
-      harnessByKey.set(option.key, option)
+    if (option && !harness.byKey.has(option.key)) {
+      harness.add(option)
       harnessOptions.push(option)
-      harnessModels.push(model)
     }
     const instance = conversationExecutionTool(model)
     if (!instance) continue
@@ -145,7 +145,7 @@ function indexToolModels(models: UnifiedModel[]) {
   }
   return {
     groups,
-    harness: { byKey: harnessByKey, options: harnessOptions, models: harnessModels },
+    harness: { ...harness, options: harnessOptions },
   }
 }
 
@@ -164,6 +164,12 @@ export function harnessModelCatalog(models: UnifiedModel[]) {
   return indexedToolModels(models).harness
 }
 
+// Native tools report executable presence as availability. ACP reports sign-in separately.
+export function installationField(instance: ConversationToolInstance) {
+  if (instance.runtime !== 'acp') return 'available'
+  return instance.managed_model_available !== undefined ? 'managed_model_available' : 'installed'
+}
+
 export function conversationExecutionTools(
   models: UnifiedModel[],
   instances: ConversationToolInstance[],
@@ -172,10 +178,15 @@ export function conversationExecutionTools(
   const tools = new Map<string, ConversationExecutionTool>()
   for (const instance of instances) {
     const id = getRuntimeProvider(instance.runtime).modelPolicy.resolveToolIdForInstance(instance)
+    // A saved catalog can outlive the executable. Installation and sign-in are independent.
+    const installed = instance[installationField(instance)]
+    const available = installed === false ? false : instance.available
     tools.set(id, {
       ...instance,
+      installed,
+      available,
       id,
-      providerAvailable: instance.available,
+      providerAvailable: available,
       models: [],
       preferredModel: null,
     })
@@ -188,8 +199,9 @@ export function conversationExecutionTools(
   if (forNewChat) {
     tools.delete(active === appKey ? subscriptionToolId : appKeyToolId)
     if (active) active.label = subscription?.label ?? 'Antigravity'
-    if (active && active === appKey)
+    if (active && active === appKey) {
       active.managed_model_available = subscription?.managed_model_available
+    }
   }
   const { groups } = indexedToolModels(models)
   for (const [id, group] of groups) {
@@ -252,19 +264,23 @@ export function conversationPickerIds(
 
 export function conversationToolSetup(
   tools: ReadonlyMap<string, ConversationExecutionTool>,
-  boundToolId?: string
+  boundToolId?: string,
+  inventoryReady = true
 ) {
   // Managed models can make Antigravity selectable without a signed-in account.
   const useAppKey = boundToolId === appKeyToolId || !tools.has(subscriptionToolId)
   const antigravity = tools.get(useAppKey ? appKeyToolId : subscriptionToolId)
-  // A successful ACP inventory always includes Antigravity, but omits unconfigured OpenCode.
-  const openCode = tools.get(providerExecutionToolId(OPENCODE_ACP_PROVIDER_ID))
+  // An absent preset means "not configured" only after its device inventory has loaded.
+  const presets = new Map<string, ManagedProviderPreset>()
+  if (inventoryReady) {
+    for (const preset of resolveRuntimeProviderExtension('instanceManagement').installedPresets) {
+      if (!tools.get(preset.toolId)?.providerAvailable) presets.set(preset.toolId, preset)
+    }
+  }
   return {
     antigravity: antigravity?.providerAvailable === false,
     ...(useAppKey && antigravity?.providerAvailable === false ? { antigravityAppKey: true } : {}),
-    openCode:
-      (antigravity?.providerAvailable !== undefined || tools.has(appKeyToolId)) &&
-      !openCode?.providerAvailable,
+    presets,
     claudeCode: tools.get('claude_code')?.providerAvailable === false,
   }
 }

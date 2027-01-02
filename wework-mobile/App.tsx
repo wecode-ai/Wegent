@@ -1,7 +1,10 @@
-import { runtimeProjectUiId } from '../packages/chat-core/src/runtime-project'
+import {
+  runtimeProjectUiId,
+  runtimeProjectWorkKey,
+} from '../packages/chat-core/src/runtime-project'
 import { isPhoneLocalDeviceId } from '@/services/localRuntime'
 import { ArchivedConversationsScreen } from '@/components/ArchivedConversationsScreen'
-import { taskAddress } from '@/domain/work'
+import { indexProjectWorkspaces, projectWorkspaceKey, taskAddress } from '@/domain/work'
 import { StatusBar } from 'expo-status-bar'
 import { NavigationContainer, type NavigatorScreenParams } from '@react-navigation/native'
 import { createNativeStackNavigator } from '@react-navigation/native-stack'
@@ -21,8 +24,8 @@ import { ActivityIndicator, Keyboard, StyleSheet, useColorScheme } from 'react-n
 import type { ConversationItem } from '@/types/runtime'
 import type { ReportIssueTarget } from '@/services/assistantReport'
 import { KeyboardProvider } from 'react-native-keyboard-controller'
-import { Dialog, PaperProvider, Portal, Text, useTheme } from 'react-native-paper'
-import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context'
+import { Dialog, PaperProvider, Portal, Snackbar, Text, useTheme } from 'react-native-paper'
+import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 
 import { useWegentAuth } from '@/auth/useWegentAuth'
 import type { WegentAuthState } from '@/auth/useWegentAuth'
@@ -199,6 +202,7 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
     if (!runtime.cloudConnected) collaboration.invalidate('backend')
   }, [collaboration, runtime.cloudConnected])
   useMobileTaskTelemetry({
+    signals: runtime.pendingSignals,
     work: runtime.work,
     taskRunningByKey: runtime.taskRunningByKey,
     devices: runtime.devices,
@@ -208,6 +212,8 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
   }, [runtime.loadLocalModels])
   const theme = useTheme()
   const [projectVisible, setProjectVisible] = useState(false)
+  const [projectNotice, setProjectNotice] = useState('')
+  const insets = useSafeAreaInsets()
   const [search, setSearch] = useState('')
   const [conversationEntryRevision, setConversationEntryRevision] = useState(0)
   const conversationEntryRevisionRef = useRef(conversationEntryRevision)
@@ -247,25 +253,19 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
     [setProjectPinned, renameProject, removeProject, archiveConversation]
   )
   const createConversation = useCallback<ListProps['onNewConversation']>(
-    workspace => {
+    (workspace, project) => {
       pendingComposerFocus.current = enterConversation()
-      startNewConversation(workspace)
+      startNewConversation(workspace, project)
     },
     [enterConversation, startNewConversation]
   )
   const createProject = useCallback(() => {
     Keyboard.dismiss()
+    setProjectNotice('')
     setProjectVisible(true)
   }, [])
-  const workspaces = useMemo(
-    () =>
-      runtime.work.projects.flatMap(project =>
-        project.deviceWorkspaces.map(workspace => ({
-          projectName: project.project.name,
-          projectWork: project,
-          workspace,
-        }))
-      ),
+  const { workspaces, byKey: projectWorkByKey } = useMemo(
+    () => indexProjectWorkspaces(runtime.work.projects),
     [runtime.work.projects]
   )
   const openTask =
@@ -276,17 +276,19 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
     }
   const isNewConversation = !runtime.currentAddress && runtime.messages.length === 0
   const pinTarget = runtime.currentPinTarget
-  const selectedProject = useMemo(
+  const selectedProjectWork = useMemo(
     () =>
-      workspaces.find(
-        item =>
-          item.workspace.deviceId === runtime.selectedWorkspace?.deviceId &&
-          item.workspace.workspacePath === runtime.selectedWorkspace.workspacePath
-      )?.projectWork.project ?? null,
-    [runtime.selectedWorkspace, workspaces]
+      runtime.selectedProject && runtime.selectedWorkspace
+        ? projectWorkByKey.get(
+            projectWorkspaceKey(runtime.selectedProject, runtime.selectedWorkspace)
+          )
+        : null,
+    [runtime.selectedProject, runtime.selectedWorkspace, projectWorkByKey]
   )
+  const selectedProject = selectedProjectWork?.project ?? runtime.selectedProject
   const handleBrowseProjectDirectories = useCallback(
-    (deviceId: string, path?: string) => runtime.api.browseProjectDirectories(deviceId, path),
+    (deviceId: string, path?: string, showHidden?: boolean) =>
+      runtime.api.browseProjectDirectories(deviceId, path, showHidden),
     [runtime.api]
   )
   return (
@@ -393,6 +395,28 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                         workspaces={workspaces}
                       />
                     )}
+                  />
+                  <ProjectDialog
+                    devices={runtime.devices}
+                    onBrowseDirectories={handleBrowseProjectDirectories}
+                    onCreate={async input => {
+                      const { name, ready } = await runtime.createProject(input, () =>
+                        navigation.isFocused()
+                      )
+                      if (!navigation.isFocused()) return
+                      setProjectNotice(
+                        ready
+                          ? `项目「${name}」已创建`
+                          : `项目「${name}」已创建，请下拉刷新项目列表`
+                      )
+                      if (ready) {
+                        pendingComposerFocus.current = enterConversation()
+                        navigation.navigate('conversation')
+                      }
+                    }}
+                    onDismiss={() => setProjectVisible(false)}
+                    selectedDeviceId={runtime.selectedDeviceId}
+                    visible={projectVisible}
                   />
                 </WorkbenchWorkspace>
               )}
@@ -534,9 +558,14 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                           navigation.goBack()
                       },
                     }}
+                    workspacePending={runtime.workspacePending}
                     onNewConversation={() => {
+                      if (runtime.workspacePending) return
                       const request = enterConversation()
-                      runtime.startNewConversation(runtime.selectedWorkspace ?? undefined)
+                      runtime.startNewConversation(
+                        runtime.selectedWorkspace ?? undefined,
+                        runtime.selectedProject ?? undefined
+                      )
                       setComposerFocusRequest(request)
                     }}
                     onOpenAdvancedModel={() => navigation.navigate('modelPicker')}
@@ -555,6 +584,9 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
                     selectedDeviceId={runtime.selectedDeviceId}
                     selectedProjectName={selectedProject?.name ?? null}
                     selectedProjectId={selectedProject ? runtimeProjectUiId(selectedProject) : null}
+                    selectedProjectWorkKey={
+                      selectedProjectWork ? runtimeProjectWorkKey(selectedProjectWork) : null
+                    }
                     backendSession={config ? `${config.apiBaseUrl}\0${userId}` : null}
                     selectedWorkspace={runtime.selectedWorkspace}
                     sending={runtime.sending}
@@ -754,14 +786,18 @@ function RuntimeApplication({ auth }: { auth: WegentAuthState }) {
         </NavigationContainer>
       </FilePreviewProvider>
 
-      <ProjectDialog
-        devices={runtime.devices}
-        onBrowseDirectories={handleBrowseProjectDirectories}
-        onCreate={runtime.createProject}
-        onDismiss={() => setProjectVisible(false)}
-        selectedDeviceId={runtime.selectedDeviceId}
-        visible={projectVisible}
-      />
+      {projectNotice ? (
+        <Portal>
+          <Snackbar
+            visible
+            onDismiss={() => setProjectNotice('')}
+            testID="project-created-notice"
+            wrapperStyle={{ top: insets.top + 44, bottom: undefined }}
+          >
+            {projectNotice}
+          </Snackbar>
+        </Portal>
+      ) : null}
 
       <NativeErrorAlert
         error={runtime.error}
@@ -827,8 +863,8 @@ const RuntimeConversationList = memo(function RuntimeConversationList({
       {...props}
       onSettings={() => openSettings(navigation)}
       onArchives={() => navigation.navigate('archives')}
-      onNewConversation={workspace => {
-        onNewConversation(workspace)
+      onNewConversation={(workspace, project) => {
+        onNewConversation(workspace, project)
         navigation.navigate('conversation')
       }}
       conversationActions={actions}

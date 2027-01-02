@@ -804,5 +804,8 @@ mod delegated_oauth;
 #[path = "external_oauth.rs"]
 mod external_oauth;
 
+#[path = "impersonation.rs"]
+mod impersonation;
+
 #[path = "share_members.rs"]
 mod share_members;

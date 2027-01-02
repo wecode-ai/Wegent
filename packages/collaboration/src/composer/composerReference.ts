@@ -121,7 +121,7 @@ function unescapeReferenceDestination(value: string): string {
   if (!/^(?:[a-z]:\\|~\\|\\\\)/i.test(value))
     return unescapeMarkdownReference(value);
   // Backslashes in Windows paths are separators, including before dot directories.
-  const decoded = value.replace(/\\\\/g, "\\");
+  const decoded = value.replace(/\\([\\()])/g, "$1");
   return value.startsWith("\\\\") && !decoded.startsWith("\\\\")
     ? "\\" + decoded
     : decoded;

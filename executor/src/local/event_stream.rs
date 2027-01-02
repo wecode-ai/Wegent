@@ -10,11 +10,12 @@ use std::{
     },
     time::{SystemTime, UNIX_EPOCH},
 };
+use wegent_protocol::JsonFields;
 
 use chrono::{SecondsFormat, Utc};
 use serde_json::{json, Value};
 use tokio::{
-    sync::broadcast,
+    sync::{broadcast, Notify},
     time::{self, Duration, MissedTickBehavior},
 };
 use wegent_execution_contracts::ipc::RuntimeWorkHandler;
@@ -31,10 +32,13 @@ const EVENT_ENVELOPE_MAX_BYTES: usize = 256 * 1024;
 const EVENT_COALESCE_INTERVAL: Duration = Duration::from_millis(16);
 const EVENT_METADATA_MAX_CHARS: usize = 256;
 
+pub(super) const BACKEND_STATUS_CHANGED: &str = "executor.backend.status_changed";
+
 #[derive(Clone)]
 pub(crate) struct ExecutorEventHub {
     raw_tx: broadcast::Sender<Value>,
     event_tx: broadcast::Sender<Arc<Value>>,
+    backend_status_changed: Arc<Notify>,
     state: Arc<Mutex<EventJournal>>,
     started: Arc<AtomicBool>,
     runtime_work_handler: Option<Arc<dyn RuntimeWorkHandler>>,
@@ -65,6 +69,7 @@ impl ExecutorEventHub {
         Self {
             raw_tx,
             event_tx,
+            backend_status_changed: Arc::new(Notify::new()),
             state: Arc::new(Mutex::new(EventJournal::new())),
             started: Arc::new(AtomicBool::new(false)),
             runtime_work_handler: None,
@@ -94,6 +99,12 @@ impl ExecutorEventHub {
         self.raw_tx.clone()
     }
 
+    // Only the latest state matters. Coalesce wakeups outside the bounded
+    // task queue so reconnects cannot evict or flush pending task updates.
+    pub(super) fn notify_backend_status_changed(&self) {
+        self.backend_status_changed.notify_one();
+    }
+
     fn start(&self, mut receiver: broadcast::Receiver<Value>) {
         if self
             .started
@@ -111,6 +122,13 @@ impl ExecutorEventHub {
             flush.tick().await;
             loop {
                 tokio::select! {
+                    _ = hub.backend_status_changed.notified() => {
+                        // Order live notifications with task events without retaining
+                        // stale invalidations in the task replay journal.
+                        let sequence = hub.state.lock().expect("executor event journal").take_sequence();
+                        let event = event_envelope(json!({"event": BACKEND_STATUS_CHANGED}), sequence);
+                        let _ = hub.event_tx.send(Arc::new(event));
+                    }
                     _ = flush.tick(), if !pending.is_empty() => {
                         pending.flush(&hub, None);
                     }
@@ -310,7 +328,7 @@ fn event_task_id(event: &Value) -> Option<&str> {
 }
 
 pub(crate) fn event_sequence(event: &Value) -> Option<u64> {
-    event.get("sequence").and_then(Value::as_u64)
+    event.get_u64("sequence")
 }
 
 fn event_envelope(mut raw: Value, sequence: u64) -> Value {
@@ -318,10 +336,7 @@ fn event_envelope(mut raw: Value, sequence: u64) -> Value {
         .get_mut("payload")
         .map(Value::take)
         .unwrap_or_else(|| json!({}));
-    let event = raw
-        .get("event")
-        .and_then(Value::as_str)
-        .unwrap_or("executor.unknown");
+    let event = raw.get_str("event").unwrap_or("executor.unknown");
     let mut envelope = json!({
         "type": "event",
         "protocolVersion": 1,
@@ -341,8 +356,7 @@ fn bounded_event_envelope(raw: Value, sequence: u64) -> (Value, usize) {
     }
 
     let original_event = event
-        .get("event")
-        .and_then(Value::as_str)
+        .get_str("event")
         .unwrap_or("executor.unknown")
         .chars()
         .take(EVENT_METADATA_MAX_CHARS)
@@ -386,6 +400,37 @@ mod tests {
     fn event_hub() -> ExecutorEventHub {
         let (raw_tx, _) = broadcast::channel(8);
         ExecutorEventHub::new(raw_tx)
+    }
+
+    #[tokio::test]
+    async fn connection_changes_coalesce_without_displacing_queued_task_events() {
+        let (raw_tx, _) = broadcast::channel(1);
+        let hub = ExecutorEventHub::new(raw_tx);
+        hub.ensure_started();
+        let mut live = hub.subscribe_from_now();
+
+        // Fill the ingress queue and signal twice before yielding to the event loop.
+        hub.raw_sender()
+            .send(json!({"event": "response.completed", "payload": {"taskId": "a"}}))
+            .unwrap();
+        hub.notify_backend_status_changed();
+        hub.notify_backend_status_changed();
+
+        let mut names = Vec::new();
+        for _ in 0..2 {
+            let event =
+                tokio::time::timeout(std::time::Duration::from_secs(1), live.receiver.recv())
+                    .await
+                    .expect("both task completion and status invalidation must arrive")
+                    .unwrap();
+            names.push(event["event"].as_str().unwrap().to_owned());
+        }
+        names.sort();
+        assert_eq!(names, [super::BACKEND_STATUS_CHANGED, "response.completed"]);
+        assert!(live.receiver.is_empty());
+        let replay = hub.subscribe_after(live.resume_after).replay;
+        assert_eq!(replay.len(), 1);
+        assert_eq!(replay[0]["event"], "response.completed");
     }
 
     struct PublicEventAddresses;

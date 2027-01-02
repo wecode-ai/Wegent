@@ -69,7 +69,7 @@ impl RuntimeWorkRpcHandler {
         let owner = &current.task_request["standInOwner"];
         let user = owner["userId"]
             .as_i64()
-            .ok_or_else(|| AppIpcError::new("permission_denied", "Missing calendar owner"))?;
+            .ok_or_else(|| AppIpcError::permission_denied("Missing calendar owner"))?;
         let result = store.enqueue_stand_in_event(
             user,
             json!(["calendar", run.id]),

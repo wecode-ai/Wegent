@@ -11,15 +11,11 @@ import ConnectorAppConnections from '@/features/settings/components/ConnectorApp
 import { CONNECTOR_AUTHORIZATION_CHANGED_EVENT } from '@/features/settings/connectorOAuth'
 
 const mockToast = jest.fn()
-const mockT = (key: string) => key
-
 jest.mock('@/hooks/use-toast', () => ({
   useToast: () => ({ toast: mockToast }),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: mockT }),
-}))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').stableKeys)
 
 jest.mock('@/apis/admin', () => ({
   adminApis: {

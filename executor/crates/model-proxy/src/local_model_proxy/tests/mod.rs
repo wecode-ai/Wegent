@@ -1,4 +1,5 @@
 use super::*;
+use wegent_protocol::JsonFields;
 
 use std::{
     env, fs,
@@ -77,19 +78,11 @@ where
 fn upstream_rejects_interleaved_tool_items(body: &Value) -> Option<String> {
     let mut pending = Vec::new();
     for item in body.get("input")?.as_array()? {
-        let item_type = item.get("type").and_then(Value::as_str).unwrap_or_default();
+        let item_type = item.get_str("type").unwrap_or_default();
         match item_type {
-            "function_call" => pending.push(
-                item.get("call_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-            ),
+            "function_call" => pending.push(item.get_str("call_id").unwrap_or_default().to_owned()),
             "function_call_output" => {
-                let call_id = item
-                    .get("call_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
+                let call_id = item.get_str("call_id").unwrap_or_default();
                 match pending.iter().position(|pending| pending == call_id) {
                     Some(position) => {
                         pending.remove(position);

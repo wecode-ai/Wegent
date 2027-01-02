@@ -5,7 +5,7 @@ use crate::{
     SubscriptionState, admin_subscription_monitor_errors::parse_i64, auth::AdminUser,
     http_compat::FastApiError,
 };
-use brz_http_server::{Query, StatusCode};
+use brz_http_server::Query;
 use brz_mysql::{Json, MysqlResult, MysqlRow};
 use brz_redis::{Redis, RedisResult, RedisService, pipe};
 use chrono::{Duration, Local, NaiveDateTime, Timelike};
@@ -216,10 +216,7 @@ async fn recent(state: &SubscriptionState, ordered: &[(i64, f64)]) -> MysqlResul
         .collect())
 }
 fn unavailable() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Task run metrics are temporarily unavailable",
-    )
+    FastApiError::service_unavailable("Task run metrics are temporarily unavailable")
 }
 #[brz_http_server::get("/api/admin/task-runs/stats")]
 async fn get_admin_task_run_stats(

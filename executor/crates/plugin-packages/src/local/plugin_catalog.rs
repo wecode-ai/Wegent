@@ -8,6 +8,7 @@ use std::{
     io::{BufReader, Read},
     path::{Component, Path, PathBuf},
 };
+use wegent_protocol::JsonFields;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -147,15 +148,12 @@ fn list_wegent_store_plugins_from_roots(
             manifest_path.display()
         )
     })?;
-    let installed = manifest
-        .get("plugins")
-        .and_then(Value::as_object)
-        .ok_or_else(|| {
-            format!(
-                "Capability manifest {} is missing plugins",
-                manifest_path.display()
-            )
-        })?;
+    let installed = manifest.get_object("plugins").ok_or_else(|| {
+        format!(
+            "Capability manifest {} is missing plugins",
+            manifest_path.display()
+        )
+    })?;
     let mut plugins = Vec::new();
     for (key, entry) in installed {
         let summary = if let Some(error) = entry["runtime_recovery_error"].as_str() {
@@ -203,15 +201,12 @@ fn wegent_store_plugin_summary(
     Some(WegentStorePluginSummary {
         name,
         package_id,
-        installed_plugin_id: installed.get("installed_plugin_id").and_then(Value::as_i64),
-        cloud_plugin_id: installed.get("cloud_plugin_id").and_then(Value::as_i64),
+        installed_plugin_id: installed.get_i64("installed_plugin_id"),
+        cloud_plugin_id: installed.get_i64("cloud_plugin_id"),
         marketplace: optional_trimmed_string(installed.get("marketplace"))?,
         version: optional_trimmed_string(manifest.get("version"))
             .or_else(|| optional_trimmed_string(installed.get("version"))),
-        enabled: installed
-            .get("enabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(true),
+        enabled: installed.get_bool("enabled").unwrap_or(true),
         display_name: optional_trimmed_string(interface.and_then(|value| value.get("displayName"))),
         description: optional_trimmed_string(manifest.get("description")).or_else(|| {
             optional_trimmed_string(interface.and_then(|value| value.get("shortDescription")))
@@ -421,20 +416,19 @@ fn plugin_sources_from_marketplace_manifest(
     let Ok(manifest) = read_json_file(&manifest_path, MAX_PLUGIN_MANIFEST_BYTES) else {
         return Vec::new();
     };
-    let Some(plugins) = manifest.get("plugins").and_then(Value::as_array) else {
+    let Some(plugins) = manifest.get_array("plugins") else {
         return Vec::new();
     };
     let mut candidates = Vec::new();
     for plugin in plugins {
-        if plugin.get("name").and_then(Value::as_str) != Some(plugin_name) {
+        if plugin.get_str("name") != Some(plugin_name) {
             continue;
         }
         let Some(source) = plugin.get("source") else {
             continue;
         };
         let Some(relative) = source
-            .get("path")
-            .and_then(Value::as_str)
+            .get_str("path")
             .or_else(|| source.as_str())
             .map(str::trim)
             .filter(|value| !value.is_empty())

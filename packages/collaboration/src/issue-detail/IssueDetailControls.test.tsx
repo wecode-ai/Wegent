@@ -4,6 +4,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { issueFixture } from '../test/issueFixture'
 import { act } from 'react'
 import { setupTestRoot } from '../test/setupTestRoot'
 import { describe, expect, it, vi } from 'vitest'
@@ -37,25 +38,13 @@ describe('Issue assignment suggestions', () => {
     })),
     { value: 'agent:historical', label: 'Agent', group: 'Agents' },
   ]
-  const baseIssue: CollaborationIssue = {
-    id: 'issue-1',
-    cloud_project_id: 'project-1',
-    sequence_number: 1,
-    parent_id: null,
-    created_by_user_id: 1,
+  const baseIssue: CollaborationIssue = issueFixture({
     assignee_user_id: 1,
     title: 'Review handoff',
-    description: '',
     status: 'open',
-    priority: 'none',
-    due_at: null,
-    tags: [],
-    sort_order: 0,
-    version: 1,
     created_at: '2026-11-27T00:00:00Z',
     updated_at: '2026-11-27T00:00:00Z',
-    completed_at: null,
-  }
+  })
 
   function history(...targets: (number | 'agent' | null)[]): SharedIssueAssignmentHistoryEntry[] {
     return targets.map((target, index) => ({
@@ -206,42 +195,39 @@ describe('Issue assignment suggestions', () => {
 })
 
 describe('SearchableSelect', () => {
-
   const view = setupTestRoot()
 
   async function renderSelect(value = '', onChange = vi.fn(), groupSize = 7) {
-    await act(async () => {
-      view.root.render(
-        <CollaborationTheme mode="light">
-          <SearchableSelect
-            value={value}
-            testId="assignee"
-            accessibleLabel="负责人"
-            className="trigger"
-            triggerContent="未指派"
-            searchPlaceholder="搜索负责人"
-            emptyLabel="没有匹配的负责人"
-            groupLimit={3}
-            showAllLabel={(_group, count) => `查看全部 ${count} 个`}
-            options={[
-              { value: '', label: '未指派' },
-              ...Array.from({ length: groupSize }, (_, index) => ({
-                value: `group:${index + 1}`,
-                label: `协作小组 ${index + 1}`,
-                group: '协作小组',
-              })),
-              ...Array.from({ length: 4 }, (_, index) => ({
-                value: `agent:${index + 1}`,
-                label: `智能体 ${index + 1}`,
-                group: '智能体',
-              })),
-              { value: 'user:1', label: '我', group: '成员' },
-            ]}
-            onChange={onChange}
-          />
-        </CollaborationTheme>
-      )
-    })
+    await view.render(
+      <CollaborationTheme mode="light">
+        <SearchableSelect
+          value={value}
+          testId="assignee"
+          accessibleLabel="负责人"
+          className="trigger"
+          triggerContent="未指派"
+          searchPlaceholder="搜索负责人"
+          emptyLabel="没有匹配的负责人"
+          groupLimit={3}
+          showAllLabel={(_group, count) => `查看全部 ${count} 个`}
+          options={[
+            { value: '', label: '未指派' },
+            ...Array.from({ length: groupSize }, (_, index) => ({
+              value: `group:${index + 1}`,
+              label: `协作小组 ${index + 1}`,
+              group: '协作小组',
+            })),
+            ...Array.from({ length: 4 }, (_, index) => ({
+              value: `agent:${index + 1}`,
+              label: `智能体 ${index + 1}`,
+              group: '智能体',
+            })),
+            { value: 'user:1', label: '我', group: '成员' },
+          ]}
+          onChange={onChange}
+        />
+      </CollaborationTheme>
+    )
   }
 
   async function click(element: Element) {
@@ -296,20 +282,18 @@ describe('SearchableSelect', () => {
       { ...other, id: 'personal', metadata: { system_kind: 'default_work_items' } },
       { ...other, id: 'external', task_provider: 'github' },
     ])
-    await act(async () =>
-      view.root.render(
-        <CollaborationTheme mode="light">
-          <IssueRelationPicker
-            testId="link"
-            project={project}
-            directory={{ projects, issues }}
-            current={{ id: 'A-1' } as CollaborationIssue}
-            candidates={[]}
-            onSelect={onSelect}
-            translate={createCollaborationTranslator('en')}
-          />
-        </CollaborationTheme>
-      )
+    await view.render(
+      <CollaborationTheme mode="light">
+        <IssueRelationPicker
+          testId="link"
+          project={project}
+          directory={{ projects, issues }}
+          current={{ id: 'A-1' } as CollaborationIssue}
+          candidates={[]}
+          onSelect={onSelect}
+          translate={createCollaborationTranslator('en')}
+        />
+      </CollaborationTheme>
     )
     expect(projects).not.toHaveBeenCalled()
     await click(portalByTestId('link')!)
@@ -329,14 +313,14 @@ describe('SearchableSelect', () => {
 
   it('renders the selected label once while keeping its accessible description', async () => {
     await renderSelect()
-    const trigger = view.container.querySelector('[data-testid="assignee"]')!
+    const trigger = view.queryByTestId('assignee')!
     expect(trigger.textContent?.trim()).toBe('未指派')
     expect(trigger.getAttribute('data-tooltip-label')).toBe('未指派')
   })
 
   it('limits large groups and expands them without hiding other sections', async () => {
     await renderSelect()
-    await click(view.container.querySelector('[data-testid="assignee"]')!)
+    await click(view.queryByTestId('assignee')!)
 
     expect(portalByTestId('assignee-option-group:1')).not.toBeNull()
     expect(portalByTestId('assignee-option-group:3')).not.toBeNull()
@@ -374,7 +358,7 @@ describe('SearchableSelect', () => {
 
   it('searches all candidates even when their group is initially limited', async () => {
     await renderSelect()
-    await click(view.container.querySelector('[data-testid="assignee"]')!)
+    await click(view.queryByTestId('assignee')!)
 
     await change(portalByTestId('assignee-search') as HTMLInputElement, '协作小组 7')
 
@@ -386,7 +370,7 @@ describe('SearchableSelect', () => {
   it('limits matching groups, keeps the selection and lets the keyboard reach expanded results', async () => {
     const onChange = vi.fn()
     await renderSelect('group:6', onChange, 67)
-    await click(view.container.querySelector('[data-testid="assignee"]')!)
+    await click(view.queryByTestId('assignee')!)
     const input = portalByTestId('assignee-search') as HTMLInputElement
     await change(input, '作小组')
     expect(portalByTestId('assignee-option-group:3')).not.toBeNull()
@@ -414,7 +398,7 @@ describe('SearchableSelect', () => {
 
   it('supports option arrows and boundaries while preserving search caret keys and preventing submission', async () => {
     await renderSelect()
-    await click(view.container.querySelector('[data-testid="assignee"]')!)
+    await click(view.queryByTestId('assignee')!)
     const search = portalByTestId('assignee-search')!
     expect(document.activeElement).toBe(search)
     const press = async (target: Element, key: string) => {
@@ -458,7 +442,7 @@ describe('SearchableSelect', () => {
     'keeps composing %s inside search (isComposing=%s)',
     async (key, isComposing, keyCode) => {
       await renderSelect()
-      await click(view.container.querySelector('[data-testid="assignee"]')!)
+      await click(view.queryByTestId('assignee')!)
       const search = portalByTestId('assignee-search')!
       const event = new KeyboardEvent('keydown', {
         key,

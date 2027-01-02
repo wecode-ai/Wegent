@@ -55,6 +55,8 @@ export interface AgentStudio {
   maintainer: string
   projectName?: string
   backLabel?: string
+  parentTitle?: string
+  subtitle?: ReactNode
   dirtyAccess: boolean
   team?(name: string, save?: () => void): ReactNode
   access?(busy: boolean, namespace?: string): ReactNode
@@ -97,6 +99,7 @@ function StudioPanel({
 export function AgentPageHeader({
   back,
   parentTitle,
+  actions,
   title,
   busy,
   testId,
@@ -104,6 +107,7 @@ export function AgentPageHeader({
 }: {
   back: string
   parentTitle: string
+  actions?: ReactNode
   title: string
   busy: boolean
   testId: string
@@ -112,6 +116,7 @@ export function AgentPageHeader({
   return (
     <CollaborationSectionHeader
       icon={Bot}
+      actions={actions}
       title={title}
       parent={{
         label: parentTitle,
@@ -144,6 +149,8 @@ export function AgentManagementPage({
   category,
   about,
   instructions,
+  headerAction,
+  beforeFields,
   controls,
 }: {
   namespace?: string
@@ -163,6 +170,8 @@ export function AgentManagementPage({
   owner: ReactNode
   category: ReactNode
   about: ReactNode
+  headerAction?: ReactNode
+  beforeFields?: ReactNode
   instructions: ReactNode
   controls: ReactNode
 }) {
@@ -184,15 +193,17 @@ export function AgentManagementPage({
     if (saveDisabled) return select('basics')
     onSave()
   }
-  const subtitle = creating
-    ? studio.projectName
-      ? studio.locale === 'zh-CN'
-        ? `创建后加入「${studio.projectName}」`
-        : `Will join “${studio.projectName}” when created`
-      : copy.draft
-    : studio.maintainer !== studio.projectName
-      ? studio.maintainer
-      : ''
+  const subtitle =
+    studio.subtitle ??
+    (creating
+      ? studio.projectName
+        ? studio.locale === 'zh-CN'
+          ? `创建后加入「${studio.projectName}」`
+          : `Will join “${studio.projectName}” when created`
+        : copy.draft
+      : studio.maintainer !== studio.projectName
+        ? studio.maintainer
+        : '')
   const showSave = creating || tab === 'basics'
   const heading = (
     <>
@@ -239,7 +250,12 @@ export function AgentManagementPage({
         }}
       >
         <AgentPageHeader
-          parentTitle={studio.projectName ?? (studio.locale === 'zh-CN' ? '智能体' : 'Agents')}
+          actions={tab === 'basics' ? headerAction : undefined}
+          parentTitle={
+            studio.parentTitle ??
+            studio.projectName ??
+            (studio.locale === 'zh-CN' ? '智能体' : 'Agents')
+          }
           back={
             studio.backLabel ??
             (studio.projectName
@@ -316,6 +332,7 @@ export function AgentManagementPage({
               hidden={loading}
             >
               <section className={styles.basics} data-testid={testIds.dialog + '-panel-basic'}>
+                {beforeFields}
                 {creating && owner && studio.dirtyAccess && (
                   <p className="text-xs text-text-secondary">{copy.locationHint}</p>
                 )}

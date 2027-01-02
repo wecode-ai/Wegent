@@ -263,7 +263,7 @@ async fn preview(
 async fn approve(
     #[inject(mysql)] mysql: &MysqlService,
     #[inject(redis)] redis: &Option<RedisService>,
-    #[auth] user: SessionUser,
+    #[auth] user: wegent_identity::auth::DirectAccountSession,
     request_id: String,
 ) -> Result<Value> {
     let (request, _) = current(mysql, redis.as_ref(), &request_id, true).await?;

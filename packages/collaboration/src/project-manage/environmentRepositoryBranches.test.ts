@@ -15,13 +15,6 @@ const repository: WorkspaceGitRepository = {
   provider: 'gitlab',
   gitDomain: 'git.example',
 }
-function deferred() {
-  let resolve!: (value: WorkspaceGitBranch[]) => void
-  const promise = new Promise<WorkspaceGitBranch[]>(accept => {
-    resolve = accept
-  })
-  return { promise, resolve }
-}
 function fixture() {
   let drafts: RepositoryDraft[] = [
     { id: 'row', name: 'repo', url: repository.cloneUrl, path: 'repo', ref: '', primary: true },
@@ -67,7 +60,7 @@ test('only observed repositories load, duplicate rows share one read, and ready 
 
 test('a manual ref edited during loading is never replaced by a default branch', async () => {
   const f = fixture(),
-    pending = deferred()
+    pending = Promise.withResolvers<WorkspaceGitBranch[]>()
   f.listBranches.mockReturnValueOnce(pending.promise)
   const stop = f.pool.observe([repository]).subscribe(vi.fn())
   f.edit({ ref: 'release/custom' })
@@ -79,7 +72,7 @@ test('a manual ref edited during loading is never replaced by a default branch',
 
 test('detaching ignores late branch responses and cannot mutate the editor draft', async () => {
   const f = fixture(),
-    pending = deferred()
+    pending = Promise.withResolvers<WorkspaceGitBranch[]>()
   f.listBranches.mockReturnValueOnce(pending.promise)
   const stop = f.pool.observe([repository]).subscribe(vi.fn())
   stop()

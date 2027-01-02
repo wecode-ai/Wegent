@@ -7,7 +7,6 @@ use crate::{
     ResourceLibraryState, admin_marketplace_resources::repository::KIND_COLUMNS, auth::AdminUser,
     resource_library_listings::repository::MARKETPLACE_RESOURCE_COLUMNS,
 };
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
 use serde_json::{Value, json};
 use wegent_backend_persistence::transaction_outcome::{self, Completion};
@@ -72,8 +71,7 @@ fn parse(body: &Value) -> Result<Edit, FastApiError> {
 fn apply(doc: &mut Value, kind: &str, system: bool, edit: &Edit) -> Result<bool, FastApiError> {
     if let Some(items) = &edit.examples {
         if kind != "Team" && !items.is_empty() {
-            return Err(FastApiError::detail(
-                StatusCode::BAD_REQUEST,
+            return Err(FastApiError::bad_request(
                 "Example conversations are only supported for Agents",
             ));
         }

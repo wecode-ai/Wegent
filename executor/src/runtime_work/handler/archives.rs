@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use wegent_protocol::JsonFields;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ArchivedDeleteOutcome {
@@ -431,7 +432,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let project_index = CodexGlobalProjectIndex::load();
         let workspace_path = runtime_project_workspace_path(&payload, &project_index)
-            .ok_or_else(|| AppIpcError::new("bad_request", "runtimeProjectKey is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("runtimeProjectKey is required"))?;
         let links =
             self.visible_links_for_projects(self.collect_links(false).await, &project_index);
         let project_links = links
@@ -562,7 +563,7 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn rename_task(&self, payload: Value) -> Result<Value, AppIpcError> {
         let title = string_field(&payload, "title")
             .or_else(|| string_field(&payload, "name"))
-            .ok_or_else(|| AppIpcError::new("bad_request", "title is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("title is required"))?;
         let mut link = self.task_link_from_payload(&payload, false).await?;
         link = self
             .store
@@ -649,7 +650,7 @@ impl RuntimeWorkRpcHandler {
         let current = self
             .store
             .get_task(&link.local_task_id)
-            .ok_or_else(|| AppIpcError::new("not_found", "Conversation no longer exists"))?;
+            .ok_or_else(|| AppIpcError::not_found("Conversation no longer exists"))?;
         if let Some(check) = &control {
             check.verify(self, &link.local_task_id, Some(&current))?;
         }
@@ -885,18 +886,32 @@ impl RuntimeWorkRpcHandler {
         }
     }
 
-    pub(super) async fn delete_archived_task(&self, payload: Value) -> Result<Value, AppIpcError> {
-        let link = self.archived_task_identity(&payload).await?;
-        Ok(self.delete_archived_link(link).await)
+    pub(super) fn deleted_archive_failure(link: &RuntimeTaskLink) -> Value {
+        task_action_failure(
+            link,
+            "The archived conversation changed or was deleted".into(),
+        )
     }
 
     pub(super) async fn delete_archived_link(&self, link: RuntimeTaskLink) -> Value {
         let gate = self.task_send_gate(&link.local_task_id);
         let guard = gate.lock().await;
-        let link = if let Some(current) = self.store.read_task(
+        let current = self.store.read_task(
             &link.local_task_id,
             RuntimeTaskLink::shell_execution_snapshot,
-        ) {
+        );
+        // A concurrent delete may have committed while we waited. Avoid
+        // re-inserting a retired row or preparing another collection write.
+        if link.status == "archived"
+            && (self.store.has_loaded_tombstone(&link.local_task_id)
+                || link
+                    .thread_id
+                    .as_deref()
+                    .is_some_and(|id| self.store.has_loaded_tombstone(id)))
+        {
+            return Self::deleted_archive_failure(&link);
+        }
+        let link = if let Some(current) = current {
             if current.thread_id != link.thread_id
                 || current.status != link.status
                 || (link.snapshot_revision.is_some()
@@ -1078,20 +1093,16 @@ impl RuntimeWorkRpcHandler {
                 ("local_task_id", link.local_task_id.clone()),
                 (
                     "error_count",
-                    cleanup
-                        .get("errorCount")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0)
-                        .to_string(),
+                    cleanup.get_u64("errorCount").unwrap_or(0).to_string(),
                 ),
             ],
         );
-        if let Some(error) = cleanup.get("error").and_then(Value::as_str) {
+        if let Some(error) = cleanup.get_str("error") {
             errors.push(error.to_owned());
         }
-        if let Some(items) = cleanup.get("items").and_then(Value::as_array) {
+        if let Some(items) = cleanup.get_array("items") {
             errors.extend(items.iter().filter_map(|item| {
-                item.get("error").and_then(Value::as_str).map(|error| {
+                item.get_str("error").map(|error| {
                     format!(
                         "{}: {error}",
                         item["path"].as_str().unwrap_or(&link.workspace_path)

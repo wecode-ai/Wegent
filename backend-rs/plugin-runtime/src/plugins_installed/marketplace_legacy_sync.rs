@@ -19,7 +19,8 @@ use crate::PluginState;
 use crate::http_compat::FastApiError;
 use crate::plugins_installed::{
     list::enrich_after_install,
-    marketplace_broadcast::sync_one_plugin,
+    marketplace_broadcast::{dispatch, record_delivery, sync_one_plugin},
+    online_route::Destination,
     plugin_sync_protocol::{lock_plugin_sync_state, plugin_snapshot_watermark},
     record_sync_result::SyncResult,
     sync_device::{DESIRED_STATE_SYNC_ATTEMPTS, prepare_installation_on_devices},
@@ -27,7 +28,7 @@ use crate::plugins_installed::{
 };
 use crate::plugins_marketplace::db::{DEVICE_COLUMNS, InstalledKindRow, KIND_COLUMNS};
 
-pub(super) async fn finish(
+pub(in crate::plugins_installed) async fn finish(
     state: &PluginState,
     user: i64,
     plugin: Value,
@@ -39,16 +40,39 @@ pub(super) async fn finish(
         .or_else(|| label.as_str()?.parse().ok())
         .ok_or_else(FastApiError::unhandled)?;
     let release_id = plugin["spec"]["releaseId"].as_i64();
-    let sync = sync_current_after_commit(
-        state,
-        user,
-        installed_id,
-        release_id,
-        device_id.as_deref(),
-        false,
-        false,
-    )
-    .await?;
+    // Legacy Kind installations require a direct acknowledgment from the target.
+    let sync = if let Some(device) = device_id.as_deref()
+        && plugin["spec"]["source"]["providerKey"] == "wegent-marketplace"
+    {
+        match dispatch(state, user, installed_id, device, Destination::Current).await {
+            Ok(reply) => {
+                let result = confirmed(reply.as_ref(), installed_id)?;
+                let receipt =
+                    record_delivery(state, user, installed_id, Destination::Current, result).await;
+                receipt_response(result, receipt)?
+            }
+            Err(error) => match error.detail_message() {
+                Some(
+                    code @ ("plugin_write_busy"
+                    | "plugin_write_unavailable"
+                    | "plugin_write_lease_lost"
+                    | "plugin_write_conflict"),
+                ) => deferred(Some(device), code, "snapshot"),
+                _ => return Err(error),
+            },
+        }
+    } else {
+        sync_current_after_commit(
+            state,
+            user,
+            installed_id,
+            release_id,
+            device_id.as_deref(),
+            false,
+            false,
+        )
+        .await?
+    };
     let mut plugin = plugin;
     enrich_after_install(
         &state.mysql,
@@ -62,6 +86,61 @@ pub(super) async fn finish(
     let response = HttpResponse::new(json!({"plugin": plugin, "sync": sync}));
     background::schedule(state, user, installed_id, device_id);
     Ok(response)
+}
+
+// The account write has committed. Only the requested item can confirm delivery.
+fn confirmed(reply: Option<&SyncResult>, id: i64) -> Result<&SyncResult, FastApiError> {
+    let key = id.to_string();
+    let item = reply.and_then(|r| {
+        r.plugins
+            .iter()
+            .find(|p| p.id.as_i64() == Some(id) || p.id.as_str() == Some(&key))
+    });
+    if let (Some(result), Some(item)) = (reply, item)
+        && matches!(item.status.as_str(), Some("synced" | "source_preserved"))
+    {
+        return Ok(result);
+    }
+    let detail = item
+        .and_then(|item| {
+            let error = item.error.as_str()?.trim();
+            if error.is_empty() {
+                return None;
+            }
+            let name = item
+                .name
+                .as_str()
+                .filter(|n| !n.is_empty())
+                .unwrap_or(&key)
+                .trim();
+            let location = item
+                .stage
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|stage| format!(" during {stage}"))
+                .unwrap_or_default();
+            Some(format!("Plugin {name} failed{location}: {error}"))
+        })
+        .unwrap_or_else(|| format!("InstalledPlugin was not acknowledged by the device: {id}"));
+    Err(FastApiError::bad_gateway(detail))
+}
+
+fn receipt_response(result: &SyncResult, receipt: MysqlResult<()>) -> Result<Value, FastApiError> {
+    match receipt {
+        Ok(()) => Ok(result.response("merge")),
+        Err(error) => match plugin_write_error_code(&error) {
+            Some(code) => Ok(with_deferred(
+                result.response("merge"),
+                Some(&result.device_id),
+                code,
+                "plugin_ack",
+            )),
+            None => Err(crate::plugins_installed::write_coordination::http_error(
+                error,
+            )),
+        },
+    }
 }
 
 pub(in crate::plugins_installed) async fn after_update(
@@ -276,6 +355,53 @@ fn with_deferred(mut previous: Value, device: Option<&str>, code: &str, stage: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_install_requires_the_first_matching_plugin_ack() {
+        for ack in [
+            json!({"success":false,"error":"offline"}),
+            json!({"success":true,"plugins":[]}),
+            json!({"success":true,"plugins":[{"id":43,"status":"synced"}]}),
+        ] {
+            let result = SyncResult::from_ack("device", &ack);
+            let err = confirmed(Some(&result), 42).err().unwrap();
+            assert_eq!(err.status(), brz_http_server::StatusCode::BAD_GATEWAY);
+            assert_eq!(
+                err.detail_message(),
+                Some("InstalledPlugin was not acknowledged by the device: 42")
+            );
+        }
+        let result = SyncResult::from_ack(
+            "device",
+            &json!({"plugins":[{"id":"42","status":"failed","name":"notes","stage":"unpack","error":" bad zip "},{"id":42,"status":"synced"}]}),
+        );
+        assert_eq!(
+            confirmed(Some(&result), 42).err().unwrap().detail_message(),
+            Some("Plugin notes failed during unpack: bad zip")
+        );
+    }
+
+    #[test]
+    fn confirmed_plugin_survives_receipt_write_conflict() {
+        for (id, status) in [(json!(42), "synced"), (json!("42"), "source_preserved")] {
+            let result = SyncResult::from_ack(
+                "device",
+                &json!({"success":true,"plugins":[{"id":id,"status":status}]}),
+            );
+            let confirmed = confirmed(Some(&result), 42).unwrap();
+            let reply =
+                receipt_response(confirmed, Err(coordination_error("plugin_write_conflict")))
+                    .unwrap();
+            assert_eq!(reply["synced"], 1);
+            assert_eq!(reply["results"][0]["plugins"][0]["status"], status);
+            assert_eq!(
+                reply["errors"],
+                json!([{"code":"plugin_write_conflict","stage":"plugin_ack"}])
+            );
+            assert_eq!(reply["success"], false);
+            assert_eq!(reply["failed"], 1);
+        }
+    }
 
     #[test]
     fn deferred_persistence_preserves_the_device_ack() {

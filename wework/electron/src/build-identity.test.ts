@@ -12,6 +12,8 @@ const { DEFAULT_IDENTITY, resolveBuildIdentity } = identityModule
 const require = createRequire(import.meta.url)
 const builderConfigPath = require.resolve('../electron-builder.config.cjs')
 const launcherName = `wework-launcher${process.platform === 'win32' ? '.exe' : ''}`
+const hostBinaries =
+  process.platform === 'darwin' ? [launcherName, 'wework-open-panel'] : [launcherName]
 
 test('uses the public Electron identity by default', () => {
   expect(resolveBuildIdentity({})).toEqual(DEFAULT_IDENTITY)
@@ -232,7 +234,7 @@ process.stdout.write(JSON.stringify({
   expect(config.output).toBe('release-online-update')
   expect(config.compression).toBe('normal')
   expect(config.resources).toEqual([
-    { from: `resources/${launcherName}`, to: launcherName },
+    ...hostBinaries.map(name => ({ from: `resources/${name}`, to: name })),
     { from: 'resources/components.json', to: 'components.json' },
     { from: '../resources/licenses', to: 'licenses' },
     { from: '../resources/icons', to: 'icons' },
@@ -268,7 +270,7 @@ process.stdout.write(JSON.stringify(config.extraResources.map(resource => resour
   )
 
   expect(config).toEqual([
-    launcherName,
+    ...hostBinaries,
     'harness-runtime',
     'bin',
     'codex',

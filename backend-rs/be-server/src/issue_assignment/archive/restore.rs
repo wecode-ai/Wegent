@@ -10,10 +10,7 @@ use wegent_project_coordination::loop_item_pages::IssuePageCache;
 use wegent_project_coordination::loop_tasks::item_access::require_project_item_access_on;
 
 pub(super) fn root_only() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::CONFLICT,
-        "Restore the archived subtree from its root TODO",
-    )
+    FastApiError::conflict("Restore the archived subtree from its root TODO")
 }
 
 #[brz_http_server::post("/api/v1/loop-items/:item_id/restore")]
@@ -30,7 +27,7 @@ async fn restore_issue(
     let result = run(
         mysql,
         async |tx| {
-            let actor = session_user_in_transaction(tx, &principal.user_name)
+            let actor = session_user_in_transaction(tx, &principal)
                 .await
                 .map_err(session_auth_error)?;
             if let Some(project) = find_external_project_on(&mut &mut *tx, item_id)
@@ -134,8 +131,7 @@ async fn local(
     if !access.can_assign() || access.provider() != "local" {
         return Err(HttpError::insufficient_permission().into_fastapi());
     }
-    let at = archived
-        .ok_or_else(|| FastApiError::detail(StatusCode::CONFLICT, "TODO is not archived"))?;
+    let at = archived.ok_or_else(|| FastApiError::conflict("TODO is not archived"))?;
     if project_id.as_deref() != Some(root.entity.cloud_project_id.as_str())
         || root.entity.parent_id.as_deref().filter(|s| !s.is_empty()) != parent.as_deref()
     {

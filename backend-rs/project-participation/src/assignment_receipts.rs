@@ -1,5 +1,4 @@
 //! Assignment-scoped reception receipts, independent of notification read state.
-use brz_http_server::StatusCode;
 use brz_json::JsonProjection;
 use brz_mysql::{FromMysqlRow, Json, MysqlService, MysqlTransaction};
 use serde::Deserialize;
@@ -72,9 +71,9 @@ impl ReceiptRow {
 }
 
 fn require_active_recipient(row: Option<&ReceiptRow>, user_id: i32) -> Result<(), FastApiError> {
-    let metadata = row.and_then(ReceiptRow::metadata).ok_or_else(|| {
-        FastApiError::detail(StatusCode::CONFLICT, "Assignment is no longer active")
-    })?;
+    let metadata = row
+        .and_then(ReceiptRow::metadata)
+        .ok_or_else(|| FastApiError::conflict("Assignment is no longer active"))?;
     require_recipient(
         metadata.target_type.as_deref().unwrap_or_default(),
         metadata.target_id.as_deref().unwrap_or_default(),
@@ -113,8 +112,7 @@ async fn acknowledge_assignment(
         .map_err(internal)?;
     require_active_recipient(assignment.as_ref(), user.id)?;
     if payload.dispatch.is_some() && payload.kind != ReceiptKind::StandInState {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Dispatch updates require a stand-in receipt",
         ));
     }
@@ -125,15 +123,12 @@ async fn acknowledge_assignment(
             "stand_in_received_at"
         }
         ReceiptKind::StandInState => {
-            let update = payload.dispatch.as_ref().ok_or_else(|| {
-                FastApiError::detail(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "Dispatch state is required",
-                )
-            })?;
+            let update = payload
+                .dispatch
+                .as_ref()
+                .ok_or_else(|| FastApiError::unprocessable_entity("Dispatch state is required"))?;
             if update.observed_at > chrono::Utc::now() + chrono::Duration::minutes(5) {
-                return Err(FastApiError::detail(
-                    StatusCode::UNPROCESSABLE_ENTITY,
+                return Err(FastApiError::unprocessable_entity(
                     "Invalid observation time",
                 ));
             }
@@ -148,10 +143,7 @@ async fn acknowledge_assignment(
                             Some("no_authorized_assistant" | "tag_mismatch")
                         ))
                 {
-                    return Err(FastApiError::detail(
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        "Invalid policy reason",
-                    ));
+                    return Err(FastApiError::unprocessable_entity("Invalid policy reason"));
                 }
                 require_owned_device(mysql, &user, &payload).await?;
             } else {
@@ -250,8 +242,7 @@ async fn acknowledge_assignment(
         .await
         .map_err(internal)?;
     if !written {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Assignment, observation or public result is no longer valid",
         ));
     }
@@ -503,8 +494,7 @@ async fn require_personal_binding(
             reason = "owned_device_not_found",
             "Stand-in assignment receipt rejected"
         );
-        return Err(FastApiError::detail(
-            StatusCode::FORBIDDEN,
+        return Err(FastApiError::forbidden(
             "A recipient-owned task binding is required",
         ));
     }
@@ -542,8 +532,7 @@ async fn require_personal_binding(
             reason = "matching_assignment_binding_not_found",
             "Stand-in assignment receipt rejected"
         );
-        Err(FastApiError::detail(
-            StatusCode::FORBIDDEN,
+        Err(FastApiError::forbidden(
             "A recipient-owned task binding is required",
         ))
     }
@@ -566,8 +555,7 @@ fn require_recipient(target_type: &str, target_id: &str, user_id: i32) -> Result
     if target_type == "human" && target_id == user_id.to_string() {
         Ok(())
     } else {
-        Err(FastApiError::detail(
-            StatusCode::FORBIDDEN,
+        Err(FastApiError::forbidden(
             "Only the recipient can acknowledge an assignment",
         ))
     }

@@ -3,7 +3,7 @@
 
 use super::{TaskViewsState, group::Group, internal, mutations::table};
 use crate::task_share_api::token::{generate_share_token, task_share_base_url, token_hash};
-use brz_http_server::{Query, StatusCode};
+use brz_http_server::Query;
 use brz_mysql::{MysqlTransaction, MysqlTransactionService};
 use chrono::{Duration, Utc};
 use serde_json::{Value, json};
@@ -48,7 +48,7 @@ impl InviteQuery {
 }
 
 fn persistence_error() -> FastApiError {
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 const INSERT_INVITATION: &str = "INSERT INTO share_links (resource_type,resource_id,share_token,token_hash,token_version,\

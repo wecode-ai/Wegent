@@ -1,6 +1,7 @@
 import { ProjectBridge } from './ProjectControl'
 import {
   ComposerPreferencesContext,
+  TaskHomeContext,
   RuntimeTaskRemindersContext,
   WorkbenchOwnerLeaseContext,
   WorkbenchQueueActionsContext,
@@ -23,7 +24,7 @@ import {
 import { WorkbenchContext, WorkbenchPaneContext } from './useWorkbench'
 import type { WorkbenchContextValue, WorkbenchPaneContextValue } from './workbenchContextTypes'
 import type { WorkbenchSessionOperations } from './workbenchSessionOperations'
-import { memo, useCallback, useMemo, useSyncExternalStore, type ReactNode } from 'react'
+import { memo, useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 
 interface WorkbenchReminderProps {
   cloudInventoryReady: boolean
@@ -87,22 +88,16 @@ const WorkbenchReminderProvider = memo(function WorkbenchReminderProvider({
     services,
     publish,
   })
-  const {
-    unreadTaskKeys,
-    taskUnreadCount,
-    standInUnreadCount,
-    markRuntimeTaskRead,
-    unreadKeySource,
-  } = runtimeTaskReminders
+  const { unreadTaskKeys, unreadByView, markRuntimeTaskRead, unreadKeySource } =
+    runtimeTaskReminders
   const sidebarReminders = useMemo(
     () => ({
       unreadTaskKeys,
-      taskUnreadCount,
-      standInUnreadCount,
+      unreadByView,
       markRuntimeTaskRead,
       unreadKeySource,
     }),
-    [unreadTaskKeys, taskUnreadCount, standInUnreadCount, markRuntimeTaskRead, unreadKeySource]
+    [unreadTaskKeys, unreadByView, markRuntimeTaskRead, unreadKeySource]
   )
   return (
     <RuntimeTaskRemindersContext.Provider value={runtimeTaskReminders}>
@@ -112,6 +107,36 @@ const WorkbenchReminderProvider = memo(function WorkbenchReminderProvider({
     </RuntimeTaskRemindersContext.Provider>
   )
 })
+
+export function TaskHomeProvider({
+  inTask,
+  total,
+  ready,
+  children,
+}: {
+  inTask: boolean
+  total?: number
+  ready: boolean
+  children: ReactNode
+}) {
+  // The owning workbench is keyed by account. Keep history even when the last
+  // task is archived before the user ever visits the launcher.
+  const populated = total !== undefined && total > 0
+  const [hasHistory, setHasHistory] = useState(populated)
+  if (populated && !hasHistory) setHasHistory(true)
+  const inventory = hasHistory ? 'populated' : ready && total === 0 ? 'empty' : undefined
+  // Project selection can replace the blank pane. Keep the session on its tab
+  // until the user opens a conversation or closes the guide.
+  const [decision, setDecision] = useState<boolean>()
+  // A focused blank pane can coexist with an open task in a split layout.
+  const [wasInTask, setWasInTask] = useState(inTask)
+  if (inTask !== wasInTask) {
+    setWasInTask(inTask)
+    if (inTask && decision) setDecision(false)
+  }
+  const home = useMemo(() => ({ inventory, decision, setDecision }) as const, [inventory, decision])
+  return <TaskHomeContext.Provider value={home}>{children}</TaskHomeContext.Provider>
+}
 
 export const WorkbenchContextProviders = memo(function WorkbenchContextProviders({
   syncRuntimeTaskLifecycle,
@@ -135,6 +160,9 @@ export const WorkbenchContextProviders = memo(function WorkbenchContextProviders
   children: ReactNode
 }) {
   recordComponentRenderDiagnostic('workbench-context-providers')
+  const cloudInventoryReady =
+    !paneValue.services.cloudBackgroundApi?.listRuntimeWork ||
+    value.cloudWorkStatus.checks.runtimeWork === 'available'
   const { send_key, follow_up_behavior } = value.state.user?.preferences ?? {}
   const composerPreferences = useMemo(
     () => ({ send_key, follow_up_behavior }),
@@ -179,10 +207,7 @@ export const WorkbenchContextProviders = memo(function WorkbenchContextProviders
                     <WorkbenchQueueActionsContext.Provider value={queueActions}>
                       <WorkbenchTaskStatusContext.Provider value={taskStatusActions}>
                         <WorkbenchReminderProvider
-                          cloudInventoryReady={
-                            !paneValue.services.cloudBackgroundApi?.listRuntimeWork ||
-                            value.cloudWorkStatus.checks.runtimeWork === 'available'
-                          }
+                          cloudInventoryReady={cloudInventoryReady}
                           runtimeWork={value.state.runtimeWork}
                           devices={value.state.devices}
                           userId={value.state.user?.id}
@@ -194,7 +219,16 @@ export const WorkbenchContextProviders = memo(function WorkbenchContextProviders
                             <AttachmentPreviewProvider>
                               <QuestionDiscussionScope>
                                 {syncRuntimeTaskLifecycle && <ProjectBridge />}
-                                {children}
+                                <TaskHomeProvider
+                                  inTask={Boolean(value.state.currentRuntimeTask)}
+                                  total={value.state.runtimeWork?.totalTasks}
+                                  ready={
+                                    cloudInventoryReady &&
+                                    value.state.runtimeWorkLoad.phase === 'ready'
+                                  }
+                                >
+                                  {children}
+                                </TaskHomeProvider>
                               </QuestionDiscussionScope>
                             </AttachmentPreviewProvider>
                           </ComposerPreferencesContext.Provider>

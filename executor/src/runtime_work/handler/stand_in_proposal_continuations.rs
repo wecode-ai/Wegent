@@ -4,6 +4,7 @@ use super::*;
 use crate::runtime_work::store::OWNER_STOPPED_THROUGH;
 use crate::task_runtime::mcp::StandInMcpIdentity;
 use wegent_local_task_store::StandInProfileDraft;
+use wegent_protocol::JsonFields;
 
 pub(super) const OWNER: &str = "standInOwnerRequest";
 pub(super) const EXPECTED: &str = "standInExpectedOwnerRequest";
@@ -69,8 +70,7 @@ pub(super) fn stale_native_resume(link: &RuntimeTaskLink, request: &ExecutionReq
     request.extra.get(RESUME_MARKER) == Some(&Value::Bool(true))
         && (!request
             .extra
-            .get("runtime_command_id")
-            .and_then(Value::as_str)
+            .get_str("runtime_command_id")
             .is_some_and(|command| matches_parent_turn(link, command))
             || native_resume_owner(link).as_ref() != request.extra.get(EXPECTED))
 }
@@ -96,8 +96,7 @@ impl RuntimeWorkRpcHandler {
             && request.extra.get("issueFeedbackId").is_none()
             && request
                 .extra
-                .get("resource_event_keys")
-                .and_then(Value::as_array)
+                .get_array("resource_event_keys")
                 .is_none_or(Vec::is_empty)
             && request
                 .extra
@@ -181,8 +180,7 @@ impl RuntimeWorkRpcHandler {
         let native_completion = activity
             && request
                 .extra
-                .get("runtime_command_id")
-                .and_then(Value::as_str)
+                .get_str("runtime_command_id")
                 .is_some_and(|id| id.starts_with(COMMAND_PREFIX));
         if native_completion {
             request.extra.insert(RESUME_MARKER.into(), json!(true));
@@ -204,8 +202,7 @@ impl RuntimeWorkRpcHandler {
             && request.extra.get("issueFeedbackId").is_none()
             && request
                 .extra
-                .get("resource_event_keys")
-                .and_then(Value::as_array)
+                .get_array("resource_event_keys")
                 .is_none_or(Vec::is_empty)
         {
             let direct = !super::automatic_turns::is_automatic_input(request)
@@ -213,11 +210,7 @@ impl RuntimeWorkRpcHandler {
                     .extra
                     .get("source")
                     .is_some_and(|source| source["source"] == "im");
-            if let Some(command) = request
-                .extra
-                .get("runtime_command_id")
-                .and_then(Value::as_str)
-            {
+            if let Some(command) = request.extra.get_str("runtime_command_id") {
                 let assignment = super::stand_in_execution::assignment_wake_command(
                     task,
                     &origin["humanAssignmentId"],
@@ -234,8 +227,7 @@ impl RuntimeWorkRpcHandler {
         }
         let user = request
             .extra
-            .get("user_id")
-            .and_then(Value::as_i64)
+            .get_i64("user_id")
             .filter(|id| *id >= 0)
             .ok_or_else(denied)?;
         let role = origin["standInId"].as_str();
@@ -285,11 +277,7 @@ impl RuntimeWorkRpcHandler {
                     .get("source")
                     .is_some_and(|source| source["source"] == "im")
             {
-                if let Some(command) = request
-                    .extra
-                    .get("runtime_command_id")
-                    .and_then(Value::as_str)
-                {
+                if let Some(command) = request.extra.get_str("runtime_command_id") {
                     owner["commandId"] = json!(command);
                 }
             }
@@ -475,8 +463,7 @@ impl RuntimeWorkRpcHandler {
             .get("continueCurrentRequest")
             .is_some_and(|value| !value.is_boolean())
         {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "continueCurrentRequest must be a boolean",
             ));
         }
@@ -484,8 +471,7 @@ impl RuntimeWorkRpcHandler {
             None | Some(Value::Null) => None,
             Some(Value::String(id)) => Some(id.as_str()),
             Some(_) => {
-                return Err(AppIpcError::new(
-                    "bad_request",
+                return Err(AppIpcError::bad_request(
                     "primaryExecutionDeviceId must be a string",
                 ));
             }
@@ -500,7 +486,7 @@ impl RuntimeWorkRpcHandler {
         let draft = match (args.get("newRole"), args.get("settings"), args.get("editAndCreate")) {
             (Some(role), None, None) => StandInProfileDraft::CreateRole {
                 version: args["version"].as_i64().ok_or_else(|| {
-                    AppIpcError::new("bad_request", "version from get_profile is required")
+                    AppIpcError::bad_request("version from get_profile is required")
                 })?,
                 role: role.clone(),
             },
@@ -510,8 +496,7 @@ impl RuntimeWorkRpcHandler {
             (None, Some(settings), Some(Value::Bool(true))) => {
                 StandInProfileDraft::EditAndCreate(settings.clone())
             }
-            _ => return Err(AppIpcError::new(
-                "bad_request",
+            _ => return Err(AppIpcError::bad_request(
                 "Supply newRole with version or settings. editAndCreate is optional and only applies to settings.",
             )),
         };

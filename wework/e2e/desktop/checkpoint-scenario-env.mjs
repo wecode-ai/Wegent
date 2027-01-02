@@ -91,5 +91,19 @@ export function checkpointScenarioEnv(env, checkpoint) {
   } else {
     delete nextEnv.WEWORK_E2E_DESKTOP_SCENARIO_ONLY
   }
+  const variant = env.WEWORK_E2E_RENEWAL_CASE
+  if (variant) {
+    const group = variant.startsWith('group-')
+    const expected = group
+      ? 'collaboration-remote-group-coordinate'
+      : 'collaboration-remote-agent-dispatch'
+    if (checkpoint !== expected || !/^(local|(outage|group)-(remote|cloud))$/.test(variant)) {
+      throw new Error('Invalid renewal checkpoint ' + checkpoint + ' / ' + variant)
+    }
+    nextEnv.WEWORK_E2E_DESKTOP_SCENARIO_MODULE = new URL(
+      './runtime-renewal/scenario.mjs',
+      import.meta.url
+    ).href
+  }
   return nextEnv
 }

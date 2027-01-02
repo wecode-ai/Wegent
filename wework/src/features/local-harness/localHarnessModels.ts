@@ -1,3 +1,4 @@
+import { createModelFieldCatalog } from '@wegent/collaboration/controls/model-selector-utils'
 import {
   findHarnessLaunchPolicy,
   type HarnessProxyRegistration,
@@ -9,6 +10,24 @@ import { getDefaultModelOptions, getModelDisplayLabel } from '@/lib/model-ui'
 import type { ModelOptions, UnifiedModel } from '@/types/api'
 
 export type { HarnessProxyRegistration, LocalHarnessModelLaunchConfig, LocalHarnessModelOption }
+
+function createHarnessCatalog() {
+  return createModelFieldCatalog<LocalHarnessModelOption>(
+    option => option.model,
+    option => option.key
+  )
+}
+const catalogs = new WeakMap<LocalHarnessModelOption[], ReturnType<typeof createHarnessCatalog>>()
+
+export function harnessOptionCatalog(options: LocalHarnessModelOption[]) {
+  let catalog = catalogs.get(options)
+  if (!catalog) {
+    catalog = createHarnessCatalog()
+    options.forEach(catalog.add)
+    catalogs.set(options, catalog)
+  }
+  return catalog
+}
 
 const HARNESS_MODEL_ALIAS = 'wework-selected'
 

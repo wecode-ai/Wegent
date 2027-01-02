@@ -286,14 +286,7 @@ async fn add_project_member(
     let id = parse_project_id(project_id)?;
     let input = parse(&body)?;
     let uid = input.user_id;
-    grant_member(
-        state,
-        &mysql,
-        id,
-        input,
-        Actor::Session(&principal.user_name),
-    )
-    .await?;
+    grant_member(state, &mysql, id, input, Actor::Session(&principal)).await?;
     let (view, lease) = transaction_outcome::run_until_response(
         &state.mysql,
         move |tx| Box::pin(async move { Ok(Completion::Rollback(reload(tx, id, uid).await?)) }),
@@ -330,7 +323,7 @@ async fn reload(
 
 #[derive(Clone, Copy)]
 enum Actor<'a> {
-    Session(&'a str),
+    Session(&'a TransactionSessionUser),
     Mcp(i32),
 }
 
@@ -363,7 +356,7 @@ async fn grant_member(
             let locked = project(tx, id, true)
                 .await
                 .map_err(internal_error)?
-                .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Project not found"))?;
+                .ok_or_else(|| FastApiError::not_found("Project not found"))?;
             let access = BoardSnapshotRepository::new(&TransactionView::new(tx, &state.mysql))
                 .require_cloud_project_role(id, actor)
                 .await
@@ -378,10 +371,7 @@ async fn grant_member(
                     .map_err(internal_error)?
                     .is_some_and(|user| user.active)
             {
-                return Err(FastApiError::detail(
-                    StatusCode::NOT_FOUND,
-                    "User not found",
-                ));
+                return Err(FastApiError::not_found("User not found"));
             }
             if preserve && let Some(existing) = current_member(tx, id, uid).await? {
                 return Ok(Completion::Rollback(GrantOutcome::Existing(existing)));
@@ -459,8 +449,7 @@ pub async fn edit_member(
                     if old.is_none() {
                         return Err(FastApiError::not_found("Project member not found"));
                     }
-                    return Err(FastApiError::detail(
-                        StatusCode::CONFLICT,
+                    return Err(FastApiError::conflict(
                         "Inherited membership must be changed in the parent Workspace",
                     ));
                 };

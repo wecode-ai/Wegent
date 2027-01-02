@@ -77,11 +77,11 @@ fn project_ids_sql(workspace_id: i64) -> String {
 
 fn dependency_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "workspace agent removal dependency failure");
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 fn agent_not_found() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Workspace Agent not found")
+    FastApiError::not_found("Workspace Agent not found")
 }
 
 fn insufficient_permission() -> FastApiError {

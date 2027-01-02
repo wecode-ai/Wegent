@@ -38,10 +38,22 @@ pub(super) async fn write_kind<Q: MysqlExecutor>(
     name: Option<&str>,
     is_active: Option<bool>,
 ) -> MysqlResult<()> {
+    replace_kind(mysql, row, document.clone(), name, is_active)
+        .await
+        .map(drop)
+}
+
+/// Reuse the CAS payload for immediate responses and operation watermarks.
+pub(super) async fn replace_kind<Q: MysqlExecutor>(
+    mysql: &mut Q,
+    row: &InstalledKindRow,
+    mut replacement: Value,
+    name: Option<&str>,
+    is_active: Option<bool>,
+) -> MysqlResult<Value> {
     let old = row.json.0.to_value();
     let revision = super::write_coordination::business_revision(&old)?;
     let write_revision = super::write_coordination::installation_write_revision(&old)?;
-    let mut replacement = document.clone();
     replacement["spec"]["revision"] = Value::from(revision + 1);
     replacement["spec"]["writeRevision"] = Value::from(write_revision);
     let updated = mysql.execute(
@@ -55,7 +67,7 @@ pub(super) async fn write_kind<Q: MysqlExecutor>(
             "plugin_write_conflict",
         ));
     }
-    Ok(())
+    Ok(replacement)
 }
 
 /// `_apply_catalog_ref_to_installed_kind`.

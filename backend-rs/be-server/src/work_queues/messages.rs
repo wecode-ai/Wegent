@@ -4,7 +4,7 @@ use super::{
     FastApiError,
     listing::{TOTAL, UNREAD, csv, db, timestamp},
 };
-use brz_http_server::{Query, StatusCode};
+use brz_http_server::Query;
 use brz_mysql::{FromMysqlRow, Json, MysqlService};
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
@@ -170,10 +170,7 @@ async fn list_messages(
     let owned:Option<brz_mysql::MysqlRow>=mysql.fetch_optional(format!(
  "SELECT {KIND_COLUMNS} FROM kinds WHERE kinds.id = {queue_id} AND kinds.user_id = {uid} AND kinds.kind = 'WorkQueue' AND kinds.is_active = true LIMIT 1"),()).await.map_err(db)?;
     if owned.is_none() {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Work queue not found",
-        ));
+        return Err(FastApiError::not_found("Work queue not found"));
     }
     // get_queue builds both queue counters before the recipient-filtered message page.
     for condition in [TOTAL, UNREAD] {

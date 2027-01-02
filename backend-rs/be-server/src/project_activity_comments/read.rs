@@ -3,7 +3,7 @@
 //! Read comments after authorizing a specific Issue.
 
 use crate::config::AuthConfig;
-use brz_http_server::{Query, StatusCode};
+use brz_http_server::Query;
 use brz_mysql::MysqlExecutor;
 use brz_mysql::MysqlService;
 use serde::Deserialize;
@@ -411,11 +411,11 @@ fn viewer_role(priority: i64) -> Result<&'static str, FastApiError> {
 }
 
 fn todo_not_found() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "TODO not found")
+    FastApiError::not_found("TODO not found")
 }
 
 fn project_task_not_found() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Project task not found")
+    FastApiError::not_found("Project task not found")
 }
 
 /// MCP reads share the HTTP endpoint's Issue access and redaction policy.

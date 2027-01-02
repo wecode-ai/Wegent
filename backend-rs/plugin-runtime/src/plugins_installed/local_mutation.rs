@@ -88,7 +88,7 @@ fn mutation_hash(target: i64, order: i64, update: Option<Value>) -> String {
 
 pub(super) fn operation_hash(
     action: &str,
-    target: i64,
+    target: impl serde::Serialize,
     order: i64,
     update: Option<Value>,
 ) -> String {
@@ -141,12 +141,10 @@ impl Mutation {
         let instance = self.instance.as_deref().expect("validated instance");
         let operation = self.operation.as_deref().expect("validated operation");
         let name = format!("@operation:{instance}:{operation}");
-        let order = self.order.filter(|o| *o > 0).ok_or_else(|| {
-            FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "INVALID_LOCAL_INTENT_ORDER",
-            )
-        })?;
+        let order = self
+            .order
+            .filter(|o| *o > 0)
+            .ok_or_else(|| FastApiError::unprocessable_entity("INVALID_LOCAL_INTENT_ORDER"))?;
         let hash = mutation_hash(self.target, order, self.update.clone());
         let intent = LocalIntentRequest {
             user,
@@ -158,8 +156,7 @@ impl Mutation {
             order,
         };
         let result = if !valid_source_device(self.source.as_deref()) {
-            Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
+            Err(FastApiError::unprocessable_entity(
                 "INVALID_SOURCE_DEVICE_ID",
             ))
         } else if local_sync::enabled() {
@@ -209,13 +206,13 @@ impl Mutation {
     }
 }
 
-pub(super) struct LocalIntentRequest<'a> {
+pub(super) struct LocalIntentRequest<'a, T = i64> {
     pub(super) user: i64,
     pub(super) name: &'a str,
     pub(super) instance: &'a str,
     pub(super) operation: &'a str,
     pub(super) hash: &'a str,
-    pub(super) target: i64,
+    pub(super) target: T,
     pub(super) order: i64,
 }
 
@@ -247,7 +244,7 @@ impl LocalIntentRequest<'_> {
     }
 }
 
-impl LocalIntentRequest<'_> {
+impl<T: std::fmt::Display + Sync> LocalIntentRequest<'_, T> {
     fn unaccepted(&self, state: &Value, only_target: bool) -> MysqlResult<bool> {
         let conflict = || coordination_error("plugin_write_conflict");
         let accepted = lookup_operation(state, self.instance, self.operation)?.is_some();

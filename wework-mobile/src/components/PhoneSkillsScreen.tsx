@@ -112,13 +112,11 @@ export function PhoneSkillsScreen({ runtime, onBack }: LocalProps) {
           />
         </>
       }
+      tabs={<Search value={query} onChange={search} placeholder="搜索技能" />}
     >
-      <View style={{ paddingHorizontal: 16, paddingBottom: 14 }}>
-        <Search value={query} onChange={search} placeholder="搜索技能" />
-      </View>
       <FlatList
         data={filtered}
-        contentContainerStyle={[styles.content, { gap: 0, paddingTop: 20, paddingBottom: 54 }]}
+        contentContainerStyle={[styles.content, { gap: 0, paddingBottom: 54 }]}
         keyExtractor={item => item.path}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
@@ -165,6 +163,7 @@ export function PhoneSkillsScreen({ runtime, onBack }: LocalProps) {
                 </Text>
               </Pressable>
               <Switch
+                style={styles.rowSwitch}
                 testID={'skill-enabled-' + item.path}
                 accessibilityLabel={item.name}
                 value={item.enabled}

@@ -1,7 +1,9 @@
 import { DialogSurface } from '../controls/DialogSurface'
 // @vitest-environment jsdom
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import { createRoot } from 'react-dom/client'
+import { setupTestRoot, queryByTestId } from '../test/setupTestRoot'
+import { setupRangeGeometry, stubResizeObserver } from '../test/setupEditorTestRoot'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ProjectCreateDialog } from './ProjectCreateDialog'
 import { projectCreateLabels } from './labels'
@@ -9,38 +11,15 @@ import type { CollaborationProject } from '../types'
 import type { ProjectCreateCollaborationGroupDraft, ProjectCreateResourceSetup } from './types'
 import { IncompleteCollaborationGroupGenerationError } from './collaborationGroupDraft'
 
-let root: Root
-let container: HTMLDivElement
-
-beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  vi.stubGlobal(
-    'ResizeObserver',
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    }
-  )
-  // jsdom omits text-range layout APIs used by the focused ProseMirror editor.
-  Object.defineProperties(Range.prototype, {
-    getClientRects: { configurable: true, value: () => [] },
-    getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
-  })
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-
-afterEach(async () => {
-  await act(async () => root.unmount())
-  container.remove()
+setupRangeGeometry()
+beforeEach(stubResizeObserver)
+afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
+const view = setupTestRoot()
 
-const get = <T extends HTMLElement>(id: string) =>
-  document.querySelector<T>(`[data-testid="${id}"]`)!
+const get = <T extends HTMLElement>(id: string) => queryByTestId<T>(id)!
 const click = async (id: string) => {
   await act(async () => get(id).click())
 }
@@ -56,47 +35,39 @@ const changeName = (value: string) => changeInput('cloud-project-name', value)
 it.each(['result', 'failure', 'result-back', 'failure-back', 'result-unfocused-click'])(
   'preserves generation focus through the real deferred composer lifecycle (%s)',
   async outcome => {
-    let resolve!: (value: ProjectCreateCollaborationGroupDraft) => void
-    let reject!: (reason: Error) => void
-    const generated = new Promise<ProjectCreateCollaborationGroupDraft>(
-      (resolveValue, rejectValue) => {
-        resolve = resolveValue
-        reject = rejectValue
-      }
-    )
+    const { promise: generated, resolve, reject } =
+      Promise.withResolvers<ProjectCreateCollaborationGroupDraft>()
     const generate = vi.fn(() => generated)
-    await act(async () =>
-      root.render(
-        <ProjectCreateDialog
-          targets={[{ location: 'cloud', create: vi.fn() }]}
-          defaultLocation="cloud"
-          labels={projectCreateLabels.en}
-          allowDingTalkAITable={false}
-          onClose={vi.fn()}
-          onCreated={vi.fn()}
-          resourceSetup={{
-            location: 'cloud',
-            currentUser: { id: 7, name: 'Me' },
-            members: [],
-            agents: [
-              {
-                id: 'one',
-                name: 'Agent one',
-                owner_type: 'user',
-                owner_id: '7',
-                owner_name: 'Me',
-                status: 'available',
-              },
-            ],
-            groups: [],
-            configure: vi.fn(),
-            loadCollaborationGroupGenerationModels: async () => ({
-              models: [{ modelName: 'unit-model', modelType: 'public' }],
-            }),
-            generateCollaborationGroupDraft: generate,
-          }}
-        />
-      )
+    await view.render(
+      <ProjectCreateDialog
+        targets={[{ location: 'cloud', create: vi.fn() }]}
+        defaultLocation="cloud"
+        labels={projectCreateLabels.en}
+        allowDingTalkAITable={false}
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+        resourceSetup={{
+          location: 'cloud',
+          currentUser: { id: 7, name: 'Me' },
+          members: [],
+          agents: [
+            {
+              id: 'one',
+              name: 'Agent one',
+              owner_type: 'user',
+              owner_id: '7',
+              owner_name: 'Me',
+              status: 'available',
+            },
+          ],
+          groups: [],
+          configure: vi.fn(),
+          loadCollaborationGroupGenerationModels: async () => ({
+            models: [{ modelName: 'unit-model', modelType: 'public' }],
+          }),
+          generateCollaborationGroupDraft: generate,
+        }}
+      />
     )
     await click('collaboration-project-create-add-collaborator')
     await click('collaboration-project-create-collaborator-tab-agents')
@@ -201,37 +172,35 @@ it.each(['zh-CN', 'en'] as const)(
         })
         throw new IncompleteCollaborationGroupGenerationError(['principles', 'stages'])
       })
-    await act(async () =>
-      root.render(
-        <ProjectCreateDialog
-          targets={[{ location: 'cloud', create: vi.fn() }]}
-          defaultLocation="cloud"
-          labels={labels}
-          allowDingTalkAITable={false}
-          onClose={vi.fn()}
-          onCreated={vi.fn()}
-          host={{ formatError: () => 'Generic host error' }}
-          resourceSetup={{
-            location: 'cloud',
-            currentUser: { id: 7, name: 'Me' },
-            members: [],
-            agents: ['one', 'two'].map(id => ({
-              id,
-              name: id,
-              owner_type: 'user',
-              owner_id: '7',
-              owner_name: 'Me',
-              status: 'available',
-            })),
-            groups: [],
-            configure: vi.fn(),
-            loadCollaborationGroupGenerationModels: async () => ({
-              models: [{ modelName: 'unit-model', modelType: 'public' }],
-            }),
-            generateCollaborationGroupDraft: generate,
-          }}
-        />
-      )
+    await view.render(
+      <ProjectCreateDialog
+        targets={[{ location: 'cloud', create: vi.fn() }]}
+        defaultLocation="cloud"
+        labels={labels}
+        allowDingTalkAITable={false}
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+        host={{ formatError: () => 'Generic host error' }}
+        resourceSetup={{
+          location: 'cloud',
+          currentUser: { id: 7, name: 'Me' },
+          members: [],
+          agents: ['one', 'two'].map(id => ({
+            id,
+            name: id,
+            owner_type: 'user',
+            owner_id: '7',
+            owner_name: 'Me',
+            status: 'available',
+          })),
+          groups: [],
+          configure: vi.fn(),
+          loadCollaborationGroupGenerationModels: async () => ({
+            models: [{ modelName: 'unit-model', modelType: 'public' }],
+          }),
+          generateCollaborationGroupDraft: generate,
+        }}
+      />
     )
     for (const id of ['one', 'two']) {
       await click('collaboration-project-create-add-collaborator')
@@ -255,9 +224,7 @@ it.each(['zh-CN', 'en'] as const)(
     expect(configuration.textContent).toContain(labels.partialGenerationPreview)
     expect(configuration.textContent).toContain('Partial responsibility')
     expect(configuration.querySelector('.collaboration-spin')).toBeNull()
-    expect(
-      document.querySelector('[data-testid="collaboration-project-create-apply-group"]')
-    ).toBeNull()
+    expect(queryByTestId('collaboration-project-create-apply-group')).toBeNull()
     expect(get('collaboration-project-create-generation-status').textContent).toBe('')
     expect(editor.textContent).toBe(instructions)
     expect(get<HTMLButtonElement>('collaboration-project-create-generate-group').disabled).toBe(
@@ -268,17 +235,15 @@ it.each(['zh-CN', 'en'] as const)(
 
 it('locates an invalid repository even when advanced settings were collapsed', async () => {
   const create = vi.fn()
-  await act(async () =>
-    root.render(
-      <ProjectCreateDialog
-        targets={[{ location: 'cloud', create }]}
-        defaultLocation="cloud"
-        labels={projectCreateLabels.en}
-        allowDingTalkAITable={false}
-        onClose={vi.fn()}
-        onCreated={vi.fn()}
-      />
-    )
+  await view.render(
+    <ProjectCreateDialog
+      targets={[{ location: 'cloud', create }]}
+      defaultLocation="cloud"
+      labels={projectCreateLabels.en}
+      allowDingTalkAITable={false}
+      onClose={vi.fn()}
+      onCreated={vi.fn()}
+    />
   )
   await changeName('Keep the project draft')
   await click('collaboration-project-create-advanced')
@@ -306,20 +271,18 @@ it.each(['zh-CN', 'en'] as const)(
   'associates %s name validation with its field and respects storage limits',
   async locale => {
     const create = vi.fn()
-    await act(async () =>
-      root.render(
-        <ProjectCreateDialog
-          targets={[
-            { location: 'cloud', create },
-            { location: 'local', create },
-          ]}
-          defaultLocation="cloud"
-          labels={projectCreateLabels[locale]}
-          allowDingTalkAITable={false}
-          onClose={vi.fn()}
-          onCreated={vi.fn()}
-        />
-      )
+    await view.render(
+      <ProjectCreateDialog
+        targets={[
+          { location: 'cloud', create },
+          { location: 'local', create },
+        ]}
+        defaultLocation="cloud"
+        labels={projectCreateLabels[locale]}
+        allowDingTalkAITable={false}
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+      />
     )
     const input = get<HTMLInputElement>('cloud-project-name')
     await changeName('x'.repeat(101))
@@ -346,18 +309,16 @@ it.each(['zh-CN', 'en'] as const)(
 it.each(['Escape', 'Escape on close', 'close', 'cancel'])(
   'protects a project draft when leaving through %s, then explicitly discards it',
   async action => {
-    const onClose = vi.fn(() => root.render(null))
-    await act(async () =>
-      root.render(
-        <ProjectCreateDialog
-          targets={[{ location: 'cloud', create: vi.fn() }]}
-          defaultLocation="cloud"
-          labels={projectCreateLabels['zh-CN']}
-          allowDingTalkAITable={false}
-          onClose={onClose}
-          onCreated={vi.fn()}
-        />
-      )
+    const onClose = vi.fn(() => view.root.render(null))
+    await view.render(
+      <ProjectCreateDialog
+        targets={[{ location: 'cloud', create: vi.fn() }]}
+        defaultLocation="cloud"
+        labels={projectCreateLabels['zh-CN']}
+        allowDingTalkAITable={false}
+        onClose={onClose}
+        onCreated={vi.fn()}
+      />
     )
     const name = get<HTMLInputElement>('cloud-project-name')
     await act(async () => {
@@ -406,9 +367,7 @@ it.each(['Escape', 'Escape on close', 'close', 'cancel'])(
         })
       )
     )
-    expect(
-      document.querySelector('[data-testid="collaboration-project-create-discard"]')
-    ).toBeNull()
+    expect(queryByTestId('collaboration-project-create-discard')).toBeNull()
     expect(name.closest('form')?.hidden).toBe(false)
     expect(name.value).toBe('Keep my draft')
     expect(onClose).not.toHaveBeenCalled()
@@ -419,17 +378,15 @@ it.each(['Escape', 'Escape on close', 'close', 'cancel'])(
 )
 
 it('explains an incomplete task source while advanced settings are collapsed', async () => {
-  await act(async () =>
-    root.render(
-      <ProjectCreateDialog
-        targets={[{ location: 'cloud', create: vi.fn() }]}
-        defaultLocation="cloud"
-        labels={projectCreateLabels.en}
-        allowDingTalkAITable={false}
-        onClose={vi.fn()}
-        onCreated={vi.fn()}
-      />
-    )
+  await view.render(
+    <ProjectCreateDialog
+      targets={[{ location: 'cloud', create: vi.fn() }]}
+      defaultLocation="cloud"
+      labels={projectCreateLabels.en}
+      allowDingTalkAITable={false}
+      onClose={vi.fn()}
+      onCreated={vi.fn()}
+    />
   )
   await click('collaboration-project-create-advanced')
   await click('cloud-project-task-provider-github')
@@ -455,26 +412,24 @@ it.each([false, true])(
       owner_name: 'Me',
       status: 'available',
     }))
-    await act(async () =>
-      root.render(
-        <ProjectCreateDialog
-          targets={[{ location: 'cloud', create: vi.fn() }]}
-          defaultLocation="cloud"
-          labels={projectCreateLabels['zh-CN']}
-          allowDingTalkAITable={false}
-          onClose={onClose}
-          onCreated={vi.fn()}
-          resourceSetup={{
-            location: 'cloud',
-            currentUser: { id: 1, name: 'Me' },
-            members: [],
-            agents,
-            groups: [],
-            configure: vi.fn(),
-            generateCollaborationGroupDraft: vi.fn(),
-          }}
-        />
-      )
+    await view.render(
+      <ProjectCreateDialog
+        targets={[{ location: 'cloud', create: vi.fn() }]}
+        defaultLocation="cloud"
+        labels={projectCreateLabels['zh-CN']}
+        allowDingTalkAITable={false}
+        onClose={onClose}
+        onCreated={vi.fn()}
+        resourceSetup={{
+          location: 'cloud',
+          currentUser: { id: 1, name: 'Me' },
+          members: [],
+          agents,
+          groups: [],
+          configure: vi.fn(),
+          generateCollaborationGroupDraft: vi.fn(),
+        }}
+      />
     )
     for (const agent of agents) {
       await click('collaboration-project-create-add-collaborator')
@@ -517,7 +472,7 @@ it.each([false, true])(
           })
         )
       })
-      expect(document.querySelector('[data-testid="model-selector-menu"]')).toBeNull()
+      expect(queryByTestId('model-selector-menu')).toBeNull()
       expect(status.getAttribute('role')).toBe('status')
       expect(status.getAttribute('aria-live')).toBe('polite')
       expect(get('collaboration-project-create-model-picker')).toBe(configuration)
@@ -535,9 +490,7 @@ it.each([false, true])(
       )
     )
     expect(onClose).not.toHaveBeenCalled()
-    expect(
-      document.querySelector('[data-testid="collaboration-project-create-model-picker"]')
-    ).toBeNull()
+    expect(queryByTestId('collaboration-project-create-model-picker')).toBeNull()
     expect(get('cloud-project-name').closest('form')?.hidden).toBe(false)
     expect(document.activeElement).toBe(opener)
     expect(document.querySelector('button[aria-label="取消 one"]')).toBeTruthy()
@@ -549,18 +502,16 @@ it('contains keyboard focus, respects a child dialog and restores the opener on 
   const opener = document.createElement('button')
   document.body.append(opener)
   opener.focus()
-  const onClose = vi.fn(() => root.render(null))
-  await act(async () =>
-    root.render(
-      <ProjectCreateDialog
-        targets={[{ location: 'cloud', create: vi.fn() }]}
-        defaultLocation="cloud"
-        labels={projectCreateLabels['zh-CN']}
-        allowDingTalkAITable={false}
-        onClose={onClose}
-        onCreated={vi.fn()}
-      />
-    )
+  const onClose = vi.fn(() => view.root.render(null))
+  await view.render(
+    <ProjectCreateDialog
+      targets={[{ location: 'cloud', create: vi.fn() }]}
+      defaultLocation="cloud"
+      labels={projectCreateLabels['zh-CN']}
+      allowDingTalkAITable={false}
+      onClose={onClose}
+      onCreated={vi.fn()}
+    />
   )
   expect(document.activeElement).toBe(get('cloud-project-name'))
   const close = get('collaboration-project-create-close')
@@ -639,17 +590,15 @@ it.each(['zh-CN', 'en'] as const)(
     const labels = projectCreateLabels[locale]
     const create = vi.fn(async () => ({ id: 'created' }) as CollaborationProject)
     const onClose = vi.fn()
-    await act(async () =>
-      root.render(
-        <ProjectCreateDialog
-          targets={[{ location: 'cloud', create }]}
-          defaultLocation="cloud"
-          labels={labels}
-          allowDingTalkAITable={false}
-          onClose={onClose}
-          onCreated={vi.fn()}
-        />
-      )
+    await view.render(
+      <ProjectCreateDialog
+        targets={[{ location: 'cloud', create }]}
+        defaultLocation="cloud"
+        labels={labels}
+        allowDingTalkAITable={false}
+        onClose={onClose}
+        onCreated={vi.fn()}
+      />
     )
 
     const dialog = get('collaboration-project-create-dialog')

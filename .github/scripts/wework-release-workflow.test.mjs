@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -592,4 +599,50 @@ test("dry runs certify security boundaries and x64 identities before any publica
   assert.ok(steps.indexOf(download) < steps.indexOf(mirror));
   assert.ok(steps.indexOf(mirror) < steps.indexOf(upload));
   assert.doesNotMatch(jobs["aggregate-upgrades"].if, /publish_release/);
+});
+
+test("only historical tags with changed workflows need workflow write access", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "wework-tag-scope-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", args, { cwd: root });
+  git("init", "-q", "-b", "main");
+  git("remote", "add", "origin", ".");
+  git("config", "user.name", "Release test");
+  git("config", "user.email", "test@example.invalid");
+  const copy = (path) => {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    cpSync(new URL("../../" + path, import.meta.url), join(root, path));
+    git("add", path);
+    git("commit", "-qm", path);
+  };
+  copy(".github/scripts/check-release-tag-revision.sh");
+  git("branch", "candidate");
+  copy("AGENTS.md");
+  git("branch", "ordinary");
+  copy(".github/workflows/wework-app.yml");
+  git("checkout", "-q", "--detach", "candidate");
+  const scope = jobs.publish.steps.find((step) => step.id === "release-scope");
+  const check = (branch) => {
+    execFileSync("bash", ["-c", scope.run], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        DEFAULT_BRANCH: branch,
+        GITHUB_REF: "refs/heads/" + branch,
+        RELEASE_TAG: "candidate-tag",
+        GITHUB_OUTPUT: "output",
+      },
+    });
+    return existsSync(join(root, "output"))
+      ? readFileSync(join(root, "output"), "utf8")
+      : "";
+  };
+  assert.equal(check("candidate"), "");
+  assert.equal(check("ordinary"), "");
+  assert.equal(check("main"), "historical=true\n");
+  rmSync(join(root, "output"));
+  git("tag", "candidate-tag");
+  assert.equal(check("main"), "");
 });

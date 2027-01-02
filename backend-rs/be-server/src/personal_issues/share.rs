@@ -525,7 +525,7 @@ pub(super) async fn redirect_shared_attachment(
     issue_id: &str,
     attachment_id: &str,
 ) -> Result<Redirect, FastApiError> {
-    let scope = crate::loop_tasks::item_access::IssueReadScope::load(mysql, issue_id)
+    let scope = crate::loop_tasks::item_access::IssueReadScope::load(mysql, issue_id, user.0.id)
         .await
         .map_err(internal)?
         .filter(|scope| scope.project_id.is_none())

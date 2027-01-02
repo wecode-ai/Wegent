@@ -151,7 +151,7 @@ async fn create_assistant_message(
     let role_device = stand_in_account::role_device(mysql, user_id, role)
         .await
         .map_err(internal)?
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Assistant role not found"))?;
+        .ok_or_else(|| FastApiError::not_found("Assistant role not found"))?;
     let device = resolve_device(
         mysql,
         user_id,
@@ -314,10 +314,7 @@ async fn ack_assistant_message(
     .await
     .map_err(internal)?;
     if !acknowledged {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Assistant message not found",
-        ));
+        return Err(FastApiError::not_found("Assistant message not found"));
     }
     Ok(json!({"acknowledged":true,"sequence":body.sequence}))
 }
@@ -346,8 +343,7 @@ fn validate_create(body: &CreateAssistantMessage) -> Result<(), FastApiError> {
         .as_deref()
         .is_some_and(|role| role != "@primary" && !stand_in_account::valid_role_id(role))
     {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Invalid personal assistant role ID",
         ));
     }
@@ -409,29 +405,23 @@ async fn resolve_device(
     let configured_provided = configured.is_some();
     let requested = resolve_device_route(mysql, user, requested).await?;
     if requested_provided && requested.is_none() {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Device not found or access denied",
-        ));
+        return Err(FastApiError::not_found("Device not found or access denied"));
     }
     let configured = resolve_device_route(mysql, user, configured).await?;
     match (requested, configured) {
         (Some(requested), Some(configured))
             if requested.runtime_device_id != configured.runtime_device_id =>
         {
-            Err(FastApiError::detail(
-                StatusCode::CONFLICT,
+            Err(FastApiError::conflict(
                 "deviceId does not match the assistant execution device",
             ))
         }
         (Some(requested), _) => Ok(requested),
         (None, Some(configured)) => Ok(configured),
-        (None, None) if configured_provided => Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
+        (None, None) if configured_provided => Err(FastApiError::not_found(
             "Assistant execution device not found or access denied",
         )),
-        (None, None) => Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        (None, None) => Err(FastApiError::unprocessable_entity(
             "Assistant execution device is not configured",
         )),
     }

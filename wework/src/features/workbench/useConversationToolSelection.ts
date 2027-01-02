@@ -4,15 +4,18 @@ import { useDOMEvent } from '@wegent/collaboration/dom-events'
 import {
   conversationProviderEvents,
   matchesProviderDevice,
+  notifyProviderModelsChanged,
   readProviderInventory,
   type ConversationProviderChange as ProviderChange,
 } from '@/features/model-settings/localModelSettings'
 import type { StandInExecutorApi } from '@/api/standIn'
+import { createInstallationCheck } from '@/lib/local-harness'
 import {
   conversationExecutionTool,
   conversationExecutionToolLabel,
   conversationExecutionTools,
   conversationPickerIds,
+  installationField,
   modelForNewChatToolSwitch,
   type ConversationExecutionTool,
   type ConversationToolInstance,
@@ -27,14 +30,26 @@ type ReadCatalog = StandInExecutorApi['catalog']
 
 // Panes share an immutable provider list per device snapshot, including lists
 // without App Key support. A refresh replaces the list and its index together.
-const appKeyIndexes = new WeakMap<ConversationToolInstance[], number>()
+const inventoryIndexes = new WeakMap<
+  ConversationToolInstance[],
+  { appIndex: number; installations: Map<string, number> }
+>()
 
-function appKeyIndex(instances: ConversationToolInstance[]) {
-  const cached = appKeyIndexes.get(instances)
-  if (cached !== undefined) return cached
-  const index = instances.findIndex(instance => instance.id === 'antigravity_app')
-  appKeyIndexes.set(instances, index)
-  return index
+function indexInventory(instances: ConversationToolInstance[]) {
+  const cached = inventoryIndexes.get(instances)
+  if (cached) return cached
+  const installations = new Map<string, number>()
+  let appIndex = -1
+  instances.forEach((instance, index) => {
+    if (instance.id === 'antigravity_app') appIndex = index
+    const field = installationField(instance)
+    if (field === 'available' || instance[field] !== undefined) {
+      installations.set(instance.id, index)
+    }
+  })
+  const indexed = { appIndex, installations }
+  inventoryIndexes.set(instances, indexed)
+  return indexed
 }
 
 export interface AntigravityBillingState {
@@ -50,15 +65,17 @@ export function deviceAntigravityBilling(
   if (!instances) return { known: false, useAppKey: false }
   return {
     known: true,
-    useAppKey: instances[appKeyIndex(instances)]?.use_for_new_chats === true,
+    useAppKey: instances[indexInventory(instances).appIndex]?.use_for_new_chats === true,
   }
 }
 
 function inventory(instances: ConversationToolInstance[], failed = false) {
-  const appIndex = appKeyIndex(instances)
+  const { appIndex, installations } = indexInventory(instances)
   return {
     instances,
     failed,
+    installationFailed: false,
+    installations,
     appIndex,
     useAppKey: instances[appIndex]?.use_for_new_chats,
     billingPending: false,
@@ -106,6 +123,51 @@ function createToolCatalog(deviceId: string | null | undefined, read: ReadCatalo
   )
   return {
     ...resource,
+    refreshInstallations: createInstallationCheck(async () => {
+      const snapshot = resource.getSnapshot()
+      const data = snapshot.data
+      if (
+        !read ||
+        !deviceId ||
+        !resource.hasSubscribers() ||
+        snapshot.status !== 'ready' ||
+        !data ||
+        data.failed
+      )
+        return
+      let probe: Awaited<ReturnType<ReadCatalog>> | undefined
+      try {
+        probe = await read(deviceId, {
+          inventoryOnly: true,
+          installationsOnly: true,
+        })
+      } catch (error) {
+        console.warn('Could not refresh installed execution tools', error)
+      }
+      if (resource.getSnapshot() !== snapshot || !resource.hasSubscribers()) return
+      const { installations, errors } = probe ?? {}
+      // A store error can leave valid native flags. Keep missing tools and verified billing intact.
+      const installationFailed = !installations || Boolean(errors?.length)
+      let updated: ConversationToolInstance[] | undefined
+      let modelsChanged = false
+      for (const [id, index] of data.installations) {
+        const instance = data.instances[index]
+        const key = installationField(instance)
+        const installed = installations?.[id]
+        if (typeof installed !== 'boolean' || installed === instance[key]) continue
+        updated ??= data.instances.slice()
+        updated[index] = { ...instance, [key]: installed }
+        if (key === 'available') modelsChanged = true
+      }
+      if (updated || data.installationFailed !== installationFailed) {
+        resource.update(() => ({
+          ...data,
+          instances: updated ?? data.instances,
+          installationFailed,
+        }))
+      }
+      if (modelsChanged) notifyProviderModelsChanged(deviceId)
+    }),
     refreshProviders(event: ProviderChange) {
       const { deviceId: local, useAppKey } = event.detail
       if (!matchesProviderDevice(deviceId, local) || processed.has(event)) return
@@ -163,6 +225,7 @@ function catalogForPane(device: string | null | undefined, read: ReadCatalog | u
   return {
     getSnapshot: () => resource.getSnapshot(),
     reload: () => resource.reload(),
+    refreshInstallations: () => resource.refreshInstallations(),
     refreshProviders: (event: ProviderChange) => resource.refreshProviders(event),
     subscribe(listener: () => void) {
       let devices = liveCatalogs.get(read)
@@ -205,34 +268,42 @@ export function useConversationToolCatalog(
   const reload = useCallback(() => {
     void resource.reload()
   }, [resource])
+  const inventoryFailed = snapshot.status === 'error' || snapshot.data?.failed === true
+  const installationFailed =
+    snapshot.status === 'ready' && snapshot.data?.installationFailed === true
+  const refreshInventory = useCallback(() => {
+    if (inventoryFailed) reload()
+    else void resource.refreshInstallations()
+  }, [inventoryFailed, reload, resource])
   useDOMEvent<ProviderChange>(conversationProviderEvents, 'change', resource.refreshProviders, {
     enabled,
   })
   // Bound panes keep both tools indexed. Only a new chat needs a merged picker.
+  const { instances: providers, appIndex = -1, useAppKey } = snapshot.data ?? {}
   const instances = useMemo(() => {
-    const data = snapshot.data
-    if (!data || !forNewChat || data.appIndex < 0) return data?.instances
-    const app = data.instances[data.appIndex]
-    if (app.use_for_new_chats === data.useAppKey) return data.instances
-    const updated = data.instances.slice()
-    updated[data.appIndex] = { ...app, use_for_new_chats: data.useAppKey }
+    if (!providers || !forNewChat || appIndex < 0) return providers
+    const app = providers[appIndex]
+    if (app.use_for_new_chats === useAppKey) return providers
+    const updated = providers.slice()
+    updated[appIndex] = { ...app, use_for_new_chats: useAppKey }
     return updated
-  }, [snapshot.data, forNewChat])
+  }, [providers, appIndex, useAppKey, forNewChat])
   const localBilling = enabled && deviceId && readCatalog ? catalogBilling(snapshot) : undefined
   return {
     instances,
     // Retain the last displayed mode while a refresh blocks sending.
-    useAppKey: localBilling === null ? snapshot.data?.useAppKey : localBilling,
+    useAppKey: localBilling === null ? useAppKey : localBilling,
     billingReady: localBilling !== null,
-    failed: snapshot.status === 'error' || snapshot.data?.failed === true,
-    reload,
-    refreshInventory: enabled && snapshot.status !== 'loading' ? reload : undefined,
+    failed: inventoryFailed || installationFailed,
+    reload: installationFailed ? refreshInventory : reload,
+    refreshInventory: enabled && snapshot.status !== 'loading' ? refreshInventory : undefined,
   }
 }
 
 export interface UseConversationToolSelectionOptions {
   enabled: boolean
   catalogEnabled: boolean
+  localDevice: boolean
   canSwitchTools: boolean
   scopeKey: string
   ownershipKey: string
@@ -268,6 +339,7 @@ export interface ConversationToolSelectionResult {
 export function useConversationToolSelection({
   enabled,
   catalogEnabled,
+  localDevice,
   canSwitchTools,
   scopeKey,
   ownershipKey,
@@ -362,15 +434,13 @@ export function useConversationToolSelection({
     },
     [modelToolId, onSelectModel, ownershipKey, scopeKey, selectedModel]
   )
-  const { failed: catalogFailed, reload: reloadCatalog } = catalog
+  const { refreshInventory, failed } = catalog
   const handleToolMenuOpenChange = useCallback(
     (open: boolean) => {
       setToolMenuOpen(open)
-      if (open && catalogFailed) {
-        reloadCatalog()
-      }
+      if (open && (localDevice || failed)) refreshInventory?.()
     },
-    [catalogFailed, reloadCatalog]
+    [failed, localDevice, refreshInventory]
   )
 
   return {
@@ -383,7 +453,7 @@ export function useConversationToolSelection({
     unavailableDraftTool,
     requiresToolSelection,
     showToolRequiredModelOverride,
-    catalogError: catalog.failed,
+    catalogError: catalog.failed && (canSwitchTools || !catalog.billingReady),
     retryCatalog: catalog.reload,
     models: filteredModels,
     selectedModel: filteredSelectedModel,

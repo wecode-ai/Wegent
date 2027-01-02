@@ -1,5 +1,4 @@
 import { WorkspaceTabCloseButton } from '@/components/common/WorkspaceTabCloseButton'
-import { WorkspaceTabContextMenu } from './WorkspaceTabContextMenu'
 import { useNamedWorkspaceTab } from './workspaceTabTitles'
 import {
   DEFAULT_AVAILABLE_KINDS,
@@ -289,7 +288,7 @@ export const WorkspaceTabStrip = memo(function WorkspaceTabStrip({
   const [cloudConnectionOpen, setCloudConnectionOpen] = useState(false)
   const openCloudConnection = useCallback(() => setCloudConnectionOpen(true), [])
   const agentAvailable = Boolean(cloud.isConnected && cloud.webUrl)
-  const assignmentCount = useContext(AssignmentCountContext)
+  const assignmentCount = useContext(AssignmentCountContext)?.count ?? null
   const issueAssignmentCount = unified ? null : assignmentCount
   const workspace = useWorkspaceTabs()
   const { display, selectTab, closeTab, restoreClosedTab, moveTab } = workspace
@@ -419,7 +418,6 @@ export const WorkspaceTabStrip = memo(function WorkspaceTabStrip({
 
   return (
     <>
-      <WorkspaceTabContextMenu />
       <div
         data-testid="workspace-tab-strip-container"
         className={cn('flex h-full min-w-0 flex-1 items-center px-2', className)}

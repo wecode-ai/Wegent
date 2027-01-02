@@ -28,9 +28,7 @@ impl Action {
         let version = body["version"]
             .as_i64()
             .filter(|v| *v >= 1)
-            .ok_or_else(|| {
-                FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid version")
-            })?;
+            .ok_or_else(|| FastApiError::unprocessable_entity("Invalid version"))?;
         Ok(Self::Move {
             path: checked_path(body)?,
             version,
@@ -81,10 +79,7 @@ async fn entries(
         .ok_or_else(cloud_file_not_found)?;
     if let Action::Move { version, path } = action {
         if root.version != *version {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
-                "Cloud file changed",
-            ));
+            return Err(FastApiError::conflict("Cloud file changed"));
         }
         if *path == root.path {
             return Ok(vec![]);
@@ -103,10 +98,7 @@ async fn entries(
             .await
             .map_err(internal_error)?;
         if restricted && !children.is_empty() {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
-                "Folder is not empty",
-            ));
+            return Err(FastApiError::conflict("Folder is not empty"));
         }
         rows.extend(children);
     }

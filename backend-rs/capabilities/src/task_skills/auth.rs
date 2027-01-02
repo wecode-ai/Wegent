@@ -111,10 +111,7 @@ impl brz_http_server::Authenticator<AuthenticatedUser> for crate::auth::AppAuthe
                 challenge: TASK_SKILLS_INVALID_API_KEY,
             } => crate::http_compat::FastApiError::unauthorized("Invalid or expired API key"),
             brz_http_server::AuthFailure::Internal | brz_http_server::AuthFailure::Unavailable => {
-                crate::http_compat::FastApiError::detail(
-                    brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
-                    "Internal server error",
-                )
+                crate::http_compat::FastApiError::internal_server_error("Internal server error")
             }
             _ => crate::http_compat::FastApiError::unauthorized("Could not validate credentials"),
         }
@@ -310,25 +307,13 @@ async fn verify_jwt_token_with_db<M: Mysql>(
     let Some(claims) = crate::auth::decode_session_claims(config, token) else {
         return Ok(None);
     };
-    let Some(user_name) = claims.username() else {
-        return Ok(None);
-    };
-    let user: Option<UserRow> = mysql
-        .fetch_optional(
-            &format!(
-                "SELECT {USER_COLUMNS} \
-                 FROM users \
-                 WHERE users.user_name = ? \
-                 LIMIT 1"
-            ),
-            (user_name,),
-        )
+    let user = crate::auth::session_identity_by_claims(mysql, &claims)
         .await
         .map_err(AuthError::dependency)?;
     Ok(user
         .filter(|user| user.is_active != 0)
         .map(|user| CurrentUser {
-            id: user.id,
+            id: i64::from(user.id),
             user_name: user.user_name,
         }))
 }

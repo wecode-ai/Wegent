@@ -17,7 +17,7 @@ use chrono::NaiveDateTime;
 use super::db::{PluginReleaseRow, PluginRow, UserRepository};
 use super::models::{MarketplaceItem, ReleaseItem, ReleaseListResponse};
 use super::service::{
-    MarketplaceItemInput, can_access_plugin, load_access_context, marketplace_item,
+    MarketplaceItemInput, ReleaseView, can_access_plugin, load_access_context, marketplace_item,
     plugin_device_rows, select_installed,
 };
 use crate::permissions::EntityResolvers;
@@ -82,7 +82,7 @@ where
         resolvers.external_types().map(ToOwned::to_owned).collect();
     Ok(marketplace_item(MarketplaceItemInput {
         plugin: &plugin,
-        release: &release,
+        release: ReleaseView::new(&plugin, &release),
         user_id: Some(user_id),
         device_id: device_filter,
         device_row: device_row.as_ref(),

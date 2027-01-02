@@ -2,12 +2,14 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! Shared SQL query capture and isolation helpers for Backend tests.
+//! Shared database doubles, query capture and isolation helpers for Backend tests.
 mod database_name;
 pub mod mysql_pool_server;
+mod mysql_read_stubs;
 
 pub mod mysql_rows;
 pub mod redis_lease;
+mod redis_stubs;
 
 pub use database_name::unique_database_name;
 

@@ -17,7 +17,6 @@
 //!
 //! The resolved category (`shared/utils/model_category.py`) is what
 //! `setup_chat_session` turns into the Task's `taskType`.
-use brz_http_server::StatusCode;
 use brz_mysql::Mysql;
 use serde_json::Value;
 
@@ -146,10 +145,9 @@ where
         None => resolve_requested_model(cache.mysql, user_id, namespace, model_id).await?,
     };
     let Some(model) = model else {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!("Model '{namespace}/{model_id}' not found"),
-        ));
+        return Err(FastApiError::bad_request(format!(
+            "Model '{namespace}/{model_id}' not found"
+        )));
     };
     Ok(Some(category_of(&model)))
 }
@@ -214,10 +212,9 @@ where
         _ => return Err(FastApiError::unhandled()),
     };
     if members.is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!("Team '{namespace}#{team_name}' has no members configured"),
-        ));
+        return Err(FastApiError::bad_request(format!(
+            "Team '{namespace}#{team_name}' has no members configured"
+        )));
     }
 
     let mut model_type = None;
@@ -238,10 +235,9 @@ where
             Some(_) => return Err(FastApiError::unhandled()),
         };
         if bot_name.is_empty() {
-            return Err(FastApiError::detail(
-                StatusCode::BAD_REQUEST,
-                format!("Team '{namespace}#{team_name}' has invalid bot reference"),
-            ));
+            return Err(FastApiError::bad_request(format!(
+                "Team '{namespace}#{team_name}' has invalid bot reference"
+            )));
         }
 
         // `kindReader.get_by_name_and_namespace`: the same cached read
@@ -273,24 +269,20 @@ where
         .map_err(dependency)?
         .map(kinds_row);
         let Some(bot) = bot else {
-            return Err(FastApiError::detail(
-                StatusCode::BAD_REQUEST,
-                format!("Bot '{bot_namespace}/{bot_name}' not found"),
-            ));
+            return Err(FastApiError::bad_request(format!(
+                "Bot '{bot_namespace}/{bot_name}' not found"
+            )));
         };
 
         // `Bot.model_validate(bot.json).spec.modelRef`: optional (a `None`
         // reference is the source's `400`), but a present reference's `name`
         // is required and `namespace` defaults to `default`.
         let invalid_model = || {
-            FastApiError::detail(
-                StatusCode::BAD_REQUEST,
-                format!(
-                    "Bot '{bot_namespace}/{bot_name}' does not have a valid model \
+            FastApiError::bad_request(format!(
+                "Bot '{bot_namespace}/{bot_name}' does not have a valid model \
                      configured. Please specify model_id in the request or configure \
                      modelRef for the bot."
-                ),
-            )
+            ))
         };
         let spec = &bot.json.0["spec"];
         if super::resolution::fixed_cloud_binding(spec).is_some() {
@@ -358,6 +350,7 @@ pub fn model_task_type(category: Option<&str>) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[test]
     fn category_prefers_the_top_level_model_type() {

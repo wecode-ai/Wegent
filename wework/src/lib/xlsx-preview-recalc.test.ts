@@ -349,9 +349,14 @@ describe('recalculateXlsxForPreview', () => {
 
   it('returns the original file and no counts when the rewritten package cannot be built', async () => {
     const source = await staleWorkbook(dataRows(row => `<f>B${row}-C${row}</f>`))
+    const generateAsync = JSZip.prototype.generateAsync
     const generate = vi
       .spyOn(JSZip.prototype, 'generateAsync')
-      .mockRejectedValueOnce(new Error('zip failed'))
+      .mockImplementationOnce(async function (this: JSZip, options, onUpdate) {
+        // Consume the pending Blob reads before simulating a failed archive write.
+        await generateAsync.call(this, options, onUpdate)
+        throw new Error('zip failed')
+      })
 
     try {
       const result = await recalculateXlsxForPreview(source)

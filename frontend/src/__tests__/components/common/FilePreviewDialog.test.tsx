@@ -14,22 +14,16 @@ jest.mock('@/apis/attachments', () => ({
   downloadAttachment: jest.fn(),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => {
-      const translations: Record<string, string> = {
-        'actions.close': 'Close',
-        'actions.download': 'Download',
-        'actions.exit_fullscreen': 'Exit fullscreen',
-        'actions.fullscreen': 'Fullscreen',
-        'actions.preview': 'Preview',
-        'attachment.html.source_mode': 'Source',
-      }
-
-      return translations[key] || key
-    },
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () =>
+  jest.requireActual('@/test/translations').translatedLabels({
+    'actions.close': 'Close',
+    'actions.download': 'Download',
+    'actions.exit_fullscreen': 'Exit fullscreen',
+    'actions.fullscreen': 'Fullscreen',
+    'actions.preview': 'Preview',
+    'attachment.html.source_mode': 'Source',
+  })
+)
 
 describe('FilePreviewDialog', () => {
   const defaultProps = {

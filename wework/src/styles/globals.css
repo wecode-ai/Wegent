@@ -183,6 +183,16 @@ body[data-collaboration-modal-open] {
   @apply px-1.5;
 }
 
+/* Keep the interactive tab strip above the dialog, including when the titlebar wraps. */
+.workspace-split-header {
+  anchor-name: --workspace-titlebar;
+}
+
+.workspace-split-header ~ .workspace-route-host .issue-create-overlay {
+  top: anchor(--workspace-titlebar bottom);
+  padding-top: var(--space-md);
+}
+
 /* Chromium can omit promoted sidebar overlays from the active dialog's backdrop filter. */
 [data-workspace-tab-content]:not([inert])
   [data-collaboration-workbench][data-collaboration-issue-create-open]:not([aria-hidden='true'])
@@ -310,6 +320,23 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   margin: 0 var(--app-view-inline-inset) var(--app-view-block-end-inset);
 }
 
+/* Fixed panels bypass the route's flex layout. Keep them clear of the status bar. */
+.workspace-shell[data-status-bar] {
+  --workbench-status-height: 2.75rem;
+
+  @screen md {
+    --workbench-status-height: 1.5rem;
+  }
+}
+
+.workbench-status-bar {
+  height: var(--workbench-status-height);
+}
+
+.workbench-bottom-overlay {
+  margin-bottom: var(--workbench-status-height, 0px);
+}
+
 .plugin-creator-context {
   color: color-mix(in srgb, rgb(var(--color-focus)) 80%, rgb(var(--color-text-primary)) 20%);
 }
@@ -326,26 +353,30 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   @apply min-w-0 px-0.5 leading-[18px];
 }
 
+.workspace-view-label {
+  @apply relative self-stretch content-center;
+}
+
 /* The route host owns the moving line across panel changes. */
 .workspace-view-indicator {
-  @apply pointer-events-none absolute z-popover hidden h-0.5;
+  @apply left-0 z-popover hidden w-px origin-left;
 }
 
 .workspace-route-host[data-view-sliding] > .workspace-view-indicator {
-  @apply flex justify-center;
+  display: block;
 }
 
-.workspace-view-indicator::after,
-.workspace-view-tab[aria-selected='true']::after {
-  @apply h-0.5 w-8 shrink-0 bg-sidebar-text-primary;
+.workspace-view-indicator,
+.workspace-view-tab[aria-selected='true'] > .workspace-view-label::after {
+  @apply pointer-events-none absolute h-0.5 bg-sidebar-text-primary;
+}
+
+.workspace-view-tab[aria-selected='true'] > .workspace-view-label::after {
+  @apply inset-x-0 bottom-0;
   content: '';
 }
 
-.workspace-view-tab[aria-selected='true']::after {
-  @apply pointer-events-none absolute bottom-0;
-}
-
-.workspace-route-host[data-view-sliding] .workspace-view-tab[aria-selected='true']::after {
+.workspace-route-host[data-view-sliding] .workspace-view-label::after {
   display: none;
 }
 
@@ -822,15 +853,12 @@ body[data-wework-panel-resizing] [data-testid='workspace-browser-frame'] {
   width: 100%;
 }
 
-.workbench-scrollbar-thumb,
-.project-board-scrollbar-thumb {
+.workbench-scrollbar-thumb {
   background-color: rgb(var(--color-scrollbar-thumb));
 }
 
 .workbench-scrollbar:hover .workbench-scrollbar-thumb,
-.workbench-scrollbar:active .workbench-scrollbar-thumb,
-.project-board-scrollbar:hover .project-board-scrollbar-thumb,
-.project-board-scrollbar:active .project-board-scrollbar-thumb {
+.workbench-scrollbar:active .workbench-scrollbar-thumb {
   background-color: rgb(var(--color-scrollbar-thumb-hover));
 }
 
@@ -1310,7 +1338,6 @@ button.plugin-operation-notice-dismiss svg {
 :where(html:not([data-input-modality='pointer'])) button.plugin-detail-action-primary:focus-visible,
 :where(html:not([data-input-modality='pointer']))
   button.plugin-detail-action-secondary:focus-visible,
-:where(html:not([data-input-modality='pointer'])) button.plugin-detail-action-menu:focus-visible,
 :where(html:not([data-input-modality='pointer'])) button.plugin-route-back-button:focus-visible {
   outline: 2px solid rgb(var(--color-focus) / 0.7);
   outline-offset: 2px;
@@ -1448,10 +1475,6 @@ button.plugin-installed-overflow-button:hover {
   font-size: var(--text-lg);
   font-weight: 500;
   line-height: 1;
-}
-
-[data-theme='dark'] .plugin-source-avatar-logo-invert-dark {
-  filter: invert(1);
 }
 
 .plugin-installed-overflow-preview-logo .plugin-source-avatar-initial {
@@ -1773,8 +1796,7 @@ button.plugin-installed-strip-item:focus-visible:not(:disabled) {
   pointer-events: none;
 }
 
-.plugin-detail-header-logo,
-.plugin-detail-prompt-logo {
+.plugin-detail-header-logo {
   display: grid;
   place-items: center;
   box-sizing: border-box;
@@ -1792,41 +1814,29 @@ button.plugin-installed-strip-item:focus-visible:not(:disabled) {
   padding: 7px;
 }
 
-.plugin-detail-prompt-logo {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  padding: 4px;
-}
-
-.plugin-detail-header-logo.plugin-logo-provided,
-.plugin-detail-prompt-logo.plugin-logo-provided {
+.plugin-detail-header-logo.plugin-logo-provided {
   border-color: rgb(var(--color-border) / 0.38);
   padding: 0;
 }
 
-[data-theme='dark'] .plugin-detail-header-logo.plugin-logo-provided,
-[data-theme='dark'] .plugin-detail-prompt-logo.plugin-logo-provided {
+[data-theme='dark'] .plugin-detail-header-logo.plugin-logo-provided {
   background-color: rgb(var(--color-bg-surface));
   border-color: rgb(var(--color-border) / 0.35);
   padding: 2px;
 }
 
-.plugin-detail-header-logo img,
-.plugin-detail-prompt-logo img {
+.plugin-detail-header-logo img {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: contain;
 }
 
-.plugin-detail-header-logo.plugin-logo-provided img,
-.plugin-detail-prompt-logo.plugin-logo-provided img {
+.plugin-detail-header-logo.plugin-logo-provided img {
   object-fit: cover;
 }
 
-[data-theme='dark'] .plugin-detail-header-logo.plugin-logo-provided img,
-[data-theme='dark'] .plugin-detail-prompt-logo.plugin-logo-provided img {
+[data-theme='dark'] .plugin-detail-header-logo.plugin-logo-provided img {
   object-fit: contain;
   border-radius: 10px;
 }
@@ -1921,30 +1931,6 @@ button.plugin-detail-action-secondary:hover:not(:disabled) {
 button.plugin-detail-action-secondary:disabled {
   cursor: not-allowed;
   opacity: 0.5;
-}
-
-button.plugin-detail-action-menu {
-  appearance: none;
-  -webkit-appearance: none;
-  display: grid;
-  width: 30px;
-  height: 30px;
-  flex-shrink: 0;
-  place-items: center;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  padding: 0;
-  font: inherit;
-  color: rgb(var(--color-text-secondary));
-  transition:
-    background-color 0.12s,
-    color 0.12s;
-}
-
-button.plugin-detail-action-menu:hover:not(:disabled) {
-  background-color: rgb(var(--color-bg-surface));
-  color: rgb(var(--color-text-primary));
 }
 
 button.plugin-route-back-button {
@@ -2403,21 +2389,6 @@ button.plugin-market-card-menu {
     transform 0.12s;
 }
 
-.workflow-react-flow {
-  --xy-controls-button-background-color-default: rgb(var(--color-bg-surface));
-  --xy-controls-button-background-color-hover-default: rgb(var(--color-muted));
-  --xy-controls-button-color-default: rgb(var(--color-text-secondary));
-  --xy-controls-button-color-hover-default: rgb(var(--color-text-primary));
-  --xy-controls-button-border-color-default: rgb(var(--color-border));
-  --xy-controls-box-shadow-default: none;
-}
-
-.workflow-react-flow .react-flow__controls {
-  overflow: hidden;
-  border: 1px solid rgb(var(--color-border));
-  border-radius: 8px;
-}
-
 button.plugin-market-card-menu:hover {
   background-color: var(--wework-plugin-menu-hover-bg, rgb(var(--color-muted)));
   color: var(--wework-plugin-menu-hover-text, rgb(var(--color-text-primary)));
@@ -2654,9 +2625,12 @@ button.plugin-market-card-menu:active {
   }
 }
 
+.workspace-shell {
+  --workspace-corner-radius: 12px;
+}
+
 /* Extend the rail color behind the rounded corner without moving the divider. */
 .workspace-rail-surface {
-  --workspace-corner-radius: 12px;
   box-shadow: var(--workspace-corner-radius) 0 rgb(var(--color-sidebar));
 }
 
@@ -2677,6 +2651,13 @@ button.plugin-market-card-menu:active {
   :is(.desktop-workbench-frame, .web-workbench-main) {
   border-radius: 0;
   box-shadow: -0.5px 0 rgb(var(--color-text-primary) / 8%);
+}
+
+.workspace-shell[data-status-bar]
+  > .workspace-split-header:has(> .workspace-rail-header:not([data-sidebar-collapsed]))
+  ~ .workspace-route-host
+  :is(.desktop-workbench-frame, .web-workbench-main) {
+  border-bottom-left-radius: var(--workspace-corner-radius);
 }
 
 /* The text travels within its native scroll range so manual input can take over anywhere. */

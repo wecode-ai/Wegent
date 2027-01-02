@@ -5,24 +5,14 @@
 'use client'
 
 import { useState, useMemo, useEffect } from 'react'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { useTranslation } from '@/hooks/useTranslation'
 import { useProjectContext } from '../contexts/projectContext'
 import { projectApis } from '@/apis/projects'
@@ -216,16 +206,11 @@ export function ProjectCreateDialog({
   return (
     <>
       <Dialog open={open} onOpenChange={handleClose}>
-        <DialogContent className="sm:max-w-[425px]">
-          <DialogHeader>
-            <DialogTitle>
-              {t(isWorkspaceMode ? 'workspaceCreate.title' : 'create.title')}
-            </DialogTitle>
-            <DialogDescription>
-              {t(isWorkspaceMode ? 'workspaceCreate.description' : 'create.description')}
-            </DialogDescription>
-          </DialogHeader>
-
+        <DialogPanel
+          className="sm:max-w-[425px]"
+          heading={t(isWorkspaceMode ? 'workspaceCreate.title' : 'create.title')}
+          description={t(isWorkspaceMode ? 'workspaceCreate.description' : 'create.description')}
+        >
           <div className="space-y-4 py-4">
             {isWorkspaceMode ? (
               <>
@@ -234,39 +219,36 @@ export function ProjectCreateDialog({
                   {onlineDevices.length === 0 ? (
                     <p className="text-sm text-destructive">{t('workspace.noOnlineDevices')}</p>
                   ) : (
-                    <Select
+                    <SelectField
                       value={deviceId}
                       onValueChange={handleDeviceChange}
                       disabled={isCreating}
+                      data-testid="workspace-device-select"
+                      placeholder={t('workspace.devicePlaceholder')}
                     >
-                      <SelectTrigger data-testid="workspace-device-select">
-                        <SelectValue placeholder={t('workspace.devicePlaceholder')} />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {onlineDevices.map(device => (
-                          <SelectItem key={device.device_id} value={device.device_id}>
-                            <span className="flex items-center gap-2">
-                              <span
-                                className={`inline-block w-2 h-2 rounded-full ${
-                                  device.status === 'online' ? 'bg-green-500' : 'bg-yellow-500'
-                                }`}
-                              />
-                              {device.name || device.device_id}
-                              {device.device_type === 'cloud' && (
-                                <span className="text-xs text-text-muted ml-1">
-                                  ({t('workspace.cloud')})
-                                </span>
-                              )}
-                              {device.device_type === 'remote' && (
-                                <span className="text-xs text-text-muted ml-1">
-                                  ({t('workspace.remote')})
-                                </span>
-                              )}
-                            </span>
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                      {onlineDevices.map(device => (
+                        <SelectItem key={device.device_id} value={device.device_id}>
+                          <span className="flex items-center gap-2">
+                            <span
+                              className={`inline-block w-2 h-2 rounded-full ${
+                                device.status === 'online' ? 'bg-green-500' : 'bg-yellow-500'
+                              }`}
+                            />
+                            {device.name || device.device_id}
+                            {device.device_type === 'cloud' && (
+                              <span className="text-xs text-text-muted ml-1">
+                                ({t('workspace.cloud')})
+                              </span>
+                            )}
+                            {device.device_type === 'remote' && (
+                              <span className="text-xs text-text-muted ml-1">
+                                ({t('workspace.remote')})
+                              </span>
+                            )}
+                          </span>
+                        </SelectItem>
+                      ))}
+                    </SelectField>
                   )}
                   {showDeviceVersionUnsupported && (
                     <p
@@ -377,7 +359,7 @@ export function ProjectCreateDialog({
                 : t(isWorkspaceMode ? 'workspaceCreate.submit' : 'create.submit')}
             </Button>
           </div>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
       <ProjectDirectoryPickerDialog
         open={directoryPickerOpen}

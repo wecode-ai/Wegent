@@ -23,16 +23,8 @@ import {
 import { Loader2, UploadIcon, FileIcon, AlertCircle, TagsIcon } from 'lucide-react'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import {
   Dialog,
   DialogContent,
@@ -692,22 +684,17 @@ const PublicSkillList: React.FC = () => {
       </Dialog>
 
       {/* Delete Confirmation Dialog */}
-      <AlertDialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('admin:public_skills.confirm.delete_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('admin:public_skills.confirm.delete_message', { name: selectedSkill?.name })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('admin:common.cancel')}</AlertDialogCancel>
-            <AlertDialogAction onClick={handleDeleteSkill} className="bg-error hover:bg-error/90">
-              {t('admin:common.delete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmationDialog
+        open={isDeleteDialogOpen}
+        onOpenChange={setIsDeleteDialogOpen}
+        title={t('admin:public_skills.confirm.delete_title')}
+        description={t('admin:public_skills.confirm.delete_message', { name: selectedSkill?.name })}
+      >
+        <AlertDialogCancel>{t('admin:common.cancel')}</AlertDialogCancel>
+        <AlertDialogAction onClick={handleDeleteSkill} className="bg-error hover:bg-error/90">
+          {t('admin:common.delete')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
 
       {/* View Content Dialog */}
       <Dialog open={isViewContentDialogOpen} onOpenChange={setIsViewContentDialogOpen}>

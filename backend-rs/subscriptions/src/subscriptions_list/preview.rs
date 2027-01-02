@@ -71,8 +71,7 @@ async fn confirm_preview(
 
     // `if preview_data.get("user_id") != current_user.id`.
     if preview.get("user_id").and_then(Value::as_i64) != Some(user_id) {
-        return Err(FastApiError::detail(
-            StatusCode::FORBIDDEN,
+        return Err(FastApiError::forbidden(
             "Not authorized to confirm this preview",
         ));
     }
@@ -104,14 +103,10 @@ pub(crate) async fn load_preview<R: Redis>(
         .await
         .map_err(preview_redis_error)?;
     let Some(data) = data else {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Preview not found or expired",
-        ));
+        return Err(FastApiError::not_found("Preview not found or expired"));
     };
-    serde_json::from_str(&data).map_err(|_| {
-        FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Invalid preview data")
-    })
+    serde_json::from_str(&data)
+        .map_err(|_| FastApiError::internal_server_error("Invalid preview data"))
 }
 
 /// Map a Redis failure the way the source's `except redis.ConnectionError`
@@ -128,10 +123,7 @@ fn preview_redis_error(error: RedisError) -> FastApiError {
 }
 
 fn service_unavailable() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Service temporarily unavailable",
-    )
+    FastApiError::service_unavailable("Service temporarily unavailable")
 }
 
 /// Rebuild `SubscriptionCreate(...)` from the stored preview payload.

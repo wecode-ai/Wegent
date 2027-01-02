@@ -67,12 +67,13 @@ export function useGroupPermissions({
   const canCreateInCurrentGroup =
     scope === 'group' && !!groupName && !!groupRoleMap && isManager(groupRoleMap.get(groupName))
 
-  const canCreateInAnyGroup = !!groupRoleMap && Array.from(groupRoleMap.values()).some(isManager)
-
   return {
     canEditGroupResource,
     canDeleteGroupResource,
     canCreateInCurrentGroup,
-    canCreateInAnyGroup,
+    get canCreateInAnyGroup() {
+      if (groupRoleMap) for (const role of groupRoleMap.values()) if (isManager(role)) return true
+      return false
+    },
   }
 }

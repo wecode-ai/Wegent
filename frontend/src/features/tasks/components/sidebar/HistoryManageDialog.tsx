@@ -23,13 +23,8 @@ import {
   Workflow,
   AlertTriangle,
 } from 'lucide-react'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -407,9 +402,10 @@ export default function HistoryManageDialog({
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogContent className="sm:max-w-[600px] max-h-[80vh] flex flex-col">
-          <DialogHeader className="flex-shrink-0">
-            <DialogTitle className="flex items-center justify-between">
+        <DialogPanel
+          className="sm:max-w-[600px] max-h-[80vh] flex flex-col"
+          heading={
+            <>
               <span>{t('history:title')}</span>
               {filteredTasks.length > 0 && (
                 <Button
@@ -424,10 +420,13 @@ export default function HistoryManageDialog({
                   {t('history:actions.clear_all')}
                 </Button>
               )}
-            </DialogTitle>
-            <DialogDescription className="sr-only">{t('history:description')}</DialogDescription>
-          </DialogHeader>
-
+            </>
+          }
+          headerClassName="flex-shrink-0"
+          headingClassName="flex items-center justify-between"
+          description={t('history:description')}
+          descriptionClassName="sr-only"
+        >
           {/* Filter buttons */}
           <div className="flex items-center gap-2 flex-wrap py-2 border-b border-border">
             <span className="text-xs text-text-muted mr-1">{t('history:filters.all')}:</span>
@@ -629,7 +628,7 @@ export default function HistoryManageDialog({
               </p>
             </div>
           )}
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       {/* Selected tasks confirmation dialog */}

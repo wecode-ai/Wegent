@@ -38,7 +38,9 @@ export function createLocalProjectChatClient(
     projectId,
     taskId,
     _afterSequence,
-    onMessage
+    onMessage,
+    _onChunk,
+    subscriptionOptions
   ) => {
     let stopped = false
     let inFlight = false
@@ -53,6 +55,11 @@ export function createLocalProjectChatClient(
           project_id: projectId,
           task_id: taskId,
           after_sequence: 0,
+          ...(subscriptionOptions?.previewMessageIds
+            ? { message_ids: subscriptionOptions.previewMessageIds }
+            : subscriptionOptions?.latestLimit
+              ? { latest_limit: subscriptionOptions.latestLimit }
+              : {}),
         })
         for (const record of records) {
           const message = commentToMessage(record, viewerUserIds)

@@ -41,7 +41,7 @@ pub(crate) async fn load_messages(
     task_id: Option<&str>,
     after_sequence: i64,
     limit: i64,
-    message_id: Option<&str>,
+    message_ids: Option<&[String]>,
 ) -> Result<Vec<Value>, Value> {
     let page = if after_sequence > 0 {
         HistoryPage::After {
@@ -52,7 +52,7 @@ pub(crate) async fn load_messages(
         HistoryPage::Latest { limit }
     };
     let mut query = mysql;
-    let rows = fetch_history(&mut query, project_id, task_id, message_id, page)
+    let rows = fetch_history(&mut query, project_id, task_id, message_ids, page)
         .await
         .map_err(|error| {
             tracing::error!(%error, project_id, "project chat message read failed");
@@ -72,7 +72,7 @@ pub(crate) async fn fetch_history(
     query: &mut impl MysqlExecutor,
     project_id: &str,
     task_id: Option<&str>,
-    message_id: Option<&str>,
+    message_ids: Option<&[String]>,
     page: HistoryPage,
 ) -> brz_mysql::MysqlResult<Vec<MessageRow>> {
     let mut args = vec![StatementArg::Str(project_id.to_owned())];
@@ -82,11 +82,14 @@ pub(crate) async fn fetch_history(
     } else {
         "(task_id IS NULL OR task_id = '')"
     };
-    let message_filter = if let Some(message_id) = message_id {
-        args.push(StatementArg::Str(message_id.to_owned()));
-        " AND message_id = ?"
+    let message_filter = if let Some(ids) = message_ids {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        args.extend(ids.iter().cloned().map(StatementArg::Str));
+        format!(" AND message_id IN ({})", vec!["?"; ids.len()].join(","))
     } else {
-        ""
+        String::new()
     };
     let page_filter = match page {
         HistoryPage::All => " ORDER BY id ASC",
@@ -625,6 +628,20 @@ pub(crate) async fn verify_source_resolution(mysql: &impl brz_mysql::Mysql) -> a
             .execute(INSERT_MESSAGE_SQL, insert_message_args(&message))
             .await?;
     }
+    let batch = load_messages(
+        mysql,
+        99,
+        "timestamp-project",
+        Some("timestamp-issue"),
+        0,
+        2,
+        Some(&["newer-source".into(), "first-source".into()]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(batch.len(), 2);
+    assert_eq!(batch[0]["messageId"], "first-source");
+    assert_eq!(batch[1]["messageId"], "newer-source");
     let messages = load_messages(
         mysql,
         99,
@@ -632,7 +649,7 @@ pub(crate) async fn verify_source_resolution(mysql: &impl brz_mysql::Mysql) -> a
         Some("timestamp-issue"),
         0,
         1,
-        Some("first-source"),
+        Some(&["first-source".into()]),
     )
     .await
     .unwrap();
@@ -657,7 +674,7 @@ pub(crate) async fn verify_source_resolution(mysql: &impl brz_mysql::Mysql) -> a
             Some("another-issue"),
             0,
             1,
-            Some("first-source")
+            Some(&["first-source".into()])
         )
         .await
         .unwrap()
@@ -671,7 +688,7 @@ pub(crate) async fn verify_source_resolution(mysql: &impl brz_mysql::Mysql) -> a
         Some("timestamp-issue"),
         0,
         1,
-        Some("first-source"),
+        Some(&["first-source".into()]),
     )
     .await
     .unwrap();

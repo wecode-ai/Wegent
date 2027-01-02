@@ -780,15 +780,30 @@ export function createHybridWorkbenchServices(
   ) => runtimeApi(address.deviceId, getCloudRuntimeApi)
   // A restored conversation can send before the device catalog has loaded.
   // Routing needs only the IPC identity, never the optional worktree capabilities.
-  const discoverLocalRuntime = () =>
+  const discoverLocalRuntime = (signal?: AbortSignal) =>
     identityRequests.get(
       'runtime',
       async () => {
         const previous = rememberedLocalDevices
         const device = await localServices.getLocalRuntimeDevice()
-        if (rememberedLocalDevices === previous) rememberLocalDevices([device])
+        if (rememberedLocalDevices !== previous) return rememberedLocalDevices
+        // A status read does not probe worktrees. Keep the current executor's full capabilities.
+        const known = previous[0]
+        if (
+          known?.runtime_features?.worktrees &&
+          known.device_id === device.device_id &&
+          known.runtime_instance_id === device.runtime_instance_id
+        ) {
+          device.runtime_features = {
+            ...(device.runtime_features ?? { schemaVersion: 1 }),
+            worktrees: known.runtime_features.worktrees,
+          }
+        }
+        rememberLocalDevices([device])
+        return rememberedLocalDevices
       },
-      'in-flight'
+      'in-flight',
+      signal
     )
   const runtimeApiForMessage = async ({ address, origin }: RuntimeSendRequest) => {
     const api = localDeviceIds.has(address.deviceId)
@@ -808,7 +823,8 @@ export function createHybridWorkbenchServices(
     rememberLocalDevices(devices)
     return devices
   }
-  const listLocalDevices = (signal?: AbortSignal) => {
+  const listLocalDevices = (signal?: AbortSignal, includeWorktreeCapabilities = true) => {
+    if (!includeWorktreeCapabilities) return discoverLocalRuntime(signal)
     if (signal) return fetchLocalDevices(signal)
     // Concurrent route misses should share the live device and capability read.
     unscopedLocalDevicesRequest ??= fetchLocalDevices().finally(() => {
@@ -824,7 +840,7 @@ export function createHybridWorkbenchServices(
       ...(deletedDeviceIds && deletedDeviceIds.length > 0 ? { deletedDeviceIds } : {}),
     }
     const [local, cloud] = await Promise.allSettled([
-      rememberedLocalDevices.length === 0 ? listLocalDevices(signal) : rememberedLocalDevices,
+      rememberedLocalDevices.length === 0 ? discoverLocalRuntime(signal) : rememberedLocalDevices,
       Object.keys(deviceRequestOptions).length > 0
         ? cloudServices.deviceApi.listDevices(deviceRequestOptions)
         : cloudServices.deviceApi.listDevices(),
@@ -980,8 +996,6 @@ export function createHybridWorkbenchServices(
     }
     return mutate(await runtimeApiForDevice(deviceId))
   }
-  const listKnownDevices = async (signal?: AbortSignal) =>
-    mergeKnownDevices(await listLocalDevices(signal), rememberedCloudDevices)
   const resolveRegisteredCloudDevice = async (deviceId: string): Promise<DeviceInfo | null> =>
     rememberedCloudDevices.find(device => device.device_id === deviceId) ??
     (await listCloudDevices()).find(device => device.device_id === deviceId) ??
@@ -1094,8 +1108,11 @@ export function createHybridWorkbenchServices(
 
   const hybridDeviceApi: WorkbenchServices['deviceApi'] = {
     async listDevices(requestOptions) {
-      const devices = await listKnownDevices(requestOptions?.signal)
-      return devices as Awaited<ReturnType<WorkbenchServices['deviceApi']['listDevices']>>
+      const local = await listLocalDevices(
+        requestOptions?.signal,
+        requestOptions?.includeWorktreeCapabilities
+      )
+      return mergeKnownDevices(local, rememberedCloudDevices)
     },
     async getRuntimeSettings(deviceId) {
       if (!isLocalDeviceId(deviceId)) {
@@ -1236,7 +1253,10 @@ export function createHybridWorkbenchServices(
   const projectSpaceDeviceApi: WorkbenchServices['deviceApi'] = {
     ...hybridDeviceApi,
     async listDevices(requestOptions) {
-      const localDevices = await listLocalDevices(requestOptions?.signal)
+      const localDevices = await listLocalDevices(
+        requestOptions?.signal,
+        requestOptions?.includeWorktreeCapabilities
+      )
       let cloudDevices: DeviceInfo[] = []
       try {
         cloudDevices = await listCloudDevices(requestOptions?.signal)
@@ -1841,7 +1861,12 @@ export function createHybridWorkbenchServices(
   const cloudProjectSpaceApi = createCloudProjectSpaceApi(cloudServices.deliveryApi!)
   const localProjectSpaceDetailServices = localProjectServices.projectSpaceDetailServices?.local
   const projectPluginApi: NonNullable<WorkbenchServices['pluginApi']> = {
-    async listPlugins(deviceId: string) {
+    async listPlugins(deviceId, source) {
+      if (source) {
+        const services = source === 'local' ? localServices : cloudServices
+        const plugins = await services.pluginApi?.listPlugins(deviceId)
+        return (plugins ?? []).map(plugin => ({ ...plugin, catalogSource: source }))
+      }
       const cloudPlugins = (
         await cloudServices.pluginApi?.listPlugins(deviceId).catch(() => [])
       )?.map(plugin => ({ ...plugin, catalogSource: 'cloud' as const }))

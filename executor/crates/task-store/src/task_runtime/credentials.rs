@@ -7,6 +7,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
+use wegent_protocol::JsonFields;
 
 use aes_gcm::{
     aead::{Aead, AeadCore, KeyInit, OsRng, Payload},
@@ -110,8 +111,7 @@ pub fn decrypt_provider_credential(
     };
     require_credential_field(credential, "algorithm", CREDENTIAL_ALGORITHM)?;
     let version = credential
-        .get("version")
-        .and_then(Value::as_i64)
+        .get_i64("version")
         .ok_or_else(|| invalid("provider credential version is required"))?;
     if version != CREDENTIAL_VERSION {
         return Err(invalid("unsupported provider credential version"));
@@ -210,8 +210,7 @@ fn credential_context(
 ) -> Result<String, TaskRuntimeError> {
     if provider == TaskProviderKind::DingtalkAitable {
         let domain = provider_config
-            .get("domain")
-            .and_then(Value::as_str)
+            .get_str("domain")
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .unwrap_or("api.dingtalk.com");
@@ -227,8 +226,7 @@ fn credential_context(
     }
     let repository = required_config_string(provider_config, "repository")?;
     let domain = provider_config
-        .get("domain")
-        .and_then(Value::as_str)
+        .get_str("domain")
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or(match provider {

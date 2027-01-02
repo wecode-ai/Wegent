@@ -1,5 +1,4 @@
 //! Project-owned milestones use the existing unified node store.
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 use brz_mysql::{FromMysqlRow, Json, Mysql, MysqlTransaction};
 use serde::{Deserialize, Serialize};
@@ -35,10 +34,7 @@ impl MilestoneInput {
             || !valid_date
             || self.version.is_some_and(|version| version < 1)
         {
-            return Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Invalid milestone",
-            ));
+            return Err(FastApiError::unprocessable_entity("Invalid milestone"));
         }
         Ok(())
     }
@@ -59,20 +55,13 @@ struct Milestone {
 }
 
 fn decode<T: serde::de::DeserializeOwned>(body: Value) -> Result<T, FastApiError> {
-    serde_json::from_value(body).map_err(|_| {
-        FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid milestone request",
-        )
-    })
+    serde_json::from_value(body)
+        .map_err(|_| FastApiError::unprocessable_entity("Invalid milestone request"))
 }
 
 fn internal(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "milestone storage failed");
-    FastApiError::detail(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Milestone operation failed",
-    )
+    FastApiError::internal_server_error("Milestone operation failed")
 }
 
 #[derive(Debug)]
@@ -92,10 +81,7 @@ async fn authorize<M: Mysql>(
         .await
         .map_err(internal)?
     else {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Cloud project not found",
-        ));
+        return Err(FastApiError::not_found("Cloud project not found"));
     };
     if !cloud_projects::members::has_permission(role, if write { "Maintainer" } else { "Viewer" }) {
         return Err(FastApiError::forbidden("Insufficient permission"));
@@ -107,8 +93,7 @@ async fn authorize<M: Mysql>(
         .and_then(|m| m.task_provider.as_deref())
         .unwrap_or("backend");
     if !matches!(provider, "local" | "backend") {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Milestones require internally stored Issues",
         ));
     }
@@ -237,10 +222,8 @@ async fn create_milestone(
     let project_id = access.project_id.as_str();
     let id = format!(
         "ms-{}",
-        crate::wework_auth_tokens::uuid4_hex().map_err(|_| FastApiError::detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Cannot create milestone ID"
-        ))?
+        crate::wework_auth_tokens::uuid4_hex()
+            .map_err(|_| FastApiError::internal_server_error("Cannot create milestone ID"))?
     );
     mysql
         .with_transaction(async |tx| {
@@ -277,15 +260,14 @@ async fn update_milestone(
     input.validate()?;
     let access = authorize(mysql, project_id, user.id, true).await?;
     let project_id = access.project_id.as_str();
-    let version = input.version.ok_or_else(|| {
-        FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "version is required")
-    })?;
+    let version = input
+        .version
+        .ok_or_else(|| FastApiError::unprocessable_entity("version is required"))?;
     mysql.with_transaction(async |tx| {
         let result = tx.execute("UPDATE loop_items SET title=?,description=?,status=?,metadata=?,version=version+1,updated_at=UTC_TIMESTAMP() WHERE id=? AND cloud_project_id=? AND resource_type='milestone' AND (deleted_at IS NULL OR deleted_at IN ('1970-01-01 00:00:00','1970-01-01 00:00:01')) AND version=?",
             (input.title.trim(), input.description.as_str(), input.state.as_str(), Json(json!({"due_on":input.due_on})), milestone_id, project_id, version)).await?;
         if result.rows_affected != 1 {
-            return Ok(Err(FastApiError::detail(
-                StatusCode::CONFLICT,
+            return Ok(Err(FastApiError::conflict(
                 "Milestone changed; refresh and try again",
             )));
         }
@@ -308,8 +290,7 @@ async fn delete_milestone(
 ) -> Result<Value, FastApiError> {
     let input: DeleteInput = decode(body)?;
     if input.version < 1 {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Invalid milestone version",
         ));
     }
@@ -322,8 +303,7 @@ async fn delete_milestone(
         Ok(true)
     }).await.map_err(internal)?;
     if !changed {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Milestone changed; refresh and try again",
         ));
     }
@@ -333,6 +313,7 @@ async fn delete_milestone(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[tokio::test]
     #[ignore = "requires disposable loopback MySQL; invoked by Backend Rust CI"]

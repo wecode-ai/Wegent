@@ -194,10 +194,8 @@ describe('ProjectRuntimeSettings', () => {
 
 it.each(['project', 'api'] as const)('ignores a pending catalog after switching %s', async kind => {
   const api = await render({ defaultId: profile.id })
-  let finish!: (catalog: WorkspaceAutomationExecutionCatalog) => void
-  const pending = new Promise<WorkspaceAutomationExecutionCatalog>(resolve => {
-    finish = resolve
-  })
+  const { promise: pending, resolve: finish } =
+    Promise.withResolvers<WorkspaceAutomationExecutionCatalog>()
   const oldApi =
     kind === 'api'
       ? {

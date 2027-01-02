@@ -1,10 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{
-    DispatchResources, ExecutionRequest, FastApiError, StatusCode, background,
-    persist_build_failure,
-};
+use super::{DispatchResources, ExecutionRequest, FastApiError, background, persist_build_failure};
 use crate::responses::dispatch::DefaultDispatchJob;
 use std::sync::Arc;
 
@@ -24,7 +21,7 @@ pub(super) async fn validate_response_mode(
             Some("streaming_not_supported"),
         )
         .await;
-        return Err(FastApiError::detail(StatusCode::BAD_REQUEST, message));
+        return Err(FastApiError::bad_request(message));
     }
     Ok(())
 }

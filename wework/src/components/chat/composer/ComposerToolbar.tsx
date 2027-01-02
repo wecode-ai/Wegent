@@ -1,7 +1,15 @@
 import type { WorkbenchModelPicker } from '@/components/layout/WorkbenchHarnessSelector'
 import { ComposerToolbar as SharedComposerToolbar } from '@wegent/collaboration/composer'
 
-import { useCallback, useState, type ComponentProps, type ReactNode } from 'react'
+import { ComposerAvailabilityContext } from './composerAvailability'
+import {
+  useCallback,
+  useContext,
+  useImperativeHandle,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from 'react'
 
 import type { ComposerSubmitOptions } from './ComposerTextarea'
 import type { ComposerFollowUpBehavior } from './composerTextareaTypes'
@@ -15,10 +23,7 @@ import { ContextUsageIndicator } from './ContextUsageIndicator'
 import { RuntimeTokenMetricsIndicator } from './RuntimeTokenMetricsIndicator'
 import { useAppPreferencesState } from '@/features/app-preferences/useAppPreferencesState'
 import { ModelSelector } from './ModelSelector'
-import type {
-  ModelSelectorCloseReason,
-  ParallelModelSelection,
-} from '@wegent/collaboration/controls/model-selector-types'
+import type { ModelSelectorCloseReason } from '@wegent/collaboration/controls/model-selector-types'
 import { PluginPickerMenu } from './PluginPickerMenu'
 import { PopoutWorkspaceMenu } from './PopoutWorkspaceMenu'
 import { QuickPhraseMenu } from './QuickPhraseMenu'
@@ -48,7 +53,6 @@ interface ComposerToolbarProps extends Pick<
   activeModel?: UnifiedModel | null
   hasConversationContext?: boolean
   selectedModelOptions: ModelOptions
-  parallelSelection?: ParallelModelSelection
   modelSelectorOpenSignal?: number
   onModelSelectorOpenChange?: (open: boolean, closeReason?: ModelSelectorCloseReason) => void
   isModelSelectionReady: boolean
@@ -96,6 +100,9 @@ interface ComposerToolbarProps extends Pick<
 }
 
 export function ComposerToolbar(props: ComposerToolbarProps) {
+  const availability = useContext(ComposerAvailabilityContext)
+  const canSend = props.canSend && props.showSubmitButton !== false
+  useImperativeHandle(availability?.canSend.report, () => canSend, [canSend])
   const { t } = useTranslation('common')
   const appPreferences = useAppPreferencesState()
   const [voiceActivity, setVoiceActivity] = useState({

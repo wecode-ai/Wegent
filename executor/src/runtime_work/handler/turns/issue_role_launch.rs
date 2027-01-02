@@ -22,7 +22,9 @@ impl RuntimeWorkRpcHandler {
             _ = self.wait_for_issue_grant_cancellation(turn) => None,
             result = tokio::time::timeout(
                 ISSUE_ACCOUNT_GRANT_TIMEOUT,
-                self.verify_issue_role_handoff(turn, restoring, restore_permit),
+                super::super::dispatch::boxed_rpc(|| {
+                    self.verify_issue_role_handoff(turn, restoring, restore_permit)
+                }),
             ) => Some(result.unwrap_or_else(|_| Err(AppIpcError::new(
                 "cloud_unavailable", "Timed out verifying the original Issue",
             )))),

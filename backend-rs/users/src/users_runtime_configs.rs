@@ -16,7 +16,6 @@ use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Json, Mysql};
 use serde::{Deserialize, Serialize};
 
@@ -156,10 +155,9 @@ pub fn execution_config_from_documents(
 fn normalize_runtime(runtime: &str) -> Result<String, FastApiError> {
     let normalized = runtime.trim().to_lowercase();
     if runtime_auth_file(&normalized).is_none() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!("Unsupported runtime: {runtime}"),
-        ));
+        return Err(FastApiError::bad_request(format!(
+            "Unsupported runtime: {runtime}"
+        )));
     }
     Ok(normalized)
 }
@@ -247,6 +245,21 @@ impl HeartbeatAuth {
             .transpose()
             .map(Option::flatten)
     }
+}
+
+/// Check the read pool for a candidate without loading any credentials.
+pub async fn has_heartbeat_config<M: Mysql>(
+    mysql: &M,
+    user_id: i64,
+) -> brz_mysql::MysqlResult<bool> {
+    let candidate: Option<i64> = mysql
+        .fetch_optional(
+            "SELECT 1 FROM kinds WHERE user_id = ? AND kind = ? AND namespace = ? \
+             AND name = ? AND is_active IS true LIMIT 1",
+            (user_id, RUNTIME_CONFIG_KIND, CONFIG_NAMESPACE, "codex"),
+        )
+        .await?;
+    Ok(candidate.is_some())
 }
 
 /// Read the opt-in and credential from the same snapshot, preserving the
@@ -530,6 +543,7 @@ fn mask_proxy_url(proxy_url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     /// Build a `kinds_json` column from a JSON document text.
     fn document(json: &str) -> KindDocumentRow {

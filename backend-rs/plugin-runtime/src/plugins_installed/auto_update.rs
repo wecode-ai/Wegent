@@ -79,14 +79,10 @@ async fn auto_update_installed_plugins(
         None => {}
         Some("local_pull_v1") if super::local_sync::enabled() => {}
         Some("local_pull_v1") => {
-            return Err(FastApiError::detail(
-                brz_http_server::StatusCode::CONFLICT,
-                "LOCAL_SYNC_DISABLED",
-            ));
+            return Err(FastApiError::conflict("LOCAL_SYNC_DISABLED"));
         }
         Some(_) => {
-            return Err(FastApiError::detail(
-                brz_http_server::StatusCode::UNPROCESSABLE_ENTITY,
+            return Err(FastApiError::unprocessable_entity(
                 "LOCAL_SYNC_PROTOCOL_UNSUPPORTED",
             ));
         }

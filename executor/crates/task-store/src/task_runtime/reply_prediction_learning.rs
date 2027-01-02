@@ -2,6 +2,7 @@
 //! Reuses the existing `loop_items` table with zero DDL changes so old releases
 //! ignore these rows safely on rollback and migrations default to disabled.
 use super::*;
+use wegent_protocol::JsonFields;
 
 const SETTINGS_TYPE: &str = "reply_prediction_learning_settings";
 const SETTINGS_ID: &str = "reply-prediction-learning-settings";
@@ -81,34 +82,32 @@ fn normalize_model_selection(value: &Value) -> Result<Value, TaskRuntimeError> {
         return Err(invalid("Learning model must be an object or null"));
     };
     let model_name = object
-        .get("modelName")
-        .and_then(Value::as_str)
+        .get_str("modelName")
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .ok_or_else(|| invalid("Learning model requires a non-empty modelName"))?;
     let mut normalized = serde_json::Map::new();
     normalized.insert("modelName".into(), json!(model_name));
-    if let Some(model_type) = object.get("modelType").and_then(Value::as_str) {
+    if let Some(model_type) = object.get_str("modelType") {
         if !matches!(model_type, "public" | "user" | "runtime" | "group") {
             return Err(invalid("Unsupported learning modelType"));
         }
         normalized.insert("modelType".into(), json!(model_type));
     }
     if let Some(execution_id) = object
-        .get("executionModelId")
-        .and_then(Value::as_str)
+        .get_str("executionModelId")
         .map(str::trim)
         .filter(|id| !id.is_empty())
     {
         normalized.insert("executionModelId".into(), json!(execution_id));
     }
-    if let Some(execution_type) = object.get("executionModelType").and_then(Value::as_str) {
+    if let Some(execution_type) = object.get_str("executionModelType") {
         if !matches!(execution_type, "public" | "user" | "runtime" | "group") {
             return Err(invalid("Unsupported learning executionModelType"));
         }
         normalized.insert("executionModelType".into(), json!(execution_type));
     }
-    if let Some(options) = object.get("options").and_then(Value::as_object) {
+    if let Some(options) = object.get_object("options") {
         let safe_options: serde_json::Map<String, Value> = options
             .iter()
             .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), json!(s))))
@@ -413,7 +412,7 @@ impl LocalTaskStore {
             "sampleEpoch": sample_epoch,
         });
 
-        let disabling = patch.get("enabled").and_then(Value::as_bool) == Some(false);
+        let disabling = patch.get_bool("enabled") == Some(false);
         let current_profile = read_profile_from(&tx)?;
         let clearing_error = disabling && !current_profile["lastError"].is_null();
         let next_profile = if patch.get("customInstructions").is_some()

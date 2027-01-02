@@ -47,7 +47,6 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-use crate::auth::SessionUser;
 use crate::config::AuthConfig;
 use crate::http_compat::FastApiError;
 use crate::wework_auth_tokens::{access_claims, refresh_claims, sign_approval_token, uuid4_hex};
@@ -215,8 +214,7 @@ async fn create_session(
     // `cache_manager.set` returns `False` on a swallowed failure; the create
     // endpoint is the one caller that surfaces it as its own 500.
     if !write_new_session_over(redis, &session_id, Value::Object(session)).await {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
+        return Err(FastApiError::internal_server_error(
             "Failed to create authorization session",
         ));
     }
@@ -381,16 +379,12 @@ fn validated_device_public_key(value: &Value) -> Result<CreateDevicePublicKey, F
     let x = component("x");
     let y = component("y");
     if kty != "EC" || crv != "P-256" {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "Device public key must use EC P-256",
         ));
     }
     if decoded_length(&x) != Some(32) || decoded_length(&y) != Some(32) {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::BAD_REQUEST,
-            "Invalid device public key",
-        ));
+        return Err(FastApiError::bad_request("Invalid device public key"));
     }
     Ok(CreateDevicePublicKey { kty, crv, x, y })
 }
@@ -444,19 +438,13 @@ fn decode_b64url(value: &str) -> Option<Vec<u8>> {
 /// `500 {"detail":"Wework authorization Web URL is not configured"}` —
 /// `_authorize_base_url` for an empty base.
 fn unconfigured_authorize_url() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
-        "Wework authorization Web URL is not configured",
-    )
+    FastApiError::internal_server_error("Wework authorization Web URL is not configured")
 }
 
 /// `500 {"detail":"Wework authorization Web URL is invalid"}` —
 /// `_authorize_base_url` for a base without an http(s) scheme and netloc.
 fn invalid_authorize_url() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
-        "Wework authorization Web URL is invalid",
-    )
+    FastApiError::internal_server_error("Wework authorization Web URL is invalid")
 }
 
 /// The application's 422 body (`app/core/exceptions.py`
@@ -490,7 +478,7 @@ async fn approve_wework_auth_session(
     #[inject(redis)] redis: &Option<RedisService>,
     #[inject(auth_config)] auth: &AuthConfig,
     session_id: String,
-    #[auth] user: SessionUser,
+    #[auth] user: wegent_identity::auth::DirectAccountSession,
 ) -> Result<Approval, FastApiError> {
     approve_session(redis.as_ref(), auth, session_id, user.0).await
 }
@@ -557,8 +545,7 @@ async fn approve_session(
     if uses_device_bound_refresh
         && !matches!(device_thumbprint.as_deref(), Some(v) if !v.is_empty())
     {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
+        return Err(FastApiError::internal_server_error(
             "Authorization session is missing its device binding",
         ));
     }
@@ -746,10 +733,7 @@ async fn read_session(
     session_id: &str,
 ) -> Result<serde_json::Map<String, Value>, FastApiError> {
     if !valid_uuid4(session_id) {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::BAD_REQUEST,
-            "Invalid session_id format",
-        ));
+        return Err(FastApiError::bad_request("Invalid session_id format"));
     }
     let Some(redis) = redis else {
         // The source's Redis client is always created; a missing service here
@@ -850,19 +834,13 @@ fn missing_poll_token() -> FastApiError {
 /// `404 {"detail":"Authorization session expired or not found"}` — the
 /// `_read_session` body for a missing or unreadable session.
 fn session_expired() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::NOT_FOUND,
-        "Authorization session expired or not found",
-    )
+    FastApiError::not_found("Authorization session expired or not found")
 }
 
 /// `500 {"detail":"Authorization session is invalid"}` — the `_read_session`
 /// body for a decoded value that is not a session dict.
 fn invalid_session() -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
-        "Authorization session is invalid",
-    )
+    FastApiError::internal_server_error("Authorization session is invalid")
 }
 
 /// Python truthiness of a decoded JSON value, used by `_read_session`'s

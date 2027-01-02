@@ -20,6 +20,17 @@ pub(super) fn ready(task: &RuntimeTaskLink) -> bool {
     task.status != "archived" && pending_round(&task.runtime_handle).is_some()
 }
 
+pub(super) fn active_round_id(task: &RuntimeTaskLink) -> Option<String> {
+    if task.status == "archived" {
+        return None;
+    }
+    pending_round(&task.runtime_handle)?
+        .get("round_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(ToOwned::to_owned)
+}
+
 impl RuntimeWorkIndex {
     pub(super) fn update_collaboration_round(&mut self, id: &str, ready: bool) {
         if ready {

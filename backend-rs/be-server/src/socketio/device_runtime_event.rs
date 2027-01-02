@@ -22,6 +22,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
 use std::sync::Arc;
 use wegent_project_notifications::IssueImRecipientResolver;
+use wegent_protocol::JsonFields;
 
 use crate::json_compat::{
     python_json_compact, python_json_value, python_str, python_strip, python_truthy,
@@ -389,11 +390,8 @@ pub(super) async fn emit_project_chat(
 ) {
     let shared = super::project_chat_messages::shared_message_payload(&projected.message);
     let message = &shared;
-    let project_id = message
-        .get("projectId")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let task_id = message.get("taskId").and_then(Value::as_str);
+    let project_id = message.get_str("projectId").unwrap_or_default();
+    let task_id = message.get_str("taskId");
     let room = project_chat_room(project_id, task_id);
     let event = if projected.delta {
         PROJECT_CHAT_AGENT_CHUNK_EVENT
@@ -461,7 +459,7 @@ async fn forward_channel_event(
 
     let payload = envelope.get("payload")?.as_object()?;
     let source = payload.get("source");
-    if source.is_none_or(|source| source.get("source").and_then(Value::as_str) != Some("im")) {
+    if source.is_none_or(|source| source.get_str("source") != Some("im")) {
         return None;
     }
     let task_id = stripped_field(payload, "taskId");
@@ -470,11 +468,7 @@ async fn forward_channel_event(
         return None;
     }
     let subtask_id = runtime_subtask_id(payload, device_id, &task_id);
-    let event_data = payload
-        .get("data")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+    let event_data = payload.get_object("data").cloned().unwrap_or_default();
     let event = if let Some(terminal) = terminal_event(&event_type, &event_data) {
         let kind = match terminal.status {
             "COMPLETED" => EventType::Done,
@@ -515,7 +509,7 @@ async fn notify_runtime_event(
     device_id: &str,
     envelope: &Value,
 ) {
-    let Some(payload) = envelope.get("payload").and_then(Value::as_object) else {
+    let Some(payload) = envelope.get_object("payload") else {
         return;
     };
     if is_stand_in_memory_review(payload) {
@@ -555,8 +549,7 @@ mod runtime_im_notification;
 mod runtime_questions;
 
 fn is_stand_in_memory_review(payload: &Map<String, Value>) -> bool {
-    if payload.get("conversationContext").and_then(Value::as_str) == Some("stand_in_memory_review")
-    {
+    if payload.get_str("conversationContext") == Some("stand_in_memory_review") {
         return true;
     }
     // Older executors include the persisted task origin in terminal snapshots.
@@ -591,8 +584,7 @@ fn notification_plan(
     payload: &Map<String, Value>,
 ) -> Option<NotificationPlan> {
     if payload
-        .get("source")
-        .and_then(Value::as_object)
+        .get_object("source")
         .and_then(|source| source.get("source"))
         .and_then(Value::as_str)
         == Some("im")
@@ -609,11 +601,7 @@ fn notification_plan(
         return None;
     }
 
-    let event_data = payload
-        .get("data")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+    let event_data = payload.get_object("data").cloned().unwrap_or_default();
     let event = terminal_event(&event_type, &event_data)?;
     let waiting_for_user_input = waits_for_user_input(&event_data, payload, &event.result);
     if event.status == "COMPLETED"
@@ -691,7 +679,7 @@ fn completed_event(event_data: &Map<String, Value>) -> TerminalEvent {
             .unwrap_or_default();
         let mut result = Map::new();
         result.insert("value".into(), Value::String(value.clone()));
-        if let Some(origin) = event_data.get("valueOrigin").and_then(Value::as_str)
+        if let Some(origin) = event_data.get_str("valueOrigin")
             && RUNTIME_VALUE_ORIGINS.contains(&origin)
         {
             result.insert("value_origin".into(), Value::String(origin.to_owned()));
@@ -710,7 +698,7 @@ fn completed_event(event_data: &Map<String, Value>) -> TerminalEvent {
 
     // `execution_event` -> `ResponsesAPIEventParser.parse`:
     // `extract_completed_result(data.get("response", {}))`.
-    let result = completed_response_result(event_data.get("response").and_then(Value::as_object));
+    let result = completed_response_result(event_data.get_object("response"));
     let content = result
         .get("value")
         .filter(|value| python_truthy(value))
@@ -743,7 +731,7 @@ fn completed_response_result(response: Option<&Map<String, Value>>) -> Map<Strin
                 let Some(block) = block.as_object() else {
                     continue;
                 };
-                let Some(text) = block.get("text").and_then(Value::as_str) else {
+                let Some(text) = block.get_str("text") else {
                     continue;
                 };
                 if text.is_empty() {
@@ -776,8 +764,7 @@ fn error_event(event_data: &Map<String, Value>, status: &'static str) -> Termina
     let error = match event_data.get("error") {
         Some(error) if error.is_object() => Some(error),
         _ => event_data
-            .get("response")
-            .and_then(Value::as_object)
+            .get_object("response")
             .and_then(|response| response.get("error")),
     };
     let content = error
@@ -806,12 +793,11 @@ fn waits_for_user_input(
         let Some(candidate) = candidate else {
             continue;
         };
-        if candidate.get("silent_exit_reason").and_then(Value::as_str) == marker {
+        if candidate.get_str("silent_exit_reason") == marker {
             return true;
         }
         if candidate
-            .get("response")
-            .and_then(Value::as_object)
+            .get_object("response")
             .and_then(|response| response.get("silent_exit_reason"))
             .and_then(Value::as_str)
             == marker

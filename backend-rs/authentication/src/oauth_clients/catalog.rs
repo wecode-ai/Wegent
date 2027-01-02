@@ -54,12 +54,7 @@ async fn details(
         )
         .await
         .map_err(internal)?
-        .ok_or_else(|| {
-            FastApiError::detail(
-                brz_http_server::StatusCode::NOT_FOUND,
-                "OAuth client not found",
-            )
-        })?;
+        .ok_or_else(|| FastApiError::not_found("OAuth client not found"))?;
     let spec = parse_spec(&row)?;
     build_response(row, spec, Some(user.0.user_name))
 }

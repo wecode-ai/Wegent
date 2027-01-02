@@ -9,7 +9,7 @@ use wegent_python_compat::json_compat::python_json_value;
 use wegent_resource_store::kind_rows::{KIND_COLUMNS, KindRow};
 
 pub(super) fn bad(msg: impl Into<String>) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, msg)
+    FastApiError::bad_request(msg)
 }
 pub(super) fn db(_: brz_mysql::MysqlError) -> FastApiError {
     FastApiError::internal()

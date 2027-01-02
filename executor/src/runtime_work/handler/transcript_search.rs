@@ -27,7 +27,7 @@ pub(super) fn is_cached_search_cursor(cursor: &str) -> bool {
 impl RuntimeWorkRpcHandler {
     pub(super) async fn search_transcript(&self, payload: Value) -> Result<Value, AppIpcError> {
         let task_id = runtime_task_id(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?;
         let requested = runtime_session_id_from_payload(&payload);
         self.require_device_task_address(&task_id, requested.as_deref())?;
         if let Some(search) = frozen::Search::prepare(&self.store, &task_id, requested.as_deref())?
@@ -243,10 +243,7 @@ pub(super) fn cached_search_match_response(
         return Ok(None);
     };
     let id: String = serde_json::from_str(value).map_err(|error| {
-        AppIpcError::new(
-            "bad_request",
-            format!("Invalid cached search cursor: {error}"),
-        )
+        AppIpcError::bad_request(format!("Invalid cached search cursor: {error}"))
     })?;
     let all_messages = cached_search_messages(link, revision_sources);
     let index = all_messages

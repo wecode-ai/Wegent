@@ -50,7 +50,7 @@ const CONTEXT_TYPE_ATTACHMENT: &str = "attachment";
 /// for every token failure (invalid signature, expired, wrong purpose,
 /// missing attachment_id, missing nonce).
 fn invalid_share_link() -> crate::http_compat::FastApiError {
-    crate::http_compat::FastApiError::detail(StatusCode::FORBIDDEN, "Invalid or expired share link")
+    crate::http_compat::FastApiError::forbidden("Invalid or expired share link")
 }
 
 fn error_response(status: StatusCode, detail: &str) -> crate::http_compat::FastApiError {

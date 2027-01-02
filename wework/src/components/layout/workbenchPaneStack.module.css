@@ -3,12 +3,6 @@
   container-type: size;
 }
 
-@container (max-width: 44rem) {
-  .paneHeaderActions [data-testid='open-workspace-location-label'] {
-    display: none;
-  }
-}
-
 @container workbench-pane (max-height: 34rem) {
   .paneContent :global([data-conversation-virtual-messages='false']) {
     gap: 0.5rem;

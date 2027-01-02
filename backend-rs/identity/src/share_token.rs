@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Common share-token hashing and authentication requirements.
-use brz_http_server::StatusCode;
 use sha2::{Digest, Sha256};
 
 use crate::http_compat::FastApiError;
@@ -24,10 +23,7 @@ pub fn legacy_viewer(version: i32, viewer_id: Option<i64>) -> Result<Option<i64>
         1 => viewer_id.map(Some).ok_or_else(|| {
             FastApiError::unauthorized("Authentication required for legacy share link")
         }),
-        _ => Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Invalid share token",
-        )),
+        _ => Err(FastApiError::bad_request("Invalid share token")),
     }
 }
 

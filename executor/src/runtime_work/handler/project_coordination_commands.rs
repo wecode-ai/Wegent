@@ -15,7 +15,7 @@ impl RuntimeWorkRpcHandler {
         let user = payload["userId"]
             .as_i64()
             .filter(|user| *user >= 0)
-            .ok_or_else(|| AppIpcError::new("bad_request", "userId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("userId is required"))?;
         let project = super::stand_in_tasks::required(&payload, "projectId")?;
         let group = super::stand_in_tasks::required(&payload, "groupId")?;
         let command = super::stand_in_tasks::required(&payload, "commandId")?;
@@ -27,13 +27,12 @@ impl RuntimeWorkRpcHandler {
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
         {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "Invalid coordination command identity",
             ));
         }
         if !matches!(storage, "local" | "cloud") {
-            return Err(AppIpcError::new("bad_request", "Invalid project storage"));
+            return Err(AppIpcError::bad_request("Invalid project storage"));
         }
         if storage == "cloud" || self.backend_connection_snapshot()?.is_some() {
             self.verify_runtime_user(&json!({"userId":user})).await?;

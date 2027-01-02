@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
+import { queryByTestId } from '../test/setupTestRoot'
 import { createComposerCloudMentionSource } from './composerMentionCandidates'
 import { act, createRef, useState } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setupEditorTestRoot } from '../test/setupEditorTestRoot'
+import { describe, expect, it, vi } from 'vitest'
 import { ComposerAutocompleteInput } from './ComposerAutocompleteInput'
 import { createComposerExecutionMentionCatalog } from './composerExecutionMentions'
 import { parseComposerReferences } from './composerReference'
@@ -23,39 +24,10 @@ const gmail = {
 const listSkills = async () => [gmail]
 
 describe('shared autocomplete controller in a browser host', () => {
-  let root: Root
-  let container: HTMLDivElement
   const input = createRef<ComposerInputHandle>()
-  beforeEach(() => {
-    globalThis.IS_REACT_ACT_ENVIRONMENT = true
-    // jsdom has no text-range geometry; ProseMirror reads it when restoring selection.
-    Object.defineProperty(Range.prototype, 'getClientRects', {
-      configurable: true,
-      value: () => [],
-    })
-    Object.defineProperty(Range.prototype, 'getBoundingClientRect', {
-      configurable: true,
-      value: () => new DOMRect(),
-    })
-    vi.stubGlobal('requestAnimationFrame', () => 0)
-    vi.stubGlobal('cancelAnimationFrame', () => {})
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        observe() {}
-        disconnect() {}
-      }
-    )
-    container = document.createElement('div')
-    document.body.append(container)
-    root = createRoot(container)
-  })
-  afterEach(() => {
-    act(() => root.unmount())
-    container.remove()
-    vi.unstubAllGlobals()
-  })
-  const element = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!
+  const view = setupEditorTestRoot()
+
+  const element = (id: string) => view.queryByTestId(id)!
   function Harness(props: Partial<ComposerAutocompleteInputProps>) {
     const [value, onChange] = useState('')
     return (
@@ -78,7 +50,7 @@ describe('shared autocomplete controller in a browser host', () => {
     )
   }
   async function mount(props: Partial<ComposerAutocompleteInputProps> = {}) {
-    await act(async () => root.render(<Harness {...props} />))
+    await view.render(<Harness {...props} />)
   }
 
   it.each([false, true])(
@@ -140,40 +112,40 @@ describe('shared autocomplete controller in a browser host', () => {
   it('accepts a suggestion into the draft by clicking its visible keyboard hint', async () => {
     const accepted = vi.fn()
     const submitted = vi.fn()
-    await act(async () => root.render(
+    await view.render(
       <ComposerPredictionContext.Provider value={{ text: '请继续', acceptLabel: '接受建议', onAccept: accepted }}>
         <Harness onSubmit={submitted} />
       </ComposerPredictionContext.Provider>
-    ))
+    )
     expect(element('editor-prediction-accept').textContent).toContain('Tab')
     act(() => element('editor-prediction-accept').click())
     expect(accepted).toHaveBeenCalledTimes(1)
     expect(submitted).not.toHaveBeenCalled()
     expect(element('editor').textContent).toContain('请继续')
-    expect(container.querySelector('[data-testid="editor-prediction-accept"]')).toBeNull()
+    expect(view.queryByTestId('editor-prediction-accept')).toBeNull()
   })
 
   it('hides the pending status immediately while the parent draft is still debounced', async () => {
-    await act(async () => root.render(
+    await view.render(
       <ComposerPredictionPendingContext.Provider value="正在生成建议…">
         <Harness value="" onChange={vi.fn()} />
       </ComposerPredictionPendingContext.Provider>
-    ))
+    )
     expect(element('editor-prediction-pending')).not.toBeNull()
     act(() => input.current?.setValue('自己的草稿'))
-    expect(container.querySelector('[data-testid="editor-prediction-pending"]')).toBeNull()
+    expect(view.queryByTestId('editor-prediction-pending')).toBeNull()
   })
 
   it('places prediction status in the toolbar without adding an editor row', async () => {
     const toolbar = document.createElement('div')
     document.body.append(toolbar)
     try {
-      await act(async () => root.render(
+      await view.render(
         <ComposerPredictionPendingContext.Provider value="正在生成建议…">
           <Harness predictionStatusTarget={toolbar} />
         </ComposerPredictionPendingContext.Provider>
-      ))
-      expect(container.querySelector('[data-testid="editor-prediction-pending"]')).toBeNull()
+      )
+      expect(view.queryByTestId('editor-prediction-pending')).toBeNull()
       expect(toolbar.querySelector('[data-testid="editor-prediction-pending"]')).not.toBeNull()
       act(() => input.current?.setValue('自己的草稿'))
       expect(toolbar.childElementCount).toBe(0)
@@ -218,10 +190,7 @@ describe('shared autocomplete controller in a browser host', () => {
         conversation: {},
       },
     ])
-    let fail!: (error: Error) => void
-    const pending = new Promise<never[]>((_, reject) => {
-      fail = reject
-    })
+    const { promise: pending, reject: fail } = Promise.withResolvers<never[]>()
     const load = vi.fn(async () => [cloudCandidate('issue')]).mockReturnValueOnce(pending)
     const plan = cloudCandidate('plan')
     const listFiles = vi.fn(async () => [plan])
@@ -266,10 +235,7 @@ describe('shared autocomplete controller in a browser host', () => {
   })
   it('loads project references on demand and ignores late results after switching projects', async () => {
     const current = cloudCandidate('current')
-    let finish!: (items: (typeof current)[]) => void
-    const pending = new Promise<(typeof current)[]>(resolve => {
-      finish = resolve
-    })
+    const { promise: pending, resolve: finish } = Promise.withResolvers<(typeof current)[]>()
     const load = vi.fn(() => pending)
     const previous = createComposerCloudMentionSource('previous', () => ({ lists: [load] }))
     const onSubmit = vi.fn()
@@ -332,7 +298,7 @@ describe('shared autocomplete controller in a browser host', () => {
     await type('@')
     const executionOptions = () =>
       Array.from(
-        container.querySelectorAll<HTMLElement>('[data-testid^="mention-execution-"]'),
+        view.container.querySelectorAll<HTMLElement>('[data-testid^="mention-execution-"]'),
         option => option.dataset.testid
       )
     expect(executionOptions()).toEqual(['mention-execution-projects', 'mention-execution-devices'])
@@ -362,7 +328,7 @@ describe('shared autocomplete controller in a browser host', () => {
     await click('mention-execution-devices')
     await click('mention-execution-cloud')
     await click('mention-execution-use-device')
-    const deviceChip = container.querySelector('[data-composer-reference-kind="device"]')
+    const deviceChip = view.container.querySelector('[data-composer-reference-kind="device"]')
     expect(deviceChip?.textContent).toBe('Cloud Dev')
     expect(deviceChip?.getAttribute('contenteditable')).toBe('false')
     expect(input.current?.getValue()).toBe(
@@ -381,12 +347,12 @@ describe('shared autocomplete controller in a browser host', () => {
     expect(
       JSON.parse(decodeURIComponent(projectReference.href.slice('wework-project://'.length)))
     ).toEqual({ deviceId: 'cloud', projectKey: 'cloud/workspaces/wegent' })
-    expect(container.querySelector('[data-composer-reference-kind="project"]')?.textContent).toBe(
+    expect(view.container.querySelector('[data-composer-reference-kind="project"]')?.textContent).toBe(
       'Wegent · Cloud Dev'
     )
 
     await act(async () => input.current!.setValue(draft.trimEnd()))
-    expect(container.querySelector('[data-composer-reference-kind="project"]')).not.toBeNull()
+    expect(view.container.querySelector('[data-composer-reference-kind="project"]')).not.toBeNull()
     await act(async () =>
       element('editor').dispatchEvent(
         new KeyboardEvent('keydown', {
@@ -402,14 +368,14 @@ describe('shared autocomplete controller in a browser host', () => {
     const draft = '在指定的钉钉群里，有人 @我时根据已知信息简短回复。'
     await mount({ value: draft, onListLocalSkills: listSkills })
     act(() => input.current!.focus())
-    expect(container.querySelector('[data-testid="local-skill-autocomplete"]')).toBeNull()
+    expect(view.queryByTestId('local-skill-autocomplete')).toBeNull()
     act(() => {
       input.current!.setValue('请处理有人 @我时需要回复的问题。')
       input.current!.focus()
     })
-    expect(container.querySelector('[data-testid="local-skill-autocomplete"]')).toBeNull()
+    expect(view.queryByTestId('local-skill-autocomplete')).toBeNull()
     await type('@')
-    expect(container.querySelector('[data-testid="local-skill-autocomplete"]')).not.toBeNull()
+    expect(view.queryByTestId('local-skill-autocomplete')).not.toBeNull()
   })
   it('restricts Issue autocomplete to members and Issues and treats slash as plain text', async () => {
     const plan = vi.fn()
@@ -457,9 +423,9 @@ describe('shared autocomplete controller in a browser host', () => {
     expect(element('agent-engineer')).not.toBeNull()
     expect(element('group-delivery')).not.toBeNull()
     expect(element('issue-login')).toBeNull()
-    expect(container.textContent).not.toContain('文件和文件夹')
-    expect(container.textContent).not.toContain('计划模式')
-    expect(container.textContent).not.toContain('Gmail')
+    expect(view.container.textContent).not.toContain('文件和文件夹')
+    expect(view.container.textContent).not.toContain('计划模式')
+    expect(view.container.textContent).not.toContain('Gmail')
     await type('#login')
     expect(element('agent-engineer')).toBeNull()
     expect(element('group-delivery')).toBeNull()
@@ -467,7 +433,7 @@ describe('shared autocomplete controller in a browser host', () => {
     await click('issue-login')
     expect(input.current!.getValue()).toContain('wework-issue://p/i1')
     await type('/plan')
-    expect(container.querySelector('[data-testid^="slash-command-option-"]')).toBeNull()
+    expect(view.container.querySelector('[data-testid^="slash-command-option-"]')).toBeNull()
     expect(input.current!.getValue()).toBe('/plan')
     expect(plan).not.toHaveBeenCalled()
   })
@@ -579,7 +545,7 @@ describe('shared autocomplete controller in a browser host', () => {
     await mount({ models: [model], onSelectModel })
     await type('/model')
     await click('slash-command-option-model')
-    const button = [...container.querySelectorAll<HTMLButtonElement>('button')].find(item =>
+    const button = [...view.container.querySelectorAll<HTMLButtonElement>('button')].find(item =>
       item.textContent?.includes('Model A')
     )!
     expect(button).toBeDefined()
@@ -589,14 +555,14 @@ describe('shared autocomplete controller in a browser host', () => {
   })
   it('hides suggestions and does not accept them while the slash model menu is open', async () => {
     const accepted = vi.fn()
-    await act(async () => root.render(
+    await view.render(
       <ComposerPredictionContext.Provider value={{ text: '请继续', acceptLabel: '接受建议', onAccept: accepted }}>
         <Harness models={[{ name: 'model-a', displayName: 'Model A', type: 'user' }]} onSelectModel={vi.fn()} />
       </ComposerPredictionContext.Provider>
-    ))
+    )
     await type('/model')
     await click('slash-command-option-model')
-    expect(container.querySelector('[data-testid="editor-prediction-accept"]')).toBeNull()
+    expect(view.queryByTestId('editor-prediction-accept')).toBeNull()
     await act(async () => {
       element('editor').dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
     })
@@ -637,13 +603,13 @@ describe('shared autocomplete controller in a browser host', () => {
     await type('/model')
     await click('slash-command-option-model')
     expect(onOpenModelSelector).toHaveBeenCalledTimes(1)
-    expect(container.querySelector('[data-testid="slash-model-menu"]')).toBeNull()
+    expect(view.queryByTestId('slash-model-menu')).toBeNull()
     expect(input.current!.getValue()).toBe('')
   })
   it('does not delete the trigger when keyboard selection reaches an unavailable file picker', async () => {
     await mount()
     await type('@')
-    const files = [...container.querySelectorAll<HTMLButtonElement>('button')].find(item =>
+    const files = [...view.container.querySelectorAll<HTMLButtonElement>('button')].find(item =>
       item.textContent?.includes('文件和文件夹')
     )!
     expect(files.disabled).toBe(true)
@@ -721,12 +687,12 @@ describe('shared autocomplete controller in a browser host', () => {
     await mount({ onPasteFiles, onPickWorkspacePaths })
     await type('@')
     await click('mention-files-action')
-    expect(container.textContent).toContain('Test file could not be read')
+    expect(view.container.textContent).toContain('Test file could not be read')
     expect(onPasteFiles).not.toHaveBeenCalled()
     await type('@')
     await click('mention-files-action')
     expect(onPasteFiles).toHaveBeenCalledExactlyOnceWith([file])
-    expect(container.textContent).not.toContain('Test file could not be read')
+    expect(view.container.textContent).not.toContain('Test file could not be read')
   })
   it('shows an extension failure and clears it when the command succeeds on retry', async () => {
     const execute = vi
@@ -747,11 +713,11 @@ describe('shared autocomplete controller in a browser host', () => {
     })
     await type('/review')
     await click('slash-command-option-review')
-    expect(container.textContent).toContain('Extension offline')
+    expect(view.container.textContent).toContain('Extension offline')
     await type('/review')
     await click('slash-command-option-review')
     expect(execute).toHaveBeenCalledTimes(2)
-    expect(container.textContent).not.toContain('Extension offline')
+    expect(view.container.textContent).not.toContain('Extension offline')
   })
   it('inserts a provider command as editable text without executing it', async () => {
     const execute = vi.fn()
@@ -800,7 +766,7 @@ describe('shared autocomplete controller in a browser host', () => {
       'README',
       expect.any(String)
     )
-    const path = [...container.querySelectorAll<HTMLButtonElement>('button')].find(item =>
+    const path = [...view.container.querySelectorAll<HTMLButtonElement>('button')].find(item =>
       item.textContent?.includes('README.md')
     )!
     expect(path).toBeDefined()
@@ -816,16 +782,16 @@ describe('shared autocomplete controller in a browser host', () => {
       input.current!.setValue(`| PR | Note |\n| --- | --- |\n| [a \\| b](${url}) | ok |`)
     })
 
-    const chip = container.querySelector<HTMLElement>('[data-testid="composer-link-chip"]')!
+    const chip = view.queryByTestId('composer-link-chip')!
     expect(chip).not.toBeNull()
     await act(async () => chip.click())
 
-    const removeButton = document.querySelector<HTMLElement>('[data-testid="link-edit-remove"]')!
+    const removeButton = queryByTestId('link-edit-remove')!
     expect(removeButton).not.toBeNull()
     await act(async () => removeButton.click())
 
-    expect(container.querySelector('[data-testid="composer-link-chip"]')).toBeNull()
-    const cells = Array.from(container.querySelectorAll('td'), cell => cell.textContent)
+    expect(view.queryByTestId('composer-link-chip')).toBeNull()
+    const cells = Array.from(view.container.querySelectorAll('td'), cell => cell.textContent)
     expect(cells).toEqual(['', 'ok'])
     expect(input.current!.getValue()).toBe('| PR | Note |\n| --- | --- |\n|  | ok |')
   })
@@ -845,54 +811,48 @@ describe('shared autocomplete controller in a browser host', () => {
     })
 
     await act(async () => {
-      container.querySelector<HTMLElement>('[data-testid="composer-link-chip"]')!.click()
+      view.queryByTestId('composer-link-chip')!.click()
     })
     await act(async () => {
-      document.querySelector<HTMLElement>('[data-testid="link-edit-edit-text"]')!.click()
+      queryByTestId('link-edit-edit-text')!.click()
     })
     await act(async () => {
-      const textInput = document.querySelector<HTMLInputElement>(
-        '[data-testid="link-edit-text-input"]'
-      )!
+      const textInput = queryByTestId<HTMLInputElement>('link-edit-text-input')!
       setInputValue(textInput, 'c | d')
     })
     await act(async () => {
-      document.querySelector<HTMLElement>('[data-testid="link-edit-confirm-text"]')!.click()
+      queryByTestId('link-edit-confirm-text')!.click()
     })
 
     expect(input.current!.getValue()).toBe(
       `| PR | Note |\n| --- | --- |\n| [c \\| d](${initialUrl}) | ok |`
     )
-    expect(Array.from(container.querySelectorAll('td'), cell => cell.textContent)).toEqual([
+    expect(Array.from(view.container.querySelectorAll('td'), cell => cell.textContent)).toEqual([
       'c | d',
       'ok',
     ])
 
     await act(async () => {
-      container.querySelector<HTMLElement>('[data-testid="composer-link-chip"]')!.click()
+      view.queryByTestId('composer-link-chip')!.click()
     })
     await act(async () => {
-      document.querySelector<HTMLElement>('[data-testid="link-edit-edit-url"]')!.click()
+      queryByTestId('link-edit-edit-url')!.click()
     })
     await act(async () => {
-      const urlInput = document.querySelector<HTMLInputElement>(
-        '[data-testid="link-edit-url-input"]'
-      )!
+      const urlInput = queryByTestId<HTMLInputElement>('link-edit-url-input')!
       setInputValue(urlInput, updatedUrl)
     })
     await act(async () => {
-      document.querySelector<HTMLElement>('[data-testid="link-edit-confirm-url"]')!.click()
+      queryByTestId('link-edit-confirm-url')!.click()
     })
 
     expect(input.current!.getValue()).toBe(
       `| PR | Note |\n| --- | --- |\n| [c \\| d](${updatedUrl}) | ok |`
     )
-    expect(
-      container
-        .querySelector<HTMLElement>('[data-testid="composer-link-chip"]')
-        ?.getAttribute('data-composer-link-url')
-    ).toBe(updatedUrl)
-    expect(Array.from(container.querySelectorAll('td'), cell => cell.textContent)).toEqual([
+    expect(view.queryByTestId('composer-link-chip')?.getAttribute('data-composer-link-url')).toBe(
+      updatedUrl
+    )
+    expect(Array.from(view.container.querySelectorAll('td'), cell => cell.textContent)).toEqual([
       'c | d',
       'ok',
     ])
@@ -912,25 +872,23 @@ describe('shared autocomplete controller in a browser host', () => {
     })
 
     await act(async () => {
-      container.querySelector<HTMLElement>('[data-testid="composer-text-link"]')!.click()
+      view.queryByTestId('composer-text-link')!.click()
     })
     await act(async () => {
-      document.querySelector<HTMLElement>('[data-testid="link-edit-edit-text"]')!.click()
+      queryByTestId('link-edit-edit-text')!.click()
     })
     await act(async () => {
-      const textInput = document.querySelector<HTMLInputElement>(
-        '[data-testid="link-edit-text-input"]'
-      )!
+      const textInput = queryByTestId<HTMLInputElement>('link-edit-text-input')!
       setInputValue(textInput, 'x | y')
     })
     await act(async () => {
-      document.querySelector<HTMLElement>('[data-testid="link-edit-confirm-text"]')!.click()
+      queryByTestId('link-edit-confirm-text')!.click()
     })
 
     expect(input.current!.getValue()).toBe(
       `| Link | Note |\n| --- | --- |\n| [x \\| y](${url}) | ok |`
     )
-    expect(Array.from(container.querySelectorAll('td'), cell => cell.textContent)).toEqual([
+    expect(Array.from(view.container.querySelectorAll('td'), cell => cell.textContent)).toEqual([
       'x | y',
       'ok',
     ])
@@ -953,10 +911,10 @@ describe('shared autocomplete controller in a browser host', () => {
 
     await mount({ onSetSwarmMode, swarmModeActive: true })
     await type('/swarm')
-    expect(container.querySelector('[data-testid="slash-command-option-swarm"]')).toBeNull()
+    expect(view.queryByTestId('slash-command-option-swarm')).toBeNull()
 
     await mount({})
     await type('/swarm')
-    expect(container.querySelector('[data-testid="slash-command-option-swarm"]')).toBeNull()
+    expect(view.queryByTestId('slash-command-option-swarm')).toBeNull()
   })
 })

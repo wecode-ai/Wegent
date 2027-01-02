@@ -6,14 +6,8 @@
 
 import { useState } from 'react'
 import { UserPlus, X, Check, Copy } from 'lucide-react'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-  DialogFooter,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
@@ -281,16 +275,15 @@ export function AddMembersDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>{t('chat:groupChat.addMembers.title')}</DialogTitle>
-          <DialogDescription>
-            {showInviteLink
-              ? t('chat:groupChat.addMembers.inviteLinkDescription', { count: addedCount })
-              : t('chat:groupChat.addMembers.description', { taskTitle })}
-          </DialogDescription>
-        </DialogHeader>
-
+      <DialogPanel
+        className="sm:max-w-md"
+        heading={t('chat:groupChat.addMembers.title')}
+        description={
+          showInviteLink
+            ? t('chat:groupChat.addMembers.inviteLinkDescription', { count: addedCount })
+            : t('chat:groupChat.addMembers.description', { taskTitle })
+        }
+      >
         {!showInviteLink ? (
           <div className="space-y-4">
             {/* User Search Select with custom no-results and selected users rendering */}
@@ -410,7 +403,7 @@ export function AddMembersDialog({
             <Button onClick={handleClose}>{t('chat:common.close')}</Button>
           )}
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

@@ -11,10 +11,7 @@ mod personal_review;
 pub(super) use personal_review::{personal_review_policy, personal_review_source};
 
 fn denied() -> AppIpcError {
-    AppIpcError::new(
-        "permission_denied",
-        "Conversation access is no longer authorized",
-    )
+    AppIpcError::permission_denied("Conversation access is no longer authorized")
 }
 
 fn history_role<'a>(settings: &'a Value, role: Option<&str>) -> Result<&'a Value, AppIpcError> {
@@ -89,7 +86,7 @@ fn time(args: &Value, key: &str) -> Result<Option<i64>, AppIpcError> {
                 .as_str()
                 .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
                 .map(|at| at.timestamp_millis())
-                .ok_or_else(|| AppIpcError::new("bad_request", format!("Invalid {key}")))
+                .ok_or_else(|| AppIpcError::bad_request(format!("Invalid {key}")))
         })
         .transpose()
 }
@@ -864,10 +861,7 @@ impl RuntimeWorkRpcHandler {
             "messageContentCursor",
         ] {
             if args.get(key).is_some_and(|value| !value.is_string()) {
-                return Err(AppIpcError::new(
-                    "bad_request",
-                    format!("{key} must be a string"),
-                ));
+                return Err(AppIpcError::bad_request(format!("{key} must be a string")));
             }
         }
         let mut since = time(args, "since")?;
@@ -882,14 +876,14 @@ impl RuntimeWorkRpcHandler {
             until = Some(until.unwrap_or(end));
         }
         if since.zip(until).is_some_and(|(start, end)| start >= end) {
-            return Err(AppIpcError::new("bad_request", "since must precede until"));
+            return Err(AppIpcError::bad_request("since must precede until"));
         }
         let limit = match args.get("limit") {
             None => 50,
             Some(value) => value
                 .as_u64()
                 .filter(|value| (1..=50).contains(value))
-                .ok_or_else(|| AppIpcError::new("bad_request", "limit must be 1-50"))?
+                .ok_or_else(|| AppIpcError::bad_request("limit must be 1-50"))?
                 as usize,
         };
         if name == "read_task" {

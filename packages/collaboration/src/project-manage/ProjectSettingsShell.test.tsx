@@ -41,25 +41,23 @@ it('retains drafts while pausing hidden-page effects and never mounts unvisited 
     )
   }
   const render = (selected = 'environment', scope = 'project-a') =>
-    act(async () => {
-      view.root.render(
-        <ProjectSettingsShell
-          pageRenderer={RetainedPages}
-          scopeKey={scope}
-          ariaLabel="Settings"
-          selectedSectionId={selected}
-          sections={['environment', 'groups', 'members'].map(id => ({
-            id,
-            label: id,
-            testId: `nav-${id}`,
-            content: <Page id={id} />,
-          }))}
-        />
-      )
-    })
+    view.render(
+      <ProjectSettingsShell
+        pageRenderer={RetainedPages}
+        scopeKey={scope}
+        ariaLabel="Settings"
+        selectedSectionId={selected}
+        sections={['environment', 'groups', 'members'].map(id => ({
+          id,
+          label: id,
+          testId: `nav-${id}`,
+          content: <Page id={id} />,
+        }))}
+      />
+    )
   await render()
-  const frame = view.container.querySelector('[data-testid="project-settings-shell-content"]')!
-  const input = view.container.querySelector<HTMLInputElement>('[data-testid="draft-environment"]')!
+  const frame = view.queryByTestId('project-settings-shell-content')!
+  const input = view.queryByTestId<HTMLInputElement>('draft-environment')!
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
       input,
@@ -75,12 +73,10 @@ it('retains drafts while pausing hidden-page effects and never mounts unvisited 
     input.closest('[data-testid="project-settings-shell-page-environment"]')?.getAttribute('style')
   ).toContain('display: none')
   await render()
-  expect(view.container.querySelector('[data-testid="draft-environment"]')).toBe(input)
+  expect(view.queryByTestId('draft-environment')).toBe(input)
   expect(input.value).toBe('pnpm install')
   await render('environment', 'project-b')
   expect(frame.isConnected).toBe(true)
-  expect(view.container.querySelector('[data-testid="project-settings-shell-content"]')).toBe(frame)
-  expect(
-    view.container.querySelector<HTMLInputElement>('[data-testid="draft-environment"]')!.value
-  ).toBe('')
+  expect(view.queryByTestId('project-settings-shell-content')).toBe(frame)
+  expect(view.queryByTestId<HTMLInputElement>('draft-environment')!.value).toBe('')
 })

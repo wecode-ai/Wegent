@@ -478,8 +478,7 @@ impl RuntimeWorkRpcHandler {
             .map(|parent| parent.runtime_handle["origin"]["conversationScope"].clone())
             .unwrap_or(Value::Null);
         if !prospective && !self.matches_identity_conversation(user, role, &scope, &source) {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Conversation activity target does not match its identity",
             ));
         }
@@ -512,7 +511,7 @@ impl RuntimeWorkRpcHandler {
             "userId":user,"roleId":role,"expectedOwnerRequest":expected,"message":message,"commandId":command,
             "options":options,
             "userMessagePresentation":presentation
-        }), Some(&source)))
+        }), Some(&source), None))
         .await
         .map(Some)
     }

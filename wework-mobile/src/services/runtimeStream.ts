@@ -75,7 +75,19 @@ function deviceDirectory(devices: DeviceInfo[]) {
     if (device.execution_target_id) targets.set(device.execution_target_id, device)
   }
   const { resolve } = createWorkbenchDeviceResolver(devices)
-  return { devices, records, targets, resolve }
+  // A gallery can retain this resolver across inventory replacements without
+  // copying the inventory or resolving every attachment when a row mounts.
+  function resolveFileDeviceId(deviceId: string, selected?: string): string {
+    if (isPhoneLocalDeviceId(deviceId) || targets.has(deviceId)) return deviceId
+    const device = resolve(deviceId)
+    if (device?.device_type !== 'app') return deviceId
+    const record = records.get(deviceId)
+    if (record?.device_type === 'app') return record.execution_target_id ?? record.device_id
+    const owner = selected && targets.get(selected)
+    if (owner && workbenchDevicesShareRuntimeIdentity(device, owner)) return selected
+    return device.execution_target_id ?? device.device_id
+  }
+  return { devices, records, targets, resolve, resolveFileDeviceId }
 }
 
 export class RuntimeStream {
@@ -158,15 +170,11 @@ export class RuntimeStream {
   // Explicit Backend routes always win, including two registrations of one installation.
   resolveFileDeviceId(deviceId: string, selected?: string): string {
     if (isPhoneLocalDeviceId(deviceId)) return deviceId
-    const { targets, records, resolve } = this.deviceDirectory()
-    if (targets.has(deviceId)) return deviceId
-    const device = resolve(deviceId)
-    if (device?.device_type !== 'app') return deviceId
-    const record = records.get(deviceId)
-    if (record?.device_type === 'app') return record.execution_target_id ?? record.device_id
-    const owner = selected && targets.get(selected)
-    if (owner && workbenchDevicesShareRuntimeIdentity(device, owner)) return selected
-    return device.execution_target_id ?? device.device_id
+    return this.fileDeviceResolver()(deviceId, selected)
+  }
+
+  fileDeviceResolver() {
+    return this.deviceDirectory().resolveFileDeviceId
   }
 
   updateBackend(config: RuntimeSessionConfig | null, userId = 0): void {
@@ -350,7 +358,11 @@ export class RuntimeStream {
     return projected
   }
 
-  async listWork(deviceId: string, deviceName?: string): Promise<RuntimeWorkListResponse> {
+  async listWork(
+    deviceId: string,
+    deviceName?: string,
+    onListed?: (taskId: string) => void
+  ): Promise<RuntimeWorkListResponse> {
     const local = this.local?.ownsDevice(deviceId) ?? false
     const diagnostic = beginMobileDiagnostic('work-list', local ? 'phone' : 'cloud')
     try {
@@ -362,7 +374,7 @@ export class RuntimeStream {
         REQUEST_TIMEOUT_MS
       )
       diagnostic.step('project-task-list')
-      const work = adaptRuntimeWorkListResponse(response, deviceId, deviceName)
+      const work = adaptRuntimeWorkListResponse(response, deviceId, deviceName, onListed)
       diagnostic.complete({ totalTasks: work.totalTasks, projects: work.projects.length })
       return work
     } catch (cause) {

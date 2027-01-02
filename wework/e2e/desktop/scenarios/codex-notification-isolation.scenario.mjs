@@ -12,6 +12,7 @@ import {
   selectE2EModel,
 } from '../modules/shared.mjs'
 import { handleEmptyReplyPrediction } from '../modules/response-protocol.mjs'
+import { openSettingsFromAccountMenu } from '../modules/preferences-automation-flows.mjs'
 import { runPrimaryTaskViewAction, selectTaskViewAction } from '../modules/sidebar-tools.mjs'
 import { selectDesktopView } from '../modules/workbench-navigation.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
@@ -334,8 +335,7 @@ export function createDesktopScenario({
           timeoutMs: uiTimeoutMs,
         })
       }
-      await control.command('click', '[data-testid="settings-button"]')
-      await control.command('click', '[data-testid="settings-menu-button"]')
+      await openSettingsFromAccountMenu(control)
       await control.command('waitFor', '[data-testid="general-max-concurrent-tasks-select"]', {
         enabled: true,
         timeoutMs: uiTimeoutMs,
@@ -388,8 +388,7 @@ export function createDesktopScenario({
       await expectUnreadCount(control, TASK_BADGE, 2)
 
       for (const enabled of [false, true]) {
-        await control.command('click', '[data-testid="settings-button"]')
-        await control.command('click', '[data-testid="settings-menu-button"]')
+        await openSettingsFromAccountMenu(control)
         await control.command('clickWhenEnabled', '[data-testid="general-tray-unread-toggle"]', {
           timeoutMs: uiTimeoutMs,
         })

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, useState } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { stubResizeObserver } from '../test/setupEditorTestRoot'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { builtinCollaborationTemplates } from '../templates/builtins'
 import { CollaborationTemplateContext } from '../templates/context'
@@ -12,8 +13,6 @@ import { ProjectCreateDialog } from './ProjectCreateDialog'
 import { projectCreateLabels } from './labels'
 import type { ProjectCreateResourceSetup } from './types'
 
-let root: Root
-let container: HTMLDivElement
 const labels = projectCreateLabels['zh-CN']
 const agent: ProjectCreateResourceSetup['agents'][number] = {
   id: 'qa-agent',
@@ -40,25 +39,12 @@ const group: ProjectCreateResourceSetup['groups'][number] = {
   created_at: '',
   updated_at: '',
 }
-beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  vi.stubGlobal(
-    'ResizeObserver',
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    }
-  )
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
-})
-afterEach(async () => {
-  await act(async () => root.unmount())
-  container.remove()
+beforeEach(stubResizeObserver)
+afterEach(() => {
   vi.unstubAllGlobals()
 })
+const view = setupTestRoot()
+
 const get = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!
 const click = async (id: string) => {
   await act(async () => {
@@ -69,12 +55,7 @@ const click = async (id: string) => {
 }
 
 function deferredUsers() {
-  let resolve!: (users: (typeof person)[]) => void
-  let reject!: (error: Error) => void
-  const promise = new Promise<(typeof person)[]>((success, failure) => {
-    resolve = success
-    reject = failure
-  })
+  const { promise, resolve, reject } = Promise.withResolvers<(typeof person)[]>()
   return { promise, resolve, reject }
 }
 
@@ -82,22 +63,20 @@ async function renderSearchPicker(
   searchUsers: (query: string) => Promise<(typeof person)[]>,
   locale: 'zh-CN' | 'en' = 'zh-CN'
 ) {
-  await act(async () =>
-    root.render(
-      <ProjectCollaboratorPicker
-        labels={projectCreateLabels[locale]}
-        open
-        onOpenChange={vi.fn()}
-        people={[]}
-        excludedIds={[1]}
-        agents={[]}
-        groups={[]}
-        searchUsers={searchUsers}
-        onSelectPerson={vi.fn()}
-        onSelectAgent={vi.fn()}
-        onSelectGroup={vi.fn()}
-      />
-    )
+  await view.render(
+    <ProjectCollaboratorPicker
+      labels={projectCreateLabels[locale]}
+      open
+      onOpenChange={vi.fn()}
+      people={[]}
+      excludedIds={[1]}
+      agents={[]}
+      groups={[]}
+      searchUsers={searchUsers}
+      onSelectPerson={vi.fn()}
+      onSelectAgent={vi.fn()}
+      onSelectGroup={vi.fn()}
+    />
   )
 }
 
@@ -193,34 +172,32 @@ it.each(['Escape', 'unmount'])(
     opener.focus()
     const onClose = vi.fn()
     try {
-      await act(async () =>
-        root.render(
-          <CollaborationTheme mode="dark">
-            <ProjectCreateDialog
-              targets={[{ location: 'cloud', create: vi.fn() }]}
-              defaultLocation="cloud"
-              labels={labels}
-              allowDingTalkAITable={false}
-              onClose={onClose}
-              onCreated={vi.fn()}
-              resourceSetup={{
-                location: 'cloud',
-                currentUser: { id: 1, name: 'Me' },
-                members: [
-                  {
-                    id: 2,
-                    user_id: 2,
-                    user_name: person.user_name,
-                    role: 'Developer',
-                  },
-                ],
-                agents: [],
-                groups: [],
-                configure: vi.fn(),
-              }}
-            />
-          </CollaborationTheme>
-        )
+      await view.render(
+        <CollaborationTheme mode="dark">
+          <ProjectCreateDialog
+            targets={[{ location: 'cloud', create: vi.fn() }]}
+            defaultLocation="cloud"
+            labels={labels}
+            allowDingTalkAITable={false}
+            onClose={onClose}
+            onCreated={vi.fn()}
+            resourceSetup={{
+              location: 'cloud',
+              currentUser: { id: 1, name: 'Me' },
+              members: [
+                {
+                  id: 2,
+                  user_id: 2,
+                  user_name: person.user_name,
+                  role: 'Developer',
+                },
+              ],
+              agents: [],
+              groups: [],
+              configure: vi.fn(),
+            }}
+          />
+        </CollaborationTheme>
       )
       const dialog = get('collaboration-project-create-dialog')
       const trigger = get('collaboration-project-create-add-collaborator')
@@ -245,7 +222,7 @@ it.each(['Escape', 'unmount'])(
               cancelable: true,
             })
           )
-        else root.render(null)
+        else view.root.render(null)
       })
       await act(async () => vi.runAllTimersAsync())
       expect(get('collaboration-project-create-collaborator-menu')).toBeNull()
@@ -295,8 +272,8 @@ it('does not restore a closing picker into the hidden project form after opening
       </section>
     )
   }
-  await act(async () => root.render(<Harness />))
-  const modal = container.querySelector('[role="dialog"][aria-modal="true"]')!
+  await view.render(<Harness />)
+  const modal = view.container.querySelector('[role="dialog"][aria-modal="true"]')!
   const menu = get('collaboration-project-create-collaborator-menu')
   expect(menu.closest('[role="dialog"][aria-modal="true"]')).toBe(modal)
   expect(menu.closest('form')).toBeNull()
@@ -324,21 +301,19 @@ it('uses one search query across people, agents and their assistants with keyboa
   const selectPerson = vi.fn(),
     selectAgent = vi.fn(),
     selectGroup = vi.fn()
-  await act(async () =>
-    root.render(
-      <ProjectCollaboratorPicker
-        labels={labels}
-        open
-        onOpenChange={vi.fn()}
-        people={[person]}
-        excludedIds={[]}
-        agents={[agent, { ...agent, id: 'qa-direct' }]}
-        groups={[group]}
-        onSelectPerson={selectPerson}
-        onSelectAgent={selectAgent}
-        onSelectGroup={selectGroup}
-      />
-    )
+  await view.render(
+    <ProjectCollaboratorPicker
+      labels={labels}
+      open
+      onOpenChange={vi.fn()}
+      people={[person]}
+      excludedIds={[]}
+      agents={[agent, { ...agent, id: 'qa-direct' }]}
+      groups={[group]}
+      onSelectPerson={selectPerson}
+      onSelectAgent={selectAgent}
+      onSelectGroup={selectGroup}
+    />
   )
   expect([...document.querySelectorAll('[role="tab"]')].map(tab => tab.textContent)).toEqual([
     '人员',
@@ -369,21 +344,19 @@ it('uses one search query across people, agents and their assistants with keyboa
 })
 
 it('explains empty categories separately from a search with no matches', async () => {
-  await act(async () =>
-    root.render(
-      <ProjectCollaboratorPicker
-        labels={labels}
-        open
-        onOpenChange={vi.fn()}
-        people={[]}
-        excludedIds={[]}
-        agents={[]}
-        groups={[]}
-        onSelectPerson={vi.fn()}
-        onSelectAgent={vi.fn()}
-        onSelectGroup={vi.fn()}
-      />
-    )
+  await view.render(
+    <ProjectCollaboratorPicker
+      labels={labels}
+      open
+      onOpenChange={vi.fn()}
+      people={[]}
+      excludedIds={[]}
+      agents={[]}
+      groups={[]}
+      onSelectPerson={vi.fn()}
+      onSelectAgent={vi.fn()}
+      onSelectGroup={vi.fn()}
+    />
   )
   const menu = () => get('collaboration-project-create-collaborator-menu').textContent
   expect(get('collaboration-project-create-collaborator-menu').getAttribute('aria-label')).toBe(
@@ -401,22 +374,20 @@ it('explains empty categories separately from a search with no matches', async (
 
 it('offers a directory search when no other space members are listed', async () => {
   const searchUsers = vi.fn()
-  await act(async () =>
-    root.render(
-      <ProjectCollaboratorPicker
-        labels={labels}
-        open
-        onOpenChange={vi.fn()}
-        people={[]}
-        excludedIds={[]}
-        agents={[]}
-        groups={[]}
-        searchUsers={searchUsers}
-        onSelectPerson={vi.fn()}
-        onSelectAgent={vi.fn()}
-        onSelectGroup={vi.fn()}
-      />
-    )
+  await view.render(
+    <ProjectCollaboratorPicker
+      labels={labels}
+      open
+      onOpenChange={vi.fn()}
+      people={[]}
+      excludedIds={[]}
+      agents={[]}
+      groups={[]}
+      searchUsers={searchUsers}
+      onSelectPerson={vi.fn()}
+      onSelectAgent={vi.fn()}
+      onSelectGroup={vi.fn()}
+    />
   )
   expect(get('collaboration-project-create-collaborator-menu').textContent).toContain(
     labels.searchPeopleHint
@@ -433,38 +404,36 @@ it('retains manually added collaborators while changing template roles and creat
     ownerId: 1,
     persistence: { read: async () => [], write: async () => {} },
   })
-  await act(async () =>
-    root.render(
-      <CollaborationTemplateContext value={store}>
-        <ProjectCreateDialog
-          targets={[{ location: 'cloud', create }]}
-          defaultLocation="cloud"
-          allowDingTalkAITable={false}
-          labels={labels}
-          initialTemplate={template}
-          onClose={vi.fn()}
-          onCreated={vi.fn()}
-          resourceSetup={{
-            location: 'cloud',
-            currentUser: { id: 1, name: 'Me' },
-            members: [
-              {
-                id: 2,
-                user_id: 2,
-                user_name: person.user_name,
-                email: person.email,
-                role: 'Developer',
-              },
-            ],
-            agents: [agent],
-            groups: [],
-            executionEnvironments: [],
-            executionEnvironmentError: 'Unavailable',
-            configure,
-          }}
-        />
-      </CollaborationTemplateContext>
-    )
+  await view.render(
+    <CollaborationTemplateContext value={store}>
+      <ProjectCreateDialog
+        targets={[{ location: 'cloud', create }]}
+        defaultLocation="cloud"
+        allowDingTalkAITable={false}
+        labels={labels}
+        initialTemplate={template}
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+        resourceSetup={{
+          location: 'cloud',
+          currentUser: { id: 1, name: 'Me' },
+          members: [
+            {
+              id: 2,
+              user_id: 2,
+              user_name: person.user_name,
+              email: person.email,
+              role: 'Developer',
+            },
+          ],
+          agents: [agent],
+          groups: [],
+          executionEnvironments: [],
+          executionEnvironmentError: 'Unavailable',
+          configure,
+        }}
+      />
+    </CollaborationTemplateContext>
   )
   await click('collaboration-project-create-add-collaborator')
   await input('QA')
@@ -478,7 +447,7 @@ it('retains manually added collaborators while changing template roles and creat
   await input('')
   await click('collaboration-project-create-collaborator-tab-agents')
   await click('collaboration-project-create-agent-qa-agent')
-  const customize = container.querySelector<HTMLElement>('[data-testid^="template-customize-"]')!
+  const customize = view.container.querySelector<HTMLElement>('[data-testid^="template-customize-"]')!
   if (customize.getAttribute('aria-expanded') !== 'true') await act(async () => customize.click())
   const role = document.querySelector<HTMLButtonElement>(
     '[data-testid="template-role-main-role-1"]'
@@ -517,35 +486,33 @@ it('keeps direct collaborators visible and removable after importing a group', a
     ownerId: 1,
     persistence: { read: async () => [], write: async () => {} },
   })
-  await act(async () =>
-    root.render(
-      <CollaborationTemplateContext value={store}>
-        <ProjectCreateDialog
-          targets={[{ location: 'cloud', create }]}
-          defaultLocation="cloud"
-          allowDingTalkAITable={false}
-          labels={labels}
-          onClose={vi.fn()}
-          onCreated={vi.fn()}
-          resourceSetup={{
-            location: 'cloud',
-            currentUser: { id: 1, name: 'Me' },
-            members: [
-              {
-                id: 2,
-                user_id: 2,
-                user_name: person.user_name,
-                email: person.email,
-                role: 'Developer',
-              },
-            ],
-            agents: [{ ...agent, team_id: 91 }, manual],
-            groups: [{ ...group, leader: { ...group.leader, id: '91' } }],
-            configure,
-          }}
-        />
-      </CollaborationTemplateContext>
-    )
+  await view.render(
+    <CollaborationTemplateContext value={store}>
+      <ProjectCreateDialog
+        targets={[{ location: 'cloud', create }]}
+        defaultLocation="cloud"
+        allowDingTalkAITable={false}
+        labels={labels}
+        onClose={vi.fn()}
+        onCreated={vi.fn()}
+        resourceSetup={{
+          location: 'cloud',
+          currentUser: { id: 1, name: 'Me' },
+          members: [
+            {
+              id: 2,
+              user_id: 2,
+              user_name: person.user_name,
+              email: person.email,
+              role: 'Developer',
+            },
+          ],
+          agents: [{ ...agent, team_id: 91 }, manual],
+          groups: [{ ...group, leader: { ...group.leader, id: '91' } }],
+          configure,
+        }}
+      />
+    </CollaborationTemplateContext>
   )
   await click('collaboration-project-create-add-collaborator')
   await click('collaboration-project-create-member-2')
@@ -554,12 +521,12 @@ it('keeps direct collaborators visible and removable after importing a group', a
   await click('collaboration-project-create-add-collaborator')
   await click('collaboration-project-create-collaborator-tab-agents')
   await click('collaboration-project-create-group-qa-group')
-  const tokens = container.querySelector('.collaboration-project-create-collaborator-tokens')!
+  const tokens = view.container.querySelector('.collaboration-project-create-collaborator-tokens')!
   expect(tokens.textContent).toContain('QA Person')
   expect(tokens.textContent).toContain('Manual Agent')
   for (const name of ['QA Person', 'Manual Agent'])
     await act(async () => {
-      container.querySelector<HTMLButtonElement>(`button[aria-label="取消 ${name}"]`)!.click()
+      view.container.querySelector<HTMLButtonElement>(`button[aria-label="取消 ${name}"]`)!.click()
     })
   expect(get('collaboration-project-create-group-summary').textContent).toContain('QA Group')
   await act(async () => {

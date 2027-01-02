@@ -15,6 +15,7 @@ use wegent_identity::marketplace_upload::{self, Marketplace};
 use wegent_storage::{minio_client, plugin_package::plugin_storage_config};
 mod access;
 mod assets;
+mod cancel;
 mod complete;
 mod init;
 mod targets;
@@ -23,10 +24,10 @@ fn db<T>(_: T) -> FastApiError {
     FastApiError::internal()
 }
 fn invalid(msg: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, msg.to_owned())
+    FastApiError::unprocessable_entity(msg.to_owned())
 }
 fn conflict(msg: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::CONFLICT, msg.to_owned())
+    FastApiError::conflict(msg.to_owned())
 }
 fn storage_error<T>(_: T) -> FastApiError {
     // The endpoint's `_raise_storage_unavailable` body for a
@@ -47,21 +48,53 @@ struct Artifact {
     size_bytes: i64,
 }
 
+fn staging_keys(uid: i64, key: &str, meta: &Value) -> Vec<String> {
+    let Some((prefix, _)) = key.rsplit_once('/') else {
+        return vec![];
+    };
+    if !prefix.starts_with(&format!("smart-apps/staging/{uid}/"))
+        || key.split('/').any(|part| matches!(part, "." | ".."))
+    {
+        return vec![];
+    }
+    let mut keys = vec![key.to_owned()];
+    for asset in meta
+        .get("icon")
+        .into_iter()
+        .chain(meta["screenshots"].as_array().into_iter().flatten())
+    {
+        if let Some(key) = asset["key"].as_str().filter(|k| {
+            !k.contains("..") && k.rsplit_once('/').is_some_and(|(dir, _)| dir == prefix)
+        }) {
+            keys.push(key.to_owned());
+        }
+    }
+    keys
+}
+
+async fn lock_owned_submission(
+    tx: &mut impl MysqlTransaction,
+    id: i64,
+    uid: i64,
+    fields: &'static str,
+) -> Result<MysqlRow, FastApiError> {
+    let sql = format!(
+        "SELECT status, {fields} FROM smart_app_submissions \
+         WHERE id = ? AND owner_user_id = ? FOR UPDATE"
+    );
+    tx.fetch_optional(sql, (id, uid))
+        .await
+        .map_err(db)?
+        .ok_or_else(|| FastApiError::not_found("Smart app submission not found"))
+}
+
 async fn lock_submission<T: FromMysqlRow>(
     tx: &mut impl MysqlTransaction,
     id: i64,
     uid: i64,
     fields: &'static str,
 ) -> Result<T, FastApiError> {
-    let sql = format!(
-        "SELECT status, {fields} FROM smart_app_submissions \
-         WHERE id = ? AND owner_user_id = ? FOR UPDATE"
-    );
-    let row: MysqlRow = tx
-        .fetch_optional(sql, (id, uid))
-        .await
-        .map_err(db)?
-        .ok_or_else(|| FastApiError::not_found("Smart app submission not found"))?;
+    let row = lock_owned_submission(tx, id, uid, fields).await?;
     if row.get_required::<String>("status").map_err(db)? != "uploading" {
         return Err(conflict("Submission is not uploading"));
     }
@@ -75,47 +108,35 @@ fn check_upload_envelope(content_length: Option<&str>, bytes: &[u8]) -> Result<(
         let length = raw
             .trim()
             .parse::<i64>()
-            .map_err(|_| FastApiError::detail(StatusCode::BAD_REQUEST, "Invalid Content-Length"))?;
+            .map_err(|_| FastApiError::bad_request("Invalid Content-Length"))?;
         if length > MAX_BYTES as i64 {
-            return Err(FastApiError::detail(
-                StatusCode::PAYLOAD_TOO_LARGE,
+            return Err(FastApiError::payload_too_large(
                 "Smart app package is too large",
             ));
         }
     }
     if bytes.len() > MAX_BYTES {
-        return Err(FastApiError::detail(
-            StatusCode::PAYLOAD_TOO_LARGE,
+        return Err(FastApiError::payload_too_large(
             "Smart app package is too large",
         ));
     }
     if bytes.is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Smart app package is empty",
-        ));
+        return Err(FastApiError::bad_request("Smart app package is empty"));
     }
     Ok(())
 }
 
 fn verify_package(bytes: &[u8], size: i64, digest: &str) -> Result<(), FastApiError> {
     if bytes.len() as i64 != size {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Uploaded Smart app size changed",
-        ));
+        return Err(FastApiError::bad_request("Uploaded Smart app size changed"));
     }
     if bytes.len() > 50 * 1024 * 1024 {
-        return Err(FastApiError::detail(
-            StatusCode::PAYLOAD_TOO_LARGE,
+        return Err(FastApiError::payload_too_large(
             "Smart app package is too large",
         ));
     }
     if format!("{:x}", Sha256::digest(bytes)) != digest {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Uploaded Smart app hash changed",
-        ));
+        return Err(FastApiError::bad_request("Uploaded Smart app hash changed"));
     }
     Ok(())
 }

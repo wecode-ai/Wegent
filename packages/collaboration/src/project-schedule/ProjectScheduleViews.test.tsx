@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { issueFixture } from '../test/issueFixture'
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
@@ -26,27 +27,15 @@ function scheduledIssue(): CollaborationIssue {
   const now = new Date();
   const yesterday = new Date(now);
   yesterday.setDate(yesterday.getDate() - 1);
-  return {
-    id: "issue-1",
+  return issueFixture({
     cloud_project_id: project.id,
-    sequence_number: 1,
-    parent_id: null,
-    created_by_user_id: 1,
-    assignee_user_id: null,
-    title: "Scheduled issue",
-    description: "",
-    status: "pending",
-    priority: "none",
+    title: 'Scheduled issue',
     start_at: localDateKey(yesterday),
     due_at: localDateKey(now),
-    tags: [],
-    sort_order: 0,
-    version: 1,
     created_at: localDateKey(yesterday),
     updated_at: localDateKey(now),
-    completed_at: null,
     can_edit: true,
-  };
+  });
 }
 
 describe("project schedule views", () => {

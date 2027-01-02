@@ -1,61 +1,53 @@
 // @vitest-environment jsdom
 import { act, useLayoutEffect } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
+import { setupTestRoot } from './test/setupTestRoot'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { useClock, useDeadlineExpired } from './clock'
 import { useRequestUserInputDeadline } from './conversation/useRequestUserInputDeadline'
 
-let root: Root
-let container: HTMLDivElement
 beforeEach(() => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   vi.useFakeTimers()
   vi.setSystemTime(10_000)
-  container = document.createElement('div')
-  document.body.append(container)
-  root = createRoot(container)
 })
 afterEach(() => {
-  act(() => root.unmount())
-  container.remove()
   vi.useRealTimers()
 })
+
+const view = setupTestRoot('sync')
 
 function Clock({ active = true, until }: { active?: boolean; until?: number }) {
   return <span>{useClock(active, { until })}</span>
 }
 
 test('shares one timer, refreshes on focus and stops after the final consumer leaves', () => {
-  act(() =>
-    root.render(
-      <>
-        <Clock />
-        <Clock />
-      </>
-    )
+  view.renderSync(
+    <>
+      <Clock />
+      <Clock />
+    </>
   )
   expect(vi.getTimerCount()).toBe(1)
   act(() => vi.advanceTimersByTime(1000))
-  expect(container.textContent).toBe('1100011000')
+  expect(view.container.textContent).toBe('1100011000')
   act(() => {
     vi.setSystemTime(20_000)
     window.dispatchEvent(new Event('focus'))
   })
-  expect(container.textContent).toBe('2000020000')
-  act(() => root.render(<Clock />))
+  expect(view.container.textContent).toBe('2000020000')
+  view.renderSync(<Clock />)
   expect(vi.getTimerCount()).toBe(1)
-  act(() => root.render(null))
+  view.renderSync(null)
   expect(vi.getTimerCount()).toBe(0)
 })
 
 test('inactive consumers allocate no timer and receive current time when activated', () => {
-  act(() => root.render(<Clock active={false} />))
+  view.renderSync(<Clock active={false} />)
   expect(vi.getTimerCount()).toBe(0)
   act(() => {
     vi.setSystemTime(30_000)
-    root.render(<Clock />)
+    view.root.render(<Clock />)
   })
-  expect(container.textContent).toBe('30000')
+  expect(view.container.textContent).toBe('30000')
 })
 
 test('inactive clocks keep their rendered time through passive subscription', () => {
@@ -68,7 +60,7 @@ test('inactive clocks keep their rendered time through passive subscription', ()
     }, [])
     return <span>{now}</span>
   }
-  act(() => root.render(<InactiveClock />))
+  view.renderSync(<InactiveClock />)
   expect(renders.mock.calls).toEqual([[10_000]])
   expect(vi.getTimerCount()).toBe(0)
 })
@@ -80,16 +72,16 @@ test('deadline subscriptions stop ticking on expiration and reset when a new dea
     } as Parameters<typeof useRequestUserInputDeadline>[0])
     return <span>{state.expired ? 'expired' : state.remainingTime}</span>
   }
-  act(() => root.render(<Deadline deadline={12_000} />))
-  expect(container.textContent).toBe('0:02')
+  view.renderSync(<Deadline deadline={12_000} />)
+  expect(view.container.textContent).toBe('0:02')
   act(() => vi.advanceTimersByTime(2000))
-  expect(container.textContent).toBe('expired')
+  expect(view.container.textContent).toBe('expired')
   expect(vi.getTimerCount()).toBe(0)
   act(() => {
     vi.setSystemTime(50_000)
-    root.render(<Deadline deadline={52_000} />)
+    view.root.render(<Deadline deadline={52_000} />)
   })
-  expect(container.textContent).toBe('0:02')
+  expect(view.container.textContent).toBe('0:02')
   expect(vi.getTimerCount()).toBe(1)
 })
 
@@ -102,27 +94,23 @@ test('minute consumers do not rerender for second ticks and share a single timer
   function Second() {
     return <span>{useClock(true)}</span>
   }
-  act(() =>
-    root.render(
-      <>
-        <Minute />
-        <Second />
-      </>
-    )
+  view.renderSync(
+    <>
+      <Minute />
+      <Second />
+    </>
   )
   const initialRenders = minuteRenders
   expect(vi.getTimerCount()).toBe(1)
   act(() => vi.advanceTimersByTime(59_999))
   expect(minuteRenders).toBe(initialRenders)
-  expect(container.querySelector('[data-testid="minute"]')?.textContent).toBe('10000')
+  expect(view.queryByTestId('minute')?.textContent).toBe('10000')
   act(() => vi.advanceTimersByTime(1))
-  expect(container.querySelector('[data-testid="minute"]')?.textContent).toBe('70000')
-  act(() =>
-    root.render(
-      <>
-        <Minute />
-      </>
-    )
+  expect(view.queryByTestId('minute')?.textContent).toBe('70000')
+  view.renderSync(
+    <>
+      <Minute />
+    </>
   )
   expect(vi.getTimerCount()).toBe(1)
   const afterSecondsLeave = minuteRenders
@@ -137,17 +125,17 @@ test('expiration readers wait for the exact deadline without intermediate render
     rendered(expired)
     return <span>{String(expired)}</span>
   }
-  act(() => root.render(<Deadline value={11_250} />))
+  view.renderSync(<Deadline value={11_250} />)
   const initialRenders = rendered.mock.calls.length
   act(() => vi.advanceTimersByTime(1249))
   expect(rendered).toHaveBeenCalledTimes(initialRenders)
-  expect(container.textContent).toBe('false')
+  expect(view.container.textContent).toBe('false')
   act(() => vi.advanceTimersByTime(1))
-  expect(container.textContent).toBe('true')
+  expect(view.container.textContent).toBe('true')
   expect(vi.getTimerCount()).toBe(0)
-  act(() => root.render(<Deadline value={12_000} />))
-  expect(container.textContent).toBe('false')
-  act(() => root.render(<Deadline />))
+  view.renderSync(<Deadline value={12_000} />)
+  expect(view.container.textContent).toBe('false')
+  view.renderSync(<Deadline />)
   expect(vi.getTimerCount()).toBe(0)
 })
 
@@ -155,26 +143,26 @@ test('expiration readers recheck resumed clocks and detach on unmount', () => {
   function Deadline() {
     return <span>{String(useDeadlineExpired(20_000))}</span>
   }
-  act(() => root.render(<Deadline />))
+  view.renderSync(<Deadline />)
   act(() => {
     vi.setSystemTime(30_000)
     window.dispatchEvent(new Event('focus'))
   })
-  expect(container.textContent).toBe('true')
+  expect(view.container.textContent).toBe('true')
   expect(vi.getTimerCount()).toBe(0)
-  act(() => root.render(null))
+  view.renderSync(null)
   expect(vi.getTimerCount()).toBe(0)
 })
 
 test('captures the final time when deactivated between ticks without keeping a timer', () => {
-  act(() => root.render(<Clock />))
+  view.renderSync(<Clock />)
   act(() => vi.setSystemTime(10_550))
-  act(() => root.render(<Clock active={false} />))
-  expect(container.textContent).toBe('10550')
+  view.renderSync(<Clock active={false} />)
+  expect(view.container.textContent).toBe('10550')
   expect(vi.getTimerCount()).toBe(0)
   act(() => vi.setSystemTime(11_550))
-  act(() => root.render(<Clock active={false} />))
-  expect(container.textContent).toBe('10550')
+  view.renderSync(<Clock active={false} />)
+  expect(view.container.textContent).toBe('10550')
 })
 
 test('keeps different consumer periods exact even when the subscriptions start at different times', () => {
@@ -189,16 +177,16 @@ test('keeps different consumer periods exact even when the subscriptions start a
       </>
     )
   }
-  act(() => root.render(<Clocks phase={false} />))
+  view.renderSync(<Clocks phase={false} />)
   act(() => vi.advanceTimersByTime(100))
-  act(() => root.render(<Clocks phase />))
+  view.renderSync(<Clocks phase />)
   expect(vi.getTimerCount()).toBe(1)
   act(() => vi.advanceTimersByTime(1199))
-  expect(container.querySelector('[data-testid="phase"]')?.textContent).toBe('10100')
+  expect(view.queryByTestId('phase')?.textContent).toBe('10100')
   act(() => vi.advanceTimersByTime(1))
-  expect(container.querySelector('[data-testid="phase"]')?.textContent).toBe('11300')
-  expect(container.querySelector('span')?.textContent).toBe('11000')
+  expect(view.queryByTestId('phase')?.textContent).toBe('11300')
+  expect(view.container.querySelector('span')?.textContent).toBe('11000')
   act(() => vi.advanceTimersByTime(700))
-  expect(container.querySelector('span')?.textContent).toBe('12000')
+  expect(view.container.querySelector('span')?.textContent).toBe('12000')
   expect(vi.getTimerCount()).toBe(1)
 })

@@ -7,7 +7,6 @@
 
 use std::collections::BTreeMap;
 
-use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, MysqlResult, MysqlRow, MysqlTransaction, RequestMysql};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -16,12 +15,12 @@ use wegent_backend_persistence::transaction_outcome::{self, Completion};
 
 use crate::apps_installed::{
     db::{KIND_COLUMNS, KindRow},
-    handler::InstalledAppsUser,
     models::{ConnectionResponse, connected_no_auth},
     service::{self, ConnectorApp},
 };
 use crate::{
-    http_compat::FastApiError, oauth::grant, profiles, sensitive_data::encrypt_sensitive_data,
+    auth::SessionUser, http_compat::FastApiError, oauth::grant, profiles,
+    sensitive_data::encrypt_sensitive_data,
 };
 
 #[derive(Deserialize)]
@@ -90,10 +89,7 @@ pub(crate) fn revision(app: &ConnectorApp, user_id: i64, generation: Option<&str
 }
 
 fn invalid() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "Invalid credential fields",
-    )
+    FastApiError::unprocessable_entity("Invalid credential fields")
 }
 
 fn unavailable() -> FastApiError {
@@ -145,12 +141,12 @@ pub(crate) fn open_fields(
 #[brz_http_server::put("/api/connector-apps/:slug/credentials")]
 async fn save(
     #[inject(mysql)] mysql: RequestMysql<'_>,
-    #[auth] principal: InstalledAppsUser,
+    #[auth] principal: SessionUser,
     slug: String,
     body: &[u8],
 ) -> Result<ConnectionResponse, FastApiError> {
     let input: Credentials = serde_json::from_slice(body).map_err(|_| invalid())?;
-    let user_id = principal.into_row().users_id;
+    let user_id = i64::from(principal.id);
     transaction_outcome::run(
         &mysql,
         async |tx| {
@@ -221,10 +217,7 @@ async fn save_locked(
     if row.as_ref().is_some_and(|row| row.kinds_name != slug)
         || input.revision != revision(&app, user_id, generation)
     {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            "Connector authorization changed",
-        ));
+        return Err(FastApiError::conflict("Connector authorization changed"));
     }
     let next = grant::new_generation()?;
     let binding = revision(&app, user_id, Some(&next));

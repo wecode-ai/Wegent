@@ -92,17 +92,11 @@ async fn detail(
 ) -> Result<Value, FastApiError> {
     let uid = i64::from(user.id);
     let missing = || {
-        FastApiError::detail(
-            brz_http_server::StatusCode::NOT_FOUND,
-            format!("Model '{name}' not found in namespace '{namespace}'"),
-        )
+        FastApiError::not_found(format!(
+            "Model '{name}' not found in namespace '{namespace}'"
+        ))
     };
-    let error = || {
-        FastApiError::detail(
-            brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
-            "Internal Server Error",
-        )
-    };
+    let error = || FastApiError::internal_server_error("Internal Server Error");
     if namespace != "default" {
         let decisions = crate::permissions::check_group_permission_for_names(
             &state.mysql,

@@ -3,7 +3,7 @@
 
 //! Skill lookup and bot binding discovery.
 pub(super) mod catalog;
-use brz_http_server::{Query, StatusCode};
+use brz_http_server::Query;
 use brz_mysql::{FromMysqlRow, Json};
 use serde::{Deserialize, Serialize};
 
@@ -205,19 +205,19 @@ async fn binding_namespace(
         .fetch_optional(sql, ())
         .await
         .map_err(database_error)?;
-    let bot = bot.ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Bot not found"))?;
+    let bot = bot.ok_or_else(|| FastApiError::not_found("Bot not found"))?;
     if bot.kinds_user_id != user_id
         && (bot.kinds_namespace == "default"
             || !permitted(state, user_id, &bot.kinds_namespace, "Developer").await?)
     {
-        return Err(FastApiError::detail(StatusCode::FORBIDDEN, "Access denied"));
+        return Err(FastApiError::forbidden("Access denied"));
     }
     Ok(bot.kinds_namespace)
 }
 
 fn database_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error,"skill discovery failed");
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 fn normalized_namespace(value: &str) -> &str {
@@ -264,10 +264,7 @@ async fn list_skills(
     let skip = query.skip.unwrap_or(0);
     let limit = query.limit.unwrap_or(100);
     if skip < 0 || !(1..=100).contains(&limit) || query.binding_bot_id.is_some_and(|id| id < 1) {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid pagination",
-        ));
+        return Err(FastApiError::unprocessable_entity("Invalid pagination"));
     }
     let user_id = i64::from(user.id);
     if query.binding_namespace.is_none() && query.binding_bot_id.is_none() {
@@ -285,10 +282,9 @@ async fn list_skills(
     let mut groups = Vec::new();
     if namespace != "default" {
         if !permitted(state, user_id, namespace, "Reporter").await? {
-            return Err(FastApiError::detail(
-                StatusCode::FORBIDDEN,
-                format!("Group access denied: {namespace}"),
-            ));
+            return Err(FastApiError::forbidden(format!(
+                "Group access denied: {namespace}"
+            )));
         }
         groups.push(namespace);
     }
@@ -301,10 +297,10 @@ async fn list_skills(
     }
     if !denied.is_empty() {
         denied.sort_unstable();
-        return Err(FastApiError::detail(
-            StatusCode::FORBIDDEN,
-            format!("Group access denied: {}", denied.join(", ")),
-        ));
+        return Err(FastApiError::forbidden(format!(
+            "Group access denied: {}",
+            denied.join(", ")
+        )));
     }
     let ids = default_skill_ids_for_user(state, user_id)
         .await

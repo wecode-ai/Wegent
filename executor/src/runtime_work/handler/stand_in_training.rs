@@ -443,8 +443,7 @@ impl RuntimeWorkRpcHandler {
         args: &Value,
     ) -> Result<Value, AppIpcError> {
         if !identity.memory_review || identity.review || identity.readonly_worker {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Memory review identity required",
             ));
         }

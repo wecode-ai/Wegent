@@ -3,7 +3,6 @@ use super::{
     FastApiError, KIND_COLUMNS, KindRow, ResourceLibraryState, TemplateItem, TemplateResources,
     internal, prepare, to_response, unhandled, validate_subscription,
 };
-use brz_http_server::StatusCode;
 use brz_mysql::{MysqlRow, MysqlTransaction};
 use serde_json::{Value, json};
 use wegent_backend_persistence::transaction_outcome::{self, Completion};
@@ -11,12 +10,7 @@ use wegent_identity::auth::AdminUser;
 use wegent_python_compat::json_compat::python_json_value;
 
 fn validate_binding(config: &Value) -> Result<(), FastApiError> {
-    let bad = |s: &str| {
-        FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            format!("Template bot agentConfig {s}"),
-        )
-    };
+    let bad = |s: &str| FastApiError::bad_request(format!("Template bot agentConfig {s}"));
     if config.is_null() {
         return Ok(());
     }
@@ -145,8 +139,7 @@ async fn update_template(
                 return Err(missing());
             }
             if patch["category"] == "collaboration" {
-                return Err(FastApiError::detail(
-                    StatusCode::BAD_REQUEST,
+                return Err(FastApiError::bad_request(
                     "Use the collaboration template API",
                 ));
             }

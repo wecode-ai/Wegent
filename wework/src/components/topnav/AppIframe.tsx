@@ -7,6 +7,7 @@ import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
 import { Loader2 } from 'lucide-react'
 import { useCallback, useMemo, useRef, useSyncExternalStore } from 'react'
 import { createAppIframeResource } from './appIframeResource'
+import { TEMPORARY_WEGENT_PREFIX } from '../../../electron/src/shared/browser-open-target'
 
 interface AppIframeProps {
   active?: boolean
@@ -121,7 +122,7 @@ export function AppIframe({
       data-testid={`app-iframe-${appKey}`}
       data-embedded-browser-label={label}
       data-workspace-tab-id={workspaceTabId}
-      data-src={src}
+      data-src={label.startsWith(TEMPORARY_WEGENT_PREFIX) ? undefined : src}
     >
       {electron && (
         <ElectronEmbeddedBrowserView

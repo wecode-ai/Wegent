@@ -4,6 +4,7 @@
 //! Archived conversations stay on devices. The server supplies their project
 //! identity and combines each device's results in provider order.
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use crate::{
     CallFailure, RuntimeRequestServices, RuntimeWorkState,
@@ -13,10 +14,15 @@ use crate::{
     json_compat::{python_str, python_truthy},
     runtime_work_projection::normalize_workspace_path,
 };
-use brz_http_server::StatusCode;
 use chrono::{DateTime, Local, NaiveDateTime, SecondsFormat, Utc};
 use serde::Serialize;
 use serde_json::{Value, json};
+
+const SLOW_REQUEST: Duration = Duration::from_secs(3);
+
+fn log_request_id() -> Option<std::sync::Arc<str>> {
+    crate::http_compat::fallback::request_log_context().and_then(|(_, id)| id)
+}
 
 mod archive_selection;
 mod mutation_request;
@@ -402,6 +408,7 @@ async fn list(
     #[auth] user: SessionUser,
     body: Option<Value>,
 ) -> Result<Value, FastApiError> {
+    let started = Instant::now();
     let filter = Filter::parse(body)?;
     let owner = i64::from(user.id);
     let mut devices = list_all_devices(&state.devices, user.id, request_id.as_deref()).await?;
@@ -419,13 +426,11 @@ async fn list(
             .map_err(|_| FastApiError::unhandled())?
             .is_none()
         {
-            return Err(FastApiError::detail(
-                StatusCode::NOT_FOUND,
-                "Device not found or access denied",
-            ));
+            return Err(FastApiError::not_found("Device not found or access denied"));
         }
         devices.retain(|device| device.device_id() == selected);
     }
+    let devices_done = Instant::now();
     let projects = projects::load(&state.devices.mysql, owner).await?;
     let projects = ProjectIndex::new(&projects);
     let services = RuntimeRequestServices {
@@ -435,25 +440,41 @@ async fn list(
         proxy: state.proxy.as_ref(),
     };
     let mut items = Vec::new();
+    let projects_done = Instant::now();
+    let mut rpc_total = Duration::ZERO;
+    let mut slowest = Duration::ZERO;
+    let mut attempted = 0usize;
+    let mut failed = 0usize;
+    let mut timed_out = 0usize;
     for device in devices {
         if !eligible(&device, &filter) {
             continue;
         }
         let id = device.device_id();
-        let result = match crate::call_owned_runtime(
+        let payload = filter.payload()?;
+        let rpc_started = Instant::now();
+        let result = crate::call_owned_runtime(
             &services,
             owner,
             id,
             "runtime.archived_conversations.list",
-            filter.payload()?,
+            payload,
             30,
             false,
             None,
         )
-        .await
-        {
+        .await;
+        let elapsed = rpc_started.elapsed();
+        attempted += 1;
+        rpc_total += elapsed;
+        slowest = slowest.max(elapsed);
+        let result = match result {
             Ok(value) => value,
-            Err(CallFailure::Rpc(_)) => continue,
+            Err(CallFailure::Rpc(error)) => {
+                failed += 1;
+                timed_out += usize::from(error.code == "runtime_rpc_timeout");
+                continue;
+            }
             Err(CallFailure::Internal) => return Err(FastApiError::unhandled()),
         };
         let data = serde_json::to_value(&device).map_err(|_| FastApiError::unhandled())?;
@@ -476,7 +497,23 @@ async fn list(
             }
         }
     }
-    Ok(response(items, &filter.sort))
+    let count = items.len();
+    let result = response(items, &filter.sort);
+    let elapsed = started.elapsed();
+    if elapsed >= SLOW_REQUEST {
+        tracing::warn!(
+            request_id = ?log_request_id(),
+            total_ms = elapsed.as_millis() as u64,
+            devices_ms = (devices_done - started).as_millis() as u64,
+            projects_ms = (projects_done - devices_done).as_millis() as u64,
+            rpc_ms = rpc_total.as_millis() as u64,
+            max_rpc_ms = slowest.as_millis() as u64,
+            processing_ms = elapsed.saturating_sub(projects_done - started).saturating_sub(rpc_total).as_millis() as u64,
+            attempted, failed, timed_out, count,
+            "slow archived conversation list"
+        );
+    }
+    Ok(result)
 }
 
 fn eligible(device: &DeviceItem, filter: &Filter) -> bool {

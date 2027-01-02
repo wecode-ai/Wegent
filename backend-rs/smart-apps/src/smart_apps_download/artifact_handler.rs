@@ -12,7 +12,7 @@
 //! rechecks access for the token's `user_id` and loads the passed release,
 //! and the object streams from the plugin package store with the source's
 //! download headers.
-use brz_http_server::{Binary, HttpResponse, StatusCode};
+use brz_http_server::{Binary, HttpResponse};
 
 use super::artifact::{self, ArtifactError};
 use super::link;
@@ -81,7 +81,7 @@ async fn download_marketplace_artifact(
     {
         Ok(artifact) => artifact,
         Err(ArtifactError::NotFound(detail)) => {
-            return Err(FastApiError::detail(StatusCode::NOT_FOUND, detail));
+            return Err(FastApiError::not_found(detail));
         }
         Err(ArtifactError::Dependency) => return Err(FastApiError::unhandled()),
     };
@@ -130,12 +130,13 @@ fn attach(
 ) -> Result<HttpResponse<Binary>, FastApiError> {
     response
         .header(name, value)
-        .map_err(|error| FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
+        .map_err(|error| FastApiError::internal_server_error(error.to_string()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[test]
     fn filenames_are_percent_encoded_like_urllib_quote() {

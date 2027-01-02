@@ -5,3 +5,6 @@ export interface BrowserOpenTarget {
   visible: boolean
   active: boolean
 }
+
+/** The renderer and host use this label to give delegated Wegent tabs a private cookie jar. */
+export const TEMPORARY_WEGENT_PREFIX = 'app-wegent-temporary:'

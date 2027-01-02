@@ -181,24 +181,20 @@ impl RuntimeWorkRpcHandler {
         let id = self.supervisor_task(&payload)?.local_task_id;
         let suggestion_id = string_field(&payload, "suggestionId")
             .or_else(|| string_field(&payload, "suggestion_id"))
-            .ok_or_else(|| AppIpcError::new("bad_request", "suggestionId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("suggestionId is required"))?;
         // Status-only executors reject this distinct operation before resolving the suggestion.
         let (status, send) = match string_field(&payload, "status").as_deref() {
             Some("accept_and_send") => ("accepted", true),
             Some("accepted") => ("accepted", payload["send"] == true),
             Some("dismissed") | None => ("dismissed", false),
             _ => {
-                return Err(AppIpcError::new(
-                    "bad_request",
+                return Err(AppIpcError::bad_request(
                     "Invalid supervisor suggestion status",
                 ))
             }
         };
         if scoped_send.is_some() && !send {
-            return Err(AppIpcError::new(
-                "bad_request",
-                "Expected a supervisor send",
-            ));
+            return Err(AppIpcError::bad_request("Expected a supervisor send"));
         }
         let gate = self.task_send_gate(&id);
         let _guard = gate.lock().await;
@@ -220,7 +216,7 @@ impl RuntimeWorkRpcHandler {
                 })
             })
             .flatten()
-            .ok_or_else(|| AppIpcError::new("not_found", "Supervisor suggestion was not found"))?;
+            .ok_or_else(|| AppIpcError::not_found("Supervisor suggestion was not found"))?;
         if suggestion.status == "superseded" {
             return Err(stale());
         }

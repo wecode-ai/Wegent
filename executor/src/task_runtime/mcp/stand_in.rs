@@ -501,7 +501,7 @@ pub(super) fn tools(context: &SpaceMcpRequestContext) -> Vec<Value> {
     }
     let mut tools = scoped_tools(context);
     if context.assistant_connectors.is_some() {
-        tools.extend(stand_in_connectors::tools());
+        tools.extend_from_slice(stand_in_connectors::tools());
     }
     if context.stand_in_model_catalog {
         tools.push(super::stand_in_tasks::model_catalog_tool());
@@ -730,20 +730,19 @@ pub(super) async fn call(
         return stand_in_connectors::call(context, name, arguments).await;
     }
     if let Some(ScheduledRead::PersonalReview(access)) = &context.stand_in_scheduled_read {
-        return match access
-            .call(
-                identity,
-                name,
-                arguments,
-                context.stand_in_caller_command.clone(),
-            )
-            .await
-        {
-            Ok(value) => text_result(value.to_string(), false),
-            Err(error) => text_result(error, true),
-        };
+        return tool_result(
+            access
+                .call(
+                    identity,
+                    name,
+                    arguments,
+                    context.stand_in_caller_command.clone(),
+                )
+                .await,
+        );
     }
-    if tools(context).iter().any(|tool| tool["name"] == name)
+    let visible = tools(context).iter().any(|tool| tool["name"] == name);
+    if visible
         && (name != "list_memory_forgetting_rules" || identity.memory_review)
         && (matches!(
             name,
@@ -757,42 +756,31 @@ pub(super) async fn call(
                 .chain(super::stand_in_tasks::issue_follow_tools())
                 .any(|tool| tool["name"] == name))
     {
-        return match super::stand_in_tasks::call_with_command(
-            identity.clone(),
-            name.to_owned(),
-            arguments,
-            context.stand_in_caller_command.clone(),
-        )
-        .await
-        {
-            Ok(value) => text_result(value.to_string(), false),
-            Err(error) => text_result(error, true),
-        };
+        return tool_result(
+            super::stand_in_tasks::call_with_command(
+                identity.clone(),
+                name.to_owned(),
+                arguments,
+                context.stand_in_caller_command.clone(),
+            )
+            .await,
+        );
     }
     let store = runtime.stand_in_store();
     if identity.coordinator_batch.is_some() {
-        return match processing::call(store, identity, name, arguments) {
-            Ok(value) => text_result(value.to_string(), false),
-            Err(error) => text_result(error, true),
-        };
+        return tool_result(processing::call(store, identity, name, arguments));
     }
-    if !tools(context).iter().any(|tool| tool["name"] == name) {
+    if !visible {
         return text_result(
             format!("Unknown {STAND_IN_MCP_SERVER_NAME} tool: {name}"),
             true,
         );
     }
     if name == "answer_im_question" {
-        return match super::stand_in_questions::call(context, &arguments).await {
-            Ok(value) => text_result(value.to_string(), false),
-            Err(error) => text_result(error, true),
-        };
+        return tool_result(super::stand_in_questions::call(context, &arguments).await);
     }
     if name == "list_projects" {
-        return match batch::discovered_projects(runtime, context).await {
-            Ok(value) => text_result(value.to_string(), false),
-            Err(error) => text_result(error, true),
-        };
+        return tool_result(batch::discovered_projects(runtime, context).await);
     }
     let result = match name {
         "find_dingtalk_inquiry_targets"
@@ -882,10 +870,7 @@ pub(super) async fn call(
         "search_connections" => connections::search_connections(identity, arguments).await,
         _ => Err(format!("Unknown {STAND_IN_MCP_SERVER_NAME} tool: {name}")),
     };
-    match result {
-        Ok(value) => text_result(value.to_string(), false),
-        Err(error) => text_result(error, true),
-    }
+    tool_result(result)
 }
 
 fn list_visible_work(
@@ -1612,9 +1597,7 @@ mod tests {
     fn reuse_work_rejects_continuous_reply_to_unverified_or_missing_flag_message() {
         const CUSTOM_MAIL_PROVIDER: &str = "@example/custom-mail/inbox";
 
-        let _lock = crate::test_env::lock();
-        let rt = crate::test_env::runtime();
-        rt.block_on(async {
+        crate::test_env::run_with_executor_home(async {
             let manifest = json!({
                 "name": "@example/custom-mail",
                 "wework": {
@@ -1630,7 +1613,9 @@ mod tests {
                     }
                 }
             });
-            crate::runtime_work::connection_host::set_managed_manifests(vec![manifest]);
+            // Account changes in concurrent tests invalidate managed providers. This fixture
+            // needs a stable email capability while checking each message's reply address.
+            crate::runtime_work::connection_host::set_static_manifests(vec![manifest]);
 
             let directory = tempfile::tempdir().unwrap();
             let store = LocalTaskStore::open(directory.path().join("tasks.sqlite")).unwrap();
@@ -1730,7 +1715,7 @@ mod tests {
                 );
             }
 
-            crate::runtime_work::connection_host::clear_account_manifests();
+            crate::runtime_work::connection_host::set_static_manifests(Vec::new());
         });
     }
 }

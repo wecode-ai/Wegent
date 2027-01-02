@@ -9,7 +9,6 @@
 //! external_provider`): fetch one page of issues from the provider API,
 //! mirroring the source URL construction, query serialization, and header
 //! setup.
-use brz_http_server::StatusCode;
 
 use crate::board_snapshot::external_provider;
 use crate::board_snapshot::repository::ProjectRow;
@@ -29,16 +28,15 @@ pub async fn get_issue(
 ) -> Result<PageIssue, FastApiError> {
     let task_provider = project.task_provider();
     let (config, token) = external_provider::resolve_provider_config(zinfo_key, project)
-        .map_err(|error| FastApiError::detail(StatusCode::CONFLICT, error))?;
-    let repository = external_provider::provider_repository(&config)
-        .map_err(|error| FastApiError::detail(StatusCode::CONFLICT, error))?;
+        .map_err(FastApiError::conflict)?;
+    let repository =
+        external_provider::provider_repository(&config).map_err(FastApiError::conflict)?;
     let url = external_provider::issue_get_url(&task_provider, &config, &repository, number);
     let value = external_provider::request_json(client, &token, &task_provider, &url)
         .await
         .map_err(external_provider::RequestError::into_fastapi)?;
-    serde_json::from_value(value).map_err(|_| {
-        FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
-    })
+    serde_json::from_value(value)
+        .map_err(|_| FastApiError::internal_server_error("Internal server error"))
 }
 
 /// `ExternalLoopItemProvider._get_issues` deduplicates in pointer order.
@@ -64,12 +62,9 @@ pub(crate) async fn selected_issues(
         return Ok(results.into_iter().filter_map(Result::ok).collect());
     }
     if kind != "gitlab" {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            "Project is not external",
-        ));
+        return Err(FastApiError::conflict("Project is not external"));
     }
-    let conflict = |error: String| FastApiError::detail(StatusCode::CONFLICT, error);
+    let conflict = |error: String| FastApiError::conflict(error);
     let (config, token) =
         external_provider::resolve_provider_config(zinfo_key, project).map_err(conflict)?;
     let repository = external_provider::provider_repository(&config).map_err(conflict)?;
@@ -281,12 +276,11 @@ pub enum ProviderError {
 impl ProviderError {
     pub(super) fn into_fastapi(self) -> FastApiError {
         match self {
-            Self::Configuration(detail) => FastApiError::detail(StatusCode::CONFLICT, detail),
-            Self::NotFound => FastApiError::detail(StatusCode::NOT_FOUND, "TODO not found"),
-            Self::Failed(detail) => FastApiError::detail(
-                StatusCode::BAD_GATEWAY,
-                format!("{PROVIDER_REQUEST_FAILED_PREFIX}{detail}"),
-            ),
+            Self::Configuration(detail) => FastApiError::conflict(detail),
+            Self::NotFound => FastApiError::not_found("TODO not found"),
+            Self::Failed(detail) => {
+                FastApiError::bad_gateway(format!("{PROVIDER_REQUEST_FAILED_PREFIX}{detail}"))
+            }
         }
     }
 }
@@ -356,6 +350,7 @@ fn url_encode_query(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     #[tokio::test]
     async fn issue_page_requires_credentials_before_requesting_the_provider() {

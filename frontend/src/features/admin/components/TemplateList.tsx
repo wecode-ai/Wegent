@@ -12,16 +12,8 @@ import { LayoutTemplate, Loader2 } from 'lucide-react'
 import { PencilIcon, TrashIcon } from '@heroicons/react/24/outline'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { adminApis, AdminTemplate } from '@/apis/admin'
 import UnifiedAddButton from '@/components/common/UnifiedAddButton'
 import TemplateEditDialog from './TemplateEditDialog'
@@ -220,29 +212,24 @@ const TemplateList: React.FC = () => {
       />
 
       {/* Delete Confirmation Dialog */}
-      <AlertDialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('templates.confirm.delete_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('templates.confirm.delete_message', {
-                name: selectedTemplate?.displayName ?? selectedTemplate?.name,
-              })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleDeleteTemplate}
-              className="bg-error hover:bg-error/90"
-              data-testid="confirm-delete-button"
-            >
-              {deleting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              {t('common.delete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmationDialog
+        open={isDeleteDialogOpen}
+        onOpenChange={setIsDeleteDialogOpen}
+        title={t('templates.confirm.delete_title')}
+        description={t('templates.confirm.delete_message', {
+          name: selectedTemplate?.displayName ?? selectedTemplate?.name,
+        })}
+      >
+        <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
+        <AlertDialogAction
+          onClick={handleDeleteTemplate}
+          className="bg-error hover:bg-error/90"
+          data-testid="confirm-delete-button"
+        >
+          {deleting && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+          {t('common.delete')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
     </div>
   )
 }

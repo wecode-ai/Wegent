@@ -30,7 +30,7 @@ fn failed(_: MysqlError) -> FastApiError {
     FastApiError::internal()
 }
 fn conflict(msg: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::CONFLICT, msg)
+    FastApiError::conflict(msg)
 }
 fn forbidden() -> FastApiError {
     FastApiError::forbidden("Only the robot creator can approve or reject this run")
@@ -166,10 +166,7 @@ async fn decide(
             .as_ref()
             .is_some_and(|v| v.chars().count() > 2000)
     {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid approval",
-        ));
+        return Err(FastApiError::unprocessable_entity("Invalid approval"));
     }
     let actor = user.id;
     let (latest,access,row,effects,recipients)=run(&queue.mysql,async |tx|{

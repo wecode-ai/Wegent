@@ -808,9 +808,6 @@ importers:
       '@xterm/xterm':
         specifier: ^6.0.0
         version: 6.0.0(patch_hash=b38db80fd1709677fc969ffc8691a371d0fa4131a20c4a6f46968c2279918cdb)
-      '@xyflow/react':
-        specifier: ^12.11.2
-        version: 12.11.2(@types/react-dom@19.2.4(@types/react@19.2.17))(@types/react@19.2.17)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       ag-grid-community:
         specifier: ^36.0.2
         version: 36.0.2

@@ -1,5 +1,6 @@
 //! Personal marketplace paths, artifacts, and catalogue.
 use super::*;
+use wegent_protocol::JsonFields;
 
 pub(super) fn prepare_personal_marketplace_root(path: &Path) -> Result<PathBuf, String> {
     prepare_personal_marketplace_root_for_capabilities(path, &capabilities_root()?)
@@ -418,8 +419,7 @@ pub(super) fn prepare_personal_marketplace_manifest_paths(
             )
             .map_err(|error| format!("Invalid marketplace manifest: {error}"))?;
             if manifest
-                .get("name")
-                .and_then(Value::as_str)
+                .get_str("name")
                 .is_some_and(|name| name != PERSONAL_MARKETPLACE_ID)
             {
                 return Err("Refusing to mutate a non-personal marketplace".to_owned());
@@ -510,7 +510,7 @@ fn personal_marketplace_plugin_names(manifest_path: &Path) -> Result<Vec<String>
     )
     .map_err(|error| format!("Invalid marketplace {}: {error}", manifest_path.display()))?;
     if !matches!(
-        manifest.get("name").and_then(Value::as_str),
+        manifest.get_str("name"),
         Some(PERSONAL_MARKETPLACE_ID) | Some(CODEX_PERSONAL_MARKETPLACE_ID)
     ) {
         return Err(format!(
@@ -519,12 +519,11 @@ fn personal_marketplace_plugin_names(manifest_path: &Path) -> Result<Vec<String>
         ));
     }
     let plugins = manifest
-        .get("plugins")
-        .and_then(Value::as_array)
+        .get_array("plugins")
         .ok_or_else(|| "Personal marketplace plugins must be an array".to_owned())?;
     let mut names = plugins
         .iter()
-        .filter_map(|plugin| plugin.get("name").and_then(Value::as_str))
+        .filter_map(|plugin| plugin.get_str("name"))
         .filter_map(|name| validate_personal_plugin_name(name).ok().map(str::to_owned))
         .collect::<Vec<_>>();
     names.sort();

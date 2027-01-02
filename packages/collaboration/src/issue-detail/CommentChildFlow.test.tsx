@@ -1,23 +1,13 @@
 // @vitest-environment jsdom
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { setupTestRoot } from '../test/setupTestRoot'
+import { expect, it, vi } from 'vitest'
 import { useCommentAssignment } from './useCommentAssignment'
 import { useCommentChildIssue } from './useCommentChildIssue'
 import { IssueCommentChildAction } from './IssueCommentChildAction'
 import type { CollaborationIssue, CollaborationProject } from '../types'
 
-let root: Root
-let container: HTMLDivElement
-beforeEach(() => {
-  globalThis.IS_REACT_ACT_ENVIRONMENT = true
-  container = document.body.appendChild(document.createElement('div'))
-  root = createRoot(container)
-})
-afterEach(async () => {
-  await act(async () => root.unmount())
-  container.remove()
-})
+const view = setupTestRoot()
 
 it('persists the parent comment before creating a child and retries without resending or reassigning the parent', async () => {
   const assign = vi.fn(),
@@ -35,7 +25,7 @@ it('persists the parent comment before creating a child and retries without rese
     )
     return null
   }
-  act(() => root.render(<Harness />))
+  view.renderSync(<Harness />)
   act(() => {
     flow.setMode('child')
     flow.setTarget('7')
@@ -68,7 +58,7 @@ it('does not create a child when its parent comment fails', async () => {
     )
     return null
   }
-  act(() => root.render(<Harness />))
+  view.renderSync(<Harness />)
   act(() => flow.setMode('child'))
   await act(() => flow.submit('Work'))
   expect(child).not.toHaveBeenCalled()
@@ -107,7 +97,7 @@ it('creates one child across assignment failure, keeps the parent unchanged, and
     })
     return null
   }
-  act(() => root.render(<Harness />))
+  view.renderSync(<Harness />)
   const input = {
     body: 'A request without any mention',
     target: '7',
@@ -150,9 +140,9 @@ it('submits normal replies when child assignment becomes unavailable', async () 
     )
     return null
   }
-  act(() => root.render(<Harness />))
+  view.renderSync(<Harness />)
   act(() => flow.setMode('child'))
-  act(() => root.render(<Harness replies />))
+  view.renderSync(<Harness replies />)
   expect(flow.mode).toBe('current')
   await act(() => flow.submit('Reply'))
   expect(send).toHaveBeenCalledWith('Reply', [])
@@ -198,7 +188,7 @@ it('updates the idempotently returned child when a retry changes the title after
     })
     return null
   }
-  act(() => root.render(<Harness />))
+  view.renderSync(<Harness />)
   await expect(
     createChild({
       body: 'Comment body',
@@ -271,7 +261,7 @@ it('shows a concurrently changed child title for review before retrying the assi
   const element = <T extends HTMLElement>(id: string) =>
     document.querySelector<T>(`[data-testid="${id}"]`)!
   const click = (id: string) => act(async () => element(id).click())
-  await act(async () => root.render(<Harness />))
+  await view.render(<Harness />)
   await click('issue-comment-create-child-message')
   const titleInput = element<HTMLInputElement>('issue-comment-child-title-message')
   const setTitleValue = (value: string) =>

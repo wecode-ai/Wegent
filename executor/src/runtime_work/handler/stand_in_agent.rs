@@ -469,9 +469,7 @@ mod background_model_tests {
                         "output":[{"type":"message","content":[{"type":"output_text","text":r#"{"selected":[0]}"#}]}]}});
                     ([("content-type","text/event-stream")], format!("data: {reply}\n\n"))
                 }));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let (url, server) = crate::test_http::serve_http(router).await;
 
         let connection = Arc::new(Mutex::new(Some(ConnectionConfig {
             backend_url: url.clone(),
@@ -597,8 +595,8 @@ mod background_model_tests {
 
         // Case 2: Codex binary exists on disk, but `list_codex_models` fails completely ->
         // `runner_catalog` still emits `"codex"` in `runtimes`, so cloud model validates & runs.
-        let failing_codex = root.path().join("failing-codex");
-        fs::write(&failing_codex, "#!/bin/sh\nexit 1\n").unwrap();
+        let failing_codex = root.path().join("failing-codex.exe");
+        crate::test_env::install_codex_script(&failing_codex, "#!/bin/sh\nexit 1\n");
         let _codex_bin =
             crate::test_env::ScalarEnv::set("CODEX_BINARY_PATH", failing_codex.to_str().unwrap());
         let mut failing_handler =

@@ -118,8 +118,9 @@ impl RuntimeWorkRpcHandler {
         } else {
             ControlOperationAuthority::Personal
         };
-        if let Err(error) = workbench_control::validate_arguments(operation, &args)
-            .and_then(|_| self.validate_control_authority(context, required_authority))
+        if let Err(error) = self
+            .validate_control_authority(context, required_authority)
+            .and_then(|_| workbench_control::validate_arguments(operation, &args))
         {
             return boxed_rpc(move || async move { Err(error) });
         }
@@ -295,7 +296,7 @@ impl RuntimeWorkRpcHandler {
             submitted
         } else {
             active = self.active_codex_transcript_items.lock().map_err(|_| {
-                AppIpcError::new("unavailable", "Conversation execution state is unavailable")
+                AppIpcError::unavailable("Conversation execution state is unavailable")
             })?;
             active
                 .get(&context.task_id)
@@ -308,8 +309,7 @@ impl RuntimeWorkRpcHandler {
                 return Ok(workbench_control::conversation_id(device, task));
             }
         }
-        Err(AppIpcError::new(
-            "bad_request",
+        Err(AppIpcError::bad_request(
             "Select a conversation reference from this execution",
         ))
     }
@@ -389,7 +389,7 @@ impl RuntimeWorkRpcHandler {
         }
         self.store
             .read_retained_task(&task, read)
-            .ok_or_else(|| AppIpcError::new("not_found", "Conversation not found"))
+            .ok_or_else(|| AppIpcError::not_found("Conversation not found"))
     }
 
     async fn authorize_control_target(
@@ -418,7 +418,7 @@ impl RuntimeWorkRpcHandler {
         {
             Ok(()) => Ok(()),
             Err(error) if error.code == CLOUD_CONTEXT_MISSING => {
-                Err(AppIpcError::new("permission_denied", error.message))
+                Err(AppIpcError::permission_denied(error.message))
             }
             Err(error) => Err(error),
         }
@@ -476,12 +476,8 @@ impl RuntimeWorkRpcHandler {
         owner: i64,
         payload: &Value,
     ) -> Result<(), AppIpcError> {
-        let denied = || {
-            AppIpcError::new(
-                "permission_denied",
-                "The transcript is outside the device read scope",
-            )
-        };
+        let denied =
+            || AppIpcError::permission_denied("The transcript is outside the device read scope");
         let task_id = runtime_task_id(payload).ok_or_else(denied)?;
         let cloud = self
             .store
@@ -678,7 +674,7 @@ impl RuntimeWorkRpcHandler {
         response
             .json()
             .await
-            .map_err(|_| AppIpcError::new("invalid_response", "Invalid Wework backend response"))
+            .map_err(|_| AppIpcError::invalid_response("Invalid Wework backend response"))
     }
 
     async fn desktop_control_connection(
@@ -718,8 +714,7 @@ impl RuntimeWorkRpcHandler {
             })
             .map(Some)
             .ok_or_else(|| {
-                AppIpcError::new(
-                    "permission_denied",
+                AppIpcError::permission_denied(
                     "The calling conversation must belong to the authenticated Desktop account",
                 )
             })
@@ -742,8 +737,7 @@ impl RuntimeWorkRpcHandler {
             return Ok(None);
         };
         if credential.delegated {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "A delegated task cannot use the connected account for personal control",
             ));
         }
@@ -760,8 +754,7 @@ impl RuntimeWorkRpcHandler {
         if context.request.extra["user_id"].as_i64() != Some(owner)
             || credential.user_id != Some(owner)
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "The calling conversation must belong to the connected account",
             ));
         }
@@ -854,7 +847,7 @@ impl RuntimeWorkRpcHandler {
             .map_err(|_| {
                 AppIpcError::new("control_storage_failed", "Could not persist PR binding")
             })?
-            .ok_or_else(|| AppIpcError::new("not_found", "Conversation no longer exists"))?;
+            .ok_or_else(|| AppIpcError::not_found("Conversation no longer exists"))?;
         emit_runtime_work_changed(&self.event_tx, &self.device_id, &link.local_task_id);
         Ok(self.control_task_view(updated))
     }
@@ -902,17 +895,14 @@ impl RuntimeWorkRpcHandler {
             "set_conversation_goal" => {
                 self.require_desktop_owner(context).await?;
                 let objective = string_field(&args, "objective")
-                    .ok_or_else(|| AppIpcError::new("bad_request", "Goal objective is required"))?;
+                    .ok_or_else(|| AppIpcError::bad_request("Goal objective is required"))?;
                 let binding = Self::local_control_binding(&link);
                 self.validate_local_control_target(&link, &binding)?;
                 if !is_codex_runtime(&link.runtime)
                     && !is_claude_runtime(&link.runtime)
                     && !acp_turns::is_antigravity_acp_task(&link)
                 {
-                    return Err(AppIpcError::new(
-                        "bad_request",
-                        "Runtime does not support goals",
-                    ));
+                    return Err(AppIpcError::bad_request("Runtime does not support goals"));
                 }
                 let mut request = json!({"taskId":link.local_task_id,"objective":objective,
                     "status":args["status"].as_str().unwrap_or("active")});
@@ -930,7 +920,7 @@ impl RuntimeWorkRpcHandler {
             }
             "get_conversation_supervisor" => self.get_task_supervisor(payload).await,
             "clear_conversation_supervisor" => self.clear_task_supervisor(payload).await,
-            _ => Err(AppIpcError::new("not_found", "Unknown Wework operation")),
+            _ => Err(AppIpcError::not_found("Unknown Wework operation")),
         }
     }
 }
@@ -956,7 +946,7 @@ impl GoalControl<'_> {
             None => handler
                 .store
                 .read_task(task_id, validate)
-                .ok_or_else(|| AppIpcError::new("not_found", "Conversation no longer exists"))?,
+                .ok_or_else(|| AppIpcError::not_found("Conversation no longer exists"))?,
         }
     }
 }
@@ -1007,13 +997,10 @@ fn control_target_restriction(device: &str, task: &str, origin: Option<&Value>) 
             ("marker_value_class", value_class.to_owned()),
         ],
     );
-    AppIpcError::new(
-        "permission_denied",
-        format!(
-            "Target conversation is restricted by origin.{marker} ({value_class}). \
+    AppIpcError::permission_denied(format!(
+        "Target conversation is restricted by origin.{marker} ({value_class}). \
              Use its scoped continuation flow; this is not a sign-in or approval request."
-        ),
-    )
+    ))
 }
 
 fn cloud_bound(link: &RuntimeTaskLink) -> bool {
@@ -1049,8 +1036,7 @@ fn authorize_cloud_context_response(context: &Value) -> Result<(), AppIpcError> 
         .is_some_and(|id| !id.is_empty())
         && context["loop_item"]["can_view_detail"] != true
     {
-        return Err(AppIpcError::new(
-            "permission_denied",
+        return Err(AppIpcError::permission_denied(
             "The account cannot read the conversation's Issue",
         ));
     }
@@ -1058,10 +1044,7 @@ fn authorize_cloud_context_response(context: &Value) -> Result<(), AppIpcError> 
 }
 
 fn invalid_change_request() -> AppIpcError {
-    AppIpcError::new(
-        "bad_request",
-        "Expected an HTTPS pull request or merge request URL",
-    )
+    AppIpcError::bad_request("Expected an HTTPS pull request or merge request URL")
 }
 
 fn change_request_url(raw: &str) -> Result<url::Url, AppIpcError> {

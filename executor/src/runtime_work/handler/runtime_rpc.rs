@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use wegent_protocol::JsonFields;
 
 mod custom_mcp_projection;
 
@@ -72,7 +73,8 @@ fn manager_outcome(task: &RuntimeTaskLink, request: &str) -> Option<&'static str
     }
 }
 
-pub(super) const REMOTE_PERSONAL_RUNTIME_IDENTITY: &str = "remote_personal_runtime_identity";
+pub(in crate::runtime_work) const REMOTE_PERSONAL_RUNTIME_IDENTITY: &str =
+    "remote_personal_runtime_identity";
 pub(super) const COMPILED_CONTINUATION_ACCOUNT: &str = "compiledContinuationAccount";
 
 // Only the desktop send route can turn a handoff address into an executable task.
@@ -93,7 +95,7 @@ pub(super) fn bind_handoff_task(
             "Switching execution tools requires a local desktop send",
         ));
     }
-    let invalid = || AppIpcError::new("bad_request", "Invalid handoff address or target");
+    let invalid = || AppIpcError::bad_request("Invalid handoff address or target");
     let task = id_field(payload, "handoffTaskId").ok_or_else(invalid)?;
     if runtime_task_id(payload).is_some()
         || !payload["address"].is_object()
@@ -127,7 +129,7 @@ pub(super) fn bind_compiled_continuation(
         "execution_request"
     };
     let request = payload[field].as_object_mut().ok_or_else(denied)?;
-    if request.get("user_id").and_then(Value::as_i64) != Some(user) {
+    if request.get_i64("user_id") != Some(user) {
         return Err(denied());
     }
     request.insert("backend_url".into(), json!(connection.backend_url));
@@ -314,7 +316,9 @@ fn desktop_personal_create_requires_an_unbound_ordinary_request() {
     assert!(!eligible(&role));
 }
 
-fn bind_personal_runtime_token(payload: &mut Value, token: &str) {
+pub(super) const REMOTE_RUNTIME_USER: &str = "remote_runtime_user_id";
+
+fn bind_personal_runtime_token(payload: &mut Value, token: &str, user: Option<i64>) {
     let request_key = if payload.get("executionRequest").is_some() {
         "executionRequest"
     } else {
@@ -322,6 +326,7 @@ fn bind_personal_runtime_token(payload: &mut Value, token: &str) {
     };
     if let Some(request) = payload.get_mut(request_key).and_then(Value::as_object_mut) {
         request.insert("runtime_auth_token".into(), json!(token));
+        request.insert(REMOTE_RUNTIME_USER.into(), json!(user));
         request.insert(REMOTE_PERSONAL_RUNTIME_IDENTITY.into(), json!(true));
     }
 }
@@ -598,16 +603,13 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
         commit: wegent_execution_contracts::ipc::SocketCommit,
     ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + '_>> {
         Box::pin(async move {
-            let auth = data["savedCodexAuth"].as_str().ok_or_else(|| {
-                AppIpcError::new("permission_denied", "Saved credentials required")
-            })?;
+            let auth = data["savedCodexAuth"]
+                .as_str()
+                .ok_or_else(|| AppIpcError::permission_denied("Saved credentials required"))?;
             if data["payload"]["userId"].as_i64()
                 != Some(self.resolve_or_initialize_runtime_owner().await?)
             {
-                return Err(AppIpcError::new(
-                    "permission_denied",
-                    "Connected account changed",
-                ));
+                return Err(AppIpcError::permission_denied("Connected account changed"));
             }
             self.replace_codex_auth(auth, commit).await
         })
@@ -628,7 +630,7 @@ impl RuntimeWorkHandler for RuntimeWorkRpcHandler {
     ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
         Box::pin(async move {
             let method = string_field(&data, "method")
-                .ok_or_else(|| AppIpcError::new("bad_request", "method is required"))?;
+                .ok_or_else(|| AppIpcError::bad_request("method is required"))?;
             if !is_allowed_plugin_app_server_method(&method) {
                 return Err(AppIpcError::new(
                     "unsupported_codex_app_server_method",
@@ -674,7 +676,15 @@ impl RuntimeWorkRpcHandler {
     ) -> Pin<Box<dyn Future<Output = Result<Value, AppIpcError>> + Send + 'a>> {
         Box::pin(async move {
             let method = string_field(&data, "method")
-                .ok_or_else(|| AppIpcError::new("bad_request", "method is required"))?;
+                .ok_or_else(|| AppIpcError::bad_request("method is required"))?;
+            if method == "runtime.claude.rate_limits.read" {
+                if app_role.is_none() {
+                    return Err(AppIpcError::permission_denied(
+                        "Account usage is available only through the local app connection",
+                    ));
+                }
+                return self.read_claude_rate_limits();
+            }
             let mut payload = data
                 .get_mut("payload")
                 .map(Value::take)
@@ -716,8 +726,7 @@ impl RuntimeWorkRpcHandler {
             }
             if method == "runtime.tasks.project_snapshot" {
                 if data["appTaskAccessScope"] != "project-session" {
-                    return Err(AppIpcError::new(
-                        "permission_denied",
+                    return Err(AppIpcError::permission_denied(
                         "A verified project-session route is required",
                     ));
                 }
@@ -741,8 +750,7 @@ impl RuntimeWorkRpcHandler {
                     .await;
             }
             if method == "runtime.stand_in.role_task.result_ready" {
-                return Err(AppIpcError::new(
-                    "permission_denied",
+                return Err(AppIpcError::permission_denied(
                     "A current device connection is required",
                 ));
             }
@@ -754,8 +762,7 @@ impl RuntimeWorkRpcHandler {
                     | "runtime.stand_in.role_task.accept_cancel"
             ) {
                 if data["appTaskAccessScope"] != "stand-in-role-task" {
-                    return Err(AppIpcError::new(
-                        "permission_denied",
+                    return Err(AppIpcError::permission_denied(
                         "A verified role-task route is required",
                     ));
                 }
@@ -784,8 +791,7 @@ impl RuntimeWorkRpcHandler {
             if data["appTaskAccessScope"] == "stand-in-owner" {
                 let owner = data["standInOwnerUserId"].as_i64().filter(|id| *id > 0);
                 let denied = || {
-                    AppIpcError::new(
-                        "permission_denied",
+                    AppIpcError::permission_denied(
                         "The requested assistant owner must match the connected account",
                     )
                 };
@@ -865,7 +871,11 @@ impl RuntimeWorkRpcHandler {
                 )
             };
             if let Some(token) = data["personalRuntimeToken"].as_str() {
-                bind_personal_runtime_token(&mut payload, token);
+                bind_personal_runtime_token(
+                    &mut payload,
+                    token,
+                    data["personalRuntimeUserId"].as_i64(),
+                );
             }
             if let Some(compiled) = data.get("compiledContinuation") {
                 let denied = super::stand_in_role_delegation::denied;
@@ -937,10 +947,7 @@ impl RuntimeWorkRpcHandler {
             };
             if let Some(read_method) = device_transcript_method {
                 let owner = data["personalDeviceReadUserId"].as_i64().ok_or_else(|| {
-                    AppIpcError::new(
-                        "permission_denied",
-                        "A verified device read route is required",
-                    )
+                    AppIpcError::permission_denied("A verified device read route is required")
                 })?;
                 super::dispatch::boxed_rpc(|| self.authorize_device_transcript(owner, &payload))
                     .await?;
@@ -952,12 +959,15 @@ impl RuntimeWorkRpcHandler {
                 "runtime.tasks.create" | "runtime.tasks.create_from_intent"
             );
             let actor = data.get("personalRuntimeContinuationUserId");
-            let control = if personal_control
+            let control = if let ("runtime.stand_in.conversation", Some(token)) =
+                (method.as_str(), data["personalRuntimeToken"].as_str())
+            {
+                RpcControl::PrivateAssistant(token.to_owned())
+            } else if personal_control
                 && (creating || (method == "runtime.tasks.send" && actor.is_some()))
             {
                 let denied = || {
-                    AppIpcError::new(
-                        "permission_denied",
+                    AppIpcError::permission_denied(
                         "A current device connection for the control account is required",
                     )
                 };
@@ -985,9 +995,14 @@ impl RuntimeWorkRpcHandler {
             } else {
                 RpcControl::Unscoped
             };
-            let result = self
+            let mut result = self
                 .dispatch_with_personal_control(&method, payload, control, submitted_send)
                 .await;
+            if app_role.is_some() && method == "runtime.runner.catalog" {
+                if let Ok(catalog) = &mut result {
+                    self.mark_reported_quota(catalog);
+                }
+            }
             super::submitted_model::retain_accepted_binding(pending_binding, &result);
             result
         })
@@ -998,26 +1013,19 @@ impl RuntimeWorkRpcHandler {
         let tasks = payload["tasks"]
             .as_array()
             .filter(|tasks| tasks.len() <= 100)
-            .ok_or_else(|| {
-                AppIpcError::new("bad_request", "tasks must contain at most 100 entries")
-            })?;
+            .ok_or_else(|| AppIpcError::bad_request("tasks must contain at most 100 entries"))?;
         let mut snapshots = Vec::with_capacity(tasks.len());
         for target in tasks {
             let task_id = runtime_task_id(target)
-                .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+                .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?;
             let execution_id = target["executionId"]
                 .as_i64()
                 .filter(|id| *id > 0)
-                .ok_or_else(|| AppIpcError::new("bad_request", "executionId is required"))?;
+                .ok_or_else(|| AppIpcError::bad_request("executionId is required"))?;
             let turn_id = match target.get("turnId") {
                 None | Some(Value::Null) => None,
                 Some(Value::String(id)) if !id.is_empty() => Some(id.as_str()),
-                _ => {
-                    return Err(AppIpcError::new(
-                        "bad_request",
-                        "turnId must be a string or null",
-                    ))
-                }
+                _ => return Err(AppIpcError::bad_request("turnId must be a string or null")),
             };
             let Some((mut snapshot, member, manager)) = self.store.read_reconcile_task(&task_id, |task| {
                 let origin = &task.runtime_handle["origin"];
@@ -1188,17 +1196,11 @@ impl RuntimeWorkRpcHandler {
             "marketplace/add" | "marketplace/remove" | "plugin/list" | "plugin/installed"
         ) {
             let marketplace_names = response
-                .get("marketplaces")
-                .and_then(Value::as_array)
+                .get_array("marketplaces")
                 .map(|marketplaces| {
                     marketplaces
                         .iter()
-                        .filter_map(|marketplace| {
-                            marketplace
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .map(str::to_owned)
-                        })
+                        .filter_map(|marketplace| marketplace.get_str("name").map(str::to_owned))
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
@@ -1796,11 +1798,8 @@ mod outcome_tests {
         strip_untrusted_remote_attachment_paths(&mut payload);
 
         let top = payload["attachments"][0].as_object().unwrap();
-        assert_eq!(top.get("id").and_then(Value::as_i64), Some(-42));
-        assert_eq!(
-            top.get("filename").and_then(Value::as_str),
-            Some("note.txt")
-        );
+        assert_eq!(top.get_i64("id"), Some(-42));
+        assert_eq!(top.get_str("filename"), Some("note.txt"));
         for key in [
             "local_path",
             "localPath",

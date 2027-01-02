@@ -137,10 +137,7 @@ async fn restore_sandbox_workspace(
         .await
         .map_err(internal_error)?;
     let Some(task) = task else {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Task not found",
-        ));
+        return Err(FastApiError::not_found("Task not found"));
     };
     let task_json = projected_task_column::<Json<Value>>(&task, "json")?.0;
 
@@ -181,7 +178,7 @@ async fn manual_archive(
         .get_active_task_any_owner(task_id)
         .await
         .map_err(internal_error)?
-        .ok_or_else(|| FastApiError::detail(StatusCode::NOT_FOUND, "Task not found"))?;
+        .ok_or_else(|| FastApiError::not_found("Task not found"))?;
     let owner_id = projected_task_column::<i64>(&task, "user_id")?;
     let (name, namespace) =
         wegent_task_store::task_store_executor_reference::latest_archive_executor(
@@ -192,15 +189,8 @@ async fn manual_archive(
         )
         .await
         .map_err(internal_error)?
-        .ok_or_else(|| {
-            FastApiError::detail(StatusCode::NOT_FOUND, "No active executor found for task")
-        })?;
-    let failed = || {
-        FastApiError::detail(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Failed to archive workspace",
-        )
-    };
+        .ok_or_else(|| FastApiError::not_found("No active executor found for task"))?;
+    let failed = || FastApiError::internal_server_error("Failed to archive workspace");
     if !sandbox::archive_enabled() {
         return Err(failed());
     }
@@ -259,18 +249,12 @@ async fn archive_sandbox_workspace(
         .await
         .map_err(internal_error)?;
     let Some(task) = task else {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Task not found",
-        ));
+        return Err(FastApiError::not_found("Task not found"));
     };
     let owner_id = projected_task_column::<i64>(&task, "user_id")?;
 
     if !sandbox::archive_enabled() {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
-            "workspace_archive_disabled",
-        ));
+        return Err(FastApiError::conflict("workspace_archive_disabled"));
     }
     let generation = wegent_identity::wework_auth_tokens::uuid4_hex()?;
     if !state
@@ -339,10 +323,7 @@ async fn archive_sandbox_workspace(
 
 /// `HTTPException(status_code=500, detail="Failed to archive sandbox")`.
 fn archive_failed() -> FastApiError {
-    FastApiError::detail(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "Failed to archive sandbox",
-    )
+    FastApiError::internal_server_error("Failed to archive sandbox")
 }
 
 /// Acknowledge restoration or the absence of a usable archive. Preserve the
@@ -378,10 +359,7 @@ fn restore_response(
             skipped: true,
         });
     }
-    Err(FastApiError::detail(
-        StatusCode::CONFLICT,
-        "sandbox_archive_restore_failed",
-    ))
+    Err(FastApiError::conflict("sandbox_archive_restore_failed"))
 }
 
 /// `status.get("archive") or {}` -> `archive.get("storageKey")` evaluated for

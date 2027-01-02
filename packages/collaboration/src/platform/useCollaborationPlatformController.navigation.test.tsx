@@ -660,10 +660,7 @@ it('keeps pending refreshes on the committed route when an uncommitted route sus
   const cloudApi = apiFor(cloudWorkspace, [project])
   const committedSources = [cloudApi, localApi]
   const otherApi = apiFor({ id: 'other' } as CollaborationWorkspace, [])
-  let releaseSuspension!: () => void
-  const suspension = new Promise<void>(resolve => {
-    releaseSuspension = resolve
-  })
+  const { promise: suspension, resolve: releaseSuspension } = Promise.withResolvers<void>()
   const suspended = vi.fn()
   function Suspend({ active }: { active: boolean }) {
     if (active) {

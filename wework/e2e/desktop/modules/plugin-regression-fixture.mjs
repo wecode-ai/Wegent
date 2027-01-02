@@ -109,11 +109,11 @@ export async function returnToPluginCatalog(control) {
   await control.command('waitFor', testId('plugins-search-input'), { visible: true })
 }
 
-export async function openPlugin(control, fixture) {
+export async function openPlugin(control, fixture, distribution = 'all') {
   await control.command('clickWhenEnabled', testId('plugins-button'), { visible: true })
   await control.command('clickIfPresent', testId('plugin-detail-back-button'))
-  await control.command('waitFor', testId('plugins-search-input'))
-  await control.command('click', testId('plugins-distribution-tab-all'))
+  await control.command('waitFor', testId('plugins-search-input'), { visible: true })
+  await control.command('click', testId(`plugins-distribution-tab-${distribution}`))
   await control.command('fill', testId('plugins-search-input'), { value: fixture.slug })
 }
 

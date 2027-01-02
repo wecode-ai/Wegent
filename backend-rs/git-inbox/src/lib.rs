@@ -29,18 +29,15 @@ struct Subscription {
 }
 
 fn invalid(message: &str) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, message)
+    FastApiError::bad_request(message)
 }
 
 fn storage_error<T>(_: T) -> FastApiError {
-    FastApiError::detail(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "Git inbox storage unavailable",
-    )
+    FastApiError::service_unavailable("Git inbox storage unavailable")
 }
 
 fn missing() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Git subscription not found")
+    FastApiError::not_found("Git subscription not found")
 }
 
 fn field<'a>(body: &'a Value, name: &str) -> Result<&'a str, FastApiError> {

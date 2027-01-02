@@ -1,9 +1,10 @@
+import geometry from "../icons/geometry.json";
 import { COMPOSER_SKILL_ICON_PATHS } from "./composerSkillIconPaths";
 
-const documentOutline =
-  "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z M14 2v6h6";
+const { fold, sheet } = geometry;
+const documentOutline = sheet + fold;
 export const PENCIL_SKILL_ICON_PATHS = [
-  "M16 4l4 4L9 19l-5 1 1-5Z M14 6l4 4",
+  "M4 20l1-5L16 4q1.5-1.5 3 .1l.9.9q1.6 1.5.1 3L9 19ZM14 6l4 4",
   "M5 2v6 M2 5h6 M20 14v6 M17 17h6",
 ] as const;
 
@@ -50,6 +51,6 @@ export function fileReferenceIconPaths(path: string): readonly string[] {
     extension &&
     ["png", "jpg", "jpeg", "gif", "svg", "webp"].includes(extension)
   )
-    return [documentOutline, "m7 18 3-4 3 3 2-2 3 3 M8 10h.01"];
+    return [documentOutline, "M7.5 18l3-4 2.5 2.5 2-2 2 2.5M8.5 10h.1"];
   return [documentOutline, "M8 13h8 M8 17h6"];
 }

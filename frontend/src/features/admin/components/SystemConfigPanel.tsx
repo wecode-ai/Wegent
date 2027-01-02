@@ -15,24 +15,10 @@ import { PlusIcon, TrashIcon, PencilIcon } from '@heroicons/react/24/outline'
 import { Loader2, Paperclip, Upload } from 'lucide-react'
 import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { adminApis } from '@/apis/admin'
 import type {
   AdminPublicTeam,
@@ -44,13 +30,8 @@ import type {
   QuickLaunchInputPreset,
   SloganTipMode,
 } from '@/apis/admin'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { formatFileSize, uploadAttachment } from '@/apis/attachments'
 import { MarketplaceTagsConfigSection } from './MarketplaceTagsConfigSection'
 import { KnowledgeBaseRetrievalProfileSection } from './KnowledgeBaseRetrievalProfileSection'
@@ -628,11 +609,7 @@ const SystemConfigPanel: React.FC = () => {
     enPlaceholder: string
   ) => (
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
-          <DialogDescription>{t('system_config.dialog_description')}</DialogDescription>
-        </DialogHeader>
+      <DialogPanel heading={title} description={t('system_config.dialog_description')}>
         <div className="space-y-4 py-4">
           <div>
             <Label htmlFor="item-zh">{zhLabel}</Label>
@@ -658,19 +635,16 @@ const SystemConfigPanel: React.FC = () => {
           </div>
           <div>
             <Label htmlFor="item-mode">{t('system_config.mode')}</Label>
-            <Select
+            <SelectField
               value={formData.mode || 'both'}
               onValueChange={(value: SloganTipMode) => setFormData({ ...formData, mode: value })}
+              className="mt-1"
+              placeholder={t('system_config.mode')}
             >
-              <SelectTrigger className="mt-1">
-                <SelectValue placeholder={t('system_config.mode')} />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="chat">{t('system_config.mode_chat')}</SelectItem>
-                <SelectItem value="code">{t('system_config.mode_code')}</SelectItem>
-                <SelectItem value="both">{t('system_config.mode_both')}</SelectItem>
-              </SelectContent>
-            </Select>
+              <SelectItem value="chat">{t('system_config.mode_chat')}</SelectItem>
+              <SelectItem value="code">{t('system_config.mode_code')}</SelectItem>
+              <SelectItem value="both">{t('system_config.mode_both')}</SelectItem>
+            </SelectField>
           </div>
         </div>
         <DialogFooter>
@@ -681,7 +655,7 @@ const SystemConfigPanel: React.FC = () => {
             {t('common:actions.save')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 
@@ -693,18 +667,15 @@ const SystemConfigPanel: React.FC = () => {
     message: string,
     onConfirm: () => void
   ) => (
-    <AlertDialog open={isOpen} onOpenChange={onOpenChange}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{title}</AlertDialogTitle>
-          <AlertDialogDescription>{message}</AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-          <AlertDialogAction onClick={onConfirm}>{t('common:actions.delete')}</AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+    <ConfirmationDialog
+      open={isOpen}
+      onOpenChange={onOpenChange}
+      title={title}
+      description={message}
+    >
+      <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+      <AlertDialogAction onClick={onConfirm}>{t('common:actions.delete')}</AlertDialogAction>
+    </ConfirmationDialog>
   )
 
   return (
@@ -867,17 +838,13 @@ const SystemConfigPanel: React.FC = () => {
             }
           }}
         >
-          <DialogContent className="max-h-[85vh] max-w-4xl overflow-y-auto">
-            <DialogHeader>
-              <DialogTitle>
-                {editingQuickLaunchFunction.title ||
-                  t('system_config.quick_launch_function_untitled')}
-              </DialogTitle>
-              <DialogDescription>
-                {t('system_config.quick_launch_functions_description')}
-              </DialogDescription>
-            </DialogHeader>
-
+          <DialogPanel
+            className="max-h-[85vh] max-w-4xl overflow-y-auto"
+            heading={
+              editingQuickLaunchFunction.title || t('system_config.quick_launch_function_untitled')
+            }
+            description={t('system_config.quick_launch_functions_description')}
+          >
             <div className="space-y-5">
               <div className="grid gap-4 md:grid-cols-2">
                 <div className="space-y-2">
@@ -1312,7 +1279,7 @@ const SystemConfigPanel: React.FC = () => {
                 {t('common.done')}
               </Button>
             </DialogFooter>
-          </DialogContent>
+          </DialogPanel>
         </Dialog>
       )}
 

@@ -1,4 +1,5 @@
 use super::*;
+use wegent_protocol::JsonFields;
 
 pub(super) fn normalize_responses_stream<S, E>(
     stream: S,
@@ -140,10 +141,7 @@ pub(super) fn log_responses_event_diagnostics(event: &str) {
 pub(super) fn responses_event_diagnostics(event: &str) -> Vec<ResponsesEventDiagnostic> {
     let mut diagnostics = Vec::new();
     for value in responses_event_values(event) {
-        let event_type = value
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let event_type = value.get_str("type").unwrap_or_default();
         let phase = match event_type {
             "response.output_item.added" => Some("started"),
             "response.output_item.done" => Some("completed"),
@@ -151,23 +149,15 @@ pub(super) fn responses_event_diagnostics(event: &str) -> Vec<ResponsesEventDiag
         };
         if let Some(phase) = phase {
             if let Some(item) = value.get("item") {
-                let item_type = item.get("type").and_then(Value::as_str);
+                let item_type = item.get_str("type");
                 if matches!(
                     item_type,
                     Some("function_call" | "custom_tool_call" | "tool_search_call")
                 ) {
                     diagnostics.push(ResponsesEventDiagnostic::ToolCall {
                         phase,
-                        tool_name: item
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned(),
-                        namespace: item
-                            .get("namespace")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned(),
+                        tool_name: item.get_str("name").unwrap_or_default().to_owned(),
+                        namespace: item.get_str("namespace").unwrap_or_default().to_owned(),
                         custom_tool: item_type == Some("custom_tool_call"),
                         arguments_bytes: item
                             .get("arguments")
@@ -198,7 +188,7 @@ pub(super) fn responses_event_diagnostics(event: &str) -> Vec<ResponsesEventDiag
                     .iter()
                     .filter(|item| {
                         matches!(
-                            item.get("type").and_then(Value::as_str),
+                            item.get_str("type"),
                             Some("function_call" | "custom_tool_call" | "tool_search_call")
                         )
                     })
@@ -264,7 +254,7 @@ pub(super) fn normalize_responses_event(event: &str) -> String {
     let Some(mut value) = sse::json(event) else {
         return event.to_owned();
     };
-    let completed = value.get("type").and_then(Value::as_str) == Some("response.completed");
+    let completed = value.get_str("type") == Some("response.completed");
     normalize_completed_usage(&mut value);
     let overload_error_normalized = normalize_retryable_overload_error(&mut value);
     if completed || overload_error_normalized {
@@ -325,7 +315,7 @@ pub(super) fn rewrite_responses_event(event: &str, expanded: &HashSet<String>) -
 }
 
 pub(super) fn normalize_completed_usage(value: &mut Value) {
-    if value.get("type").and_then(Value::as_str) != Some("response.completed") {
+    if value.get_str("type") != Some("response.completed") {
         return;
     }
     let Some(usage) = value
@@ -339,7 +329,7 @@ pub(super) fn normalize_completed_usage(value: &mut Value) {
 }
 
 pub(super) fn normalize_retryable_overload_error(value: &mut Value) -> bool {
-    if value.get("type").and_then(Value::as_str) != Some("response.failed") {
+    if value.get_str("type") != Some("response.failed") {
         return false;
     }
     let Some(error) = value
@@ -349,8 +339,7 @@ pub(super) fn normalize_retryable_overload_error(value: &mut Value) -> bool {
         return false;
     };
     let retryable = error
-        .get("code")
-        .and_then(Value::as_str)
+        .get_str("code")
         .is_some_and(|code| matches!(code, "server_is_overloaded" | "slow_down"));
     if retryable {
         // Codex treats these codes as terminal, while other response failures

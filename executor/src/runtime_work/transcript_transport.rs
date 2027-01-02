@@ -31,7 +31,7 @@ pub(super) struct TranscriptDecoder {
 
 impl TranscriptDecoder {
     pub(super) fn push(&mut self, response: &Value) -> Result<Option<Value>, AppIpcError> {
-        let invalid = || AppIpcError::new("invalid_response", "Invalid transcript transfer");
+        let invalid = || AppIpcError::invalid_response("Invalid transcript transfer");
         let transfer = &response["transfer"];
         let id = transfer["snapshotId"].as_str().ok_or_else(invalid)?;
         let total = transfer["totalBytes"]
@@ -178,10 +178,7 @@ pub(super) fn read_native_page(
     cancellation: &super::transcript_work::Cancellation,
 ) -> Result<Value, AppIpcError> {
     if id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(AppIpcError::new(
-            "bad_request",
-            "Invalid native page snapshot",
-        ));
+        return Err(AppIpcError::bad_request("Invalid native page snapshot"));
     }
     cancellation.check()?;
     let file = File::open(directory.join(format!("{id}.native.gz"))).map_err(transport_error)?;
@@ -351,15 +348,12 @@ pub(super) fn read_chunk(directory: &Path, request: &Value) -> Result<Value, App
         .unwrap_or("");
     let offset = request.get("offset").and_then(Value::as_u64);
     if id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(AppIpcError::new(
-            "bad_request",
-            "Invalid transcript snapshot ID",
-        ));
+        return Err(AppIpcError::bad_request("Invalid transcript snapshot ID"));
     }
     let offset = offset
         .and_then(|value| usize::try_from(value).ok())
         .filter(|value| *value > 0 && *value % CHUNK_BYTES == 0)
-        .ok_or_else(|| AppIpcError::new("bad_request", "Invalid transcript chunk offset"))?;
+        .ok_or_else(|| AppIpcError::bad_request("Invalid transcript chunk offset"))?;
     let mut file = File::open(directory.join(format!("{id}.gz"))).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             AppIpcError::new(
@@ -379,8 +373,7 @@ pub(super) fn read_chunk(directory: &Path, request: &Value) -> Result<Value, App
     }
     let size = usize::try_from(metadata.len()).map_err(transport_error)?;
     if offset >= size {
-        return Err(AppIpcError::new(
-            "bad_request",
+        return Err(AppIpcError::bad_request(
             "Transcript chunk offset exceeds snapshot",
         ));
     }

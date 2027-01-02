@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::http_compat::FastApiError;
-use brz_http_server::StatusCode;
 use serde_json::{Value, json};
 use url::Url;
 use wegent_backend_config::{env_or_dotenv, optional_env_or_dotenv};
@@ -45,7 +44,7 @@ fn invalid_char(value: &str) -> bool {
 fn validate_url(value: &str, socket: bool, decode: bool) -> Result<&str, FastApiError> {
     let value = value.trim();
     let field = if socket { "socket_url" } else { "backend_url" };
-    let error = |msg: &str| FastApiError::detail(StatusCode::BAD_REQUEST, format!("{field} {msg}"));
+    let error = |msg: &str| FastApiError::bad_request(format!("{field} {msg}"));
     if value.is_empty()
         || invalid_char(value)
         || (decode
@@ -103,9 +102,7 @@ pub(super) fn build(
     name: &str,
     token: &str,
 ) -> Result<Value, FastApiError> {
-    let image = provider
-        .image()
-        .map_err(|msg| FastApiError::detail(StatusCode::BAD_REQUEST, msg))?;
+    let image = provider.image().map_err(FastApiError::bad_request)?;
     let configured = std::env::var("REMOTE_DEVICE_BACKEND_URL")
         .ok()
         .filter(|s| !s.trim().is_empty())

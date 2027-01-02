@@ -17,6 +17,13 @@ struct BatchTransaction {
 }
 
 impl MysqlTransaction for BatchTransaction {
+    wegent_backend_test_support::mysql_read_stubs! {
+        transaction;
+        fetch_optional => panic!("unexpected fetch_optional"),
+        fetch_one => panic!("unexpected fetch_one"),
+        fetch => futures_util::stream::once(async { panic!("unexpected streaming query") }),
+    }
+
     async fn execute<S, A>(&mut self, sql: S, args: A) -> MysqlResult<MysqlExecution>
     where
         S: AsRef<str> + Send,
@@ -35,24 +42,6 @@ impl MysqlTransaction for BatchTransaction {
         })
     }
 
-    async fn fetch_optional<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<Option<T>>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        panic!("unexpected fetch_optional")
-    }
-
-    async fn fetch_one<S, A, T>(&mut self, _: S, _: A) -> MysqlResult<T>
-    where
-        S: AsRef<str> + Send,
-        A: MysqlArgs + Send,
-        T: FromMysqlRow + Send,
-    {
-        panic!("unexpected fetch_one")
-    }
-
     async fn fetch_all<S, A, T>(&mut self, sql: S, args: A) -> MysqlResult<Vec<T>>
     where
         S: AsRef<str> + Send,
@@ -65,19 +54,6 @@ impl MysqlTransaction for BatchTransaction {
                 .and_then(|value| value.as_i64().ok()),
         ));
         Ok(Vec::new())
-    }
-
-    fn fetch<'a, S, A, T>(
-        &'a mut self,
-        _: S,
-        _: A,
-    ) -> impl futures_util::Stream<Item = MysqlResult<T>> + Send + 'a
-    where
-        S: AsRef<str> + Send + 'a,
-        A: MysqlArgs + Send + 'a,
-        T: FromMysqlRow + Send + 'a,
-    {
-        futures_util::stream::once(async { panic!("unexpected streaming query") })
     }
 }
 

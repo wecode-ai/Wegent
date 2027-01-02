@@ -317,6 +317,7 @@ import {
   resultDir,
   rm,
   runChecked,
+  openTaskReasoning,
   selectE2EModel,
   sendPromptUntilScenarioRequest,
   shouldConfigureToolDetailsMcp,
@@ -577,7 +578,7 @@ async function waitForProjectComposerPlugin(control) {
 
 async function selectRememberedTaskModel(control) {
   await selectE2EModel(control, REMEMBERED_TASK_MODEL_ID, REMEMBERED_TASK_MODEL_LABEL)
-  await control.command('click', '[data-testid="model-selector-button"]', { visible: true })
+  await openTaskReasoning(control)
   await control.command('waitFor', '[data-testid="model-control-reasoning-high"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     visible: true,
@@ -645,7 +646,7 @@ async function verifyProjectAiSettings({
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
   await waitForE2EModelLabel(control, [REMEMBERED_TASK_MODEL_LABEL])
-  await control.command('click', '[data-testid="model-selector-button"]', { visible: true })
+  await openTaskReasoning(control)
   assert.match(
     await control.command('getText', '[data-testid="model-control-reasoning-slider"]'),
     /High|高/,
@@ -895,7 +896,7 @@ async function verifyProjectAiSettings({
     timeoutMs: WORKBENCH_READY_TIMEOUT_MS,
   })
   await waitForE2EModelLabel(control, [PROJECT_AI_MODEL_LABEL])
-  await control.command('click', '[data-testid="model-selector-button"]', { visible: true })
+  await openTaskReasoning(control)
   assert.match(
     await control.command('getText', '[data-testid="model-control-reasoning-slider"]'),
     /High|高/,
@@ -1018,11 +1019,7 @@ async function verifyLocalModelRouting({
   assert.doesNotMatch(selectedModelLabel, /下一轮|Next/)
 
   setPhase('model-catalog-chatgpt-picker')
-  await control.command('clickWhenEnabled', modelSelector, {
-    stableMs: 100,
-    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
-    visible: true,
-  })
+  await openTaskReasoning(control, modelSelector)
   await control.command('waitFor', '[data-testid="model-simple-header"]', {
     timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
     visible: true,
@@ -1766,6 +1763,7 @@ async function main() {
       WEWORK_DESKTOP_RUNTIME: 'electron',
       WEWORK_EXECUTOR_PATH: withoutCodex ? undefined : executorBinary,
       WEWORK_USER_DATA_DIR: electronUserDataDirectory,
+      WEWORK_MAIN_LOG_PATH: join(resultDir, 'wework-startup-bootstrap.log'),
       ...(RUNS_PLUGIN_E2E && shouldRunPluginSegment('core-dsh-ui-plugin-composition')
         ? { WEWORK_E2E_EMPTY_CORE_DSH_UI_PROFILE: '1' }
         : {}),
@@ -1807,6 +1805,7 @@ async function main() {
       'WEWORK_RELEASE_ROOT',
       'WEWORK_ACTIVE_RELEASE_ID',
       'WEWORK_COMPONENT_DATA_DIRECTORY',
+      'WEWORK_E2E_RUNTIME_USERPROFILE',
       'WEWORK_E2E_RELEASE_FAILURE_VERSION',
       'WEWORK_E2E_ROLLBACK_FAILURE',
       'WEWORK_NODE_BIN',

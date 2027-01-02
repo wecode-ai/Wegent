@@ -1,3 +1,4 @@
+use super::call_tool_with_runtime_context as call;
 use super::*;
 
 #[path = "history_regressions.rs"]
@@ -29,6 +30,33 @@ fn shared_contract_rejects_nested_ambiguity() {
     assert!(validate(search, &json!({"limit":u64::MAX})).is_err());
     assert!(validate(search, &json!({"limit":0})).is_err());
     assert!(validate(search, &json!({"limit":200})).is_ok());
+    let missing_device = validate(
+        search,
+        &json!({"scope":{"kind":"projects","spaces":[
+            {"project_store":"backend","space_id":"a"}, {"project_store":"local","space_id":"b"}
+        ]}}),
+    )
+    .unwrap_err();
+    assert!(
+        missing_device.contains("arguments.scope.spaces[1].device_id"),
+        "{missing_device}"
+    );
+    let operation = &definition("get_board_operation").unwrap()["inputSchema"];
+    let ambiguous =
+        validate(operation, &json!({"operation_id":"a","operation_key":"b"})).unwrap_err();
+    for hint in ["exactly one", "operation_id", "operation_key"] {
+        assert!(ambiguous.contains(hint), "{ambiguous}");
+    }
+}
+
+#[test]
+fn backend_protocol_errors_guide_correction_without_exposing_request_data() {
+    let failure = r#"data: {"error":{"code":-32602,"message":"private-value"}}"#;
+    let hint = cloud_result(failure).unwrap_err();
+    assert!(hint.contains("inputSchema") && !hint.contains("private-value"));
+    assert!(cloud_result("invalid")
+        .unwrap_err()
+        .contains("before repeating"));
 }
 
 #[test]
@@ -197,9 +225,32 @@ async fn mutations_replay_after_restart_and_block_later_changes_after_a_conflict
         &runtime,
         &context,
         "create_board_item",
-        json!({"space_id":space["space_id"],"item":{"title":"Assigned","assignee_type":"user","assignee_id":"157"}}),
+        json!({"space_id":space["space_id"],"item":{"title":"Assigned","assignee_type":"user","assignee_id":"157",
+            "start_at":"2027-01-01","due_at":"2027-01-02"}}),
     ).await.unwrap();
     assert_eq!(single["assignee_user_id"], 157);
+    assert_eq!(single["due_at"], "2027-01-02");
+    let cleared = individual(
+        &runtime,
+        &context,
+        "update_board_item",
+        json!({"space_id":space["space_id"],"item_id":single["id"],
+            "item":{"version":single["version"],"due_at":null}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cleared.get("due_at"), Some(&Value::Null));
+    assert_eq!(cleared["start_at"], "2027-01-01");
+    let saved = individual(
+        &runtime,
+        &context,
+        "get_board_item",
+        json!({"space_id":space["space_id"],"item_id":single["id"]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved["start_at"], "2027-01-01");
+    assert_eq!(saved["metadata"]["due_at"], Value::Null);
     let misplaced = individual(
         &runtime,
         &context,

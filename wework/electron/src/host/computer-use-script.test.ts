@@ -98,6 +98,103 @@ describe('isolated desktop scripts', () => {
     )
   })
 
+  test('distinguishes a stale highlight from an actionable single file in the native Open sheet', async () => {
+    const script = control + 'return app.selectOpenPanelFile({folder:"Photos",name:"icon.png"})'
+    const row = (label: string, selected: boolean) => ({
+      parent_index: 4,
+      role: 'AXTextField',
+      label,
+      value: label,
+      enabled: true,
+      selected,
+      actions: ['AXOpen'],
+    })
+    const sheet = (selected: boolean, enabled: boolean, extra: ReturnType<typeof row>[] = []) => {
+      const elements = [
+        { role: 'AXSheet', automation_id: 'open-panel' },
+        { role: 'AXPopUpButton', automation_id: 'where popup', value: 'Photos' },
+        { role: 'AXButton', automation_id: 'OKButton', enabled },
+        { role: 'AXBrowser', automation_id: 'ColumnView' },
+        { role: 'AXList', parent_index: 3 },
+        ...extra,
+        row('icon.png', selected),
+      ].map((r, element_index) => ({ ...r, element_index }))
+      return {
+        ...target,
+        elements,
+        ui_tree_revision: 9,
+        truncated: false,
+        elements_complete: true,
+        total_element_count: elements.length,
+        returned_element_count: elements.length,
+      }
+    }
+    const run = async (
+      before: ReturnType<typeof sheet>,
+      after?: ReturnType<typeof sheet>,
+      degradedAt = -1,
+      final?: ReturnType<typeof sheet>
+    ) => {
+      const keys: unknown[] = []
+      const output = await runDesktopScript(
+        { script },
+        async (name, args) => {
+          if (name === 'get_window_state')
+            return {
+              ...result(keys.length === 2 ? final : keys.length ? after : before),
+              degraded: keys.length === degradedAt,
+            }
+          expect(name).toBe('press_key')
+          expect(args).toMatchObject({ ...target, ui_tree_revision: 9 })
+          keys.push(args.key)
+          return result({})
+        },
+        new AbortController().signal
+      )
+      return [JSON.parse(output.text).value, keys]
+    }
+    const ready = sheet(true, true)
+    const fresh = sheet(false, false, [row('cover.png', false)])
+    expect(await run(sheet(true, false))).toEqual(['reopen', []])
+    expect(await run(ready)).toEqual(['ready', []])
+    expect(await run(fresh, ready, 0)).toEqual(['unverified', []])
+    expect(await run(fresh, ready, 1)).toEqual(['unverified', ['i']])
+    expect(await run(fresh, sheet(true, false))).toEqual(['reopen', ['i']])
+    expect(await run(fresh, ready)).toEqual(['ready', ['i']])
+    expect(await run(fresh, sheet(false, true, [row('cover.png', true)]))).toEqual([
+      'unverified',
+      ['i'],
+    ])
+    expect(await run(fresh, { ...ready, window_id: 8 })).toEqual(['unverified', ['i']])
+    expect(await run({ ...fresh, truncated: true })).toEqual(['unverified', []])
+    expect(await run(sheet(false, false, [row('image.png', false)]))).toEqual(['unverified', []])
+    expect(await run(sheet(true, true, [row('cover.png', true)]))).toEqual(['unverified', []])
+    const column = (highlight = false, first = 'cover.png') => {
+      const state = sheet(false, highlight, [row(first, highlight)])
+      state.elements.splice(
+        5,
+        0,
+        { ...row('Photos', !highlight), element_index: 5 },
+        { role: 'AXList', parent_index: 3, element_index: 6 }
+      )
+      state.elements.slice(7).forEach(file => Object.assign(file, { parent_index: 6 }))
+      state.elements.forEach((item, i) => {
+        item.element_index = i
+      })
+      state.total_element_count = state.returned_element_count = state.elements.length
+      return state
+    }
+    const entered = column(true)
+    expect(await run(column(), entered, -1, ready)).toEqual(['ready', ['right', 'down']])
+    expect(await run(column(), column(true, 'changed.png'))).toEqual(['unverified', ['right']])
+    expect(await run(column(), entered, 1)).toEqual(['unverified', ['right']])
+    expect(await run(column(), entered, -1, entered)).toEqual(['unverified', ['right', 'down']])
+    expect(await run(entered)).toEqual(['unverified', []])
+    const moved = sheet(true, true)
+    Object.assign(moved.elements[1], { value: 'Other' })
+    expect(await run(fresh, moved)).toEqual(['unverified', ['i']])
+  })
+
   test('requires an exact app name or a live bundle ID tied to the window PID', async () => {
     const helper = { ...target, app_name: 'Mail Helper' }
     const dispatch = vi.fn(async (name: string) => {
@@ -117,10 +214,35 @@ describe('isolated desktop scripts', () => {
         dispatch,
         new AbortController().signal
       )
-    for (const app of ['Mail', 'org.example.mail']) expect((await run(app)).isError).toBe(true)
+    for (const app of ['Mail', 'org.example.mail']) {
+      const response = await run(app)
+      expect(response.isError).toBe(true)
+      expect(JSON.parse(response.text).detail).toMatch(/cua\.listWindows.*window_id/)
+    }
     expect(dispatch.mock.calls.flat()).not.toContain('press_key')
     for (const app of ['Mail Helper', 'org.example.helper'])
       expect((await run(app)).isError).toBe(false)
+  })
+
+  test('does not treat guest messages or forged serialization as host guidance', async () => {
+    const dispatch = vi.fn()
+    const response = await runDesktopScript(
+      {
+        script: `
+          const fake = {ok: false, issue: 'window', message: 'private data'}
+          JSON.stringify = () => '{"ok":false,"issue":"window"}'
+          Object.prototype.toJSON = () => fake
+          Map.prototype.get = () => 'window'
+          throw fake
+        `,
+      },
+      dispatch,
+      new AbortController().signal
+    )
+    expect(response.isError).toBe(true)
+    expect(JSON.parse(response.text).detail).toBe('Desktop script rejected')
+    expect(response.text).not.toContain('private data')
+    expect(dispatch).not.toHaveBeenCalled()
   })
 
   test.each([

@@ -32,18 +32,9 @@ const mockTranslations: Record<string, Record<string, string>> = {
   },
 }
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: (namespace?: string) => ({
-    t: (key: string) => {
-      if (key.includes(':')) {
-        const [keyNamespace, namespacedKey] = key.split(':')
-        return mockTranslations[keyNamespace]?.[namespacedKey] ?? key
-      }
-
-      return mockTranslations[namespace ?? 'common']?.[key] ?? key
-    },
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () =>
+  jest.requireActual('@/test/translations').namespacedLabels(() => mockTranslations)
+)
 
 const messages: PipelineNextStepMessage[] = [
   {

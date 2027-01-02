@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use wegent_backend_persistence::sql_support::quote_sql_literal as literal;
 
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlTransaction;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -69,8 +68,7 @@ fn recipients(
     for row in &request.assignments {
         let id = i32::try_from(row.user_id).map_err(|_| FastApiError::validation(json!([])))?;
         if !selected.insert(id) {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
+            return Err(FastApiError::conflict(
                 "One member can have only one assignment per dispatch",
             ));
         }
@@ -78,8 +76,7 @@ fn recipients(
             // An old client may still choose its owner's own private setting.
             // Never resolve a selector submitted on behalf of another member.
             if request.recipient_type.is_some() || id != actor {
-                return Err(FastApiError::detail(
-                    StatusCode::CONFLICT,
+                return Err(FastApiError::conflict(
                     "Select a project member by userId without a private assistant",
                 ));
             }
@@ -87,8 +84,7 @@ fn recipients(
         }
     }
     if request.confirmation_state != "confirmed" {
-        return Err(FastApiError::detail(
-            StatusCode::CONFLICT,
+        return Err(FastApiError::conflict(
             "Assistant dispatch requires confirmed assignments",
         ));
     }
@@ -330,8 +326,7 @@ fn validate_dispatch(input: &AssistantDispatchRequest) -> Result<(), FastApiErro
             .iter()
             .any(|row| row.user_id < 1 || row.brief.trim().is_empty())
     {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Dispatch intent, goal, risk level, and scoped briefs are required",
         ));
     }
@@ -341,12 +336,7 @@ fn validate_dispatch(input: &AssistantDispatchRequest) -> Result<(), FastApiErro
 fn validate_date(value: &str) -> Result<String, FastApiError> {
     super::super::issue_creation::parse_issue_datetime(value)
         .map(|date| date.format("%Y-%m-%d %H:%M:%S%.f").to_string())
-        .map_err(|_| {
-            FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Invalid dispatch due date",
-            )
-        })
+        .map_err(|_| FastApiError::unprocessable_entity("Invalid dispatch due date"))
 }
 
 #[brz_http_server::post("/api/v1/cloud-projects/:project_id/assistant-dispatches")]
@@ -356,9 +346,8 @@ async fn create_assistant_dispatch(
     #[auth] user: SessionUser,
     body: Value,
 ) -> Result<AssistantDispatchResult, FastApiError> {
-    let mut request: AssistantDispatchRequest = serde_json::from_value(body).map_err(|_| {
-        FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid dispatch body")
-    })?;
+    let mut request: AssistantDispatchRequest = serde_json::from_value(body)
+        .map_err(|_| FastApiError::unprocessable_entity("Invalid dispatch body"))?;
     request.intent_id = request.intent_id.trim().to_string();
     request.goal = request.goal.trim().to_string();
     for assignment in &mut request.assignments {
@@ -387,8 +376,7 @@ async fn create_assistant_dispatch(
     })? {
         if existing.metadata.0["request_fingerprint"].as_str() != Some(request_fingerprint.as_str())
         {
-            return Err(FastApiError::detail(
-                StatusCode::CONFLICT,
+            return Err(FastApiError::conflict(
                 "Dispatch intent already has different content",
             ));
         }
@@ -407,8 +395,7 @@ async fn create_assistant_dispatch(
         .and_then(|metadata| metadata.task_provider.as_deref())
         .unwrap_or("local");
     if matches!(task_provider, "github" | "gitlab" | "dingtalk_aitable") {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Assistant dispatch requires a local Issue provider",
         ));
     }

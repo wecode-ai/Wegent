@@ -32,35 +32,88 @@ const MAX_BRANCH_LIST_BYTES: usize = 64 * 1024;
 const METADATA_TIMEOUT_SECS: f64 = 10.0;
 const DIFF_TIMEOUT_SECS: f64 = 30.0;
 
+#[derive(Clone, Copy)]
+enum DirectoryScope {
+    Home,
+    Filesystem,
+}
+
+impl DirectoryScope {
+    fn contains(self, home: Option<&Path>, directory: &Path) -> bool {
+        match self {
+            Self::Home => home.is_some_and(|root| directory.starts_with(root)),
+            Self::Filesystem => directory.is_absolute(),
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn device_root_paths() -> Result<Vec<String>, AppIpcError> {
+    Ok(vec!["/".to_owned()])
+}
+
+#[cfg(windows)]
+fn device_root_paths() -> Result<Vec<String>, AppIpcError> {
+    // SAFETY: GetLogicalDrives takes no pointers and returns a drive-letter bit mask.
+    let drives = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+    if drives == 0 {
+        return Err(AppIpcError::new(
+            "invalid_workspace_path",
+            "Unable to list drives",
+        ));
+    }
+    Ok((b'A'..=b'Z')
+        .filter(|letter| drives & (1 << (letter - b'A')) != 0)
+        .map(|letter| format!("{}:\\", char::from(letter)))
+        .collect())
+}
+
 impl RuntimeWorkRpcHandler {
     pub(super) async fn browse_project_directories(
         &self,
         payload: Value,
     ) -> Result<Value, AppIpcError> {
-        let home = crate::local::command::configured_home_dir().ok_or_else(|| {
-            AppIpcError::new("invalid_workspace_path", "Home directory is unavailable")
-        })?;
         let requested_path = match payload.get("path") {
             None | Some(Value::Null) => None,
             Some(Value::String(path)) if !path.is_empty() && path.trim() == path => {
                 Some(path.clone())
             }
-            _ => return Err(AppIpcError::new("bad_request", "Invalid directory path")),
+            _ => return Err(AppIpcError::bad_request("Invalid directory path")),
         };
-        let show_hidden = payload
-            .get("showHidden")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let scope = match payload.get("scope") {
+            None => DirectoryScope::Home,
+            Some(Value::String(value)) if value == "filesystem" => DirectoryScope::Filesystem,
+            _ => return Err(AppIpcError::bad_request("Invalid directory scope")),
+        };
+        let show_hidden = match payload.get("showHidden") {
+            None => false,
+            Some(Value::Bool(value)) => *value,
+            _ => return Err(AppIpcError::bad_request("Invalid showHidden flag")),
+        };
         tokio::task::spawn_blocking(move || {
-            browse_directories_within_root(&home, requested_path.as_deref(), show_hidden)
+            let home = crate::local::command::configured_home_dir();
+            let result = browse_directories(home.as_deref(), requested_path.as_deref(), show_hidden, scope);
+            if !matches!(scope, DirectoryScope::Filesystem) {
+                return result;
+            }
+            // Drive discovery is independent of access to the initial home directory.
+            let mut response = match result {
+                Ok(listing) => listing,
+                Err(error) if requested_path.is_none() && error.code == "invalid_workspace_path" => {
+                    json!({"path":null, "homePath":null, "homeError":{"code":error.code, "message":error.message}})
+                }
+                Err(error) => return Err(error),
+            };
+            response["rootPaths"] = json!(device_root_paths()?);
+            Ok(response)
         })
         .await
-        .map_err(|error| AppIpcError::new("internal_error", error.to_string()))?
+        .map_err(|error| AppIpcError::internal_error(error.to_string()))?
     }
 
     pub(super) async fn read_workspace(&self, payload: Value) -> Result<Value, AppIpcError> {
         let command_key = string_field(&payload, "commandKey")
-            .ok_or_else(|| AppIpcError::new("bad_request", "commandKey is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("commandKey is required"))?;
         if command_key == TASK_ATTACHMENT_READ_COMMAND {
             return self.read_task_attachment_chunk(&payload).await;
         }
@@ -68,10 +121,7 @@ impl RuntimeWorkRpcHandler {
         let path = required_path(&payload, "path")?;
         let task_id = string_field(&payload, "taskId");
         if payload.get("taskId").is_some() && task_id.is_none() {
-            return Err(AppIpcError::new(
-                "bad_request",
-                "taskId must be a nonempty string",
-            ));
+            return Err(AppIpcError::bad_request("taskId must be a nonempty string"));
         }
         let args = match payload.get("args") {
             None => vec![],
@@ -79,8 +129,8 @@ impl RuntimeWorkRpcHandler {
                 .iter()
                 .map(|item| item.as_str().map(str::to_owned))
                 .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| AppIpcError::new("bad_request", "args must contain strings"))?,
-            _ => return Err(AppIpcError::new("bad_request", "args must be an array")),
+                .ok_or_else(|| AppIpcError::bad_request("args must contain strings"))?,
+            _ => return Err(AppIpcError::bad_request("args must be an array")),
         };
         if !self.workspace_read_is_allowed(&root, &path, task_id.as_deref(), &command_key, &args) {
             return Err(AppIpcError::new(
@@ -96,7 +146,7 @@ impl RuntimeWorkRpcHandler {
                 return serde_json::to_value(CommandResult::ok(
                     if within { "true" } else { "false" }.to_owned(),
                 ))
-                .map_err(|error| AppIpcError::new("internal_error", error.to_string()));
+                .map_err(|error| AppIpcError::internal_error(error.to_string()));
             }
             if !within {
                 return serde_json::to_value(CommandResult::error(
@@ -104,7 +154,7 @@ impl RuntimeWorkRpcHandler {
                     0.0,
                     false,
                 ))
-                .map_err(|error| AppIpcError::new("internal_error", error.to_string()));
+                .map_err(|error| AppIpcError::internal_error(error.to_string()));
             }
         }
         let result = match command_key.as_str() {
@@ -142,7 +192,7 @@ impl RuntimeWorkRpcHandler {
             "turn_file_changes_review" => {
                 let artifact_id = args
                     .first()
-                    .ok_or_else(|| AppIpcError::new("bad_request", "artifact id is required"))?;
+                    .ok_or_else(|| AppIpcError::bad_request("artifact id is required"))?;
                 turn_file_changes(
                     "review",
                     artifact_id,
@@ -157,31 +207,26 @@ impl RuntimeWorkRpcHandler {
                     .search_workspace_at_root(Path::new(&path), &payload)
                     .await;
             }
-            _ => {
-                return Err(AppIpcError::new(
-                    "bad_request",
-                    "Unsupported workspace read",
-                ))
-            }
+            _ => return Err(AppIpcError::bad_request("Unsupported workspace read")),
         };
-        serde_json::to_value(result)
-            .map_err(|error| AppIpcError::new("internal_error", error.to_string()))
+        serde_json::to_value(result).map_err(|error| AppIpcError::internal_error(error.to_string()))
     }
 
     async fn read_task_attachment_chunk(&self, payload: &Value) -> Result<Value, AppIpcError> {
         let task_id = string_field(payload, "taskId")
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?;
         let attachment_id = match payload.get("attachmentId") {
             None | Some(Value::Null) => None,
-            Some(value) => Some(value.as_i64().ok_or_else(|| {
-                AppIpcError::new("bad_request", "attachmentId must be an integer")
-            })?),
+            Some(value) => Some(
+                value
+                    .as_i64()
+                    .ok_or_else(|| AppIpcError::bad_request("attachmentId must be an integer"))?,
+            ),
         };
         let path_hint =
             string_field(payload, "attachmentPath").or_else(|| string_field(payload, "path"));
         if attachment_id.is_none() && path_hint.is_none() {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "attachmentId or attachmentPath is required",
             ));
         }
@@ -194,10 +239,10 @@ impl RuntimeWorkRpcHandler {
             read_verified_task_attachment_chunk(&task_id, &recorded_path, &authorized_roots, offset)
         })
         .await
-        .map_err(|error| AppIpcError::new("internal_error", error.to_string()))??;
+        .map_err(|error| AppIpcError::internal_error(error.to_string()))??;
 
         serde_json::to_value(CommandResult::ok(chunk))
-            .map_err(|error| AppIpcError::new("internal_error", error.to_string()))
+            .map_err(|error| AppIpcError::internal_error(error.to_string()))
     }
 
     fn workspace_read_is_allowed(
@@ -236,25 +281,24 @@ fn parse_task_attachment_offset(payload: &Value) -> Result<u64, AppIpcError> {
     if let Some(args) = payload.get("args") {
         let items = args
             .as_array()
-            .ok_or_else(|| AppIpcError::new("bad_request", "args must be an array"))?;
+            .ok_or_else(|| AppIpcError::bad_request("args must be an array"))?;
         if items.len() != 1 {
-            return Err(AppIpcError::new(
-                "bad_request",
+            return Err(AppIpcError::bad_request(
                 "args must contain the byte offset",
             ));
         }
         let raw = items[0]
             .as_str()
-            .ok_or_else(|| AppIpcError::new("bad_request", "offset must be a string"))?;
+            .ok_or_else(|| AppIpcError::bad_request("offset must be a string"))?;
         return raw
             .parse::<u64>()
-            .map_err(|_| AppIpcError::new("bad_request", "offset must be a non-negative integer"));
+            .map_err(|_| AppIpcError::bad_request("offset must be a non-negative integer"));
     }
     match payload.get("offset") {
         None | Some(Value::Null) => Ok(0),
-        Some(value) => value.as_u64().ok_or_else(|| {
-            AppIpcError::new("bad_request", "offset must be a non-negative integer")
-        }),
+        Some(value) => value
+            .as_u64()
+            .ok_or_else(|| AppIpcError::bad_request("offset must be a non-negative integer")),
     }
 }
 
@@ -395,25 +439,26 @@ fn project_directory_path(path: &Path) -> Option<String> {
     (normalize_workspace_path(&value) == value).then_some(value)
 }
 
-fn browse_directories_within_root(
-    home_root: &Path,
+fn browse_directories(
+    home_root: Option<&Path>,
     requested_path: Option<&str>,
     show_hidden: bool,
+    scope: DirectoryScope,
 ) -> Result<Value, AppIpcError> {
-    let canonical_home = fs::canonicalize(home_root)
-        .map_err(|_| AppIpcError::new("invalid_workspace_path", "Home directory is unavailable"))?;
-    if !canonical_home.is_dir() {
-        return Err(AppIpcError::new(
-            "invalid_workspace_path",
-            "Home directory is not a directory",
-        ));
-    }
+    let unavailable =
+        || AppIpcError::new("invalid_workspace_path", "Home directory is unavailable");
+    let canonical_home = match home_root.map(fs::canonicalize) {
+        Some(Ok(home)) if home.is_dir() => Some(home),
+        _ if matches!(scope, DirectoryScope::Filesystem) && requested_path.is_some() => None,
+        _ => return Err(unavailable()),
+    };
+    let home = canonical_home.as_deref();
     let canonical_target = match requested_path {
-        None => canonical_home.clone(),
+        None => home.ok_or_else(unavailable)?.to_path_buf(),
         Some(raw) => {
             let candidate = Path::new(raw);
             if !candidate.is_absolute() {
-                return Err(AppIpcError::new("bad_request", "path must be absolute"));
+                return Err(AppIpcError::bad_request("path must be absolute"));
             }
             let resolved = fs::canonicalize(candidate).map_err(|_| {
                 AppIpcError::new("invalid_workspace_path", "Directory is unavailable")
@@ -424,10 +469,10 @@ fn browse_directories_within_root(
                     "Requested path is not a directory",
                 ));
             }
-            if !resolved.starts_with(&canonical_home) {
+            if !scope.contains(home, &resolved) {
                 return Err(AppIpcError::new(
                     "workspace_access_denied",
-                    "The requested directory is outside the user home directory",
+                    "The requested directory is outside the browsing scope",
                 ));
             }
             resolved
@@ -440,7 +485,10 @@ fn browse_directories_within_root(
             "Directory path cannot be represented as a project root",
         )
     };
-    let home_path = project_directory_path(&canonical_home).ok_or_else(invalid)?;
+    let home_path = home.and_then(project_directory_path);
+    if home_path.is_none() && matches!(scope, DirectoryScope::Home) {
+        return Err(invalid());
+    }
     let current_path = project_directory_path(&canonical_target).ok_or_else(invalid)?;
     let read_dir = fs::read_dir(&canonical_target).map_err(|_| {
         AppIpcError::new(
@@ -478,7 +526,7 @@ fn browse_directories_within_root(
         let Ok(canonical_child) = fs::canonicalize(path) else {
             continue;
         };
-        if !canonical_child.is_dir() || !canonical_child.starts_with(&canonical_home) {
+        if !scope.contains(home, &canonical_child) || !canonical_child.is_dir() {
             continue;
         }
         if entries.len() == MAX_BROWSED_DIRECTORIES {
@@ -494,7 +542,7 @@ fn browse_directories_within_root(
 
     let parent_path = canonical_target
         .parent()
-        .filter(|parent| parent.starts_with(&canonical_home))
+        .filter(|parent| scope.contains(home, parent))
         .and_then(project_directory_path);
 
     Ok(serde_json::json!({
@@ -545,13 +593,12 @@ fn task_visualization_chunk_is_allowed(
 
 fn required_path(payload: &Value, field: &str) -> Result<std::path::PathBuf, AppIpcError> {
     let value = string_field(payload, field)
-        .ok_or_else(|| AppIpcError::new("bad_request", format!("{field} is required")))?;
+        .ok_or_else(|| AppIpcError::bad_request(format!("{field} is required")))?;
     let path = Path::new(&value);
     if !path.is_absolute() {
-        return Err(AppIpcError::new(
-            "bad_request",
-            format!("{field} must be absolute"),
-        ));
+        return Err(AppIpcError::bad_request(format!(
+            "{field} must be absolute"
+        )));
     }
     let path = fs::canonicalize(path)
         .map_err(|_| AppIpcError::new("invalid_workspace_path", "Workspace path is unavailable"))?;
@@ -914,79 +961,10 @@ mod tests {
             .await;
         assert!(source_read.is_err());
     }
-
-    #[test]
-    fn project_directory_browsing_stays_confined_to_home_and_returns_only_directories() {
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path().join("home");
-        let outside = root.path().join("outside");
-        let projects = home.join("github");
-        let nested = projects.join("alpha");
-        let hidden = home.join(".secret");
-        fs::create_dir_all(&nested).unwrap();
-        fs::create_dir_all(&outside).unwrap();
-        fs::create_dir_all(&hidden).unwrap();
-        fs::write(home.join("notes.txt"), "hello").unwrap();
-
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&outside, home.join("escape-link")).unwrap();
-
-        let home_listing = browse_directories_within_root(&home, None, false).unwrap();
-        assert_eq!(home_listing["parentPath"], Value::Null);
-        let names: Vec<&str> = home_listing["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|item| item["name"].as_str())
-            .collect();
-        assert_eq!(names, vec!["github"]);
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            let invalid = std::ffi::OsStr::from_bytes(&[0xff]);
-            assert!(project_directory_path(&home.join(invalid)).is_none());
-            assert!(project_directory_path(&home.join("�")).is_some());
-            for ambiguous in ["github ", "github\\"] {
-                fs::create_dir(home.join(ambiguous)).unwrap();
-            }
-            let listing = browse_directories_within_root(&home, None, false).unwrap();
-            assert_eq!(listing["entries"], home_listing["entries"]);
-            assert_eq!(listing["truncated"], true);
-        }
-
-        let sub_listing =
-            browse_directories_within_root(&home, Some(projects.to_str().unwrap()), false).unwrap();
-        let expected_home =
-            crate::path_compat::strip_windows_verbatim_prefix(&fs::canonicalize(&home).unwrap())
-                .to_string_lossy()
-                .into_owned();
-        assert_eq!(sub_listing["parentPath"].as_str().unwrap(), expected_home);
-        assert!(!sub_listing["homePath"]
-            .as_str()
-            .unwrap()
-            .starts_with(r"\\?\"));
-        assert!(!sub_listing["path"].as_str().unwrap().starts_with(r"\\?\"));
-        let sub_names: Vec<&str> = sub_listing["entries"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|item| item["name"].as_str())
-            .collect();
-        assert_eq!(sub_names, vec!["alpha"]);
-
-        assert!(
-            browse_directories_within_root(&home, Some(outside.to_str().unwrap()), false).is_err()
-        );
-        #[cfg(unix)]
-        assert!(browse_directories_within_root(
-            &home,
-            Some(home.join("escape-link").to_str().unwrap()),
-            false
-        )
-        .is_err());
-        assert!(browse_directories_within_root(&home, Some("relative/path"), false).is_err());
-    }
 }
 
 #[cfg(test)]
 mod task_attachment_tests;
+
+#[cfg(test)]
+mod project_directory_tests;

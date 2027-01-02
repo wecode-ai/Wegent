@@ -249,7 +249,9 @@ export function ModelSelectorSimplePanel({
       />
       <div
         data-testid="model-advanced-panel"
-        className={effectivePersistentMode ? 'flex min-h-9 items-start pe-3' : 'min-h-9'}
+        className={
+          effectivePersistentMode ? 'flex min-h-9 shrink-0 items-start pe-3' : 'min-h-9 shrink-0'
+        }
       >
         <div
           className="relative min-w-0 flex-1"

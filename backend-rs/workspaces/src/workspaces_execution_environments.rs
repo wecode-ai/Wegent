@@ -413,7 +413,7 @@ fn raw_status(online: Option<&serde_json::Value>) -> &str {
 
 fn internal_error(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error, "workspace execution-environments dependency failure");
-    FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+    FastApiError::internal_server_error("Internal server error")
 }
 
 /// `execution_environment_statuses` (

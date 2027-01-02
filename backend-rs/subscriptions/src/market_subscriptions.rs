@@ -31,6 +31,7 @@
 //! order (`id, name, display_name, description, task_type, trigger_type,
 //! trigger_description, owner_user_id, owner_username, rental_count,
 //! is_rented, created_at, updated_at`).
+use wegent_protocol::JsonFields;
 mod rentals;
 
 use std::collections::HashSet;
@@ -352,36 +353,18 @@ fn describe_trigger(trigger_type: &str, config: &Value) -> String {
     match trigger_type {
         "cron" => format!(
             "Cron: {} ({})",
-            config
-                .get("expression")
-                .and_then(Value::as_str)
-                .unwrap_or(""),
-            config
-                .get("timezone")
-                .and_then(Value::as_str)
-                .unwrap_or("UTC"),
+            config.get_str("expression").unwrap_or(""),
+            config.get_str("timezone").unwrap_or("UTC"),
         ),
         "interval" => format!(
             "Every {} {}",
-            config.get("value").and_then(Value::as_i64).unwrap_or(1),
-            config
-                .get("unit")
-                .and_then(Value::as_str)
-                .unwrap_or("hours"),
+            config.get_i64("value").unwrap_or(1),
+            config.get_str("unit").unwrap_or("hours"),
         ),
-        "one_time" => format!(
-            "One time at {}",
-            config
-                .get("execute_at")
-                .and_then(Value::as_str)
-                .unwrap_or(""),
-        ),
+        "one_time" => format!("One time at {}", config.get_str("execute_at").unwrap_or(""),),
         "event" => format!(
             "Event: {}",
-            config
-                .get("event_type")
-                .and_then(Value::as_str)
-                .unwrap_or("webhook"),
+            config.get_str("event_type").unwrap_or("webhook"),
         ),
         _ => "Unknown trigger".to_string(),
     }

@@ -24,8 +24,10 @@ pub(super) fn tools() -> &'static [Value] {
     &TOOLS
 }
 
-pub(super) fn contains(name: &str) -> bool {
-    tools().iter().any(|tool| tool["name"] == name)
+pub(super) fn definition(name: &str) -> Option<&'static Value> {
+    static INDEX: std::sync::LazyLock<crate::tool_schema::Index> =
+        std::sync::LazyLock::new(|| crate::tool_schema::index(tools()));
+    INDEX.get(name).copied()
 }
 
 pub(super) async fn discovered_projects(
@@ -147,14 +149,28 @@ async fn individual(
     name: &str,
     arguments: Value,
 ) -> Result<Value, String> {
-    let result = call_individual_tool(runtime, name, arguments, context).await;
-    let text = result["content"][0]["text"]
-        .as_str()
-        .ok_or("Missing tool result")?;
-    if result["isError"] == true {
-        return Err(text.into());
+    call_individual_tool(runtime, name, arguments, context).await
+}
+
+fn shared_cloud_batch_http_client() -> Result<reqwest::Client, String> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    static INIT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
     }
-    serde_json::from_str(text).map_err(|error| error.to_string())
+    let _guard = INIT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = reqwest::Client::builder()
+        .use_rustls_tls()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| error.to_string())?;
+    let _ = CLIENT.set(client.clone());
+    Ok(client)
 }
 
 pub(super) async fn cloud(
@@ -166,12 +182,9 @@ pub(super) async fn cloud(
         return Err("Backend connection is unavailable".into());
     };
     let endpoint = crate::agents::runtime_capabilities::api_url(url, "/api/mcp/wework-space/sse")?;
-    let mut request = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(45))
-        .build()
-        .map_err(|error| error.to_string())?
+    let mut request = shared_cloud_batch_http_client()?
         .post(endpoint)
+        .timeout(std::time::Duration::from_secs(45))
         .bearer_auth(token)
         .header("Accept", "application/json, text/event-stream")
         .json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}));
@@ -184,140 +197,49 @@ pub(super) async fn cloud(
                 .header("X-Wework-Automation-Task", task);
         }
     }
-    let response = request.send().await.map_err(|_| {
-        "source_unavailable: backend operation response was not received".to_owned()
-    })?;
+    let response = request.send().await.map_err(|_| UNKNOWN_OUTCOME)?;
     let status = response.status();
-    let body = response
-        .text()
-        .await
-        .map_err(|_| "Invalid MCP response".to_owned())?;
     if !status.is_success() {
         return Err(format!("Backend MCP request failed ({status})"));
     }
-    let value: Value = serde_json::from_str(&body)
-        .or_else(|_| {
+    cloud_result(&response.text().await.map_err(|_| UNKNOWN_OUTCOME)?)
+}
+
+const UNKNOWN_OUTCOME: &str = "source_unavailable: no valid backend receipt. Check the operation or target state before repeating any write.";
+
+fn cloud_result(body: &str) -> Result<Value, String> {
+    let value: Value = serde_json::from_str(body)
+        .ok()
+        .or_else(|| {
             body.lines()
-                .filter_map(|line| line.strip_prefix("data: "))
+                .filter_map(|line| line.strip_prefix("data:"))
                 .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-                .find(|value| value.get("result").is_some())
-                .ok_or_else(|| serde_json::from_str::<Value>("").unwrap_err())
+                .find(|value| value.get("result").is_some() || value.get("error").is_some())
         })
-        .map_err(|_| "Invalid MCP response".to_owned())?;
-    if value.get("error").is_some() || value["result"]["isError"] == true {
-        return Err("Backend MCP operation failed".into());
+        .ok_or(UNKNOWN_OUTCOME)?;
+    // Raw protocol failures can include request data and provider details.
+    if value["error"]["code"] == -32602 {
+        return Err("Invalid backend arguments. Check the tool's inputSchema in tools/list, including required fields and types.".into());
     }
-    let result: Value = serde_json::from_str(
+    if value.get("error").is_some() || value["result"]["isError"] == true {
+        return Err("Backend MCP operation failed. Check the target state and access before repeating any write.".into());
+    }
+    let mut result: Value = serde_json::from_str(
         value["result"]["content"][0]["text"]
             .as_str()
-            .ok_or("Missing MCP content")?,
+            .ok_or(UNKNOWN_OUTCOME)?,
     )
-    .map_err(|error| error.to_string())?;
-    if result.get("error").is_some() {
-        return Err(result["error"].to_string());
+    .map_err(|_| UNKNOWN_OUTCOME)?;
+    if let Some(error) = result.get_mut("error") {
+        return Err(match error.take() {
+            Value::String(message) => message,
+            data => data.to_string(),
+        });
     }
     Ok(result)
 }
 
-pub(super) fn validate(schema: &Value, value: &Value) -> Result<(), String> {
-    if let Some(options) = schema["oneOf"].as_array() {
-        if options
-            .iter()
-            .filter(|schema| validate(schema, value).is_ok())
-            .count()
-            != 1
-        {
-            return Err("Invalid request variant".into());
-        }
-    }
-    if let Some(expected) = schema.get("const") {
-        if expected != value {
-            return Err("Invalid constant".into());
-        }
-    }
-    if let Some(options) = schema["enum"].as_array() {
-        if !options.contains(value) {
-            return Err("Invalid enum value".into());
-        }
-    }
-    if let Some(kind) = schema.get("type") {
-        let kinds = kind
-            .as_array()
-            .cloned()
-            .unwrap_or_else(|| vec![kind.clone()]);
-        if !kinds.iter().any(|kind| match kind.as_str() {
-            Some("object") => value.is_object(),
-            Some("array") => value.is_array(),
-            Some("string") => value.is_string(),
-            Some("integer") => value.is_i64() || value.is_u64(),
-            Some("boolean") => value.is_boolean(),
-            Some("null") => value.is_null(),
-            _ => false,
-        }) {
-            return Err("Invalid value type".into());
-        }
-    }
-    if let Some(object) = value.as_object() {
-        for key in schema["required"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            if !object.contains_key(key) {
-                return Err(format!("{key} is required"));
-            }
-        }
-        for (key, value) in object {
-            if let Some(child) = schema["properties"].get(key) {
-                validate(child, value)?;
-            } else if schema["additionalProperties"] == false {
-                return Err(format!("Unknown field: {key}"));
-            }
-        }
-    }
-    if let Some(values) = value.as_array() {
-        if schema["uniqueItems"] == true
-            && values.iter().map(hash).collect::<HashSet<_>>().len() != values.len()
-        {
-            return Err("Duplicate array value".into());
-        }
-        if values.len() < schema["minItems"].as_u64().unwrap_or(0) as usize
-            || values.len() > schema["maxItems"].as_u64().unwrap_or(u64::MAX) as usize
-        {
-            return Err("Invalid array size".into());
-        }
-        if let Some(child) = schema.get("items") {
-            for value in values {
-                validate(child, value)?;
-            }
-        }
-    }
-    if let Some(text) = value.as_str() {
-        if text.chars().count() < schema["minLength"].as_u64().unwrap_or(0) as usize
-            || text.chars().count() > schema["maxLength"].as_u64().unwrap_or(u64::MAX) as usize
-        {
-            return Err("Invalid string size".into());
-        }
-        if schema["format"] == "date-time" && chrono::DateTime::parse_from_rfc3339(text).is_err() {
-            return Err("Invalid timestamp".into());
-        }
-    }
-    if let Some(number) = value
-        .as_i64()
-        .map(i128::from)
-        .or_else(|| value.as_u64().map(i128::from))
-    {
-        if number < i128::from(schema["minimum"].as_i64().unwrap_or(i64::MIN))
-            || schema["maximum"]
-                .as_u64()
-                .is_some_and(|maximum| number > i128::from(maximum))
-        {
-            return Err("Invalid integer range".into());
-        }
-    }
-    Ok(())
-}
+pub(super) use crate::tool_schema::validate;
 
 fn error(entry: &Value, message: String) -> Value {
     let code = if message.contains("version") || message.contains("changed") {
@@ -343,60 +265,48 @@ fn counts(results: &[Value]) -> Value {
     counts
 }
 
-pub(super) async fn call(
+pub(super) async fn invoke_batch(
     runtime: &TaskRuntime,
     name: &str,
     mut arguments: Value,
     context: &SpaceMcpRequestContext,
-) -> Value {
-    let result = async {
-        let tool = tools()
-            .iter()
-            .find(|tool| tool["name"] == name)
-            .ok_or("Unknown board tool")?;
-        validate(&tool["inputSchema"], &arguments)?;
-        if let Some(items) = arguments.get_mut("items").and_then(Value::as_array_mut) {
-            if name == "batch_create_board_items" {
-                for entry in items.iter_mut() {
-                    let local = entry["space"]["project_store"] == "local";
-                    super::normalize_creation_arguments(entry, local)?;
-                }
-            }
-            let ids = items
-                .iter()
-                .map(|item| item["request_id"].as_str())
-                .collect::<HashSet<_>>();
-            if ids.len() != items.len() {
-                return Err("Duplicate request_id".into());
+    schema: &Value,
+) -> Result<Value, String> {
+    validate(schema, &arguments)?;
+    if let Some(items) = arguments.get_mut("items").and_then(Value::as_array_mut) {
+        if name == "batch_create_board_items" {
+            for entry in items.iter_mut() {
+                let local = entry["space"]["project_store"] == "local";
+                super::normalize_creation_arguments(entry, local)?;
             }
         }
-        match name {
-            _ if board_tool_category(name) == Some(BoardToolCategory::ProjectMembership) => {
-                let space = &arguments["space"];
-                authorize(runtime, context, space, name).await?;
-                if space["project_store"] != "backend" {
-                    return Err("Local projects do not support shared project members".into());
-                }
-                cloud(context, name, arguments).await
-            }
-            "list_spaces" => queries::discover(runtime, context, &arguments).await,
-            "describe_space_board" => {
-                queries::describe(runtime, context, &arguments["space"]).await
-            }
-            "search_board_items" => queries::search(runtime, context, &arguments).await,
-            "aggregate_board_items" => queries::aggregate(runtime, context, &arguments).await,
-            "batch_get_board_items"
-            | "batch_list_board_item_comments"
-            | "batch_get_assignment_candidates" => {
-                reads::call(runtime, context, name, &arguments).await
-            }
-            "get_board_operation" => writes::read(runtime, context, &arguments).await,
-            _ => writes::call(runtime, context, name, &arguments).await,
+        let ids = items
+            .iter()
+            .map(|item| item["request_id"].as_str())
+            .collect::<HashSet<_>>();
+        if ids.len() != items.len() {
+            return Err("Duplicate request_id".into());
         }
     }
-    .await;
-    match result {
-        Ok(value) => text_result(value.to_string(), false),
-        Err(message) => text_result(message, true),
+    match name {
+        _ if board_tool_category(name) == Some(BoardToolCategory::ProjectMembership) => {
+            let space = &arguments["space"];
+            authorize(runtime, context, space, name).await?;
+            if space["project_store"] != "backend" {
+                return Err("Local projects do not support shared project members".into());
+            }
+            cloud(context, name, arguments).await
+        }
+        "list_spaces" => queries::discover(runtime, context, &arguments).await,
+        "describe_space_board" => queries::describe(runtime, context, &arguments["space"]).await,
+        "search_board_items" => queries::search(runtime, context, &arguments).await,
+        "aggregate_board_items" => queries::aggregate(runtime, context, &arguments).await,
+        "batch_get_board_items"
+        | "batch_list_board_item_comments"
+        | "batch_get_assignment_candidates" => {
+            reads::call(runtime, context, name, &arguments).await
+        }
+        "get_board_operation" => writes::read(runtime, context, &arguments).await,
+        _ => writes::call(runtime, context, name, &arguments).await,
     }
 }

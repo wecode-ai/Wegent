@@ -14,7 +14,6 @@
 //! The provider branch runs `_visible_issue`: resolve the project again,
 //! authorize `Viewer`, fetch the issue, project it, and map an invisible issue
 //! to `404 "TODO not found"`.
-use brz_http_server::StatusCode;
 
 use super::auth::{FlexibleUser, TransactionFlexibleUser};
 use super::http_error::HttpError;
@@ -47,7 +46,7 @@ async fn get_loop_item(
     let (current_user, session) = match principal {
         TransactionFlexibleUser::Session(name) => (
             FlexibleUser(
-                crate::auth::active_user_by_name(&state.mysql, &name)
+                name.load(&state.mysql)
                     .await
                     .map_err(crate::auth::session_auth_error)?,
             ),
@@ -182,7 +181,7 @@ pub async fn external_item(
         .map_err(|error| error.into_fastapi())?;
     let issue: PageIssue = serde_json::from_value(value).map_err(|error| {
         tracing::error!(%error, "provider issue body is not an object");
-        FastApiError::detail(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error")
+        FastApiError::internal_server_error("Internal server error")
     })?;
 
     if issue.number() != number {
@@ -350,7 +349,7 @@ async fn enrich_external_detail(
 
 /// `_config`'s credential/repository failures: `409` with the source message.
 fn provider_config_error(error: String) -> FastApiError {
-    FastApiError::detail(brz_http_server::StatusCode::CONFLICT, error)
+    FastApiError::conflict(error)
 }
 
 #[cfg(test)]

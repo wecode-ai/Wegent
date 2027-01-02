@@ -24,7 +24,7 @@
 //!
 //! The route is public: the source endpoint declares no user dependency.
 
-use brz_http_server::{Binary, HttpResponse, StatusCode};
+use brz_http_server::{Binary, HttpResponse};
 use brz_json::JsonProjection;
 use brz_mysql::{FromMysqlRow, Json, Mysql};
 
@@ -182,7 +182,7 @@ fn media_type_header(mime_type: &str) -> String {
 
 /// `404 {"detail": "Team icon asset not found"}`.
 fn team_icon_not_found() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Team icon asset not found")
+    FastApiError::not_found("Team icon asset not found")
 }
 
 /// FastAPI's 422 body for an unparsable integer path parameter

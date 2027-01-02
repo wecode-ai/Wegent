@@ -34,10 +34,7 @@ fn unavailable() -> AppIpcError {
 }
 
 fn denied() -> AppIpcError {
-    AppIpcError::new(
-        "permission_denied",
-        "Project collector account is not authorized",
-    )
+    AppIpcError::permission_denied("Project collector account is not authorized")
 }
 
 impl Identity {

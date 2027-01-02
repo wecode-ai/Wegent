@@ -14,14 +14,8 @@ import { toast } from 'sonner'
 import { useTranslation } from '@/hooks/useTranslation'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { subscriptionApis } from '@/apis/subscription'
@@ -138,14 +132,11 @@ export function FollowNotificationSettingsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[500px]">
-        <DialogHeader>
-          <DialogTitle>{t('notification_settings.title')}</DialogTitle>
-          <DialogDescription>
-            {t('notification_settings.description', { name: subscriptionName })}
-          </DialogDescription>
-        </DialogHeader>
-
+      <DialogPanel
+        className="sm:max-w-[500px]"
+        heading={t('notification_settings.title')}
+        description={t('notification_settings.description', { name: subscriptionName })}
+      >
         {loading ? (
           <div className="flex h-40 items-center justify-center">
             <Loader2 className="h-6 w-6 animate-spin text-primary" />
@@ -283,7 +274,7 @@ export function FollowNotificationSettingsDialog({
             )}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

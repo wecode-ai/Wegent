@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use wegent_protocol::JsonFields;
 
 impl RuntimeWorkRpcHandler {
     pub(super) async fn add_codex_catalog(&self, catalog: &mut RunnerCatalog) {
@@ -9,10 +10,6 @@ impl RuntimeWorkRpcHandler {
         let RunnerCatalog {
             runtimes, errors, ..
         } = catalog;
-        if !self.codex_app_server.binary_available().await {
-            catalog.codex_missing = true;
-            return;
-        }
         match self
             .list_codex_models(json!({"includeHidden": false}))
             .await
@@ -20,22 +17,13 @@ impl RuntimeWorkRpcHandler {
             Ok(catalog) => {
                 runtimes.push("codex");
                 let has_official_model = catalog
-                    .get("data")
-                    .and_then(Value::as_array)
+                    .get_array("data")
                     .into_iter()
                     .flatten()
-                    .any(|model| {
-                        model.get("providerId").and_then(Value::as_str)
-                            == Some(CODEX_OFFICIAL_PROVIDER_ID)
-                    });
+                    .any(|model| model.get_str("providerId") == Some(CODEX_OFFICIAL_PROVIDER_ID));
                 let official_auth_configured =
                     has_official_model && self.codex_official_auth_available().await;
-                for model in catalog
-                    .get("data")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
+                for model in catalog.get_array("data").into_iter().flatten() {
                     let Some(id) = model
                         .get("model")
                         .or_else(|| model.get("id"))
@@ -43,31 +31,26 @@ impl RuntimeWorkRpcHandler {
                     else {
                         continue;
                     };
-                    let Some(provider) = model.get("providerId").and_then(Value::as_str) else {
+                    let Some(provider) = model.get_str("providerId") else {
                         continue;
                     };
                     if provider == CODEX_OFFICIAL_PROVIDER_ID && !official_auth_configured {
                         continue;
                     }
-                    if model.get("hidden").and_then(Value::as_bool) == Some(true) {
+                    if model.get_bool("hidden") == Some(true) {
                         continue;
                     }
                     let mut entry = json!({
                         "runtime": "codex", "provider": provider, "model_id": id,
                         "local_model_id": id,
-                        "label": model.get("displayName").and_then(Value::as_str).unwrap_or(id),
-                        "account_label": model.get("providerName").and_then(Value::as_str).unwrap_or(provider),
-                        "is_default": model.get("isDefault").and_then(Value::as_bool).unwrap_or(false),
+                        "label": model.get_str("displayName").unwrap_or(id),
+                        "account_label": model.get_str("providerName").unwrap_or(provider),
+                        "is_default": model.get_bool("isDefault").unwrap_or(false),
                     });
-                    if let Some(effort) =
-                        model.get("defaultReasoningEffort").and_then(Value::as_str)
-                    {
+                    if let Some(effort) = model.get_str("defaultReasoningEffort") {
                         entry["default_reasoning_effort"] = json!(effort);
                     }
-                    if let Some(efforts) = model
-                        .get("supportedReasoningEfforts")
-                        .and_then(Value::as_array)
-                    {
+                    if let Some(efforts) = model.get_array("supportedReasoningEfforts") {
                         entry["supported_reasoning_efforts"] = json!(efforts
                             .iter()
                             .filter_map(|effort| {
@@ -80,10 +63,14 @@ impl RuntimeWorkRpcHandler {
                     models.push(entry);
                 }
             }
+            Err(error) if error.code == "codex_not_installed" => {
+                catalog.codex_missing = true;
+                return;
+            }
             Err(_) => {
                 errors.push("codex_catalog_unavailable");
                 // Installed harnesses can serve cloud models without a native account.
-                if std::path::Path::new(self.codex_app_server.binary()).is_file() {
+                if self.codex_app_server.binary_installed().await {
                     runtimes.push("codex");
                 }
             }

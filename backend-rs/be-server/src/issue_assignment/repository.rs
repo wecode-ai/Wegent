@@ -305,7 +305,7 @@ pub(super) async fn update_on(
 }
 
 pub(super) fn conflict() -> FastApiError {
-    FastApiError::detail(brz_http_server::StatusCode::CONFLICT, "TODO changed")
+    FastApiError::conflict("TODO changed")
 }
 
 pub(super) async fn project_node(

@@ -228,19 +228,23 @@ export async function verifyAssistantComposer(control, chat, timeoutMs) {
   )
 }
 
-async function defaultAssistantModelKey(control, timeoutMs) {
-  const catalog = await requestExecutor(
-    control,
-    'runtime.runner.catalog',
-    { includeCodex: true },
-    timeoutMs
-  )
+async function defaultAssistantModelKey(deviceRpc) {
+  const catalog = await deviceRpc('runtime.runner.catalog', { includeCodex: true })
   const model = catalog.models.find(row => row.runtime === 'codex' && row.is_default)
   assert.ok(model, 'The assistant fixture requires a default Codex model on the execution device')
   return [model.runtime, model.provider, model.model_id]
 }
 
-export async function configureAssistantModel(control, { chat, key, timeoutMs, role = false }) {
+export async function configureAssistantModel(
+  control,
+  {
+    chat,
+    key,
+    timeoutMs,
+    role = false,
+    deviceRpc = (method, params) => requestExecutor(control, method, params, timeoutMs),
+  }
+) {
   if (chat) {
     await verifyAssistantComposer(control, chat, timeoutMs)
     await control.command(
@@ -252,7 +256,7 @@ export async function configureAssistantModel(control, { chat, key, timeoutMs, r
     await openStandInSettings(control)
   }
   await saveAssistantModel(control, {
-    key: key ?? (await defaultAssistantModelKey(control, timeoutMs)),
+    key: key ?? (await defaultAssistantModelKey(deviceRpc)),
     timeoutMs,
     role,
   })

@@ -7,6 +7,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
+use wegent_protocol::JsonFields;
 
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -42,7 +43,7 @@ use super::{
 };
 
 const MAX_TOOL_OUTPUT_DELTA_BYTES: usize = 64 * 1024;
-const MAX_TOOL_OUTPUT_BUFFER_BYTES: usize = 512 * 1024;
+pub(super) const MAX_TOOL_OUTPUT_BUFFER_BYTES: usize = 512 * 1024;
 static LAST_RUNTIME_EVENT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[path = "retry_status.rs"]
@@ -401,6 +402,10 @@ struct ProcessTextStream {
 const PROCESS_TEXT_UPDATE_MIN_CHARS: usize = 16;
 
 impl CodexNotificationEventMapper {
+    pub(super) fn agent_message_phase(&self, params: &Value) -> Option<String> {
+        self.agent_message_phases.phase_for_item(params)
+    }
+
     pub(crate) fn observe_root_thread_id(&mut self, thread_id: &str) {
         if self.root_thread_id.is_none() && !thread_id.trim().is_empty() {
             self.root_thread_id = Some(thread_id.to_owned());
@@ -640,9 +645,7 @@ impl CodexNotificationEventMapper {
                     return;
                 }
                 let item_id = notification_item_id(notification.params);
-                let tracked_phase = self
-                    .agent_message_phases
-                    .phase_for_item(notification.params);
+                let tracked_phase = self.agent_message_phase(notification.params);
                 let item = notification
                     .params
                     .get("item")
@@ -994,9 +997,7 @@ impl CodexNotificationEventMapper {
             }
             if let Some(render_payload) = block
                 .as_ref()
-                .filter(|block| {
-                    block.get("tool_name").and_then(Value::as_str) == Some("image_generation")
-                })
+                .filter(|block| block.get_str("tool_name") == Some("image_generation"))
                 .and_then(|block| block.get("render_payload"))
                 .cloned()
             {
@@ -1032,10 +1033,7 @@ impl CodexNotificationEventMapper {
         ) else {
             return;
         };
-        if matches!(
-            block.get("type").and_then(Value::as_str),
-            Some("text" | "thinking" | "plan")
-        ) {
+        if matches!(block.get_str("type"), Some("text" | "thinking" | "plan")) {
             return;
         }
         if let Some(object) = block.as_object_mut() {
@@ -1647,7 +1645,7 @@ impl CodexNotificationEventMapper {
         request: &ExecutionRequest,
         params: &Value,
     ) {
-        let Some(plan) = params.get("plan").and_then(Value::as_array) else {
+        let Some(plan) = params.get_array("plan") else {
             return;
         };
 
@@ -1705,8 +1703,7 @@ impl CodexNotificationEventMapper {
                     (
                         "changes",
                         params
-                            .get("changes")
-                            .and_then(Value::as_array)
+                            .get_array("changes")
                             .map(Vec::len)
                             .unwrap_or_default()
                             .to_string(),
@@ -2078,15 +2075,29 @@ fn limit_tool_output_delta(delta: &str) -> String {
     truncate_utf8(delta, MAX_TOOL_OUTPUT_DELTA_BYTES)
 }
 
+pub(super) fn ceil_char_boundary(value: &str, index: usize) -> usize {
+    let mut boundary = index.min(value.len());
+    while boundary < value.len() && !value.is_char_boundary(boundary) {
+        boundary += 1;
+    }
+    boundary
+}
+
 pub(super) fn push_limited_tool_output(content: &mut String, delta: &str) {
-    content.push_str(delta);
-    if content.len() <= MAX_TOOL_OUTPUT_BUFFER_BYTES {
+    if content.len().saturating_add(delta.len()) <= MAX_TOOL_OUTPUT_BUFFER_BYTES {
+        content.push_str(delta);
         return;
     }
-
-    let suffix = truncate_utf8_from_end(content, MAX_TOOL_OUTPUT_BUFFER_BYTES);
-    content.clear();
-    content.push_str(&suffix);
+    if delta.len() >= MAX_TOOL_OUTPUT_BUFFER_BYTES {
+        let boundary = ceil_char_boundary(delta, delta.len() - MAX_TOOL_OUTPUT_BUFFER_BYTES);
+        content.clear();
+        content.push_str(&delta[boundary..]);
+        return;
+    }
+    let overflow = content.len() + delta.len() - MAX_TOOL_OUTPUT_BUFFER_BYTES;
+    let boundary = ceil_char_boundary(content, overflow);
+    content.drain(..boundary);
+    content.push_str(delta);
 }
 
 fn truncate_utf8(value: &str, max_bytes: usize) -> String {
@@ -2099,18 +2110,6 @@ fn truncate_utf8(value: &str, max_bytes: usize) -> String {
         boundary -= 1;
     }
     value[..boundary].to_owned()
-}
-
-fn truncate_utf8_from_end(value: &str, max_bytes: usize) -> String {
-    if value.len() <= max_bytes {
-        return value.to_owned();
-    }
-
-    let mut boundary = value.len() - max_bytes;
-    while boundary < value.len() && !value.is_char_boundary(boundary) {
-        boundary += 1;
-    }
-    value[boundary..].to_owned()
 }
 
 fn plan_block_id(params: &Value) -> String {
@@ -2210,7 +2209,7 @@ fn emit_request_user_input_block(
     // Async call IDs must retain the same identity in live events and history.
     if let Some(payload) = render_payload
         .as_object_mut()
-        .filter(|payload| payload.get("delivery").and_then(Value::as_str) != Some("async"))
+        .filter(|payload| payload.get_str("delivery") != Some("async"))
     {
         payload
             .entry("interactionScope".to_owned())
@@ -2391,9 +2390,10 @@ fn codex_default_command_approval_options(params: &Value) -> Vec<Value> {
             .or_else(|| params.get("proposed_network_policy_amendments"))
             .and_then(Value::as_array)
             .and_then(|amendments| {
-                amendments.iter().enumerate().find(|(_, amendment)| {
-                    amendment.get("action").and_then(Value::as_str) == Some("allow")
-                })
+                amendments
+                    .iter()
+                    .enumerate()
+                    .find(|(_, amendment)| amendment.get_str("action") == Some("allow"))
             })
         {
             options.push(codex_network_policy_option(amendment, index));
@@ -2476,14 +2476,8 @@ fn codex_execpolicy_description(amendment: &Value) -> String {
 }
 
 fn codex_network_policy_option(amendment: &Value, index: usize) -> Value {
-    let host = amendment
-        .get("host")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let action = amendment
-        .get("action")
-        .and_then(Value::as_str)
-        .unwrap_or("allow");
+    let host = amendment.get_str("host").unwrap_or_default();
+    let action = amendment.get_str("action").unwrap_or("allow");
     json!({
         "label": format!("apply_network_policy:{index}"),
         "description": format!("{action}:{host}"),
@@ -2503,7 +2497,7 @@ fn normalize_tool_done_updates(updates: &mut Value, had_streamed_output: bool) {
         return;
     };
 
-    if object.get("status").and_then(Value::as_str) != Some("error") {
+    if object.get_str("status") != Some("error") {
         object.insert("status".to_owned(), Value::String("done".to_owned()));
     }
 
@@ -2512,7 +2506,7 @@ fn normalize_tool_done_updates(updates: &mut Value, had_streamed_output: bool) {
         return;
     }
 
-    let Some(output) = object.get("tool_output").and_then(Value::as_str) else {
+    let Some(output) = object.get_str("tool_output") else {
         return;
     };
     if output.len() <= MAX_TOOL_OUTPUT_DELTA_BYTES {
@@ -2623,8 +2617,7 @@ fn emit_collab_agent_activity(
 
     let tool = string_field(item, "tool").unwrap_or_else(|| "collabAgent".to_owned());
     let has_agent_states = item
-        .get("agentsStates")
-        .and_then(Value::as_object)
+        .get_object("agentsStates")
         .is_some_and(|states| !states.is_empty());
     if tool == "wait" && !has_agent_states {
         return;
@@ -2886,8 +2879,7 @@ fn subagent_occurred_at_ms(params: &Value) -> i64 {
 }
 
 fn item_type_name(item: &Value) -> String {
-    item.get("type")
-        .and_then(Value::as_str)
+    item.get_str("type")
         .unwrap_or_default()
         .replace('_', "")
         .to_ascii_lowercase()
@@ -2895,14 +2887,14 @@ fn item_type_name(item: &Value) -> String {
 
 fn collab_agent_ids(item: &Value) -> Vec<String> {
     let mut ids = Vec::new();
-    if let Some(receiver_thread_ids) = item.get("receiverThreadIds").and_then(Value::as_array) {
+    if let Some(receiver_thread_ids) = item.get_array("receiverThreadIds") {
         for thread_id in receiver_thread_ids {
             if let Some(thread_id) = thread_id.as_str().filter(|value| !value.trim().is_empty()) {
                 ids.push(thread_id.to_owned());
             }
         }
     }
-    if let Some(agents_states) = item.get("agentsStates").and_then(Value::as_object) {
+    if let Some(agents_states) = item.get_object("agentsStates") {
         for thread_id in agents_states.keys() {
             if !ids.iter().any(|id| id == thread_id) {
                 ids.push(thread_id.to_owned());

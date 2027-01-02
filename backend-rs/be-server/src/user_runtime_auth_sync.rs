@@ -5,7 +5,6 @@
 use crate::config::AuthConfig;
 use crate::socketio_rpc::SocketIoRpc;
 use crate::{auth::SessionUser, http_compat::FastApiError, runtime_work::request_services};
-use brz_http_server::StatusCode;
 use brz_mysql::MysqlService;
 use brz_redis::RedisService;
 use serde::Deserialize;
@@ -33,20 +32,12 @@ async fn force_sync_codex_auth(
     let user_id = i64::from(user.0.id);
     let device = body.device_id.trim();
     if device.is_empty() || body.record_id <= 0 {
-        return Err(FastApiError::detail(
-            StatusCode::BAD_REQUEST,
-            "Device is required",
-        ));
+        return Err(FastApiError::bad_request("Device is required"));
     }
     let content = crate::users_runtime_configs::saved_codex_auth(mysql, user_id)
         .await?
         .filter(|value| crate::hex_sha256(value.as_bytes()) == body.auth_json_sha256)
-        .ok_or_else(|| {
-            FastApiError::detail(
-                StatusCode::CONFLICT,
-                "Saved authentication changed or is missing",
-            )
-        })?;
+        .ok_or_else(|| FastApiError::conflict("Saved authentication changed or is missing"))?;
     let status = wegent_runtime_work::replace_codex_auth(
         &request_services(
             mysql,

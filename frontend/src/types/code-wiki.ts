@@ -41,11 +41,6 @@ export interface CodeWikiGenerationStrategyCapabilities {
   strategies: CodeWikiGenerationStrategyOption[]
 }
 
-export interface CodeWikiListResponse {
-  items: CodeWikiSummary[]
-  total: number
-}
-
 /**
  * Everything a knowledge base is created with, plus the repository.
  *

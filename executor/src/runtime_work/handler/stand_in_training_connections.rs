@@ -13,10 +13,7 @@ use std::ops::Range;
 use wegent_local_task_store::store::ObservedReply;
 
 fn denied() -> AppIpcError {
-    AppIpcError::new(
-        "permission_denied",
-        "Training source is no longer connected to this role",
-    )
+    AppIpcError::permission_denied("Training source is no longer connected to this role")
 }
 
 fn invalid() -> AppIpcError {

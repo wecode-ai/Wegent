@@ -13,14 +13,14 @@ use crate::{
     http_compat::FastApiError,
     resource_library_listings::repository::{KIND_COLUMNS, KindRow},
 };
-use brz_http_server::{Multipart, StatusCode};
+use brz_http_server::Multipart;
 use brz_mysql::{FromMysqlRow, Json, MysqlTransaction};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use wegent_python_compat::json_compat::python_json_value;
 
 fn bad(message: impl Into<String>) -> FastApiError {
-    FastApiError::detail(StatusCode::BAD_REQUEST, message)
+    FastApiError::bad_request(message)
 }
 fn db(error: brz_mysql::MysqlError) -> FastApiError {
     tracing::error!(%error,"skill update failed");
@@ -259,10 +259,7 @@ pub(in crate::skills) async fn require_manageable(
         && role != "admin"
         && (ns == "default" || !permitted(state, uid, ns, "Maintainer").await?)
     {
-        return Err(FastApiError::detail(
-            StatusCode::FORBIDDEN,
-            denied.to_owned(),
-        ));
+        return Err(FastApiError::forbidden(denied.to_owned()));
     }
     Ok(())
 }

@@ -18,7 +18,6 @@
 //! cannot reach is `403 "Access denied to knowledge base(s): <ns#name>"`.
 use std::collections::HashMap;
 
-use brz_http_server::StatusCode;
 use brz_redis::Redis;
 
 use wegent_http_compat::FastApiError;
@@ -153,7 +152,7 @@ pub(super) fn scope_request(
 /// a dependency failure stays a 500.
 fn scope_error(error: ScopeResolutionError) -> FastApiError {
     match error.value_error_message() {
-        Some(message) => FastApiError::detail(StatusCode::BAD_REQUEST, message),
+        Some(message) => FastApiError::bad_request(message),
         None => {
             tracing::error!(%error, "knowledge folder scope resolution failed");
             FastApiError::internal()
@@ -217,19 +216,16 @@ pub(super) fn decide(
 /// 403 for refs the caller cannot reach.
 fn handle_errors(not_found: &[String], no_access: &[String]) -> Result<(), FastApiError> {
     if !not_found.is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            format!("Knowledge base(s) not found: {}", not_found.join(", ")),
-        ));
+        return Err(FastApiError::not_found(format!(
+            "Knowledge base(s) not found: {}",
+            not_found.join(", ")
+        )));
     }
     if !no_access.is_empty() {
-        return Err(FastApiError::detail(
-            StatusCode::FORBIDDEN,
-            format!(
-                "Access denied to knowledge base(s): {}",
-                no_access.join(", ")
-            ),
-        ));
+        return Err(FastApiError::forbidden(format!(
+            "Access denied to knowledge base(s): {}",
+            no_access.join(", ")
+        )));
     }
     Ok(())
 }
@@ -323,6 +319,7 @@ fn knowledge_base_identity_statement() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     fn scope_ref(id: Option<i64>, namespace: &str, name: &str, restricted: bool) -> ScopeRef {
         ScopeRef {
@@ -457,6 +454,7 @@ mod tests {
 #[cfg(test)]
 mod folder_wiring_tests {
     use super::*;
+    use brz_http_server::StatusCode;
 
     fn restricted_reference() -> ResolvedKnowledgeBase {
         ResolvedKnowledgeBase {

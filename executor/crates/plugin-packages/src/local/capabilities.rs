@@ -11,6 +11,7 @@ use std::{
     pin::Pin,
     sync::Arc,
 };
+use wegent_protocol::JsonFields;
 
 use serde_json::{json, Map, Value};
 use thiserror::Error;
@@ -333,8 +334,7 @@ impl SkillSyncSpec {
             is_public,
             content_hash,
             bind_shells: value
-                .get("bind_shells")
-                .and_then(Value::as_array)
+                .get_array("bind_shells")
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
@@ -428,10 +428,7 @@ impl PluginSyncSpec {
             cloud_plugin_id,
             personal_source_owner: value["personal_source_owner"] == true,
             marketplace,
-            enabled: value
-                .get("enabled")
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
+            enabled: value.get_bool("enabled").unwrap_or(true),
             version,
             checksum: value_string(value.get("checksum")),
             download_path: value_string(value.get("download_path")),
@@ -469,10 +466,7 @@ impl PluginSyncSpec {
                         .map(|(_, marketplace)| marketplace.to_owned())
                 })
                 .unwrap_or_else(|| DEFAULT_PLUGIN_MARKETPLACE.to_owned()),
-            enabled: plugin
-                .get("enabled")
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
+            enabled: plugin.get_bool("enabled").unwrap_or(true),
             version: value_string(plugin.get("version")).unwrap_or_else(|| "latest".to_owned()),
             checksum: value_string(plugin.get("checksum")),
             download_path: None,
@@ -481,7 +475,7 @@ impl PluginSyncSpec {
                 .cloned()
                 .unwrap_or_else(|| Value::Object(Map::new())),
             connection_bundle: plugin["connection_bundle"] == true,
-            sync_generation: plugin.get("plugin_sync_generation").and_then(Value::as_u64),
+            sync_generation: plugin.get_u64("plugin_sync_generation"),
         }
     }
 }

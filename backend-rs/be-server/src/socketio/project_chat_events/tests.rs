@@ -32,6 +32,21 @@ fn exact_message_reads_do_not_target_subscription_rooms() {
         data["messageId"] = json!("message");
         let exact = SubscribeRequest::parse(&payload(&data)).unwrap();
         assert_eq!(exact.subscription_room(), None);
+        data["messageIds"] = json!(["old", "older"]);
+        assert!(SubscribeRequest::parse(&payload(&data)).is_err());
+        data["messageId"] = Value::Null;
+        let batch = SubscribeRequest::parse(&payload(&data)).unwrap();
+        assert_eq!(batch.subscription_room(), None);
+        assert_eq!(batch.message_ids.unwrap(), ["old", "older"]);
+        for invalid in [
+            json!([]),
+            json!([""]),
+            json!([1]),
+            json!(vec!["x"; LIMIT_MAX as usize + 1]),
+        ] {
+            data["messageIds"] = invalid;
+            assert!(SubscribeRequest::parse(&payload(&data)).is_err());
+        }
     }
 }
 

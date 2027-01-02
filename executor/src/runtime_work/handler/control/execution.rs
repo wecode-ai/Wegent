@@ -363,7 +363,7 @@ impl RuntimeWorkRpcHandler {
             state["operations"]
                 .get(args["operation_id"].as_str().unwrap())
                 .cloned()
-                .ok_or_else(|| AppIpcError::new("not_found", "Operation not found"))
+                .ok_or_else(|| AppIpcError::not_found("Operation not found"))
         })?;
         let task = if receipt["device_id"]
             .as_str()

@@ -47,6 +47,7 @@
 
 // PUT invalidation contract: the source `Kind` `after_update` event is the `DEL` the recorder captures after `UPDATE kinds`, so the channel-binding path must invalidate the `Subscription` Kind cache for that exchange to stay matched.
 use std::collections::HashSet;
+use wegent_protocol::JsonFields;
 
 use brz_http_server::StatusCode;
 use brz_mysql::{FromMysqlRow, Mysql, MysqlTransaction};
@@ -143,9 +144,7 @@ async fn unfollow(
         .fetch_optional(FIND_FOLLOW_QUERY, (subscription_id, i64::from(user.id)))
         .await
         .map_err(internal_error)?;
-    let row = row.ok_or_else(|| {
-        FastApiError::detail(StatusCode::NOT_FOUND, "Not following this subscription")
-    })?;
+    let row = row.ok_or_else(|| FastApiError::not_found("Not following this subscription"))?;
     state
         .mysql
         .with_transaction(async |tx| {
@@ -293,7 +292,7 @@ async fn update_settings(
 
     let snapshot = match outcome {
         UpdateOutcome::BadRequest(message) => {
-            return Err(FastApiError::detail(StatusCode::BAD_REQUEST, message));
+            return Err(FastApiError::bad_request(message));
         }
         UpdateOutcome::Conflict(config, document) => {
             let revision = binding_revision(&document);
@@ -578,7 +577,7 @@ async fn user_im_bindings<M: Mysql>(
     let Ok(preferences) = serde_json::from_str::<Value>(&user.preferences) else {
         return Ok(HashSet::new());
     };
-    let Some(im_channels) = preferences.get("im_channels").and_then(Value::as_object) else {
+    let Some(im_channels) = preferences.get_object("im_channels") else {
         return Ok(HashSet::new());
     };
 
@@ -634,14 +633,8 @@ fn subscription_binding_configs(
             channel_id,
             bind_private: config.get("bind_private").is_none_or(truthy),
             bind_group: config.get("bind_group").is_some_and(truthy),
-            group_conversation_id: config
-                .get("group_conversation_id")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            group_name: config
-                .get("group_name")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            group_conversation_id: config.get_str("group_conversation_id").map(str::to_string),
+            group_name: config.get_str("group_name").map(str::to_string),
         });
     }
     Ok(result)

@@ -42,9 +42,7 @@ async fn post_comment(
     let content = body["body"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Comment body is required")
-        })?;
+        .ok_or_else(|| FastApiError::unprocessable_entity("Comment body is required"))?;
     let (_, comment) = add(
         mysql,
         redis.as_ref(),
@@ -72,7 +70,7 @@ async fn add(
     body: &str,
     target: Option<i64>,
 ) -> Result<(Option<LoopItemResponse>, Value), FastApiError> {
-    let mismatch = || FastApiError::detail(StatusCode::NOT_FOUND, "Issue not found");
+    let mismatch = || FastApiError::not_found("Issue not found");
     if let Some(project) = find_external_project_on(&mut mysql, id)
         .await
         .map_err(assignment_write_error)?

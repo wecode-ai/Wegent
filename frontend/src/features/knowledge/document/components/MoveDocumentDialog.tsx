@@ -5,22 +5,12 @@
 'use client'
 
 import { useState } from 'react'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogFooter,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { useTranslation } from '@/hooks/useTranslation'
 
 interface MoveDocumentDialogProps {
@@ -70,13 +60,12 @@ export function MoveDocumentDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent className="sm:max-w-[400px]">
-        <DialogHeader>
-          <DialogTitle>
-            {batchMode ? t('document.folder.batchMoveDocument') : t('document.folder.moveDocument')}
-          </DialogTitle>
-        </DialogHeader>
-
+      <DialogPanel
+        className="sm:max-w-[400px]"
+        heading={
+          batchMode ? t('document.folder.batchMoveDocument') : t('document.folder.moveDocument')
+        }
+      >
         <div className="py-4 space-y-4">
           <p className="text-sm text-text-secondary">
             {batchMode
@@ -86,29 +75,26 @@ export function MoveDocumentDialog({
 
           <div className="space-y-1.5">
             <Label className="text-sm font-medium">{t('document.folder.selectFolder')}</Label>
-            <Select value={targetFolderId} onValueChange={setTargetFolderId}>
-              <SelectTrigger
-                className="h-11 min-w-[44px]"
-                data-testid={batchMode ? 'batch-move-folder-select' : undefined}
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="0">
-                  {t('document.folder.rootLevel')}
-                  {!batchMode && currentFolderId === 0 ? ` (${t('document.folder.current')})` : ''}
+            <SelectField
+              value={targetFolderId}
+              onValueChange={setTargetFolderId}
+              className="h-11 min-w-[44px]"
+              data-testid={batchMode ? 'batch-move-folder-select' : undefined}
+            >
+              <SelectItem value="0">
+                {t('document.folder.rootLevel')}
+                {!batchMode && currentFolderId === 0 ? ` (${t('document.folder.current')})` : ''}
+              </SelectItem>
+              {folders.map(folder => (
+                <SelectItem key={folder.id} value={String(folder.id)}>
+                  {'\u00A0'.repeat(folder.depth * 2)}
+                  {folder.name}
+                  {!batchMode && folder.id === currentFolderId
+                    ? ` (${t('document.folder.current')})`
+                    : ''}
                 </SelectItem>
-                {folders.map(folder => (
-                  <SelectItem key={folder.id} value={String(folder.id)}>
-                    {'\u00A0'.repeat(folder.depth * 2)}
-                    {folder.name}
-                    {!batchMode && folder.id === currentFolderId
-                      ? ` (${t('document.folder.current')})`
-                      : ''}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              ))}
+            </SelectField>
           </div>
         </div>
 
@@ -125,7 +111,7 @@ export function MoveDocumentDialog({
             {t('common:actions.move')}
           </Button>
         </DialogFooter>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

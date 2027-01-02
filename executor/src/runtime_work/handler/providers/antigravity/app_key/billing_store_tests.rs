@@ -418,3 +418,42 @@ fn invalid_index_payload_only_disables_its_provider() {
         }
     });
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn billing_paths_are_independent_during_inventory_and_refresh() {
+    use super::super::super::{add_managed_installation, picker_inventory, provider_db_path};
+    crate::test_env::run_with_executor_home(async {
+        let _home = isolated_home();
+        let mut sub = AcpProvider::antigravity();
+        sub.executable = provider_db_path()
+            .with_extension("missing")
+            .display()
+            .to_string();
+        let mut app = AcpProvider::antigravity_app();
+        app.executable = std::env::current_exe().unwrap().display().to_string();
+        let mut discovery = Discovery::available_for_test();
+        persist_provider(&sub, &discovery, None).unwrap();
+        discovery.app_key_read = Some(ReadVersion::observe(false).unwrap());
+        persist_provider(&app, &discovery, None).unwrap();
+        let rows = picker_inventory().unwrap();
+        let row = |id: &str| rows.iter().find(|row| row["id"] == id).unwrap();
+        assert_eq!(row(&app.id)["installed"], true);
+        assert_eq!(row(&sub.id)["managed_model_available"], false);
+        let mut flags = serde_json::json!({});
+        add_managed_installation(&mut flags).unwrap();
+        assert_eq!(flags[&app.id], true);
+        assert_eq!(flags[&sub.id], false);
+        provider_db()
+            .unwrap()
+            .execute(
+                "UPDATE providers SET config='invalid' WHERE id=?1",
+                [&app.id],
+            )
+            .unwrap();
+        let mut partial = serde_json::json!({});
+        assert!(add_managed_installation(&mut partial).is_err());
+        assert_eq!(partial[&sub.id], false);
+        assert!(partial.get(&app.id).is_none());
+    });
+}

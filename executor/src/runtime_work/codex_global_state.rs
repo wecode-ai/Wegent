@@ -7,6 +7,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, OnceLock, RwLock},
 };
+use wegent_protocol::JsonFields;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -943,7 +944,7 @@ fn apply_codex_global_state_ops(
                     .into_iter()
                     .flatten()
                 {
-                    let Some(key) = item.get("id").and_then(Value::as_str).map(str::trim) else {
+                    let Some(key) = item.get_str("id").map(str::trim) else {
                         continue;
                     };
                     let Some(host_id) = item
@@ -1722,8 +1723,7 @@ fn remove_codex_global_remote_projects_payload(
     {
         projects.retain(|project| {
             !project
-                .get("id")
-                .and_then(Value::as_str)
+                .get_str("id")
                 .map(str::trim)
                 .is_some_and(|id| removed_keys.contains(id))
         });
@@ -1763,8 +1763,7 @@ fn remove_codex_global_remote_projects_payload(
     {
         assignments.retain(|_, assignment| {
             !assignment
-                .get("projectId")
-                .and_then(Value::as_str)
+                .get_str("projectId")
                 .map(str::trim)
                 .is_some_and(|id| removed_keys.contains(id))
         });
@@ -2089,8 +2088,7 @@ fn reorder_project_thread_payload(
         return;
     };
     let mut order = project_order
-        .get("threadIds")
-        .and_then(Value::as_array)
+        .get_array("threadIds")
         .map(|values| values.iter().filter_map(clean_string).collect::<Vec<_>>())
         .unwrap_or_default();
     order.retain(|value| value != thread_id);

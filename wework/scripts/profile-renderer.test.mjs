@@ -16,6 +16,7 @@ import {
   peakTenSecondCpu,
   peakTenSecondCpuWindow,
   summarizeInputScheduling,
+  waitForInputCpuHeadroom,
 } from './profile-renderer-cpu.mjs'
 import { createRendererPhaseTrace } from './renderer-idle-gc-trace.mjs'
 import {
@@ -720,6 +721,27 @@ test('retains CPU counters and only packaged renderer asset locations', () => {
   })
   expect(JSON.stringify(result)).not.toContain('private')
   expect(JSON.stringify(result)).not.toContain('127.0.0.1')
+})
+
+test('input preparation observes recent CPU capacity and still proceeds on a saturated host', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'performance'] })
+  try {
+    const samples = [
+      { cores: 3, idle: 1000, busy: 1000 },
+      { cores: 3, idle: 1300, busy: 1450 },
+      { cores: 3, idle: 1800, busy: 1700 },
+    ]
+    const transient = waitForInputCpuHeadroom(() => samples.shift())
+    await vi.advanceTimersByTimeAsync(500)
+    expect(await transient).toMatchObject({ elapsedMs: 500, idleCores: 2, ready: true })
+
+    let busy = 0
+    const saturated = waitForInputCpuHeadroom(() => ({ cores: 3, idle: 0, busy: ++busy }))
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(await saturated).toMatchObject({ elapsedMs: 10_000, idleCores: 0, ready: false })
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 test('correlates only in-task input samples and keeps missing host data distinct from idle', () => {

@@ -233,7 +233,7 @@ async fn archive(
     let outcome = run(
         &scan.queue.mysql,
         async |tx| {
-            let actor = session_user_in_transaction(tx, &principal.user_name)
+            let actor = session_user_in_transaction(tx, &principal)
                 .await
                 .map_err(session_auth_error)?;
             if let Some(project) = find_external_project_on(&mut &mut *tx, item_id)
@@ -314,10 +314,7 @@ async fn archive_on(
             return Err(HttpError::todo_not_found().into_fastapi());
         }
         if version.is_none() {
-            return Err(FastApiError::detail(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Version is required",
-            ));
+            return Err(FastApiError::unprocessable_entity("Version is required"));
         }
     } else {
         authorize(tx, &root, actor).await?;

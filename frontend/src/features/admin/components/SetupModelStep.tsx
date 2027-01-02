@@ -8,16 +8,8 @@ import React, { useState, useEffect, useCallback } from 'react'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Tag } from '@/components/ui/tag'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { CpuChipIcon, PencilIcon, TrashIcon } from '@heroicons/react/24/outline'
 import { Loader2, PlusIcon } from 'lucide-react'
 import { useToast } from '@/hooks/use-toast'
@@ -311,22 +303,17 @@ const SetupModelStep: React.FC = () => {
       />
 
       {/* Delete Confirmation Dialog */}
-      <AlertDialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('admin:public_models.confirm.delete_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('admin:public_models.confirm.delete_message', { name: selectedModel?.name })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('admin:common.cancel')}</AlertDialogCancel>
-            <AlertDialogAction onClick={handleDeleteModel} className="bg-error hover:bg-error/90">
-              {t('admin:common.delete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmationDialog
+        open={isDeleteDialogOpen}
+        onOpenChange={setIsDeleteDialogOpen}
+        title={t('admin:public_models.confirm.delete_title')}
+        description={t('admin:public_models.confirm.delete_message', { name: selectedModel?.name })}
+      >
+        <AlertDialogCancel>{t('admin:common.cancel')}</AlertDialogCancel>
+        <AlertDialogAction onClick={handleDeleteModel} className="bg-error hover:bg-error/90">
+          {t('admin:common.delete')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
     </div>
   )
 }

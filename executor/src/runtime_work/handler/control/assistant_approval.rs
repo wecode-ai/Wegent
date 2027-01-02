@@ -225,8 +225,7 @@ impl RuntimeWorkRpcHandler {
 }
 
 fn denied() -> AppIpcError {
-    AppIpcError::new(
-        "permission_denied",
+    AppIpcError::permission_denied(
         "Assistant calendar change was not authorized by the current desktop owner",
     )
 }

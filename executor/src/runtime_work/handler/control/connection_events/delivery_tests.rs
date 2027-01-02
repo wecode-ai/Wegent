@@ -696,9 +696,7 @@ async fn verify_preexisting_pr_failure_delivery(origin: Value, action: DeliveryA
                 }
             }),
         );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (address, server) = crate::test_http::serve_socket(app).await;
     let mut handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
     let database = root.path().join("runtime.sqlite");
     if delegated && !scoped {
@@ -2512,9 +2510,7 @@ fn merge_subscription_replaces_legacy_heads_and_reuses_the_pr_wait() {
                     axum::Json(json!({"ok":true,"result":result}))
                 }),
             );
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
-            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let (address, server) = crate::test_http::serve_socket(app).await;
             handler
                 .configure_connection_host(json!({
                     "url":format!("http://{address}/wework/connections/v1/rpc"),
@@ -2723,9 +2719,7 @@ fn antigravity_acp_conversation_arms_pr_wait_and_enqueues_wakeup_in_original_ses
                     }
                 }),
             );
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
-            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let (address, server) = crate::test_http::serve_socket(app).await;
 
             let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
             handler
@@ -2868,9 +2862,7 @@ fn reassigned_stand_in_issue_allows_scoped_timer_while_blocking_ci_waits() {
                         )
                     }),
                 );
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = listener.local_addr().unwrap();
-            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let (address, server) = crate::test_http::serve_socket(app).await;
 
             let handler = RuntimeWorkRpcHandler::new("control-test-device", "/bin/false");
             *handler.backend_connection.lock().unwrap() = Some(ConnectionConfig {

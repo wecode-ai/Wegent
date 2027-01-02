@@ -149,12 +149,8 @@ async fn backfill_assistant_participations(
     #[auth] user: FlexibleUser,
     body: Value,
 ) -> Result<BackfillResponse, FastApiError> {
-    let request: BackfillRequest = serde_json::from_value(body).map_err(|_| {
-        FastApiError::detail(
-            brz_http_server::StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid backfill body",
-        )
-    })?;
+    let request: BackfillRequest = serde_json::from_value(body)
+        .map_err(|_| FastApiError::unprocessable_entity("Invalid backfill body"))?;
     backfill_item(state, user.id, item_id, request.dry_run).await
 }
 
@@ -293,12 +289,8 @@ async fn backfill_project_assistant_participations(
     #[auth] user: FlexibleUser,
     body: Value,
 ) -> Result<BackfillResponse, FastApiError> {
-    let request: BackfillRequest = serde_json::from_value(body).map_err(|_| {
-        FastApiError::detail(
-            brz_http_server::StatusCode::UNPROCESSABLE_ENTITY,
-            "Invalid backfill body",
-        )
-    })?;
+    let request: BackfillRequest = serde_json::from_value(body)
+        .map_err(|_| FastApiError::unprocessable_entity("Invalid backfill body"))?;
     let access = cloud_projects::project_access(
         &state.mysql,
         cloud_projects::parse_project_id(project_id)?,

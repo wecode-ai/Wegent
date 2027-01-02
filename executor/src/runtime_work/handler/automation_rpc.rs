@@ -85,8 +85,7 @@ fn fixed_history_edit(
 }
 
 pub(super) fn calendar_approval_required() -> AppIpcError {
-    AppIpcError::new(
-        "permission_denied",
+    AppIpcError::permission_denied(
         "Use the assistant calendar's native approval to grant or change access to personal history",
     )
 }
@@ -122,7 +121,7 @@ impl RuntimeWorkRpcHandler {
         let automation = self
             .automation_store
             .get(&automation_id)
-            .ok_or_else(|| AppIpcError::new("not_found", "automation not found"))?;
+            .ok_or_else(|| AppIpcError::not_found("automation not found"))?;
         Ok(json!({"automation": automation_for_client(automation)}))
     }
 
@@ -185,8 +184,7 @@ impl RuntimeWorkRpcHandler {
         let StandInPermissionSource::ControlSavedTask(scope) =
             StandInPermissionSource::from_queued_value(Some(saved))
         else {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Invalid arrangement account",
             ));
         };
@@ -201,8 +199,7 @@ impl RuntimeWorkRpcHandler {
         {
             Ok(Some(scope))
         } else {
-            Err(AppIpcError::new(
-                "permission_denied",
+            Err(AppIpcError::permission_denied(
                 "Sign in with the account that created this arrangement",
             ))
         }
@@ -223,7 +220,7 @@ impl RuntimeWorkRpcHandler {
         let current = self
             .automation_store
             .get(&automation.id)
-            .ok_or_else(|| AppIpcError::new("not_found", "automation not found"))?;
+            .ok_or_else(|| AppIpcError::not_found("automation not found"))?;
         let protected = (has_calendar_history(&current) || has_calendar_history(&automation))
             && !editor.is_some_and(|owner| {
                 fixed_history_edit(owner, &current, &automation, &self.device_id)
@@ -243,9 +240,7 @@ impl RuntimeWorkRpcHandler {
             automation
                 .task_request
                 .as_object_mut()
-                .ok_or_else(|| {
-                    AppIpcError::new("bad_request", "Expected an arrangement task request")
-                })?
+                .ok_or_else(|| AppIpcError::bad_request("Expected an arrangement task request"))?
                 .insert(
                     "standInOwner".into(),
                     current.task_request["standInOwner"].clone(),
@@ -279,7 +274,7 @@ impl RuntimeWorkRpcHandler {
     pub(super) async fn toggle_automation(&self, payload: Value) -> Result<Value, AppIpcError> {
         let automation_id = automation_id(&payload)?;
         let enabled = bool_field(&payload, "enabled")
-            .ok_or_else(|| AppIpcError::new("bad_request", "enabled is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("enabled is required"))?;
         let gate = self.task_send_gate(&format!("automation-operation:{automation_id}"));
         let _guard = gate.lock().await;
         if let Some(current) = self.automation_store.get(&automation_id) {
@@ -330,6 +325,17 @@ impl RuntimeWorkRpcHandler {
         }))
     }
 
+    pub(super) async fn list_missed_schedules(&self, payload: Value) -> Result<Value, AppIpcError> {
+        // A client without a read position starts from this launch, however late it asks.
+        let since = match string_field(&payload, "since") {
+            Some(value) => value
+                .parse::<chrono::DateTime<Utc>>()
+                .map_err(|_| AppIpcError::bad_request("since must be a timestamp"))?,
+            None => self.automation_store.opened_at(),
+        };
+        Ok(json!({ "since": since, "items": self.automation_store.missed_since(since) }))
+    }
+
     pub(super) fn start_automation_scheduler(&self) {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
@@ -340,6 +346,7 @@ impl RuntimeWorkRpcHandler {
             let mut interval =
                 tokio::time::interval_at(tokio::time::Instant::now() + period, period);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut checked_at = Utc::now();
             loop {
                 interval.tick().await;
                 if let Err(error) = handler.ensure_memory_review_arrangements() {
@@ -351,13 +358,18 @@ impl RuntimeWorkRpcHandler {
                 handler
                     .maybe_run_scheduled_reply_prediction_learning()
                     .await;
-                let due = match handler.automation_store.due(Utc::now()) {
+                let now = Utc::now();
+                let due = match handler.automation_store.due(now) {
                     Ok(due) => due,
                     Err(error) => {
                         log_executor_event("automation scheduler store error", &[("error", error)]);
                         continue;
                     }
                 };
+                if !handler.automation_store.missed_since(checked_at).is_empty() {
+                    handler.emit_missed_schedules();
+                }
+                checked_at = now;
                 for (automation, run) in due {
                     let run_handler = handler.clone();
                     tokio::spawn(async move {
@@ -561,6 +573,20 @@ impl RuntimeWorkRpcHandler {
         }));
     }
 
+    fn emit_missed_schedules(&self) {
+        let Some(sender) = &self.event_tx else {
+            return;
+        };
+        let _ = sender.send(json!({
+            "type": "event",
+            "event": "runtime.automation_runs.missed",
+            "payload": {
+                "event_type": "runtime.automation_runs.missed",
+                "deviceId": self.device_id,
+            }
+        }));
+    }
+
     pub(super) fn emit_automation_runs_changed(&self, automation_id: &str, run_id: &str) {
         let Some(sender) = &self.event_tx else {
             return;
@@ -584,14 +610,14 @@ fn automation_from_payload(payload: &Value) -> Result<Automation, AppIpcError> {
         .cloned()
         .unwrap_or_else(|| payload.clone());
     serde_json::from_value(value)
-        .map_err(|error| AppIpcError::new("bad_request", format!("invalid automation: {error}")))
+        .map_err(|error| AppIpcError::bad_request(format!("invalid automation: {error}")))
 }
 
 fn automation_id(payload: &Value) -> Result<String, AppIpcError> {
     string_field(payload, "automationId")
         .or_else(|| string_field(payload, "automation_id"))
         .or_else(|| string_field(payload, "id"))
-        .ok_or_else(|| AppIpcError::new("bad_request", "automationId is required"))
+        .ok_or_else(|| AppIpcError::bad_request("automationId is required"))
 }
 
 pub(super) fn automation_store_error(error: String) -> AppIpcError {
@@ -917,9 +943,7 @@ mod tests {
                     assert_eq!(headers["authorization"], "Bearer rotated-token");
                     Json(json!({"data":[]}))
                 }));
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let backend_url = format!("http://{}", listener.local_addr().unwrap());
-                let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+                let (backend_url, server) = crate::test_http::serve_http(router).await;
                 let connection = Arc::new(Mutex::new(Some(ConnectionConfig {
                     backend_url, auth_token:"initial-token".into(), ..Default::default()
                 })));
@@ -974,9 +998,7 @@ mod tests {
                 })] } else { vec![] }}))
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let backend_url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let (backend_url, server) = crate::test_http::serve_http(router).await;
         let connection = Arc::new(Mutex::new(Some(ConnectionConfig {
             backend_url: backend_url.clone(),
             auth_token: "current-token".into(),

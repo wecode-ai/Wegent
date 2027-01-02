@@ -136,8 +136,7 @@ impl RuntimeWorkRpcHandler {
                     reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
                 )
             {
-                return Err(AppIpcError::new(
-                    "permission_denied",
+                return Err(AppIpcError::permission_denied(
                     "The connected account was denied access to assistant permissions",
                 ));
             }
@@ -616,10 +615,7 @@ impl RuntimeWorkRpcHandler {
         let definition =
             crate::task_runtime::personal_stand_in::assistant_share_definition(&settings, kind, id)
                 .ok_or_else(|| {
-                    AppIpcError::new(
-                        "not_found",
-                        "Assistant or team is unavailable on this device",
-                    )
+                    AppIpcError::not_found("Assistant or team is unavailable on this device")
                 })?;
         Ok(json!(definition))
     }
@@ -628,15 +624,14 @@ impl RuntimeWorkRpcHandler {
         let user = super::runtime_owner::runtime_user(&payload)?;
         let connection = self.require_runtime_connection()?;
         if self.connected_runtime_user(&connection).await? != user {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Share recipient must match the connected account",
             ));
         }
         let owner = payload["ownerUserId"]
             .as_i64()
             .filter(|id| *id > 0)
-            .ok_or_else(|| AppIpcError::new("bad_request", "Share owner is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("Share owner is required"))?;
         let (kind, source) = assistant_share_ref(&payload)?;
         let share = Self::runtime_http_on(
             &connection,
@@ -686,8 +681,7 @@ impl RuntimeWorkRpcHandler {
         let user = super::runtime_owner::runtime_user(&payload)?;
         let connection = self.require_runtime_connection()?;
         if self.connected_runtime_user(&connection).await? != user {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Share account must match the connected account",
             ));
         }
@@ -747,7 +741,7 @@ impl RuntimeWorkRpcHandler {
                 let owner = payload["ownerUserId"]
                     .as_i64()
                     .filter(|id| *id > 0)
-                    .ok_or_else(|| AppIpcError::new("bad_request", "Share owner is required"))?;
+                    .ok_or_else(|| AppIpcError::bad_request("Share owner is required"))?;
                 Self::runtime_http_on(
                     &connection,
                     Method::PATCH,
@@ -761,9 +755,7 @@ impl RuntimeWorkRpcHandler {
                 let recipient = payload["recipientUserId"]
                     .as_i64()
                     .filter(|id| *id > 0)
-                    .ok_or_else(|| {
-                        AppIpcError::new("bad_request", "Share recipient is required")
-                    })?;
+                    .ok_or_else(|| AppIpcError::bad_request("Share recipient is required"))?;
                 Self::runtime_http_on(
                     &connection,
                     Method::DELETE,
@@ -772,8 +764,7 @@ impl RuntimeWorkRpcHandler {
                 )
                 .await
             }
-            _ => Err(AppIpcError::new(
-                "bad_request",
+            _ => Err(AppIpcError::bad_request(
                 "Unknown assistant share operation",
             )),
         }
@@ -786,7 +777,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<Value, AppIpcError> {
         let user = payload["userId"]
             .as_i64()
-            .ok_or_else(|| AppIpcError::new("bad_request", "userId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("userId is required"))?;
         let store = LocalTaskStore::open(self.task_store_path.as_ref()).map_err(settings_error)?;
         let workspace_owner = self
             .backend_connection_snapshot()?
@@ -796,8 +787,7 @@ impl RuntimeWorkRpcHandler {
         if save {
             if let Some(route) = payload.get("delegationRoute") {
                 if payload.get("transferRoleId").is_some() {
-                    return Err(AppIpcError::new(
-                        "bad_request",
+                    return Err(AppIpcError::bad_request(
                         "A role transfer cannot save a delegation route",
                     ));
                 }
@@ -816,10 +806,10 @@ impl RuntimeWorkRpcHandler {
                 let role_id = role_id
                     .as_str()
                     .filter(|id| !id.is_empty() && *id != "@primary")
-                    .ok_or_else(|| AppIpcError::new("bad_request", "Invalid role to delete"))?;
-                let version = payload["settings"]["version"].as_i64().ok_or_else(|| {
-                    AppIpcError::new("bad_request", "Settings version is required")
-                })?;
+                    .ok_or_else(|| AppIpcError::bad_request("Invalid role to delete"))?;
+                let version = payload["settings"]["version"]
+                    .as_i64()
+                    .ok_or_else(|| AppIpcError::bad_request("Settings version is required"))?;
                 let connection = self.backend_connection_snapshot()?;
                 return store
                     .delete_personal_stand_in_role(
@@ -837,8 +827,7 @@ impl RuntimeWorkRpcHandler {
                 fields.remove("portableTeam");
             }
             if let Some(transfer) = payload.get("transferRoleId") {
-                let invalid =
-                    || AppIpcError::new("bad_request", "Invalid transferred stand-in role");
+                let invalid = || AppIpcError::bad_request("Invalid transferred stand-in role");
                 let id = transfer
                     .as_str()
                     .filter(|id| !id.is_empty())
@@ -866,9 +855,9 @@ impl RuntimeWorkRpcHandler {
             let copy_team_role_id = payload
                 .get("copyTeamRoleId")
                 .map(|role| {
-                    role.as_str().filter(|id| !id.is_empty()).ok_or_else(|| {
-                        AppIpcError::new("bad_request", "Invalid assistant Team copy")
-                    })
+                    role.as_str()
+                        .filter(|id| !id.is_empty())
+                        .ok_or_else(|| AppIpcError::bad_request("Invalid assistant Team copy"))
                 })
                 .transpose()?;
             if copy_team_role_id.is_some() {
@@ -878,14 +867,12 @@ impl RuntimeWorkRpcHandler {
             if owned_team.is_some() {
                 self.verify_local_stand_in_owner(user)?;
                 if user != 0 && !workspace_owner {
-                    return Err(AppIpcError::new(
-                        "permission_denied",
+                    return Err(AppIpcError::permission_denied(
                         "Connect the Team owner account to configure local grants",
                     ));
                 }
                 if payload.get("transferRoleId").is_some() {
-                    return Err(AppIpcError::new(
-                        "bad_request",
+                    return Err(AppIpcError::bad_request(
                         "Configure local grants after the Team transfer",
                     ));
                 }
@@ -959,7 +946,7 @@ impl RuntimeWorkRpcHandler {
                     .and_then(|role| role["teamRef"].as_str())
                     .filter(|id| id.starts_with("LA-"))
                     .ok_or_else(|| {
-                        AppIpcError::new("bad_request", "Role no longer references a local Team")
+                        AppIpcError::bad_request("Role no longer references a local Team")
                     })?;
                 let team = store
                     .personal_execution_team(user, reference)
@@ -1065,8 +1052,7 @@ impl RuntimeWorkRpcHandler {
         {
             return Ok(connected.map(|entry| entry.backend_url));
         }
-        Err(AppIpcError::new(
-            "permission_denied",
+        Err(AppIpcError::permission_denied(
             "Temporary connection cleanup account has changed",
         ))
     }
@@ -1104,7 +1090,7 @@ impl RuntimeWorkRpcHandler {
         let mut identities = settings["roles"]
             .as_array()
             .cloned()
-            .ok_or_else(|| AppIpcError::new("bad_request", "Personal roles must be an array"))?;
+            .ok_or_else(|| AppIpcError::bad_request("Personal roles must be an array"))?;
         let has_primary = settings["primary"].is_object();
         if has_primary {
             identities.push(settings["primary"].clone());
@@ -1363,8 +1349,7 @@ fn assistant_share_ref(payload: &Value) -> Result<(&str, &str), AppIpcError> {
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"@-_".contains(&byte))
     {
-        return Err(AppIpcError::new(
-            "bad_request",
+        return Err(AppIpcError::bad_request(
             "Invalid assistant share reference",
         ));
     }

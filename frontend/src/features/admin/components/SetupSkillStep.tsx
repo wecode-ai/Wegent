@@ -14,14 +14,8 @@ import { Progress } from '@/components/ui/progress'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-  DialogFooter,
-} from '@/components/ui/dialog'
+import { Dialog, DialogFooter } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -515,14 +509,11 @@ const SetupSkillStep: React.FC = () => {
 
       {/* Upload/Import Skill Dialog */}
       <Dialog open={isUploadDialogOpen} onOpenChange={open => !open && handleCloseUploadDialog()}>
-        <DialogContent className="sm:max-w-[600px] bg-surface max-h-[90vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>{t('setup_wizard.skill_step.add_skill')}</DialogTitle>
-            <DialogDescription>
-              {t('setup_wizard.skill_step.add_skill_description')}
-            </DialogDescription>
-          </DialogHeader>
-
+        <DialogPanel
+          className="sm:max-w-[600px] bg-surface max-h-[90vh] overflow-y-auto"
+          heading={t('setup_wizard.skill_step.add_skill')}
+          description={t('setup_wizard.skill_step.add_skill_description')}
+        >
           <Tabs value={activeTab} onValueChange={v => setActiveTab(v as 'upload' | 'git')}>
             <TabsList className="grid w-full grid-cols-2">
               <TabsTrigger value="upload" className="flex items-center gap-2">
@@ -799,7 +790,7 @@ const SetupSkillStep: React.FC = () => {
               )}
             </TabsContent>
           </Tabs>
-        </DialogContent>
+        </DialogPanel>
       </Dialog>
 
       {/* Delete Confirmation Dialog */}

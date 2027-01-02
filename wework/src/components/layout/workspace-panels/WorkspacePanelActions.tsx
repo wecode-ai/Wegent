@@ -7,11 +7,11 @@ import { useTranslation } from '@/hooks/useTranslation'
 import {
   isAppDevice,
   supportsCloudSessions,
-  supportsLocalTerminalLaunch,
   supportsRemoteCodeServerSessions,
   supportsRemoteSessions,
 } from '@/lib/device-capabilities'
 import { openExternalUrl } from '@/lib/external-links'
+import { getLocalRuntimeWorkspaceIdentity } from '@/lib/local-runtime-sidebar-identity'
 import {
   getActiveKeybinding,
   OPEN_TERMINAL_COMMAND,
@@ -43,73 +43,56 @@ import type { DeviceInfo, ProjectWithTasks } from '@/types/api'
 import type { WorkspaceTarget } from '@/types/workspace-files'
 import { DialogSurface } from '@wegent/collaboration/controls/DialogSurface'
 import { Button as ControlButton } from '@wegent/collaboration/markdown/Button'
-import {
-  AlertCircle,
-  Loader2,
-  Maximize2,
-  Minimize2,
-  PanelBottom,
-  PanelRight,
-  RefreshCw,
-} from 'lucide-react'
+import { AlertCircle, Maximize2, Minimize2, PanelBottom, PanelRight, RefreshCw } from 'lucide-react'
 import { memo, useMemo, useState } from 'react'
 import { PANE_HEADER_BUTTON_CLASS } from '../paneHeaderStyles'
-import { LocalWorkspaceOpenerIcon, WorkspaceOpenerPicker } from './LocalWorkspaceOpenerMenu'
+import { WorkbenchPaneMenu, type WorkbenchPaneMenuProps } from '../WorkbenchPaneMenu'
+import { WorkspaceOpenerMenu } from './LocalWorkspaceOpenerMenu'
+import { usesLocalProjectConfig } from './workspace-panel-tools'
 
-interface WorkspaceTargetActionsProps {
+interface WorkspacePaneMenuProps extends WorkbenchPaneMenuProps {
   currentProject?: ProjectWithTasks | null
   devices?: DeviceInfo[]
   workspaceTarget?: WorkspaceTarget | null
   workspaceSessionApi?: WorkspaceSessionApi
-  onBrowseFiles?: () => void
 }
 
-export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
+export const WorkspacePaneMenu = memo(function WorkspacePaneMenu({
+  paneId,
+  onForkDialogOpenChange,
   currentProject = null,
   devices = [],
   workspaceTarget = null,
   workspaceSessionApi,
-  onBrowseFiles,
-}: WorkspaceTargetActionsProps) {
+}: WorkspacePaneMenuProps) {
   const { t } = useTranslation('common')
   const [ideLoading, setIdeLoading] = useState(false)
   const [ideError, setIdeError] = useState<string | null>(null)
-  const codeServerProjectDeviceId = workspaceTarget?.deviceId ?? getProjectDeviceId(currentProject)
-  const canOpenCodeServer = Boolean(
-    codeServerProjectDeviceId && (currentProject || workspaceTarget)
-  )
-  const codeServerDevice = codeServerProjectDeviceId
-    ? findWorkbenchDevice(devices, codeServerProjectDeviceId)
-    : undefined
+  const deviceId = workspaceTarget?.deviceId ?? getProjectDeviceId(currentProject)
+  const device = findWorkbenchDevice(devices, deviceId)
   const remoteWorkspaceSession = Boolean(
     workspaceTarget?.workspaceSource === 'remote' ||
-    (codeServerDevice && isAppDevice(codeServerDevice)) ||
-    (codeServerDevice &&
-      (supportsCloudSessions(codeServerDevice, codeServerProjectDeviceId) ||
-        supportsRemoteSessions(codeServerDevice, codeServerProjectDeviceId)))
+    (device && isAppDevice(device)) ||
+    (device &&
+      (supportsCloudSessions(device, deviceId) || supportsRemoteSessions(device, deviceId)))
   )
   const useDeviceCodeServerSession = Boolean(remoteWorkspaceSession && workspaceTarget)
   const codeServerEnabled = Boolean(
-    workspaceSessionApi &&
-    codeServerDevice &&
-    supportsRemoteCodeServerSessions(codeServerDevice, codeServerProjectDeviceId)
+    workspaceSessionApi && device && supportsRemoteCodeServerSessions(device, deviceId)
   )
   const localWorkspacePath =
     workspaceTarget?.path ?? (currentProject ? configuredWorkspacePath(currentProject) : undefined)
   const normalizedWorkspacePath = localWorkspacePath?.trim()
   const preferredOpener = usePreferredWorkspaceOpener(normalizedWorkspacePath)
   const openerDisplayPreferences = useWorkspaceOpenerDisplayPreferences()
-  const projectUsesLocalWorkspace = Boolean(
-    currentProject &&
-    (currentProject.config?.execution?.targetType === 'local' ||
-      currentProject.config?.workspace?.source === 'local_path')
-  )
+  // The local IPC inventory can identify a workspace before its device is listed.
+  const localOwner = device
+    ? device.device_type === 'local'
+    : workspaceTarget
+      ? Boolean(getLocalRuntimeWorkspaceIdentity(workspaceTarget))
+      : usesLocalProjectConfig(currentProject)
   const localWorkspaceEnabled = Boolean(
-    !remoteWorkspaceSession &&
-    localWorkspacePath?.trim() &&
-    isLocalTerminalAvailable() &&
-    (projectUsesLocalWorkspace ||
-      (codeServerDevice && supportsLocalTerminalLaunch(codeServerDevice)))
+    localOwner && !remoteWorkspaceSession && normalizedWorkspacePath && isLocalTerminalAvailable()
   )
 
   const openers = useLocalWorkspaceOpeners(localWorkspaceEnabled, t)
@@ -135,23 +118,12 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
     availableOpeners.map(item => item.id),
     preferredOpener
   )
-  const selectedApp = localWorkspaceEnabled
-    ? availableOpeners.find(item => item.id === defaultOpener)
-    : undefined
-  const showIdeShortcut = localWorkspaceEnabled
-    ? Boolean(selectedApp)
-    : Boolean(codeServerDevice && !isAppDevice(codeServerDevice))
-  const ideTitle = selectedApp
-    ? t('workbench.open_project_ide_with', { opener: localWorkspaceOpenerLabel(selectedApp, t) })
-    : codeServerEnabled
-      ? t('workbench.open_project_ide')
-      : t('workbench.project_ide_unavailable_tooltip')
   const getStartFailedMessage = (error: unknown) =>
     formatOperationError(error, t('workbench.project_ide_start_failed_message'))
 
   const handleOpenCodeServer = async () => {
     if (
-      !codeServerProjectDeviceId ||
+      !deviceId ||
       !workspaceSessionApi ||
       ideLoading ||
       !codeServerEnabled ||
@@ -163,10 +135,7 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
     setIdeError(null)
     try {
       const session = useDeviceCodeServerSession
-        ? await workspaceSessionApi.startDeviceCodeServer(
-            codeServerProjectDeviceId,
-            normalizedWorkspacePath
-          )
+        ? await workspaceSessionApi.startDeviceCodeServer(deviceId, normalizedWorkspacePath)
         : currentProject
           ? await workspaceSessionApi.startProjectCodeServer(currentProject.id)
           : null
@@ -185,7 +154,10 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
     }
   }
 
-  const handleOpenLocalWorkspace = async (opener: LocalWorkspaceOpenerId) => {
+  const handleOpenLocalWorkspace = async (
+    opener: LocalWorkspaceOpenerId,
+    rememberSelection = true
+  ) => {
     if (!localWorkspacePath || ideLoading || !localWorkspaceEnabled) return
     setIdeLoading(true)
     try {
@@ -193,7 +165,7 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
         opener,
         path: localWorkspacePath,
       })
-      setPreferredWorkspaceOpener(localWorkspacePath, opener)
+      if (rememberSelection) setPreferredWorkspaceOpener(localWorkspacePath, opener)
     } catch (error) {
       console.error('Failed to open local workspace:', error)
       const catalogOpener = availableOpeners.find(item => item.id === opener)
@@ -210,68 +182,38 @@ export const WorkspaceTargetActions = memo(function WorkspaceTargetActions({
     }
   }
 
+  const showIde = Boolean(remoteWorkspaceSession && device && !isAppDevice(device))
+  const showOpenMenu = localWorkspaceEnabled || showIde
+  const controlId = localWorkspaceEnabled
+    ? 'local-workspace-titlebar-control'
+    : 'remote-workspace-titlebar-control'
   return (
     <>
-      {canOpenCodeServer && (localWorkspaceEnabled || showIdeShortcut || onBrowseFiles) && (
-        <div
-          data-testid={
-            localWorkspaceEnabled
-              ? 'local-workspace-titlebar-control'
-              : 'remote-workspace-titlebar-control'
-          }
-          className="inline-flex shrink-0 items-center"
-        >
-          {showIdeShortcut && (
-            <Tooltip
-              label={ideTitle}
-              side="bottom"
-              align="end"
-              testId="open-code-server-titlebar-button-tooltip"
-            >
-              <ControlButton
-                variant="unstyled"
-                type="button"
-                data-testid="open-code-server-titlebar-button"
-                data-workspace-path={normalizedWorkspacePath || undefined}
-                onClick={() =>
-                  void (selectedApp
-                    ? handleOpenLocalWorkspace(selectedApp.id)
-                    : handleOpenCodeServer())
-                }
-                disabled={ideLoading || (!selectedApp && !codeServerEnabled)}
-                className={PANE_HEADER_BUTTON_CLASS}
-                aria-label={ideTitle}
-              >
-                {ideLoading ? (
-                  <Loader2 className="animate-spin" />
-                ) : (
-                  <LocalWorkspaceOpenerIcon
-                    opener={selectedApp?.id ?? 'vscode'}
-                    iconDataUrl={selectedApp?.iconDataUrl}
-                    className="size-4 rounded border-0 shadow-none"
-                  />
-                )}
-              </ControlButton>
-            </Tooltip>
-          )}
-          {(localWorkspaceEnabled || onBrowseFiles) && (
-            <WorkspaceOpenerPicker
+      <div
+        className="flex h-full shrink-0 items-center empty:hidden"
+        data-testid={showOpenMenu ? controlId : undefined}
+        data-current-opener={defaultOpener ?? undefined}
+      >
+        <WorkbenchPaneMenu paneId={paneId} onForkDialogOpenChange={onForkDialogOpenChange}>
+          {showOpenMenu && (
+            <WorkspaceOpenerMenu
               local={localWorkspaceEnabled}
+              onOpenIde={showIde ? handleOpenCodeServer : undefined}
+              workspacePath={normalizedWorkspacePath || undefined}
               initialLoading={!openers.settled && openers.status === 'loading'}
-              disabled={ideLoading}
+              opening={ideLoading}
               catalog={availableOpeners}
               currentOpener={defaultOpener}
-              onBrowseFiles={onBrowseFiles}
-              ideUnavailable={!localWorkspaceEnabled && !codeServerEnabled}
-              showFolder={!showIdeShortcut}
+              ideUnavailable={showIde && !codeServerEnabled}
               onManage={() => navigateTo('/settings/coding/openers')}
+              onOpenDirectory={() => handleOpenLocalWorkspace('file-manager', false)}
               onChooseOther={handleChooseOther}
               onOpen={openers.status === 'loading' ? undefined : refreshLocalWorkspaceOpeners}
               onSelect={handleOpenLocalWorkspace}
             />
           )}
-        </div>
-      )}
+        </WorkbenchPaneMenu>
+      </div>
       {openerLoadError && (
         <div
           role="alert"

@@ -14,6 +14,7 @@ use crate::runtime_work::{
     },
     store::HandoffExecutionState,
 };
+use wegent_protocol::JsonFields;
 
 #[derive(Clone, Debug)]
 pub(in crate::runtime_work::handler) struct HandoffRetryContext {
@@ -123,7 +124,7 @@ impl RuntimeWorkRpcHandler {
         payload: &Value,
     ) -> Result<(), AppIpcError> {
         let client_id = string_field(payload, "clientUserMessageId")
-            .ok_or_else(|| AppIpcError::new("bad_request", "Missing retry message ID"))?;
+            .ok_or_else(|| AppIpcError::bad_request("Missing retry message ID"))?;
         let prepared = self
             .store
             .prepare_handoff_segment_for_retry(
@@ -133,7 +134,7 @@ impl RuntimeWorkRpcHandler {
                 &retry.first_turn_id,
                 Some(&client_id),
             )
-            .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?;
+            .map_err(|error| AppIpcError::storage_error(error.to_string()))?;
         if !prepared {
             return Err(AppIpcError::new(
                 "segment_conflict",
@@ -152,14 +153,14 @@ impl RuntimeWorkRpcHandler {
         payload: Value,
     ) -> Result<Value, AppIpcError> {
         let task_id = runtime_task_id(&payload)
-            .ok_or_else(|| AppIpcError::new("bad_request", "taskId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("taskId is required"))?;
         self.require_device_task_address(
             &task_id,
             runtime_session_id_from_payload(&payload).as_deref(),
         )?;
         let segment_id = string_field(&payload, "segmentId")
             .or_else(|| string_field(&payload, "segment_id"))
-            .ok_or_else(|| AppIpcError::new("bad_request", "segmentId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("segmentId is required"))?;
         let local_task_id = self.canonical_local_task_id(&task_id);
         let gate = self.task_send_gate(&local_task_id);
         let _guard = gate.lock().await;
@@ -169,7 +170,7 @@ impl RuntimeWorkRpcHandler {
         let link = self
             .store
             .get_task_summary(&local_task_id)
-            .ok_or_else(|| AppIpcError::new("not_found", "runtime task was not found"))?;
+            .ok_or_else(|| AppIpcError::not_found("runtime task was not found"))?;
         if link.running
             || self.is_busy_local_task(&local_task_id)
             || self.is_queued_local_task(&local_task_id)
@@ -182,12 +183,12 @@ impl RuntimeWorkRpcHandler {
         let active = self
             .store
             .active_handoff_segment(&local_task_id)
-            .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?
-            .ok_or_else(|| AppIpcError::new("not_found", "handoff segment was not found"))?;
+            .map_err(|error| AppIpcError::storage_error(error.to_string()))?
+            .ok_or_else(|| AppIpcError::not_found("handoff segment was not found"))?;
         let expected_first_turn_id = payload["expectedFirstTurnId"]
             .as_str()
             .filter(|id| !id.is_empty())
-            .ok_or_else(|| AppIpcError::new("bad_request", "expectedFirstTurnId is required"))?;
+            .ok_or_else(|| AppIpcError::bad_request("expectedFirstTurnId is required"))?;
         if active.segment_id != segment_id
             || active.first_turn_id.as_deref() != Some(expected_first_turn_id)
         {
@@ -243,8 +244,7 @@ impl RuntimeWorkRpcHandler {
 
         // Rebuild routing from the live client, but the content belongs to the
         // accepted turn. Never substitute a new composer draft for a failed send.
-        let storage_error =
-            |error: std::io::Error| AppIpcError::new("storage_error", error.to_string());
+        let storage_error = |error: std::io::Error| AppIpcError::storage_error(error.to_string());
         let input = self
             .store
             .handoff_retry_input(&local_task_id, &segment_id)
@@ -252,11 +252,11 @@ impl RuntimeWorkRpcHandler {
         super::validate_handoff_goal(&active.runtime, &input)?;
         let message = input["message"]
             .as_str()
-            .ok_or_else(|| AppIpcError::new("storage_error", "Missing original handoff message"))?;
+            .ok_or_else(|| AppIpcError::storage_error("Missing original handoff message"))?;
         let prompt = input
             .get("prompt")
             .filter(|p| !p.is_null())
-            .ok_or_else(|| AppIpcError::new("storage_error", "Missing original handoff prompt"))?;
+            .ok_or_else(|| AppIpcError::storage_error("Missing original handoff prompt"))?;
         let prev_seg = self
             .store
             .previous_handoff_segment(&local_task_id)
@@ -293,8 +293,7 @@ impl RuntimeWorkRpcHandler {
             .filter(|v| v.is_object())
         {
             if let Some(shell_type) = client_req
-                .get("bot")
-                .and_then(Value::as_array)
+                .get_array("bot")
                 .and_then(|bots| bots.first())
                 .and_then(|bot| bot.get("shell_type"))
                 .and_then(Value::as_str)
@@ -340,16 +339,16 @@ impl RuntimeWorkRpcHandler {
                 rebuilt.bot = json!([{ "shell_type": target_shell }]);
             }
             serde_json::to_value(rebuilt)
-                .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?
+                .map_err(|error| AppIpcError::storage_error(error.to_string()))?
         };
         // A retry is bound to the committed segment's executable and mode.
         if active.runtime == "claude_code" {
-            let request = execution_request_val.as_object_mut().ok_or_else(|| {
-                AppIpcError::new("bad_request", "Invalid Claude Code retry request")
-            })?;
+            let request = execution_request_val
+                .as_object_mut()
+                .ok_or_else(|| AppIpcError::bad_request("Invalid Claude Code retry request"))?;
             let (executable, mode) = active
                 .claude_retry_settings()
-                .map_err(|error| AppIpcError::new("storage_error", error.to_string()))?;
+                .map_err(|error| AppIpcError::storage_error(error.to_string()))?;
             for (key, alias, saved) in [
                 (
                     "runtime_executable_path",
@@ -367,7 +366,7 @@ impl RuntimeWorkRpcHandler {
         }
         let fields = execution_request_val
             .as_object_mut()
-            .ok_or_else(|| AppIpcError::new("bad_request", "Invalid handoff retry request"))?;
+            .ok_or_else(|| AppIpcError::bad_request("Invalid handoff retry request"))?;
         for key in [
             "additionalContext",
             "additional_context",
@@ -392,8 +391,7 @@ impl RuntimeWorkRpcHandler {
         for key in ["attachments", "attachmentIds"] {
             if let Some(items) = input.get(key).filter(|value| !value.is_null()) {
                 if !items.is_array() {
-                    return Err(AppIpcError::new(
-                        "storage_error",
+                    return Err(AppIpcError::storage_error(
                         "Invalid original handoff attachments",
                     ));
                 }
@@ -402,8 +400,7 @@ impl RuntimeWorkRpcHandler {
         }
         if let Some(context) = input.get("additionalContext") {
             if !context.is_object() {
-                return Err(AppIpcError::new(
-                    "storage_error",
+                return Err(AppIpcError::storage_error(
                     "Invalid original handoff context",
                 ));
             }
@@ -414,10 +411,7 @@ impl RuntimeWorkRpcHandler {
                 .as_str()
                 .is_none_or(|s| s.trim().is_empty())
             {
-                return Err(AppIpcError::new(
-                    "storage_error",
-                    "Invalid original handoff goal",
-                ));
+                return Err(AppIpcError::storage_error("Invalid original handoff goal"));
             }
             retry_payload["initialGoal"] = goal.clone();
         }
@@ -506,14 +500,8 @@ impl RuntimeWorkRpcHandler {
         match result {
             Ok(mut receipt) => {
                 let accepted = receipt
-                    .get("accepted")
-                    .and_then(Value::as_bool)
-                    .unwrap_or_else(|| {
-                        receipt
-                            .get("success")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false)
-                    });
+                    .get_bool("accepted")
+                    .unwrap_or_else(|| receipt.get_bool("success").unwrap_or(false));
                 if !accepted {
                     self.fail_handoff_launch(&local_task_id, &segment_id, &new_launch_token);
                 } else if let Some(obj) = receipt.as_object_mut() {
@@ -536,7 +524,7 @@ pub(super) fn original_input(
 ) -> Result<Value, AppIpcError> {
     let mut content = json!({
         "prompt": request.prompt,
-        "message": payload.get("message").and_then(Value::as_str).map(str::to_owned)
+        "message": payload.get_str("message").map(str::to_owned)
             .unwrap_or_else(|| crate::runtime_work::util::prompt_text(&request.prompt)),
     });
     if let Some(goal) = initial_thread_goal_from_payload(payload) {
@@ -560,7 +548,7 @@ pub(super) fn original_input(
         if let Some(value) = submitted.filter(|v| !v.is_null()) {
             let items = value
                 .as_array()
-                .ok_or_else(|| AppIpcError::new("bad_request", "Invalid handoff attachments"))?;
+                .ok_or_else(|| AppIpcError::bad_request("Invalid handoff attachments"))?;
             if !items.is_empty() {
                 content[key] = value.clone();
             }
@@ -574,7 +562,7 @@ pub(super) fn original_input(
     {
         let mut entries = context
             .as_object()
-            .ok_or_else(|| AppIpcError::new("bad_request", "Invalid handoff context"))?
+            .ok_or_else(|| AppIpcError::bad_request("Invalid handoff context"))?
             .clone();
         entries.remove(api_context::PORTABLE_HANDOFF_CONTEXT_KEY);
         entries.remove(api_context::CONTEXT_KEY);

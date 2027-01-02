@@ -8,7 +8,7 @@ use super::{
     summary::{PluginPublicationRequestSummary, iso_datetime},
 };
 use crate::{CatalogState, http_compat::FastApiError};
-use brz_http_server::{Query, StatusCode};
+use brz_http_server::Query;
 use brz_mysql::{FromMysqlRow, Json, MysqlExecutor, MysqlRow, MysqlTransaction};
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
@@ -79,32 +79,40 @@ struct Actions {
     can_reconcile: bool,
     blocked_reasons: Vec<String>,
 }
+pub(super) fn can_withdraw(status: &str) -> bool {
+    matches!(
+        status,
+        "uploading"
+            | "submitted"
+            | "automatic_checking"
+            | "automatic_check_failed"
+            | "awaiting_admin"
+            | "admin_review"
+            | "changes_requested"
+            | "admin_accepted"
+            | "draft_mr_open"
+            | "ci_running"
+            | "code_changes_requested"
+            | "merge_ready"
+    )
+}
+
+pub(super) fn can_create_revision(status: &str) -> bool {
+    matches!(
+        status,
+        "changes_requested"
+            | "automatic_check_failed"
+            | "code_changes_requested"
+            | "publish_failed"
+            | "withdrawn"
+            | "closed"
+    )
+}
+
 fn actions(status: &str, target: i64, checks: &[CheckRow]) -> Actions {
     Actions {
-        can_withdraw: matches!(
-            status,
-            "uploading"
-                | "submitted"
-                | "automatic_checking"
-                | "automatic_check_failed"
-                | "awaiting_admin"
-                | "admin_review"
-                | "changes_requested"
-                | "admin_accepted"
-                | "draft_mr_open"
-                | "ci_running"
-                | "code_changes_requested"
-                | "merge_ready"
-        ),
-        can_create_revision: matches!(
-            status,
-            "changes_requested"
-                | "automatic_check_failed"
-                | "code_changes_requested"
-                | "publish_failed"
-                | "withdrawn"
-                | "closed"
-        ),
+        can_withdraw: can_withdraw(status),
+        can_create_revision: can_create_revision(status),
         can_view_enterprise_plugin: status == "published" && target != 0,
         can_return: false,
         can_accept: false,
@@ -215,7 +223,7 @@ fn db_error(e: impl std::fmt::Display) -> FastApiError {
     FastApiError::internal()
 }
 fn missing() -> FastApiError {
-    FastApiError::detail(StatusCode::NOT_FOUND, "Publication revision not found")
+    FastApiError::not_found("Publication revision not found")
 }
 
 #[brz_http_server::get("/api/plugins/publication-requests/:request_id")]
@@ -226,8 +234,7 @@ async fn get_publication_request(
     query: Query<Selection>,
 ) -> Result<Detail, FastApiError> {
     if query.revision.is_some_and(|v| v < 1) {
-        return Err(FastApiError::detail(
-            StatusCode::UNPROCESSABLE_ENTITY,
+        return Err(FastApiError::unprocessable_entity(
             "Input should be greater than or equal to 1",
         ));
     }

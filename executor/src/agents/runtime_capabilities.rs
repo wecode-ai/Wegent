@@ -8,6 +8,7 @@ use std::{
     path::{Component, Path, PathBuf},
     time::Duration,
 };
+use wegent_protocol::JsonFields;
 
 use futures_util::{stream, StreamExt};
 use reqwest::{
@@ -295,8 +296,7 @@ pub async fn prepare_runtime_attachments(mut request: ExecutionRequest) -> Execu
 
     let original = request
         .extra
-        .get("attachments")
-        .and_then(Value::as_array)
+        .get_array("attachments")
         .cloned()
         .unwrap_or_default();
     let pending = original
@@ -316,8 +316,7 @@ pub async fn prepare_runtime_attachments(mut request: ExecutionRequest) -> Execu
         .insert("attachments".to_owned(), Value::Array(pending));
     let response = sync_attachments_for_request(sync_request).await;
     let synced = response
-        .get("attachments")
-        .and_then(Value::as_array)
+        .get_array("attachments")
         .cloned()
         .unwrap_or_default();
     request.extra.insert(
@@ -609,10 +608,7 @@ pub fn configure_request_mcps(
     let server_names = mcp_servers.keys().cloned().collect::<Vec<_>>().join(",");
     let stdio_count = mcp_servers
         .values()
-        .filter(|server| {
-            server.get("type").and_then(Value::as_str) == Some("stdio")
-                || server.get("command").is_some()
-        })
+        .filter(|server| server.get_str("type") == Some("stdio") || server.get("command").is_some())
         .count();
     let mut fields = task_fields(&request.task_id, &request.subtask_id);
     fields.extend([
@@ -1918,11 +1914,7 @@ pub(super) async fn resolve_skill(
         path.push_str(&format!("&task_id={task_id}"));
     }
     let value = get_json(client, &plan.auth_token, api_base_url, &path, QUERY_TIMEOUT).await?;
-    let Some(item) = value
-        .get("items")
-        .and_then(Value::as_array)
-        .and_then(|items| items.first())
-    else {
+    let Some(item) = value.get_array("items").and_then(|items| items.first()) else {
         return Ok(None);
     };
     let Some(skill_id) = value_i64(item.pointer("/metadata/labels/id")) else {
@@ -2037,8 +2029,7 @@ fn prepare_project_custom_instructions(project_path: &Path) {
 fn attachment_records(request: &ExecutionRequest) -> Vec<AttachmentRecord> {
     request
         .extra
-        .get("attachments")
-        .and_then(Value::as_array)
+        .get_array("attachments")
         .into_iter()
         .flatten()
         .filter_map(attachment_record)
@@ -2421,7 +2412,7 @@ fn preserve_explicit_mcp_approval_modes_from_value(
         }
         Some(Value::Array(values)) => {
             for server in values {
-                if let Some(name) = server.get("name").and_then(Value::as_str) {
+                if let Some(name) = server.get_str("name") {
                     preserve_explicit_mcp_approval_mode(request, name, server, servers);
                 }
             }
@@ -2526,8 +2517,7 @@ pub(super) fn load_global_mcp_records() -> Result<BTreeMap<String, Value>, Strin
         .load()
         .map_err(|error| format!("Load managed MCP manifest: {error}"))?;
     Ok(value
-        .get("mcps")
-        .and_then(Value::as_object)
+        .get_object("mcps")
         .map(|object| {
             object
                 .iter()

@@ -191,10 +191,7 @@ async fn receive(
         .await
         .map_err(dependency_error)?;
     let Some(hook) = hook else {
-        return Err(FastApiError::detail(
-            StatusCode::NOT_FOUND,
-            "Event subscription not found",
-        ));
+        return Err(FastApiError::not_found("Event subscription not found"));
     };
     if hook.status.as_deref() != Some("active") {
         return Err(FastApiError::detail(
@@ -213,14 +210,13 @@ async fn receive(
         .unwrap_or_default();
     let collection_mode = non_empty(metadata.collection_mode).unwrap_or_default();
     if !matches!(collection_mode.as_str(), "webhook" | "hybrid") {
-        return Err(FastApiError::detail(
-            StatusCode::METHOD_NOT_ALLOWED,
+        return Err(FastApiError::method_not_allowed(
             "Event subscription does not accept webhook delivery",
         ));
     }
 
-    let payload = parse_incoming_body(raw_body, headers.content_type)
-        .map_err(|message| FastApiError::detail(StatusCode::BAD_REQUEST, message))?;
+    let payload =
+        parse_incoming_body(raw_body, headers.content_type).map_err(FastApiError::bad_request)?;
     let event_public_id = event_public_id(&hook.id, &source_type, headers, raw_body);
 
     let existing = mysql

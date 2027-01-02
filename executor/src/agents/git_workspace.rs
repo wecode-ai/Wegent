@@ -8,6 +8,7 @@ use std::{
     process::Stdio,
     time::Duration,
 };
+use wegent_protocol::JsonFields;
 
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -184,14 +185,12 @@ fn execution_repositories(request: &ExecutionRequest) -> Result<Vec<ExecutionRep
     let mut repositories = Vec::with_capacity(values.len());
     for value in values {
         let git_url = value
-            .get("url")
-            .and_then(Value::as_str)
+            .get_str("url")
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .ok_or_else(|| "Execution repository URL is required".to_owned())?;
         let path = value
-            .get("path")
-            .and_then(Value::as_str)
+            .get_str("path")
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .ok_or_else(|| "Execution repository path is required".to_owned())?;
@@ -199,16 +198,12 @@ fn execution_repositories(request: &ExecutionRequest) -> Result<Vec<ExecutionRep
         repositories.push(ExecutionRepository {
             git_url: git_url.to_owned(),
             branch_name: value
-                .get("ref")
-                .and_then(Value::as_str)
+                .get_str("ref")
                 .map(str::trim)
                 .unwrap_or_default()
                 .to_owned(),
             path,
-            primary: value
-                .get("primary")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            primary: value.get_bool("primary").unwrap_or(false),
         });
     }
     if !repositories.is_empty()
@@ -254,8 +249,7 @@ fn resolve_environment_root(
 ) -> PathBuf {
     if let Some(path) = request
         .extra
-        .get("environment_root")
-        .and_then(Value::as_str)
+        .get_str("environment_root")
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {

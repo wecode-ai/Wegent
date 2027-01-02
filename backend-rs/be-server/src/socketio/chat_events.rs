@@ -16,6 +16,7 @@ use crate::task_store::TaskStore;
 use brz_mysql::MysqlService;
 use brz_redis::RedisService;
 use std::sync::Arc;
+use wegent_protocol::JsonFields;
 
 use brz_socket_io::{ClientError, Reply};
 use serde_json::{Value, json};
@@ -40,12 +41,12 @@ pub(crate) async fn history_sync(
     session: &ChatSession,
     data: Value,
 ) -> Result<Reply<Value>, ClientError> {
-    let Some(task_id) = data.get("task_id").and_then(Value::as_i64) else {
+    let Some(task_id) = data.get_i64("task_id") else {
         return Ok(Reply::payload(error_ack(
             "Invalid payload: task_id: Input should be a valid integer",
         )));
     };
-    let Some(after_message_id) = data.get("after_message_id").and_then(Value::as_i64) else {
+    let Some(after_message_id) = data.get_i64("after_message_id") else {
         return Ok(Reply::payload(error_ack(
             "Invalid payload: after_message_id: Input should be a valid integer",
         )));
@@ -92,8 +93,7 @@ async fn history_messages(
                 let content = subtask.result.as_ref().map_or_else(String::new, |result| {
                     result
                         .to_value()
-                        .get("value")
-                        .and_then(Value::as_str)
+                        .get_str("value")
                         .unwrap_or_default()
                         .to_string()
                 });
@@ -121,13 +121,11 @@ pub(crate) async fn resume(
     socket_id: &str,
     data: Value,
 ) -> Result<Reply<Value>, ClientError> {
-    let (Some(task_id), Some(subtask_id)) = (
-        data.get("task_id").and_then(Value::as_i64),
-        data.get("subtask_id").and_then(Value::as_i64),
-    ) else {
+    let (Some(task_id), Some(subtask_id)) = (data.get_i64("task_id"), data.get_i64("subtask_id"))
+    else {
         return Ok(Reply::payload(error_ack("Invalid payload")));
     };
-    let offset = data.get("offset").and_then(Value::as_i64).unwrap_or(0);
+    let offset = data.get_i64("offset").unwrap_or(0);
     let user_id = session.user_id();
     if user_id == 0 {
         return Ok(Reply::payload(error_ack("Not authenticated")));
@@ -139,7 +137,10 @@ pub(crate) async fn resume(
         return Ok(Reply::payload(error_ack("Access denied")));
     }
     emit_cached_suffix(redis, runtime, socket_id, subtask_id, offset).await;
-    Ok(Reply::payload(json!({"success": true})).join(format!("task:{task_id}")))
+    runtime
+        .emitters()
+        .join_rooms(CHAT_NAMESPACE, socket_id, [format!("task:{task_id}")])?;
+    Ok(Reply::payload(json!({"success": true})))
 }
 
 /// `_subtask_belongs_to_task`.
@@ -235,18 +236,15 @@ pub(crate) async fn emit_to_socket(
 /// the registry's success branch is reachable only for a co-located skill that
 /// registered the request.
 pub(crate) async fn skill_response(data: Value) -> Result<Reply<Value>, ClientError> {
-    let request_id = data
-        .get("request_id")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty());
+    let request_id = data.get_str("request_id").filter(|value| !value.is_empty());
     let Some(request_id) = request_id else {
         return Ok(Reply::payload(error_ack("Missing request_id")));
     };
-    let skill_name = data.get("skill_name").and_then(Value::as_str).unwrap_or("");
-    let action = data.get("action").and_then(Value::as_str).unwrap_or("");
+    let skill_name = data.get_str("skill_name").unwrap_or("");
+    let action = data.get_str("action").unwrap_or("");
     tracing::info!(request_id, skill_name, action, "skill:response received");
     let complete_result = json!({
-        "success": data.get("success").and_then(Value::as_bool).unwrap_or(false),
+        "success": data.get_bool("success").unwrap_or(false),
         "result": data.get("result").cloned().unwrap_or(Value::Null),
         "error": data.get("error").cloned().unwrap_or(Value::Null),
     });
@@ -276,11 +274,7 @@ pub(crate) async fn close_session(
     if user_id == 0 {
         return Ok(Reply::payload(error_ack("Not authenticated")));
     }
-    let Some(task_id) = data
-        .get("task_id")
-        .and_then(Value::as_i64)
-        .filter(|task_id| *task_id != 0)
-    else {
+    let Some(task_id) = data.get_i64("task_id").filter(|task_id| *task_id != 0) else {
         return Ok(Reply::payload(error_ack("Missing task_id")));
     };
     let device = match device_info_for_close_session(mysql, task_store, task_id, user_id).await? {

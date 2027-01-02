@@ -1,13 +1,26 @@
 import { readRequestBody as readJsonBody } from '../modules/response-protocol.mjs'
 import assert from 'node:assert/strict'
-import { constants } from 'node:fs'
-import { access } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { localHarnessCliPath, localHarnessCliVersion } from '../modules/local-harness-cli.mjs'
 import { verifyRuntimeRequestSecurity } from '../modules/runtime-security.mjs'
 import { waitForLogPattern } from '../modules/shared.mjs'
+import { chooseTaskHarness, TASK_PICKER } from '../modules/composer-picker.mjs'
+import {
+  openLegacyHarnessSession,
+  prepareLegacyKimi,
+  resolveHarnessExecutables,
+  restoreLegacyHarnessSessions,
+  waitForHarnessExit,
+} from '../modules/legacy-harness-sessions.mjs'
+import {
+  assertKimiHistory,
+  handleKimiModel,
+  prepareKimiModel,
+  verifyKimiConversation,
+} from '../modules/kimi-conversation.mjs'
+import { ensureExperimentalFeaturesEnabled } from '../modules/preferences-automation-flows.mjs'
+import { testId } from '../modules/plugin-regression-fixture.mjs'
 import { readHarnessToolResultOrder } from '../modules/harness-tool-result-order.mjs'
 import {
   responseCompleted,
@@ -49,34 +62,10 @@ const CLAUDE_PARALLEL_INPUT_PATTERN = new RegExp(
   'u'
 )
 const HARNESS_PROMPT_MATCHERS = [
-  { label: OPEN_CODE_PROMPT, needle: OPEN_CODE_PROMPT },
-  { label: CLAUDE_PARALLEL_TOOL_PROMPT, needle: CLAUDE_PARALLEL_TOOL_PROMPT },
-  { label: KIMI_PROMPT, needle: KIMI_PROMPT },
+  { prompt: OPEN_CODE_PROMPT },
+  { prompt: CLAUDE_PARALLEL_TOOL_PROMPT },
+  { prompt: KIMI_PROMPT, verifyHistory: assertKimiHistory },
 ]
-
-async function resolveHarnessExecutables() {
-  const executables = {
-    openCodeExecutable: localHarnessCliPath(HARNESS_BIN_DIR, 'opencode'),
-    claudeCodeExecutable: localHarnessCliPath(HARNESS_BIN_DIR, 'claude'),
-    kimiCodeExecutable: localHarnessCliPath(HARNESS_BIN_DIR, 'kimi'),
-  }
-  await Promise.all(
-    Object.values(executables).map(executablePath => access(executablePath, constants.X_OK))
-  )
-  const versions = await Promise.all(
-    Object.values(executables).map(async executablePath => {
-      const firstLine = await localHarnessCliVersion(executablePath)
-      const match = firstLine.match(/\d+\.\d+\.\d+/)
-      return match ? match[0] : firstLine
-    })
-  )
-  return {
-    ...executables,
-    openCodeVersion: versions[0],
-    claudeCodeVersion: versions[1],
-    kimiCodeVersion: versions[2],
-  }
-}
 
 async function waitForRequests(requests, validate, timeoutMs) {
   const deadline = Date.now() + timeoutMs
@@ -180,16 +169,6 @@ function writeResponsesParallelToolCalls(response) {
   )
 }
 
-async function submitHarnessPrompt(control, prompt, timeoutMs) {
-  const composerSelector = `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="chat-message-input"]`
-  await control.command('fill', composerSelector, { value: prompt })
-  await control.command(
-    'clickWhenEnabled',
-    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`,
-    { timeoutMs }
-  )
-}
-
 async function waitForSnapshot(control, validate, message, timeoutMs) {
   const startedAt = Date.now()
   let lastSnapshot = null
@@ -199,21 +178,6 @@ async function waitForSnapshot(control, validate, message, timeoutMs) {
     await new Promise(resolve => setTimeout(resolve, 50))
   }
   throw new Error(`${message}: ${JSON.stringify(lastSnapshot)}`)
-}
-
-async function waitForHarnessExit(control, harnessId, timeoutMs) {
-  const startedAt = Date.now()
-  while (Date.now() - startedAt < timeoutMs) {
-    const sessions = JSON.parse(await control.command('getLocalHarnessDiagnostics', 'body'))
-    const session = sessions.find(candidate => candidate.harnessId === harnessId)
-    if (session?.history?.exit) {
-      assert.equal(session.history.exit.code, 0, 'The local harness CLI did not exit successfully')
-      assert.match(session.history.output, /Local harness CLI reply/u)
-      return session.sessionId
-    }
-    await new Promise(resolve => setTimeout(resolve, 50))
-  }
-  throw new Error(`The ${harnessId} CLI did not finish within ${timeoutMs}ms`)
 }
 
 function writeSse(response, events) {
@@ -270,17 +234,10 @@ async function createLocalProject(control, workspacePath, timeoutMs) {
 }
 
 async function configureHarnesses(control, executables, timeoutMs, capturePage) {
-  await control.command('click', '[data-testid="settings-button"]')
-  await control.command('click', '[data-testid="settings-menu-button"]')
-  const settingsSnapshot = JSON.parse(await control.command('snapshot', 'body'))
-  if (!settingsSnapshot.testIds.includes('settings-nav-harnesses')) {
-    await control.command('waitFor', '[data-testid="general-experimental-features-toggle"]', {
-      timeoutMs,
-    })
-    await control.command('click', '[data-testid="general-experimental-features-toggle"]')
-    await control.command('waitFor', '[data-testid="settings-nav-harnesses"]', { timeoutMs })
-  }
-  await control.command('click', '[data-testid="settings-nav-harnesses"]')
+  await ensureExperimentalFeaturesEnabled(control)
+  await control.command('clickWhenEnabled', testId('settings-button'))
+  await control.command('clickWhenEnabled', testId('settings-menu-button'))
+  await control.command('clickWhenEnabled', testId('settings-nav-harnesses'))
   await control.command('waitFor', '[data-testid="harness-settings-page"]', { timeoutMs })
   const collapsedSettingsSnapshot = JSON.parse(await control.command('snapshot', 'body'))
   assert.match(collapsedSettingsSnapshot.text, /编码工具/)
@@ -289,6 +246,23 @@ async function configureHarnesses(control, executables, timeoutMs, capturePage) 
     false,
     'Coding tool settings should start collapsed'
   )
+  // A fresh device discovers both conversation and terminal tools without writing overrides.
+  await control.command(
+    'waitFor',
+    '[data-testid="conversation-provider-status-codex"][data-installed="true"]'
+  )
+  const { localHarnesses } = JSON.parse(await control.command('getAppPreferences', 'body'))
+  for (const [id, version] of [
+    ['claude_code', executables.claudeCodeVersion],
+    ['opencode', executables.openCodeVersion],
+    ['kimi_code', executables.kimiCodeVersion],
+  ]) {
+    assert.equal(localHarnesses.find(item => item.id === id)?.executablePath, null)
+    await control.command('waitFor', `[data-testid="harness-settings-${id}"]`, {
+      text: version,
+      timeoutMs: 18_000,
+    })
+  }
   await capturePage(control, 'local-harness-01-settings-open.png')
   await control.command('setLocalHarnessExecutablePaths', 'body', {
     value: JSON.stringify({
@@ -400,59 +374,79 @@ async function configureHarnesses(control, executables, timeoutMs, capturePage) 
   await control.command('waitFor', '[data-testid="desktop-empty-composer-frame"]', { timeoutMs })
 }
 
-async function startTerminalHarness({
-  control,
-  harnessId,
-  model,
-  timeoutMs,
-  startupTimeoutMs,
-  capturePage,
-  runtimeMenuScreenshot,
-  modelMenuScreenshot,
-  readyScreenshot,
-}) {
-  const toggle = '[data-testid="toggle-bottom-workspace-panel-button"]'
-  const openPanel = '[data-testid="bottom-workspace-panel"][aria-hidden="false"]'
-  const picker = '[data-testid="harness-session-picker"]'
-  const modelPicker = '[data-testid="harness-session-picker-model-selector"]'
-  if (Number(await control.command('getElementCount', openPanel)) === 0) {
-    await control.command('clickWhenEnabled', toggle, { timeoutMs })
+async function openCodingConversation(control, side, capturePage) {
+  const right = side === 'right'
+  const active = ACTIVE_WORKBENCH_SELECTOR + ' '
+  const toggle = testId('toggle-' + side + '-workspace-panel-button')
+  await control.command('waitFor', toggle, { visible: true })
+  if ((await control.command('getAttribute', toggle, { value: 'aria-pressed' })) === 'false') {
+    await control.command('clickWhenEnabled', toggle)
   }
-  await control.command('clickWhenEnabled', '[data-testid="workspace-terminal-new-tab-button"]', {
-    timeoutMs,
-  })
-  await control.command('clickWhenEnabled', '[data-testid="workspace-add-harness-option"]', {
-    timeoutMs,
-  })
-  await control.command('waitFor', picker, { visible: true, timeoutMs })
-  await capturePage(control, runtimeMenuScreenshot)
+  if (!right) {
+    await control.command('clickWhenEnabled', active + testId('workspace-terminal-new-tab-button'))
+  }
+  const menu = testId(right ? 'right-workspace-launcher' : 'workspace-terminal-new-tab-menu') + ' '
   await control.command(
-    'clickWhenEnabled',
-    `[data-testid="harness-session-picker-option-${harnessId}"]`,
-    {
-      timeoutMs,
-    }
+    'waitFor',
+    menu + testId(right ? 'right-workspace-terminal-option' : 'workspace-add-terminal-option'),
+    { visible: true }
   )
-  await control.command('clickWhenEnabled', modelPicker, { timeoutMs })
-  const modelOption = `[data-testid^="harness-session-picker-model-option-${harnessId}-"]`
-  await control.command('waitFor', modelOption, { visible: true, text: model, timeoutMs })
-  await capturePage(control, modelMenuScreenshot)
-  await control.command('clickDescendantInElementWithText', modelOption, {
-    text: model,
-    target: 'span',
-    visible: true,
-    timeoutMs,
-  })
-  await control.command('waitFor', modelPicker, { visible: true, text: model, timeoutMs })
-  await capturePage(control, readyScreenshot)
-  await control.command(
-    'clickWhenEnabled',
-    '[data-testid="harness-session-picker-create-button"]',
-    {
-      timeoutMs,
-    }
+  await capturePage(
+    control,
+    right ? 'local-harness-22b-right-menu.png' : 'local-harness-18b-bottom-menu.png'
   )
-  await control.command('waitFor', CENTRAL_HARNESS_SELECTOR, { timeoutMs: startupTimeoutMs })
+  await control.command('clickWhenEnabled', menu + testId('workspace-add-harness-option'))
+  const empty = active + testId('desktop-empty-composer-frame') + ' '
+  await control.command('waitFor', empty + testId('chat-message-input'), { visible: true })
+  await control.command('waitFor', empty + TASK_PICKER, { visible: true })
+  assert.equal(
+    Number(
+      await control.command(
+        'getElementCount',
+        testId('harness-session-picker') + ', ' + active + CENTRAL_HARNESS_SELECTOR
+      )
+    ),
+    0,
+    'A new coding conversation must open the shared chat composer'
+  )
+  if (right) {
+    const split = testId('workbench-split-layout')
+    const previous = split + ' section[data-focused="false"] '
+    await control.command(
+      'waitFor',
+      previous + '[data-workbench-pane-host^="runtime:"] ' + testId('message-assistant'),
+      { visible: true }
+    )
+    await control.command(
+      'waitFor',
+      split +
+        ' section[data-focused="true"] [data-workbench-pane-host^="blank:"] ' +
+        testId('chat-message-input'),
+      { visible: true }
+    )
+    await control.command('waitFor', previous + testId('right-workspace-launcher'), {
+      visible: false,
+    })
+  }
+}
+
+async function approveClaudeTools(control, calls, timeoutMs) {
+  const allow = testId('request-user-input-option-__mcp_approval-0') + ':enabled'
+  const card = `${ACTIVE_WORKBENCH_SELECTOR} ${testId('request-user-input-card')}`
+  const question = testId('request-user-input-question-__mcp_approval')
+  // The front card can change between control commands. Match and approve in one action.
+  const pending = new Set(
+    calls.map(({ command, description }) => `Bash\n${command}\ndescription: ${description}`)
+  )
+  while (pending.size) {
+    const text = await control.command('clickDescendantInElementWithText', card, {
+      exactText: { selector: question, oneOf: [...pending] },
+      target: allow,
+      visible: true,
+      timeoutMs,
+    })
+    assert.ok(pending.delete(text), `Unexpected or duplicate Claude tool approval: ${text}`)
+  }
 }
 
 async function startClaudeConversation({
@@ -465,27 +459,19 @@ async function startClaudeConversation({
   runtimeMenuScreenshot,
   modelMenuScreenshot,
   readyScreenshot,
-  expectedAssistantText,
-  responseTimeoutMs = timeoutMs,
 }) {
-  await control.command(
-    'click',
-    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="workbench-harness-selector"]`
-  )
-  await control.command('waitFor', `[data-testid="workbench-harness-option-${harnessId}"]`, {
-    visible: true,
-    timeoutMs,
+  await chooseTaskHarness(control, ACTIVE_WORKBENCH_SELECTOR, harnessId, timeoutMs, async () => {
+    await control.command('waitFor', testId('workbench-harness-option-codex'), {
+      visible: true,
+      timeoutMs,
+    })
+    assert.equal(
+      Number(await control.command('getElementCount', testId('workbench-harness-setup-codex'))),
+      0,
+      'Configured Codex must appear only as a runnable tool alongside Claude Code'
+    )
+    await capturePage(control, runtimeMenuScreenshot)
   })
-  await capturePage(control, runtimeMenuScreenshot)
-  await control.command(
-    'clickWhenEnabled',
-    `[data-testid="workbench-harness-option-${harnessId}"]`,
-    { timeoutMs }
-  )
-  await control.command(
-    'click',
-    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="workbench-harness-model-selector"]`
-  )
   await control.command(
     'waitFor',
     `[data-testid^="workbench-harness-model-option-${harnessId}-"]`,
@@ -522,14 +508,6 @@ async function startClaudeConversation({
     'clickWhenEnabled',
     `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="send-message-button"]`,
     { timeoutMs }
-  )
-  await control.command(
-    'waitFor',
-    `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
-    {
-      text: expectedAssistantText,
-      timeoutMs: responseTimeoutMs,
-    }
   )
 }
 
@@ -692,21 +670,215 @@ async function verifyHarnessWorkbenchChrome({
 
 export async function createDesktopScenario({
   captureScreenshot,
+  checkpoint,
+  measureCheckpoint,
+  executorHome,
+  homePath,
   uiTimeoutMs,
+  modelResponseTimeoutMs,
   workbenchReadyTimeoutMs,
   workspacePath,
   resultDir,
 }) {
-  const executables = await resolveHarnessExecutables()
+  const includeLegacy = checkpoint !== 'local-harness-chat'
+  const includeChat = checkpoint !== 'local-harness-legacy'
+  const executables = includeLegacy ? await resolveHarnessExecutables(HARNESS_BIN_DIR) : null
   const harnessModelRequests = []
   let claudeToolResultOrder = null
   const capturePage = (control, name) => captureScreenshot(control, name, 'body')
   const captureWorkbench = (control, name) =>
     captureScreenshot(control, name, ACTIVE_WORKBENCH_SELECTOR)
 
+  async function verifyLegacy(control) {
+    await Promise.all([
+      configureHarnesses(control, executables, uiTimeoutMs, capturePage),
+      prepareLegacyKimi(control, {
+        homePath,
+        workspacePath,
+        executable: executables.kimiCodeExecutable,
+        timeoutMs: modelResponseTimeoutMs,
+      }),
+    ])
+    await capturePage(control, 'local-harness-04-previous-sessions.png')
+    await verifyLegacyKimi(control)
+    await verifyLegacyOpenCode(control)
+  }
+
+  async function returnToComposer(control) {
+    await control.command('clickWhenEnabled', '[data-testid="new-chat-button"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+    await control.command('waitFor', '[data-testid="desktop-empty-composer-frame"]', {
+      timeoutMs: uiTimeoutMs,
+    })
+  }
+
+  async function verifyLegacyKimi(control) {
+    await openLegacyHarnessSession(control, 'kimi_code')
+    // This waits for a real CLI lifecycle, including cold startup and shutdown.
+    // Kimi 0.35.0 permits 8s of cleanup, 10s of stdio drain and 2s of exit grace.
+    const completedKimiSessionId = await waitForHarnessExit(
+      control,
+      'kimi_code',
+      workbenchReadyTimeoutMs
+    )
+    await control.command('waitFor', CENTRAL_HARNESS_SELECTOR, { timeoutMs: uiTimeoutMs })
+    await captureWorkbench(control, 'local-harness-13-kimi-code-running.png')
+    await verifyHarnessWorkbenchChrome({
+      control,
+      title: 'Kimi Code',
+      timeoutMs: uiTimeoutMs,
+      captureWorkbench: capturePage,
+      screenshot: 'local-harness-14-kimi-code-workbench-panels.png',
+    })
+    await waitForRequests(
+      harnessModelRequests,
+      requests => assertPromptRequest(requests, KIMI_PROMPT, 'kimi-k3', 'chat'),
+      uiTimeoutMs
+    )
+
+    await returnToComposer(control)
+    await control.command(
+      'click',
+      `[data-testid="local-harness-session-row-${completedKimiSessionId}"]`
+    )
+    await control.command('waitFor', `${CENTRAL_HARNESS_SELECTOR} .xterm-accessibility-tree`, {
+      text: 'Local harness CLI reply',
+      timeoutMs: uiTimeoutMs,
+    })
+
+    await returnToComposer(control)
+  }
+
+  async function verifyLegacyOpenCode(control) {
+    await openLegacyHarnessSession(control, 'opencode')
+    await captureWorkbench(control, 'local-harness-07-opencode-running.png')
+
+    const harnessSnapshot = JSON.parse(await control.command('snapshot', 'body'))
+    assert.ok(
+      harnessSnapshot.testIds.includes('central-harness-terminal'),
+      'OpenCode did not replace the central message area'
+    )
+    assert.ok(
+      !harnessSnapshot.testIds.includes('desktop-empty-composer-frame'),
+      'The empty message area remained visible behind OpenCode'
+    )
+    await waitForRequests(
+      harnessModelRequests,
+      requests => assertPromptRequest(requests, OPEN_CODE_PROMPT, 'kimi-k3', 'chat'),
+      // The terminal mounts before OpenCode finishes its real CLI cold startup.
+      workbenchReadyTimeoutMs
+    )
+    await captureWorkbench(control, 'local-harness-08a-opencode-request-received.png')
+
+    await returnToComposer(control)
+    await openLegacyHarnessSession(control, 'opencode')
+    await captureWorkbench(control, 'local-harness-09-opencode-restored.png')
+    const restoredTerminalSnapshot = JSON.parse(await control.command('snapshot', 'body'))
+    assert.ok(
+      restoredTerminalSnapshot.testIds.includes('central-harness-close-button'),
+      'The restored workspace terminal must expose a close action'
+    )
+    await verifyHarnessWorkbenchChrome({
+      control,
+      title: 'OpenCode',
+      timeoutMs: uiTimeoutMs,
+      captureWorkbench: capturePage,
+      screenshot: 'local-harness-08-opencode-workbench-panels.png',
+      verifyMacKeybindings: true,
+    })
+    await returnToComposer(control)
+  }
+
+  async function verifyChat(control) {
+    await startClaudeConversation({
+      control,
+      harnessId: 'claude_code',
+      model: 'Desktop E2E DeepSeek Pro Vision Main',
+      prompt: CLAUDE_PARALLEL_TOOL_PROMPT,
+      timeoutMs: uiTimeoutMs,
+      capturePage,
+      runtimeMenuScreenshot: 'local-harness-15-claude-code-runtime-menu.png',
+      modelMenuScreenshot: 'local-harness-16-claude-code-model-menu.png',
+      readyScreenshot: 'local-harness-17-claude-code-ready.png',
+    })
+    // The CLI must reach the model before the UI can show any tool approvals.
+    await waitForRequests(
+      harnessModelRequests,
+      requests =>
+        assertPromptRequest(requests, CLAUDE_PARALLEL_TOOL_PROMPT, 'deepseek-v4-pro', 'responses'),
+      modelResponseTimeoutMs
+    )
+    await approveClaudeTools(control, CLAUDE_PARALLEL_TOOL_CALLS, uiTimeoutMs)
+    await control.command(
+      'waitFor',
+      `${ACTIVE_WORKBENCH_SELECTOR} [data-testid="message-assistant"]`,
+      { text: CLAUDE_PARALLEL_TOOL_COMPLETION, timeoutMs: modelResponseTimeoutMs }
+    )
+    await waitForRequests(
+      harnessModelRequests,
+      requests => {
+        assert.ok(
+          requests.some(
+            request =>
+              request.prompt === CLAUDE_PARALLEL_TOOL_PROMPT &&
+              request.model === 'deepseek-v4-pro' &&
+              request.protocol === 'responses' &&
+              JSON.stringify(request.toolOutputIds) === JSON.stringify(claudeToolResultOrder)
+          ),
+          `Claude Code did not return the expected parallel tool outputs: ${JSON.stringify(requests)}`
+        )
+      },
+      uiTimeoutMs
+    )
+    const claudeConversationSnapshot = await waitForSnapshot(
+      control,
+      snapshot =>
+        snapshot.testIds.includes('message-assistant') &&
+        !snapshot.testIds.includes('pause-response-button') &&
+        !snapshot.testIds.includes('thinking-indicator'),
+      'Claude Code ordinary turn did not settle',
+      uiTimeoutMs
+    )
+    await captureWorkbench(control, 'local-harness-18-claude-code-conversation.png')
+    assert.ok(
+      !claudeConversationSnapshot.testIds.includes('central-harness-terminal'),
+      'Claude Code still replaced the ordinary conversation with a terminal'
+    )
+    assert.ok(
+      claudeConversationSnapshot.testIds.includes('message-assistant'),
+      'Claude Code did not render its response in the ordinary conversation'
+    )
+    assert.ok(
+      !claudeConversationSnapshot.testIds.includes('fork-runtime-task-button'),
+      'Claude Code exposed the Codex-only task fork action'
+    )
+    await openCodingConversation(control, 'bottom', capturePage)
+    await verifyKimiConversation(control, {
+      executorHome,
+      modelResponseTimeoutMs,
+      uiTimeoutMs,
+      capturePage,
+    })
+    await openCodingConversation(control, 'right', capturePage)
+    await capturePage(control, 'local-harness-23-split-chat.png')
+  }
+
   return {
-    appEnvironment: { WEGENT_HARNESS_PROTOCOL_DIAGNOSTICS: '1' },
+    appEnvironment: {
+      // The native panel shortcut needs an active macOS window with terminal focus.
+      WEWORK_E2E_BACKGROUND_WINDOW: '0',
+      WEGENT_HARNESS_PROTOCOL_DIAGNOSTICS: '1',
+    },
+    async prepareApp({ appEnvironment, control }) {
+      if (process.platform === 'win32') appEnvironment.WEWORK_E2E_RUNTIME_USERPROFILE = homePath
+      if (includeChat) await prepareKimiModel(control, join(homePath, '.kimi-code'))
+      appEnvironment.PATH = [HARNESS_BIN_DIR, appEnvironment.PATH ?? process.env.PATH]
+        .filter(Boolean)
+        .join(delimiter)
+    },
     async handleHttp(request, response, url) {
+      if (await handleKimiModel(request, response, url)) return true
       if (request.method !== 'POST') return false
       if (!['/v1/chat/completions', '/v1/responses'].includes(url.pathname)) return false
 
@@ -727,12 +899,14 @@ export async function createDesktopScenario({
       )
       const serializedBody = JSON.stringify(body)
       const toolOutputIds = responsesToolOutputIds(body)
+      const match = HARNESS_PROMPT_MATCHERS.findLast(({ prompt }) =>
+        serializedBody.includes(prompt)
+      )
+      match?.verifyHistory?.(body.messages)
       harnessModelRequests.push({
         model: body.model,
         protocol: expected.protocol,
-        prompt:
-          HARNESS_PROMPT_MATCHERS.findLast(({ needle }) => serializedBody.includes(needle))
-            ?.label ?? 'auxiliary',
+        prompt: match?.prompt ?? 'auxiliary',
         toolOutputIds,
       })
 
@@ -789,179 +963,20 @@ export async function createDesktopScenario({
         control,
         await control.command('getLocationOrigin', 'body')
       )
+      if (includeLegacy) await restoreLegacyHarnessSessions(control, workspacePath)
       await createLocalProject(control, workspacePath, uiTimeoutMs)
-      await configureHarnesses(control, executables, uiTimeoutMs, capturePage)
-      await startTerminalHarness({
-        startupTimeoutMs: workbenchReadyTimeoutMs,
-        control,
-        harnessId: 'opencode',
-        model: 'Desktop E2E Vision',
-        timeoutMs: uiTimeoutMs,
-        capturePage,
-        runtimeMenuScreenshot: 'local-harness-04-opencode-runtime-menu.png',
-        modelMenuScreenshot: 'local-harness-05-opencode-model-menu.png',
-        readyScreenshot: 'local-harness-06-opencode-ready.png',
-      })
-      await control.command(
-        'waitFor',
-        '[data-testid^="local-harness-session-row-local-harness-"]',
-        { timeoutMs: uiTimeoutMs }
-      )
-      await captureWorkbench(control, 'local-harness-07-opencode-running.png')
-
-      const harnessSnapshot = JSON.parse(await control.command('snapshot', 'body'))
-      assert.ok(
-        harnessSnapshot.testIds.includes('central-harness-terminal'),
-        'OpenCode did not replace the central message area'
-      )
-      assert.ok(
-        !harnessSnapshot.testIds.includes('desktop-empty-composer-frame'),
-        'The empty message area remained visible behind OpenCode'
-      )
-      await verifyHarnessWorkbenchChrome({
-        control,
-        title: 'OpenCode',
-        timeoutMs: uiTimeoutMs,
-        captureWorkbench: capturePage,
-        screenshot: 'local-harness-08-opencode-workbench-panels.png',
-        verifyMacKeybindings: true,
-      })
-      await waitForRequests(
-        harnessModelRequests,
-        requests => assertPromptRequest(requests, OPEN_CODE_PROMPT, 'kimi-k3', 'chat'),
-        // The terminal mounts before OpenCode finishes its real CLI cold startup.
-        workbenchReadyTimeoutMs
-      )
-      await captureWorkbench(control, 'local-harness-08a-opencode-request-received.png')
-
-      await control.command('click', '[data-testid="new-chat-button"]')
-      await control.command('waitFor', '[data-testid="desktop-empty-composer-frame"]', {
-        timeoutMs: uiTimeoutMs,
-      })
-      await control.command('click', '[data-testid^="local-harness-session-row-local-harness-"]')
-      await control.command('waitFor', CENTRAL_HARNESS_SELECTOR, {
-        visible: true,
-        timeoutMs: uiTimeoutMs,
-      })
-      await captureWorkbench(control, 'local-harness-09-opencode-restored.png')
-      const restoredTerminalSnapshot = JSON.parse(await control.command('snapshot', 'body'))
-      assert.ok(
-        restoredTerminalSnapshot.testIds.includes('central-harness-close-button'),
-        'The restored workspace terminal must expose a close action'
-      )
-      await control.command('click', '[data-testid="new-chat-button"]')
-      await control.command('waitFor', '[data-testid="desktop-empty-composer-frame"]', {
-        timeoutMs: uiTimeoutMs,
-      })
-      await startTerminalHarness({
-        startupTimeoutMs: workbenchReadyTimeoutMs,
-        control,
-        harnessId: 'kimi_code',
-        model: 'Desktop E2E Vision',
-        timeoutMs: uiTimeoutMs,
-        capturePage,
-        runtimeMenuScreenshot: 'local-harness-10-kimi-code-runtime-menu.png',
-        modelMenuScreenshot: 'local-harness-11-kimi-code-model-menu.png',
-        readyScreenshot: 'local-harness-12-kimi-code-ready.png',
-      })
-      // This waits for a real CLI lifecycle, including cold startup and shutdown.
-      // Kimi 0.35.0 permits 8s of cleanup, 10s of stdio drain and 2s of exit grace.
-      const completedKimiSessionId = await waitForHarnessExit(
-        control,
-        'kimi_code',
-        workbenchReadyTimeoutMs
-      )
-      await control.command('waitFor', CENTRAL_HARNESS_SELECTOR, { timeoutMs: uiTimeoutMs })
-      await captureWorkbench(control, 'local-harness-13-kimi-code-running.png')
-      await verifyHarnessWorkbenchChrome({
-        control,
-        title: 'Kimi Code',
-        timeoutMs: uiTimeoutMs,
-        captureWorkbench: capturePage,
-        screenshot: 'local-harness-14-kimi-code-workbench-panels.png',
-      })
-      await waitForRequests(
-        harnessModelRequests,
-        requests => assertPromptRequest(requests, KIMI_PROMPT, 'kimi-k3', 'chat'),
-        uiTimeoutMs
-      )
-
-      await control.command('click', '[data-testid="new-chat-button"]')
-      await control.command('waitFor', '[data-testid="desktop-empty-composer-frame"]', {
-        timeoutMs: uiTimeoutMs,
-      })
-      await control.command(
-        'click',
-        `[data-testid="local-harness-session-row-${completedKimiSessionId}"]`
-      )
-      await control.command('waitFor', `${CENTRAL_HARNESS_SELECTOR} .xterm-accessibility-tree`, {
-        text: 'Local harness CLI reply',
-        timeoutMs: uiTimeoutMs,
-      })
-
-      await control.command('click', '[data-testid="new-chat-button"]')
-      await control.command('waitFor', '[data-testid="desktop-empty-composer-frame"]', {
-        timeoutMs: uiTimeoutMs,
-      })
-      await startClaudeConversation({
-        control,
-        harnessId: 'claude_code',
-        model: 'Desktop E2E DeepSeek Pro Vision Main',
-        prompt: CLAUDE_PARALLEL_TOOL_PROMPT,
-        timeoutMs: uiTimeoutMs,
-        capturePage,
-        runtimeMenuScreenshot: 'local-harness-15-claude-code-runtime-menu.png',
-        modelMenuScreenshot: 'local-harness-16-claude-code-model-menu.png',
-        readyScreenshot: 'local-harness-17-claude-code-ready.png',
-        expectedAssistantText: CLAUDE_PARALLEL_TOOL_COMPLETION,
-        responseTimeoutMs: Math.max(uiTimeoutMs, 30_000),
-      })
-      await waitForRequests(
-        harnessModelRequests,
-        requests => {
-          assertPromptRequest(requests, CLAUDE_PARALLEL_TOOL_PROMPT, 'deepseek-v4-pro', 'responses')
-          assert.ok(
-            requests.some(
-              request =>
-                request.prompt === CLAUDE_PARALLEL_TOOL_PROMPT &&
-                request.model === 'deepseek-v4-pro' &&
-                request.protocol === 'responses' &&
-                JSON.stringify(request.toolOutputIds) === JSON.stringify(claudeToolResultOrder)
-            ),
-            `Claude Code did not return the expected parallel tool outputs: ${JSON.stringify(requests)}`
-          )
-        },
-        uiTimeoutMs
-      )
-      const claudeConversationSnapshot = await waitForSnapshot(
-        control,
-        snapshot =>
-          snapshot.testIds.includes('message-assistant') &&
-          !snapshot.testIds.includes('pause-response-button') &&
-          !snapshot.testIds.includes('thinking-indicator'),
-        'Claude Code ordinary turn did not settle',
-        uiTimeoutMs
-      )
-      await captureWorkbench(control, 'local-harness-18-claude-code-conversation.png')
-      assert.ok(
-        !claudeConversationSnapshot.testIds.includes('central-harness-terminal'),
-        'Claude Code still replaced the ordinary conversation with a terminal'
-      )
-      assert.ok(
-        claudeConversationSnapshot.testIds.includes('message-assistant'),
-        'Claude Code did not render its response in the ordinary conversation'
-      )
-      assert.ok(
-        !claudeConversationSnapshot.testIds.includes('fork-runtime-task-button'),
-        'Claude Code exposed the Codex-only task fork action'
-      )
+      if (checkpoint === 'local-harness-legacy') return verifyLegacy(control)
+      if (checkpoint === 'local-harness-chat') {
+        await ensureExperimentalFeaturesEnabled(control)
+        return verifyChat(control)
+      }
+      await measureCheckpoint('local-harness-legacy', () => verifyLegacy(control))
+      await measureCheckpoint('local-harness-chat', () => verifyChat(control))
     },
 
     diagnostics() {
       return {
-        openCodeExecutable: executables.openCodeExecutable,
-        claudeCodeExecutable: executables.claudeCodeExecutable,
-        kimiCodeExecutable: executables.kimiCodeExecutable,
+        ...executables,
         harnessModelRequests,
         claudeToolResultOrder,
       }

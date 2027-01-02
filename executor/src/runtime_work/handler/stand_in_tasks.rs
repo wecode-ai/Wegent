@@ -170,7 +170,7 @@ pub(super) fn required<'a>(args: &'a Value, field: &str) -> Result<&'a str, AppI
     args[field]
         .as_str()
         .filter(|value| !value.trim().is_empty() && value.len() <= 32000)
-        .ok_or_else(|| AppIpcError::new("bad_request", format!("{field} is required")))
+        .ok_or_else(|| AppIpcError::bad_request(format!("{field} is required")))
 }
 
 pub(super) fn role_attempt_command(id: &str, attempt: u64) -> String {
@@ -235,23 +235,25 @@ impl RuntimeWorkRpcHandler {
         caller_command: Option<&str>,
     ) -> Result<Value, AppIpcError> {
         if identity.is_project_inquiry() {
-            return self
-                .project_inquiry_operation(&identity, name, &args, caller_command)
-                .await;
+            return super::dispatch::boxed_rpc(|| {
+                self.project_inquiry_operation(&identity, name, &args, caller_command)
+            })
+            .await;
         }
         if crate::task_runtime::mcp::stand_in_connectors::handles(name) {
-            return self
-                .assistant_connector_operation(&identity, name, args, caller_command)
-                .await;
+            return super::dispatch::boxed_rpc(|| {
+                self.assistant_connector_operation(&identity, name, args, caller_command)
+            })
+            .await;
         }
         if name == "list_models" {
             if !args.as_object().is_some_and(|args| args.is_empty()) {
-                return Err(AppIpcError::new(
-                    "bad_request",
-                    "list_models takes no arguments",
-                ));
+                return Err(AppIpcError::bad_request("list_models takes no arguments"));
             }
-            return self.list_stand_in_models(&identity, caller_command).await;
+            return super::dispatch::boxed_rpc(|| {
+                self.list_stand_in_models(&identity, caller_command)
+            })
+            .await;
         }
         let actor = self.stand_in_orchestration_task(&identity.task_id);
         let execution_tool = matches!(
@@ -357,21 +359,26 @@ impl RuntimeWorkRpcHandler {
             name,
             "list_memory_sources" | "next_memory_page" | "complete_memory_source"
         ) {
-            return self.memory_progress_operation(&identity, name, &args).await;
+            return super::dispatch::boxed_rpc(|| {
+                self.memory_progress_operation(&identity, name, &args)
+            })
+            .await;
         }
         if name == "save_training_case" {
-            return self.save_training_case(&identity, &args).await;
+            return super::dispatch::boxed_rpc(|| self.save_training_case(&identity, &args)).await;
         }
         if name == "remember_from_conversation" {
-            return self.remember_from_conversation(&identity, &args).await;
+            return super::dispatch::boxed_rpc(|| {
+                self.remember_from_conversation(&identity, &args)
+            })
+            .await;
         }
         if matches!(
             name,
             "search_review_memories" | "list_memory_forgetting_rules"
         ) {
             if !identity.memory_review {
-                return Err(AppIpcError::new(
-                    "permission_denied",
+                return Err(AppIpcError::permission_denied(
                     "Memory review identity required",
                 ));
             }
@@ -409,17 +416,18 @@ impl RuntimeWorkRpcHandler {
                 identity.user,
                 identity.role.as_deref().unwrap_or("@primary"),
             );
-            return self
-                .start_temporary_connection(
+            return super::dispatch::boxed_rpc(|| {
+                self.start_temporary_connection(
                     &actor.local_task_id,
                     &actor.workspace_path,
                     path,
                     &scope,
                 )
-                .await;
+            })
+            .await;
         }
         if name == "list_devices" {
-            return self.list_stand_in_devices(&identity).await;
+            return super::dispatch::boxed_rpc(|| self.list_stand_in_devices(&identity)).await;
         }
         if stand_in_tasks::is_collaboration_tool(name) {
             if !command_matches
@@ -458,22 +466,25 @@ impl RuntimeWorkRpcHandler {
                 .into_iter()
                 .find(|source| super::stand_in_read_sources::same_source(source, &args))
                 .ok_or_else(|| {
-                    AppIpcError::new(
-                        "permission_denied",
+                    AppIpcError::permission_denied(
                         "This source is outside the delegated read snapshot",
                     )
                 });
         }
         if name == "validate_git_binding" {
-            return self.bound_git_work_args(&identity, args).await;
+            return super::dispatch::boxed_rpc(|| self.bound_git_work_args(&identity, args)).await;
         }
         if name == "prepare_git_workspace" {
-            return self.prepare_git_source_workspace(&identity, args).await;
+            return super::dispatch::boxed_rpc(|| {
+                self.prepare_git_source_workspace(&identity, args)
+            })
+            .await;
         }
         if matches!(name, "configure_git_webhook" | "git_webhook_plan") {
-            return self
-                .configure_git_webhook(&identity, &args, name == "git_webhook_plan")
-                .await;
+            return super::dispatch::boxed_rpc(|| {
+                self.configure_git_webhook(&identity, &args, name == "git_webhook_plan")
+            })
+            .await;
         }
         if matches!(
             name,
@@ -484,41 +495,43 @@ impl RuntimeWorkRpcHandler {
                 | "resolve_dingtalk_inquiry_reply"
                 | "resume_dingtalk_inquiry"
         ) {
-            return self
-                .dingtalk_inquiry_operation(&identity, name, &args)
-                .await;
+            return super::dispatch::boxed_rpc(|| {
+                self.dingtalk_inquiry_operation(&identity, name, &args)
+            })
+            .await;
         }
         if name == "search_context" {
-            return self.search_stand_in_context(&identity, &args).await;
+            return super::dispatch::boxed_rpc(|| self.search_stand_in_context(&identity, &args))
+                .await;
         }
         if name == "submit_review_conclusion" {
-            return self
-                .submit_review_conclusion(&identity, &args, caller_command)
-                .await;
+            return super::dispatch::boxed_rpc(|| {
+                self.submit_review_conclusion(&identity, &args, caller_command)
+            })
+            .await;
         }
         if matches!(name, "list_tasks" | "read_task") {
-            return self
-                .read_stand_in_conversations(&identity, name, &args)
-                .await;
+            return super::dispatch::boxed_rpc(|| {
+                self.read_stand_in_conversations(&identity, name, &args)
+            })
+            .await;
         }
         if identity.work.is_some() && name == "create_task" {
             if args.get("execution").is_some() {
                 return Err(super::stand_in_role_delegation::denied());
             }
-            return self.create_source_task(&identity, &args).await;
+            return super::dispatch::boxed_rpc(|| self.create_source_task(&identity, &args)).await;
         }
         if identity.device != self.device_id
             || identity.work.is_some()
             || (!scoped_execution && !matches!(identity.role.as_deref(), None | Some("@primary")))
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Only the primary stand-in can orchestrate tasks",
             ));
         }
-        let actor = actor.ok_or_else(|| {
-            AppIpcError::new("permission_denied", "Stand-in session is unavailable")
-        })?;
+        let actor = actor
+            .ok_or_else(|| AppIpcError::permission_denied("Stand-in session is unavailable"))?;
         if actor.runtime_handle["executionRequest"]["user_id"].as_i64() != Some(identity.user)
             || actor.runtime_handle["origin"]["userId"] != identity.user
             || (!scoped_execution
@@ -527,8 +540,7 @@ impl RuntimeWorkRpcHandler {
                     Some("stand_in_identity" | "stand_in_coordinator")
                 ))
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Stand-in session owner changed",
             ));
         }
@@ -601,8 +613,7 @@ impl RuntimeWorkRpcHandler {
                 || actor.runtime_handle["origin"]["batchId"] != batch
                 || settings["primary"]["enabled"] == false
             {
-                return Err(AppIpcError::new(
-                    "permission_denied",
+                return Err(AppIpcError::permission_denied(
                     "Background batch was revoked",
                 ));
             }
@@ -620,14 +631,14 @@ impl RuntimeWorkRpcHandler {
             "list_schedules" | "schedule_task" | "update_schedule" | "cancel_schedule"
         ) {
             if identity.coordinator_batch.is_some() {
-                return Err(AppIpcError::new(
-                    "permission_denied",
+                return Err(AppIpcError::permission_denied(
                     "Background batches cannot create independent recurring arrangements",
                 ));
             }
-            return self
-                .stand_in_schedule_operation(&identity, name, &args)
-                .await;
+            return super::dispatch::boxed_rpc(|| {
+                self.stand_in_schedule_operation(&identity, name, &args)
+            })
+            .await;
         }
         if name == "list_task_execution_options" {
             if !scoped_execution
@@ -636,9 +647,10 @@ impl RuntimeWorkRpcHandler {
             {
                 return Err(super::stand_in_role_delegation::denied());
             }
-            return self
-                .list_assistant_task_execution_options(&identity, &args, cross_device)
-                .await;
+            return super::dispatch::boxed_rpc(|| {
+                self.list_assistant_task_execution_options(&identity, &args, cross_device)
+            })
+            .await;
         }
         if name == "create_task" {
             let owner_request = (scoped_execution
@@ -716,14 +728,10 @@ impl RuntimeWorkRpcHandler {
             .await;
         }
         let link = link.ok_or_else(|| {
-            AppIpcError::new(
-                "permission_denied",
-                "Task does not belong to the current user",
-            )
+            AppIpcError::permission_denied("Task does not belong to the current user")
         })?;
         if name != "continue_task" || !allows_ordinary_followup(&link) {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Task cannot be continued; user input and approvals require the user",
             ));
         }
@@ -816,9 +824,7 @@ impl RuntimeWorkRpcHandler {
         let role = roles
             .iter()
             .find(|role| role["id"] == origin["standInId"] && role["enabled"] == true)
-            .ok_or_else(|| {
-                AppIpcError::new("permission_denied", "The work role is no longer enabled")
-            })?;
+            .ok_or_else(|| AppIpcError::permission_denied("The work role is no longer enabled"))?;
         self.validate_followup_role(&store, user, role, link).await
     }
 
@@ -842,10 +848,7 @@ impl RuntimeWorkRpcHandler {
             .is_some();
         if let Some(link) = self.local_task_link(id) {
             if !owns_task(&link, identity.user) {
-                return Err(AppIpcError::new(
-                    "permission_denied",
-                    "Task ID is unavailable",
-                ));
+                return Err(AppIpcError::permission_denied("Task ID is unavailable"));
             }
             if !has_delegation && !link.runtime_handle["origin"]["roleDelegation"].is_object() {
                 return Ok(json!({"success":true,"taskId":id,"alreadyExists":true}));
@@ -1010,8 +1013,7 @@ impl RuntimeWorkRpcHandler {
                 .get("repositories")
                 .is_some_and(|value| !value.is_null())
             {
-                return Err(AppIpcError::new(
-                    "bad_request",
+                return Err(AppIpcError::bad_request(
                     "repositories cannot be changed when continuing an existing delegated task",
                 ));
             }
@@ -1070,10 +1072,7 @@ impl RuntimeWorkRpcHandler {
         payload["executionRequest"]["standInDelegation"] = delegation;
         if args["execution"].get("projectKey").is_some() {
             let mut request = execution_request(&payload).ok_or_else(|| {
-                AppIpcError::new(
-                    "invalid_request",
-                    "Prepared assistant execution is required",
-                )
+                AppIpcError::invalid_request("Prepared assistant execution is required")
             })?;
             self.apply_creation_project(&mut payload, &mut request)?;
             payload["executionRequest"] = json!(request);
@@ -1106,8 +1105,7 @@ impl RuntimeWorkRpcHandler {
             || identity.review
             || identity.memory_review
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Only an identity conversation can list execution devices",
             ));
         }
@@ -1120,8 +1118,7 @@ impl RuntimeWorkRpcHandler {
                 .authenticated_user_id
                 .is_some_and(|owner| owner != identity.user)
             {
-                return Err(AppIpcError::new(
-                    "permission_denied",
+                return Err(AppIpcError::permission_denied(
                     "The requested owner must match the connected account",
                 ));
             }
@@ -1132,8 +1129,7 @@ impl RuntimeWorkRpcHandler {
         if let Some(connection) = connection {
             let owner = self.connected_runtime_user(&connection).await?;
             if owner != identity.user {
-                return Err(AppIpcError::new(
-                    "permission_denied",
+                return Err(AppIpcError::permission_denied(
                     "The requested owner must match the connected account",
                 ));
             }
@@ -1268,8 +1264,7 @@ pub(super) fn validate_task_execution_selection(args: &Value) -> Result<(), AppI
     });
     if !valid || (selection.get("modelProvider").is_some() && selection.get("modelName").is_none())
     {
-        return Err(AppIpcError::new(
-            "bad_request",
+        return Err(AppIpcError::bad_request(
             "Invalid assistant task execution selection",
         ));
     }
@@ -2021,9 +2016,7 @@ mod operation_tests {
                 "/api/devices/runtime-owner",
                 axum::routing::get(|| async { axum::Json(json!({ "id": 8 })) }),
             );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let (addr, server) = crate::test_http::serve_socket(router).await;
         let backend_url = format!("http://{addr}");
 
         let mut handler = RuntimeWorkRpcHandler::new("mac", "unused");

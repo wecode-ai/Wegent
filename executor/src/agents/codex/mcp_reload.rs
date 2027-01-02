@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use wegent_protocol::JsonFields;
 
 const TASK_TOKEN_RENEWAL_SKEW_SECONDS: i64 = 60 * 60;
 const TASK_TOKEN_VOLATILE_CLAIMS: &[&str] = &["exp", "iat", "nbf", "jti", "subtask_id"];
@@ -50,6 +51,10 @@ pub(super) fn thread_context_configuration(params: &Value) -> Map<String, Value>
     // in-memory configuration record.
     for (field, config_key) in [
         (
+            "turnBrokerIdentity.sha256",
+            "shell_environment_policy.set.WEGENT_TURN_BROKER_TOKEN",
+        ),
+        (
             "runtimeShellIdentity.sha256",
             "shell_environment_policy.set.WEGENT_RUNTIME_AUTH_TOKEN",
         ),
@@ -72,7 +77,7 @@ pub(super) fn thread_context_configuration(params: &Value) -> Map<String, Value>
     }
     if let Some(token) = params["config"]["shell_environment_policy.set.AUTH_TOKEN"].as_str() {
         if let Some(claims) = task_token_claims(token) {
-            if let Some(expires_at) = claims.get("exp").and_then(Value::as_i64) {
+            if let Some(expires_at) = claims.get_i64("exp") {
                 configuration.insert("taskShellIdentity.expires_at".into(), json!(expires_at));
             }
             let authorization = claims
@@ -237,10 +242,7 @@ pub(super) fn log_thread_credential_record(thread_id: &str, configuration: &Map<
     {
         return;
     }
-    let Some(fingerprint) = configuration
-        .get("taskShellIdentity.sha256")
-        .and_then(Value::as_str)
-    else {
+    let Some(fingerprint) = configuration.get_str("taskShellIdentity.sha256") else {
         return;
     };
     log_executor_event(
@@ -270,7 +272,7 @@ pub(super) fn config_reload_resume_thread_id<'a>(
     (context_reload
         || crate::runtime_work::stand_in_requires_confirmation(request)
         || crate::runtime_work::external_work_kind(request).is_some())
-    .then(|| params.get("threadId").and_then(Value::as_str))
+    .then(|| params.get_str("threadId"))
     .flatten()
 }
 
@@ -357,8 +359,7 @@ fn task_identity_reload_required(
         return false;
     }
     previous
-        .get("taskShellIdentity.expires_at")
-        .and_then(Value::as_i64)
+        .get_i64("taskShellIdentity.expires_at")
         .map(|expires_at| expires_at <= now + TASK_TOKEN_RENEWAL_SKEW_SECONDS)
         .unwrap_or(true)
 }
@@ -508,6 +509,7 @@ mod tests {
     #[test]
     fn runtime_shell_identity_changes_reload_the_same_resume_thread() {
         for config_key in [
+            "shell_environment_policy.set.WEGENT_TURN_BROKER_TOKEN",
             "shell_environment_policy.set.WEGENT_RUNTIME_AUTH_TOKEN",
             "shell_environment_policy.set.WEGENT_PLUGIN_AUTH_BROKER_TOKEN",
         ] {

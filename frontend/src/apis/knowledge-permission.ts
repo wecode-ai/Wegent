@@ -21,8 +21,6 @@ import type {
   PermissionUpdateRequest,
   PermissionUserInfo,
   PublicKnowledgeBaseResponse,
-  ShareLinkConfig,
-  ShareLinkResponse,
 } from '@/types/knowledge'
 
 // Type for unified share API member response
@@ -205,23 +203,6 @@ export const knowledgePermissionApi = {
   },
 
   /**
-   * Add permission for a namespace (group-level permission)
-   */
-  addNamespacePermission: async (
-    kbId: number,
-    namespaceId: number,
-    role: string
-  ): Promise<PermissionResponse> => {
-    const response = await client.post<PermissionResponse>(`/share/KnowledgeBase/${kbId}/members`, {
-      user_id: 0,
-      role,
-      entity_type: 'namespace',
-      entity_id: String(namespaceId),
-    })
-    return response
-  },
-
-  /**
    * Batch add permissions for multiple users in a single request
    */
   batchAddPermission: async (
@@ -297,32 +278,6 @@ export const knowledgePermissionApi = {
     const response = await client.get<{ share_token: string }>(
       `/share/public/knowledge/redirect?kb_id=${kbId}`
     )
-    return response
-  },
-
-  /**
-   * Create or get share link for knowledge base
-   */
-  createShareLink: async (kbId: number, config?: ShareLinkConfig): Promise<ShareLinkResponse> => {
-    const response = await client.post<ShareLinkResponse>(`/share/KnowledgeBase/${kbId}/link`, {
-      config: config || { require_approval: true, default_role: 'Reporter' },
-    })
-    return response
-  },
-
-  /**
-   * Get existing share link for knowledge base
-   */
-  getShareLink: async (kbId: number): Promise<ShareLinkResponse | null> => {
-    const response = await client.get<ShareLinkResponse | null>(`/share/KnowledgeBase/${kbId}/link`)
-    return response
-  },
-
-  /**
-   * Delete share link for knowledge base
-   */
-  deleteShareLink: async (kbId: number): Promise<{ message: string }> => {
-    const response = await client.delete<{ message: string }>(`/share/KnowledgeBase/${kbId}/link`)
     return response
   },
 

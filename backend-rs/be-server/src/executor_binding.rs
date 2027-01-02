@@ -164,9 +164,7 @@ async fn bind_executor(
     let request = serde_json::from_value::<BindingRequest>(body)
         .ok()
         .filter(BindingRequest::valid)
-        .ok_or_else(|| {
-            FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid executor binding")
-        })?;
+        .ok_or_else(|| FastApiError::unprocessable_entity("Invalid executor binding"))?;
     persist_binding(
         mysql,
         task_store,
@@ -228,14 +226,10 @@ pub(crate) async fn persist_binding(
             match row.binding_decision(request) {
                 BindingDecision::Obsolete => return Ok(Err(obsolete_dispatch())),
                 _ if status != "RUNNING" => {
-                    return Ok(Err(FastApiError::detail(
-                        StatusCode::CONFLICT,
-                        "Task is not running",
-                    )));
+                    return Ok(Err(FastApiError::conflict("Task is not running")));
                 }
                 BindingDecision::Conflict => {
-                    return Ok(Err(FastApiError::detail(
-                        StatusCode::CONFLICT,
+                    return Ok(Err(FastApiError::conflict(
                         "Subtask is not running or is bound to another executor",
                     )));
                 }

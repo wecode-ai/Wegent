@@ -16,7 +16,7 @@ import { useToast } from '@/hooks/use-toast'
 import { useTranslation } from '@/hooks/useTranslation'
 import { ConnectorImportDialog } from './ConnectorImportDialog'
 import { ConnectorMarketplace } from './ConnectorMarketplace'
-import { useConnectorResource } from './useConnectorResource'
+import { useScopedResource } from '@/hooks/useScopedResource'
 
 type Target = 'new' | 'marketplace' | ConnectorProfile | null
 
@@ -35,7 +35,7 @@ export const ConnectorProfiles = memo(function ConnectorProfiles({
     generation,
     reload,
     update,
-  } = useConnectorResource(adminApis.getConnectorProfiles, isCurrent)
+  } = useScopedResource(adminApis.getConnectorProfiles, isCurrent)
   const [target, setTarget] = useState<Target>(null)
   const [savedName, setSavedName] = useState('')
   const begin = useCallback((next: Target) => {

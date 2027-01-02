@@ -6,22 +6,12 @@
 
 import { useState, useEffect } from 'react'
 import { Copy, Check } from 'lucide-react'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from '@/components/ui/dialog'
+import { Dialog } from '@/components/ui/dialog'
+import { DialogPanel } from '@/components/common/DialogPanel'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { SelectItem } from '@/components/ui/select'
+import { SelectField } from '@/components/common/SelectField'
 import { useToast } from '@/hooks/use-toast'
 import { taskMemberApi } from '@/apis/task-member'
 import { useTranslation } from '@/hooks/useTranslation'
@@ -143,14 +133,11 @@ export function InviteLinkDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>{t('chat:groupChat.inviteLink.title')}</DialogTitle>
-          <DialogDescription>
-            {t('chat:groupChat.inviteLink.description', { taskTitle })}
-          </DialogDescription>
-        </DialogHeader>
-
+      <DialogPanel
+        className="sm:max-w-md"
+        heading={t('chat:groupChat.inviteLink.title')}
+        description={t('chat:groupChat.inviteLink.description', { taskTitle })}
+      >
         <div className="space-y-4">
           {loading ? (
             <div className="flex items-center justify-center py-8">
@@ -179,18 +166,13 @@ export function InviteLinkDialog({
                 <span className="text-sm text-text-secondary">
                   {t('chat:groupChat.inviteLink.expiresIn')}
                 </span>
-                <Select value={expiresHours} onValueChange={setExpiresHours}>
-                  <SelectTrigger className="w-32">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="0">{t('chat:groupChat.inviteLink.permanent')}</SelectItem>
-                    <SelectItem value="24">{t('chat:groupChat.inviteLink.hours24')}</SelectItem>
-                    <SelectItem value="72">{t('chat:groupChat.inviteLink.days3')}</SelectItem>
-                    <SelectItem value="168">{t('chat:groupChat.inviteLink.days7')}</SelectItem>
-                    <SelectItem value="720">{t('chat:groupChat.inviteLink.days30')}</SelectItem>
-                  </SelectContent>
-                </Select>
+                <SelectField value={expiresHours} onValueChange={setExpiresHours} className="w-32">
+                  <SelectItem value="0">{t('chat:groupChat.inviteLink.permanent')}</SelectItem>
+                  <SelectItem value="24">{t('chat:groupChat.inviteLink.hours24')}</SelectItem>
+                  <SelectItem value="72">{t('chat:groupChat.inviteLink.days3')}</SelectItem>
+                  <SelectItem value="168">{t('chat:groupChat.inviteLink.days7')}</SelectItem>
+                  <SelectItem value="720">{t('chat:groupChat.inviteLink.days30')}</SelectItem>
+                </SelectField>
               </div>
 
               <Button
@@ -206,7 +188,7 @@ export function InviteLinkDialog({
             </>
           ) : null}
         </div>
-      </DialogContent>
+      </DialogPanel>
     </Dialog>
   )
 }

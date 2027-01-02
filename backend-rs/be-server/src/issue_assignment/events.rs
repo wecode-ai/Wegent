@@ -32,7 +32,7 @@ struct Request {
     trigger: Option<String>,
 }
 fn invalid() -> FastApiError {
-    FastApiError::detail(StatusCode::UNPROCESSABLE_ENTITY, "Invalid assignment")
+    FastApiError::unprocessable_entity("Invalid assignment")
 }
 impl Request {
     fn input(&self, version: i64) -> Result<AssignmentInput, FastApiError> {
@@ -129,7 +129,7 @@ async fn create_assignment(
         let project=parse_project_id(&item.entity.cloud_project_id)?;
         let previous=events(tx,item_id).await?;
         if matching(&previous,&request).is_some_and(|e|e.metadata.trigger.as_deref()!=Some("default")){
-            return Err(FastApiError::detail(StatusCode::CONFLICT,"Assignment is already active for this workflow step"));
+            return Err(FastApiError::conflict("Assignment is already active for this workflow step"));
         }
         input.version=item.entity.version;
         let external=find_external_project_on(&mut &mut *tx,item_id).await.map_err(assignment_write_error)?;

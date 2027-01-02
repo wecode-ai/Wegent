@@ -4,7 +4,7 @@ import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, posix } from 'node:path'
 import { clipboard, shell, type BrowserWindow } from 'electron'
 import { macosApplication } from '../runtime/macos-installation-paths.js'
-import { ComputerUseConsent, type AppPrompt } from './computer-use-consent.js'
+import { ComputerUseConsent, type AppPrompt, type Decision } from './computer-use-consent.js'
 import { prepareAppLaunch } from './computer-use-launch.js'
 import { macPermissionMode, type MacPermissionMode } from './computer-use-macos.js'
 import { verifyWindowsPreview } from './computer-use-windows.js'
@@ -116,7 +116,7 @@ export class ComputerUseService {
     return this.consent.list(after)
   }
 
-  resolveApp(main: HostWindow, id: string, decision: 'once' | 'always' | 'deny') {
+  resolveApp(main: HostWindow, id: string, decision: Decision) {
     if (
       !this.consent ||
       !this.enabled ||
@@ -472,7 +472,7 @@ export class ComputerUseService {
       controller.abort(new Error('Computer use service stopped'))
     }
     this.currentActionController = null
-    this.consent?.closeResolver()
+    this.consent?.stop()
     await Promise.allSettled([
       runtimePath ? rm(runtimePath, { force: true }) : Promise.resolve(),
       server ? closeServer(server) : Promise.resolve(),
@@ -532,6 +532,13 @@ export class ComputerUseService {
       if (this.currentActionController || this.previewCheck || this.checkingDriver === driver) {
         throw new Error('Another computer use action is already running')
       }
+      const scope = body.approvalScope
+      if (
+        scope !== undefined &&
+        (typeof scope !== 'string' ||
+          !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(scope))
+      )
+        throw new Error('Invalid computer use approval scope')
       this.currentTool = body.name
       this.notify(this.currentTool, this.paused)
       this.error = null
@@ -541,7 +548,7 @@ export class ComputerUseService {
       const result = await this.runOperation(
         body.name,
         response,
-        signal => this.callTool(driver, body.name as string, body.arguments ?? {}, signal),
+        signal => this.callTool(driver, body.name as string, body.arguments ?? {}, signal, scope),
         controller
       )
       if (
@@ -567,7 +574,8 @@ export class ComputerUseService {
     driver: ComputerUseDriverProcess,
     name: string,
     args: unknown,
-    signal: AbortSignal
+    signal: AbortSignal,
+    approvalScope?: string
   ) {
     const launch =
       name === 'launch_app' && this.consent
@@ -602,7 +610,8 @@ export class ComputerUseService {
     const authorize = this.consent?.forAction(
       AbortSignal.any([signal, scope.signal]),
       () => onTarget(),
-      launch
+      launch,
+      approvalScope
     )
     this.refreshPreview = refresh
     signal.addEventListener('abort', close, { once: true })
@@ -610,6 +619,7 @@ export class ComputerUseService {
       const result = await driver.callTool(name, JSON.stringify(launch?.args ?? args), {
         signal,
         authorize,
+        approvalScope,
         backgroundOnly: this.backgroundOnly,
         onTarget: this.preview ? onTarget : undefined,
       })

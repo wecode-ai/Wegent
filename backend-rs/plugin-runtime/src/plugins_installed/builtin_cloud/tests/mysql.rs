@@ -1,4 +1,6 @@
 use super::history::{device_removal_lock_contract, legacy_manual_history_contract};
+#[path = "mysql_install.rs"]
+mod install;
 use super::*;
 
 pub(super) use crate::plugins_installed::test_support::fixture_plugin_state;
@@ -15,6 +17,7 @@ pub(crate) async fn mysql_contract() {
         for id in [9001_i64,9002] {
             mysql.execute("INSERT INTO plugin_releases (id,plugin_id,version,status,scan_status) VALUES (?,9001,?,'ready','passed')",(id,format!("1.0.{id}"))).await.unwrap();
         }
+        install::ensure_installed_contract(&mysql,&redis,name).await;
         let source_hash = "a".repeat(64);
         mysql.execute("UPDATE plugin_releases SET scan_report_json=? WHERE id=9001",(json!({"provenance":{"sourceHash":source_hash}}).to_string(),)).await.unwrap();
         #[derive(brz_mysql::FromMysqlRow)]
@@ -848,11 +851,7 @@ async fn periodic_round_trip(state: &PluginState, observed: &std::sync::Mutex<Ve
         "socket_id":"builtin-registration-socket","runtime_instance_id":"pinned","personal_key_id":42,
         "runtime_features":{"pluginSync":{"protocolVersion":2}}
     }).to_string()).await.unwrap();
-    let actor = SyncDeviceUser {
-        user_name: "list-fixture".into(),
-        api_key: None,
-        legacy_candidate: false,
-    };
+    let actor = SyncDeviceUser::Session("list-fixture".into());
     let run = async |step: &str, report: Option<&Report>| {
         reconcile_device_plugins(state, &actor, Ok("runtime-route"), None, report)
             .await
@@ -902,9 +901,8 @@ async fn periodic_round_trip(state: &PluginState, observed: &std::sync::Mutex<Ve
                 _ => None,
             },
         );
-        let actor = SyncDeviceUser {
-            user_name: String::new(),
-            api_key: Some(key.into()),
+        let actor = SyncDeviceUser::DeviceKey {
+            key: key.into(),
             legacy_candidate,
         };
         reconcile_device_plugins(state, &actor, Ok("runtime-route"), Some(request_id), None)

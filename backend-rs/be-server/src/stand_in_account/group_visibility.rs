@@ -64,6 +64,7 @@ pub(super) async fn update(
 
 #[cfg(test)]
 pub(crate) async fn verify_group_visibility(mysql: &MysqlService, id: i64, private: bool) {
+    use brz_http_server::StatusCode;
     let initial = if private {
         read_account(mysql, id).await.unwrap()
     } else {

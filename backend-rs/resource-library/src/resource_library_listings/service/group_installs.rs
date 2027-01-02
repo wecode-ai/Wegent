@@ -10,7 +10,7 @@ mod personal;
 mod team_skills;
 
 use brz_collections::BrzHashSet;
-use brz_http_server::{Query, StatusCode};
+use brz_http_server::Query;
 use brz_mysql::{FromMysqlRow, Mysql, MysqlResult};
 use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
@@ -72,8 +72,7 @@ fn parse_query(query: &InstallQuery) -> Result<Params, FastApiError> {
     {
         if !name.is_empty() && !groups.iter().any(|group| group == name) {
             if groups.len() == 100 {
-                return Err(FastApiError::detail(
-                    StatusCode::BAD_REQUEST,
+                return Err(FastApiError::bad_request(
                     "At most 100 groups can be queried at once",
                 ));
             }

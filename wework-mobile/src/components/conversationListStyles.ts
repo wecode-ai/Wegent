@@ -1,10 +1,6 @@
 import { StyleSheet } from 'react-native'
 import type { MD3Theme } from 'react-native-paper'
-import {
-  DRAWER_DOCK_HORIZONTAL_INSET,
-  DRAWER_HEADER_HEIGHT,
-  DRAWER_HEADER_HORIZONTAL_INSET,
-} from '@/domain/drawerLayout'
+import { DRAWER_HEADER_HEIGHT, DRAWER_HEADER_HORIZONTAL_INSET } from '@/domain/drawerLayout'
 import type { MobileTokens } from '@/mobileTokens'
 
 const SEARCH_LINE_HEIGHT = 22
@@ -173,11 +169,6 @@ export function conversationListStyles(colors: MD3Theme['colors'], tokens: Mobil
       left: 0,
       right: 0,
       bottom: 0,
-    },
-    bottomDock: {
-      position: 'absolute',
-      left: DRAWER_DOCK_HORIZONTAL_INSET,
-      right: DRAWER_DOCK_HORIZONTAL_INSET,
     },
     searchGlass: { height: 44, borderRadius: 22, flex: 1 },
     searchBox: {

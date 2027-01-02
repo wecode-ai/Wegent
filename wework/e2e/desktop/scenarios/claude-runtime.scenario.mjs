@@ -11,6 +11,7 @@ import {
   localHarnessCliVersion,
 } from '../modules/local-harness-cli.mjs'
 import { reloadMainWindow } from '../modules/workspace-flows.mjs'
+import { TASK_PICKER, chooseTaskHarness } from '../modules/composer-picker.mjs'
 import { requestExecutor } from '../modules/executor-rpc.mjs'
 import { verifyHandoffArchive } from '../modules/handoff-archive.mjs'
 import { createDeepSupervisorReview } from '../modules/supervisor-deep-runtime.mjs'
@@ -48,6 +49,7 @@ const MODEL_LABEL = 'Desktop E2E DeepSeek Pro Vision Main'
 const REMOTE_MODEL_LABEL = 'gpt-6-astra'
 const LOCAL_INITIAL_PROMPT =
   'WEWORK_CLAUDE_LOCAL_INITIAL: create the requested local verification file.'
+const REASONING_MARKER = 'CLAUDE_PRIVATE_SUMMARY'
 const LOCAL_INITIAL_COMPLETION = 'WEWORK_CLAUDE_LOCAL_INITIAL_COMPLETE'
 const LOCAL_FOLLOW_UP_PROMPT =
   'WEWORK_CLAUDE_LOCAL_FOLLOW_UP: confirm the previous local operation remains in context.'
@@ -116,9 +118,9 @@ function sse(response, events) {
   )
 }
 
-function writeText(response, id, text) {
+function writeText(response, id, text, summary) {
   const stream = streamingTextEvents(id, text)
-  sse(response, [
+  const events = [
     ...stream.start,
     ...stream.chunks.map(delta => ({
       type: 'response.output_text.delta',
@@ -128,7 +130,32 @@ function writeText(response, id, text) {
       delta,
     })),
     ...stream.finish,
-  ])
+  ]
+  if (summary) {
+    // A reasoning item can finish after the message that follows it.
+    const item = { id: id + '-reasoning', type: 'reasoning', summary: [] }
+    for (const event of events) {
+      if (event.output_index === 0) event.output_index = 1
+    }
+    events.splice(
+      1,
+      0,
+      { type: 'response.output_item.added', output_index: 0, item },
+      {
+        type: 'response.reasoning_summary_text.delta',
+        output_index: 0,
+        item_id: item.id,
+        summary_index: 0,
+        delta: summary,
+      }
+    )
+    events.splice(-1, 0, {
+      type: 'response.output_item.done',
+      output_index: 0,
+      item: { ...item, summary: [{ type: 'summary_text', text: summary }] },
+    })
+  }
+  sse(response, events)
 }
 
 function writeBashToolCall(response, id, callId, command) {
@@ -332,30 +359,31 @@ async function createRemoteProject(control, workspacePath, timeoutMs, captureScr
   await captureScreenshot(control, 'claude-runtime-remote-project-selected.png')
 }
 
-const TASK_MODEL_BUTTON = `${ACTIVE_WORKSPACE_WORKBENCH_SELECTOR} :is([data-testid="model-selector-button"], [data-testid="workbench-harness-model-selector"])`
-const TASK_TOOL_TABS =
-  '[data-testid="model-selector-menu"] [data-testid="workbench-harness-selector"]'
-const CLAUDE_TAB = '[data-testid="workbench-harness-option-claude_code"]'
-const CODEX_TAB = '[data-testid="workbench-harness-option-codex"]'
+const TASK_MODEL_BUTTON = `${ACTIVE_WORKSPACE_WORKBENCH_SELECTOR} ${TASK_PICKER}`
+const TASK_MODEL_MENU = '[data-testid="model-selector-menu"]'
+const TASK_TOOL_LIST = `${TASK_MODEL_MENU} [data-testid="workbench-harness-selector"]`
+const CLAUDE_TOOL = '[data-testid="workbench-harness-option-claude_code"]'
+const CODEX_TOOL = '[data-testid="workbench-harness-option-codex"]'
 
 async function openTaskModelMenu(control, tool, timeoutMs) {
   await control.command('clickWhenEnabled', TASK_MODEL_BUTTON, { visible: true, timeoutMs })
-  await control.command('waitFor', `${TASK_TOOL_TABS} [data-checked]`, {
+  await control.command('waitFor', `${TASK_TOOL_LIST} button[aria-pressed="true"]`, {
     text: tool,
     visible: true,
     timeoutMs,
   })
   const triggerText = await control.command('getText', TASK_MODEL_BUTTON)
-  assert.ok(triggerText.trim())
-  assert.notEqual(triggerText.split('·', 1)[0].trim(), tool, 'Only the model belongs in the footer')
+  const [executor, ...model] = triggerText.split('·')
+  assert.equal(executor.trim(), tool, 'The footer must identify the selected executor')
+  assert.ok(model.join('').trim(), 'The footer must also identify the selected model')
 }
 
-async function dragToClaude(control, timeoutMs) {
+async function switchToClaude(control, timeoutMs) {
   const pickerBounds = async () => {
     const metrics = JSON.parse(
       await control.command(
         'getElementMetrics',
-        '[data-testid="model-selector-menu"], [data-testid="workbench-agent-tabs"]'
+        `${TASK_MODEL_MENU}, [data-testid="workbench-agent-tabs"]`
       )
     )
     assert.equal(metrics.length, 2)
@@ -366,64 +394,67 @@ async function dragToClaude(control, timeoutMs) {
       height,
     }))
   }
-  // The opening animation scales the panel, so measure once the scale reaches one.
-  const originalBounds = await waitFor(
+  // Flex rows can have fractional heights while clientHeight is rounded. Read the animated scale directly.
+  await waitFor(
     async () => {
-      const bounds = await pickerBounds()
-      const tabs = bounds[1]
-      return Math.abs(tabs.height - tabs.clientHeight) < 0.01 && bounds
+      const transform = await control.command('getComputedStyleValue', TASK_MODEL_MENU, {
+        value: 'transform',
+      })
+      return transform === 'none' || transform === 'matrix(1, 0, 0, 1, 0, 0)'
     },
-    'Agent tabs did not settle after opening the model picker',
+    'The executor list did not settle after opening the model picker',
     timeoutMs
   )
-  await control.command('drag', CODEX_TAB, { target: CLAUDE_TAB, timeoutMs })
-  await control.command('waitFor', `${CLAUDE_TAB}[data-checked]`, { visible: true, timeoutMs })
+  const originalBounds = await pickerBounds()
+  await control.command('clickWhenEnabled', CLAUDE_TOOL, { timeoutMs })
+  await control.command('waitFor', `${CLAUDE_TOOL}[aria-pressed="true"]`, {
+    visible: true,
+    timeoutMs,
+  })
   const currentBounds = await pickerBounds()
   for (const [i, bounds] of currentBounds.entries()) {
     assert.equal(bounds.clientHeight, originalBounds[i].clientHeight)
+    assert.equal(bounds.height, originalBounds[i].height)
     assert.ok(
       Math.abs(bounds.top - originalBounds[i].top) < 1 &&
         Math.abs(bounds.left - originalBounds[i].left) < 1,
-      'Agent switch moved the picker or its tabs'
+      'Switching executors moved the picker or its executor list'
     )
   }
 }
 
 async function selectClaudeRuntime(control, modelLabel, timeoutMs) {
-  await control.command(
-    'click',
-    `${ACTIVE_WORKSPACE_WORKBENCH_SELECTOR} [data-testid="workbench-harness-selector"]`
-  )
-  await control.command('clickWhenEnabled', CLAUDE_TAB, { timeoutMs })
-  await control.command(
-    'clickWhenEnabled',
-    `${ACTIVE_WORKSPACE_WORKBENCH_SELECTOR} [data-testid="workbench-harness-model-selector"]`,
-    { timeoutMs, visible: true }
-  )
+  await chooseTaskHarness(control, ACTIVE_WORKSPACE_WORKBENCH_SELECTOR, 'claude_code', timeoutMs)
   await selectClaudeModel(control, modelLabel, timeoutMs)
 }
 
 async function selectClaudeHandoff(control, timeoutMs, cancelWith) {
+  // Activating a background window during nativePress can dismiss the open popover.
+  if (cancelWith === 'keyboard') await control.command('focusMainWindow', 'body')
   await openTaskModelMenu(control, 'Codex', timeoutMs)
-  await dragToClaude(control, timeoutMs)
-  // Exercise each cancellation path once, keeping the drag geometry check at both widths.
-  if (cancelWith === 'wheel') {
-    await control.command('wheel', CLAUDE_TAB, {
-      value: JSON.stringify({ deltaX: -80 }),
-      timeoutMs,
-    })
+  await switchToClaude(control, timeoutMs)
+  // Cancel by keyboard and pointer, checking the picker geometry at both widths.
+  if (cancelWith === 'keyboard') {
+    await control.command('waitFor', CODEX_TOOL, { visible: true, enabled: true, timeoutMs })
+    await control.command('nativePress', CODEX_TOOL, { key: 'Enter', timeoutMs })
   } else {
-    await control.command('clickWhenEnabled', CODEX_TAB, { timeoutMs })
+    await control.command('clickWhenEnabled', CODEX_TOOL, { timeoutMs })
   }
-  await control.command('waitFor', `${CODEX_TAB}[data-checked]`, { visible: true, timeoutMs })
+  await control.command('waitFor', `${CODEX_TOOL}[aria-pressed="true"]`, {
+    visible: true,
+    timeoutMs,
+  })
   await control.command('waitFor', '[data-testid="pending-handoff-banner"]', {
     visible: false,
     timeoutMs,
   })
-  await control.command('clickWhenEnabled', CLAUDE_TAB, { timeoutMs })
-  await control.command('waitFor', `${CLAUDE_TAB}[data-checked]`, { visible: true, timeoutMs })
+  await control.command('clickWhenEnabled', CLAUDE_TOOL, { timeoutMs })
+  await control.command('waitFor', `${CLAUDE_TOOL}[aria-pressed="true"]`, {
+    visible: true,
+    timeoutMs,
+  })
   await selectClaudeModel(control, MODEL_LABEL, timeoutMs)
-  await control.command('waitFor', TASK_TOOL_TABS, { visible: false, timeoutMs })
+  await control.command('waitFor', TASK_TOOL_LIST, { visible: false, timeoutMs })
 }
 
 async function selectClaudeModel(control, modelLabel, timeoutMs) {
@@ -455,7 +486,7 @@ async function waitForCompletedReply(control, taskRow, text, timeoutMs) {
   await waitForTaskIdle(control, taskRow, timeoutMs)
 }
 
-async function sendNewClaudeTask(control, prompt, completion, runtimeTimeoutMs) {
+async function sendNewClaudeTask(control, prompt, completion, runtimeTimeoutMs, artifact) {
   const knownRows = new Set(
     JSON.parse(await control.command('snapshot', 'body')).testIds.filter(testId =>
       testId.startsWith('runtime-local-task-row-')
@@ -464,6 +495,19 @@ async function sendNewClaudeTask(control, prompt, completion, runtimeTimeoutMs) 
   await control.command('fill', COMPOSER_SELECTOR, { value: prompt })
   await control.command('press', COMPOSER_SELECTOR, { key: 'Enter' })
   const taskRow = await waitForNewTaskRow(control, knownRows, runtimeTimeoutMs)
+  const card = '[data-testid="request-user-input-card"]'
+  const allow = card + ' [data-testid="request-user-input-option-__mcp_approval-0"]:enabled'
+  await control.command(
+    'waitFor',
+    card + ' [data-testid="request-user-input-question-__mcp_approval"]',
+    {
+      visible: true,
+      text: `printf '${artifact.content}' > ${artifact.name}`,
+      timeoutMs: 20_000,
+    }
+  )
+  await assert.rejects(access(join(artifact.workspace, artifact.name)), { code: 'ENOENT' })
+  await control.command('clickWhenEnabled', allow)
   await waitForCompletedReply(control, taskRow, completion, runtimeTimeoutMs)
   return taskRow
 }
@@ -775,7 +819,8 @@ export async function createDesktopScenario(
           writeText(
             response,
             local ? 'claude-local-complete' : 'claude-remote-complete',
-            local ? LOCAL_INITIAL_COMPLETION : REMOTE_INITIAL_COMPLETION
+            local ? LOCAL_INITIAL_COMPLETION : REMOTE_INITIAL_COMPLETION,
+            local ? REASONING_MARKER : undefined
           )
         }
         return true
@@ -897,7 +942,25 @@ export async function createDesktopScenario(
         control,
         LOCAL_INITIAL_PROMPT,
         LOCAL_INITIAL_COMPLETION,
-        runtimeTimeoutMs
+        runtimeTimeoutMs,
+        { workspace: workspacePath, name: LOCAL_ARTIFACT, content: LOCAL_ARTIFACT_CONTENT }
+      )
+      const reply = await control.command(
+        'getText',
+        ACTIVE_WORKSPACE_WORKBENCH_SELECTOR + ' [data-testid="assistant-message-content"]'
+      )
+      assert.equal(reply.includes(REASONING_MARKER), false, 'Reasoning leaked into the reply')
+      assert.equal(
+        reply.split(LOCAL_INITIAL_COMPLETION).length,
+        2,
+        'Expected exactly one final answer'
+      )
+      assert.equal(
+        await control.command(
+          'getElementCount',
+          ACTIVE_WORKSPACE_WORKBENCH_SELECTOR + ' [data-testid="assistant-error-card"]'
+        ),
+        '0'
       )
       assert.equal(
         (await readFile(join(workspacePath, LOCAL_ARTIFACT), 'utf8')).trim(),
@@ -924,13 +987,13 @@ export async function createDesktopScenario(
       if (includeCodexComparison) {
         await waitForTaskIdle(control, localTaskRow, runtimeTimeoutMs)
         await openTaskModelMenu(control, 'Claude Code', uiTimeoutMs)
-        await control.command('clickWhenEnabled', CODEX_TAB, { timeoutMs: uiTimeoutMs })
-        await control.command('waitFor', `${CODEX_TAB}[data-checked]`, {
+        await control.command('clickWhenEnabled', CODEX_TOOL, { timeoutMs: uiTimeoutMs })
+        await control.command('waitFor', `${CODEX_TOOL}[aria-pressed="true"]`, {
           visible: true,
           timeoutMs: uiTimeoutMs,
         })
         await control.command('click', TASK_MODEL_BUTTON)
-        await control.command('waitFor', TASK_TOOL_TABS, { visible: false, timeoutMs: uiTimeoutMs })
+        await control.command('waitFor', TASK_TOOL_LIST, { visible: false, timeoutMs: uiTimeoutMs })
         await control.command('waitFor', '[data-testid="pending-handoff-banner"]', {
           timeoutMs: uiTimeoutMs,
           visible: true,
@@ -967,7 +1030,7 @@ export async function createDesktopScenario(
           value: JSON.stringify({ width: 760, height: 680 }),
         })
         try {
-          await selectClaudeHandoff(control, uiTimeoutMs, 'wheel')
+          await selectClaudeHandoff(control, uiTimeoutMs, 'keyboard')
         } finally {
           await control.command('setMainWindowSize', 'body', { value: originalSize })
         }
@@ -1099,7 +1162,7 @@ export async function createDesktopScenario(
           }
           await openTaskModelMenu(control, 'Claude Code', uiTimeoutMs)
           await control.command('click', TASK_MODEL_BUTTON)
-          await control.command('waitFor', TASK_TOOL_TABS, {
+          await control.command('waitFor', TASK_TOOL_LIST, {
             visible: false,
             timeoutMs: uiTimeoutMs,
           })
@@ -1133,11 +1196,12 @@ export async function createDesktopScenario(
           true,
           'The remote fixture must advertise usable Claude Code'
         )
-        const selector = `${ACTIVE_WORKSPACE_WORKBENCH_SELECTOR} [data-testid="workbench-harness-selector"]`
         let displayedTool = ''
         await waitFor(
           async () => {
-            displayedTool = (await control.command('getText', selector)).trim()
+            displayedTool = (await control.command('getText', TASK_MODEL_BUTTON))
+              .split('·', 1)[0]
+              .trim()
             return displayedTool !== '' && displayedTool !== 'Codex'
           },
           'The remote conversation must not preselect unavailable Codex',
@@ -1153,7 +1217,8 @@ export async function createDesktopScenario(
         control,
         REMOTE_INITIAL_PROMPT,
         REMOTE_INITIAL_COMPLETION,
-        runtimeTimeoutMs
+        runtimeTimeoutMs,
+        { workspace: remoteWorkspacePath, name: REMOTE_ARTIFACT, content: REMOTE_ARTIFACT_CONTENT }
       )
       await captureScreenshot(control, 'claude-runtime-remote-completed.png')
       assert.equal(

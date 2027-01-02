@@ -23,24 +23,18 @@ jest.mock('@/features/feed/contexts/subscriptionContext', () => ({
   }),
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({
-    t: (key: string) => {
-      const translations: Record<string, string> = {
-        automation_hint:
-          'Create scheduled tasks, event-triggered tasks, or automation subscriptions for agents to run on plan.',
-        'tabs.all': 'All',
-        discover: 'Discover',
-        'market.tab': 'Market',
-        'tabs.mine': 'Mine',
-        'feed.show_silent': 'Show silent executions',
-        'feed.silent_executions': 'Silent executions',
-      }
-
-      return translations[key] ?? key
-    },
-  }),
-}))
+jest.mock('@/hooks/useTranslation', () =>
+  jest.requireActual('@/test/translations').translatedLabels({
+    automation_hint:
+      'Create scheduled tasks, event-triggered tasks, or automation subscriptions for agents to run on plan.',
+    'tabs.all': 'All',
+    discover: 'Discover',
+    'market.tab': 'Market',
+    'tabs.mine': 'Mine',
+    'feed.show_silent': 'Show silent executions',
+    'feed.silent_executions': 'Silent executions',
+  })
+)
 
 describe('SubscriptionPage automation hint', () => {
   test('explains that automation can create scheduled tasks', () => {

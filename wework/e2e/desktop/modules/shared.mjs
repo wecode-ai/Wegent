@@ -1558,6 +1558,46 @@ async function hasExpectedModelOption(control, menu, targetOptionIds, expectedPr
   return Boolean(await visibleModelOptionId(control, targetOptionIds, expectedProviderId))
 }
 
+async function openSelectedToolModels(control, menu) {
+  // A single-column picker shows tools first. Open the current tool without changing providers.
+  if (
+    menu.testIds.includes('workbench-agent-tabs') &&
+    !menu.testIds.includes('workbench-agent-models')
+  ) {
+    const ready = { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+    await control.command(
+      'clickWhenEnabled',
+      '[data-testid="model-selector-menu"] [data-testid="workbench-agent-tabs"] [aria-pressed="true"]',
+      ready
+    )
+    await control.command('waitFor', '[data-testid="workbench-agent-models"]', ready)
+    menu = JSON.parse(await control.command('snapshot', 'body'))
+  }
+  return menu
+}
+
+async function openTaskReasoning(control, trigger = '[data-testid="model-selector-button"]') {
+  await control.command('clickWhenEnabled', trigger, {
+    stableMs: 100,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+    visible: true,
+  })
+  await control.command('waitFor', '[data-testid="model-selector-menu"]', {
+    visible: true,
+    timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+  })
+  const menu = await openSelectedToolModels(
+    control,
+    JSON.parse(await control.command('snapshot', '[data-testid="model-selector-menu"]'))
+  )
+  if (menu.testIds.includes('workbench-harness-selector')) {
+    const checked = '[data-testid="workbench-agent-models"] [role="radio"][aria-checked="true"]'
+    const ready = { visible: true, timeoutMs: DEFAULT_STEP_TIMEOUT_MS }
+    await control.command('scrollIntoView', checked, ready)
+    await control.command('clickWhenEnabled', checked, ready)
+  }
+}
+
 async function ensureModelOptionVisible(
   control,
   modelIds,
@@ -1595,6 +1635,7 @@ async function ensureModelOptionVisible(
     }
     await new Promise(resolvePromise => setTimeout(resolvePromise, 150))
     menu = JSON.parse(await control.command('snapshot', 'body'))
+    menu = await openSelectedToolModels(control, menu)
     if (await hasExpectedModelOption(control, menu, targetOptionIds, expectedProviderId))
       return menu
     if (await revealGroupedModelOption(control, targetOptionIds, expectedProviderId)) {
@@ -1774,6 +1815,15 @@ async function selectE2EModel(
       }
     )
   } else if (selectionSnapshot.testIds.includes('model-selector-menu')) {
+    if (
+      selectionSnapshot.testIds.includes('workbench-harness-selector') &&
+      selectionSnapshot.testIds.includes('model-advanced-toggle')
+    ) {
+      await control.command('clickWhenEnabled', '[data-testid="model-advanced-toggle"]', {
+        visible: true,
+        timeoutMs: DEFAULT_STEP_TIMEOUT_MS,
+      })
+    }
     await waitForE2EModelOptionSelected(control, targetSelector)
     await verifyModelPickerEscape(control, '[data-model-selector-layer="true"]', 'press', () =>
       waitForSnapshot(
@@ -2278,6 +2328,7 @@ export {
   ensureModelOptionVisible,
   confirmLocalProjectName,
   createSingleRootLocalProject,
+  openTaskReasoning,
   selectE2EModel,
   waitForE2EModelLabel,
 }

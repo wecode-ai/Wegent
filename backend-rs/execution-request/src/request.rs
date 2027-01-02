@@ -18,6 +18,7 @@
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 use std::collections::HashSet;
+use wegent_protocol::JsonFields;
 
 use crate::RequestServices;
 use wegent_http_compat::FastApiError;
@@ -173,15 +174,9 @@ async fn with_web_runtime_guidance(
         }
         None => None,
     };
-    let workspace_source = project_workspace
-        .get("workspace_source")
-        .and_then(Value::as_str);
-    let workspace_path = project_workspace
-        .get("project_workspace_path")
-        .and_then(Value::as_str);
-    let execution_target_type = project_workspace
-        .get("execution_target_type")
-        .and_then(Value::as_str);
+    let workspace_source = project_workspace.get_str("workspace_source");
+    let workspace_path = project_workspace.get_str("project_workspace_path");
+    let execution_target_type = project_workspace.get_str("execution_target_type");
     web_runtime_guidance_text(
         shell_type,
         device_type.as_deref(),
@@ -327,8 +322,7 @@ fn base_system_prompt(chain: &[GhostNode], team_member_prompt: Option<&str>) -> 
         .last()
         .map(|node| {
             node.spec
-                .get("systemPrompt")
-                .and_then(Value::as_str)
+                .get_str("systemPrompt")
                 .unwrap_or_default()
                 .trim()
                 .to_string()
@@ -364,15 +358,9 @@ fn task_mode(task_json: &Value) -> String {
         .and_then(|metadata| metadata.get("labels"))
         .and_then(|labels| {
             labels
-                .get("taskType")
-                .and_then(Value::as_str)
+                .get_str("taskType")
                 .filter(|value| !value.is_empty())
-                .or_else(|| {
-                    labels
-                        .get("type")
-                        .and_then(Value::as_str)
-                        .filter(|value| !value.is_empty())
-                })
+                .or_else(|| labels.get_str("type").filter(|value| !value.is_empty()))
         })
         .unwrap_or("chat")
         .to_string()
@@ -420,8 +408,7 @@ pub async fn build_execution_request(
     if generation.is_some()
         && super::model_config::media_model_type(&request.model_config["modelType"]).is_none()
     {
-        return Err(FastApiError::detail(
-            brz_http_server::StatusCode::BAD_REQUEST,
+        return Err(FastApiError::bad_request(
             "Generation options are only supported for image or video models",
         ));
     }
@@ -668,11 +655,8 @@ async fn resolve_shell_type(
     let Some(shell_ref) = shell_ref else {
         return Ok(("Chat".to_string(), None));
     };
-    let name = shell_ref.get("name").and_then(Value::as_str).unwrap_or("");
-    let namespace = shell_ref
-        .get("namespace")
-        .and_then(Value::as_str)
-        .unwrap_or("default");
+    let name = shell_ref.get_str("name").unwrap_or("");
+    let namespace = shell_ref.get_str("namespace").unwrap_or("default");
     // `_resolve_shell_info(bot, team.user_id)` is keyed by the *team's* owner,
     // not the caller (`request_builder.py:2193,2228`), so the owner/search
     // order follows the bot's owning namespace.
@@ -687,10 +671,9 @@ async fn resolve_shell_type(
     .await
     .map_err(dependency)?
     .ok_or_else(|| {
-        FastApiError::detail(
-            brz_http_server::StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Shell reference '{namespace}/{name}' is unavailable"),
-        )
+        FastApiError::internal_server_error(format!(
+            "Shell reference '{namespace}/{name}' is unavailable"
+        ))
     })?;
     Ok(shell_info(&shell.json.0))
 }

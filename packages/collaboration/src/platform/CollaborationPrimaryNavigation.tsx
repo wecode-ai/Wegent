@@ -18,6 +18,7 @@ import { useId, useMemo, useState } from 'react'
 import { ProjectWorkbenchContext } from '../project-shell/ProjectShell'
 import { Button } from '../markdown/Button'
 import { isMyWorkView } from './MyWorkControls'
+import { useCollaborationLink } from './CollaborationPageNavigation'
 import type { PlatformMessages } from './platformMessages'
 import type {
   CollaborationDomain,
@@ -101,6 +102,7 @@ function NavigationLink({
   icon: typeof Bot
 }) {
   const active = currentRootView(host.location)
+  const link = useCollaborationLink()
   const selected = view === 'home' ? isMyWorkView(active) : active === view
   return (
     <Button
@@ -109,7 +111,7 @@ function NavigationLink({
       className={selected ? 'active' : undefined}
       aria-current={selected ? 'page' : undefined}
       data-testid={`collaboration-primary-${view}`}
-      onClick={() => host.navigate(rootLocation(domain, view))}
+      {...link(() => rootLocation(domain, view), label, host.navigate)}
     >
       <Icon aria-hidden="true" />
       <span className="truncate">{label}</span>

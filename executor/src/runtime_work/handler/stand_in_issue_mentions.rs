@@ -96,8 +96,7 @@ impl RuntimeWorkRpcHandler {
                     != super::runtime_owner::connection_owner_key(&inbox.connection)
             })
         {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "The connected account changed",
             ));
         }
@@ -224,13 +223,13 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), AppIpcError> {
         let project = payload["projectId"]
             .as_str()
-            .ok_or_else(|| AppIpcError::new("bad_request", "Mention project is missing"))?;
+            .ok_or_else(|| AppIpcError::bad_request("Mention project is missing"))?;
         let issue_id = payload["itemId"]
             .as_str()
-            .ok_or_else(|| AppIpcError::new("bad_request", "Mention Issue is missing"))?;
+            .ok_or_else(|| AppIpcError::bad_request("Mention Issue is missing"))?;
         let user = payload["recipientUserId"]
             .as_i64()
-            .ok_or_else(|| AppIpcError::new("bad_request", "Mention owner is missing"))?;
+            .ok_or_else(|| AppIpcError::bad_request("Mention owner is missing"))?;
         let origin = json!({"cloudProjectId":project,"loopItemId":issue_id,"triggerCommentId":payload["commentId"],"userId":user});
         let comment = self.read_stand_in_issue_mention(&origin).await?;
         let exact = if comment["generation_source"]
@@ -284,8 +283,7 @@ impl RuntimeWorkRpcHandler {
             )
             .await?;
         if issue["cloud_project_id"] != project {
-            return Err(AppIpcError::new(
-                "permission_denied",
+            return Err(AppIpcError::permission_denied(
                 "Mention project does not match",
             ));
         }

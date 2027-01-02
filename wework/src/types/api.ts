@@ -1517,6 +1517,7 @@ export interface UnifiedModelListResponse {
     label: string
     runtime: 'codex' | 'claude_code' | 'acp'
     available?: boolean
+    installed?: boolean
     managed_model_available?: boolean
     use_for_new_chats?: boolean
     error?: string

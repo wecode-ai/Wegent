@@ -105,6 +105,7 @@ export type ArchiveRuntimeTaskResult = {
 }
 
 export type RefreshWorkLists = (options?: {
+  priority?: 'foreground'
   onRuntimeWorkRefreshed?: () => void
   syncCloud?: boolean
   refreshDevices?: boolean | { unlessOnline: string }
@@ -145,6 +146,7 @@ export interface SendCurrentInputOptions {
   runtimeExecutablePath?: string
   runtimePermissionMode?: 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions'
   modelSelection?: ModelSelectionConfig | null
+  nativeModelOptions?: ModelOptions
   additionalSkills?: SkillRef[]
   clientUserMessageId?: string
   optimisticUserMessage?: WorkbenchMessage & { role: 'user' }

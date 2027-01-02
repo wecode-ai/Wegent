@@ -4,36 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-/* Auto-resize textarea styles for chat input */
-.auto-resize-textarea {
-  min-height: 72px; /* Default height for about 3 lines */
-  max-height: 144px; /* Maximum height for about 6 lines (double the original) */
-  overflow-y: auto;
-  resize: none;
-  transition: height 0.2s ease;
-}
-
-/* Bot selector styles */
-.bot-selector-container {
-  position: relative;
-  margin-bottom: 8px;
-}
-
-/* Search icon slide animation */
-@keyframes slide-horizontal {
-  0%,
-  100% {
-    transform: translateX(0);
-  }
-  50% {
-    transform: translateX(4px);
-  }
-}
-
-.animate-slide {
-  animation: slide-horizontal 1.5s ease-in-out infinite;
-}
-
 .wmde-markdown,
 .markdown-content,
 .enhanced-markdown,

@@ -35,7 +35,7 @@ export function CollaborationParentLink({
         type="button"
         variant="ghost"
         size="sm"
-        className="-ml-1.5 min-w-0 gap-1.5 px-1.5 font-normal text-text-secondary"
+        className="-ml-1.5 min-w-11 gap-1.5 md:min-w-0 px-1.5 font-normal text-text-secondary"
         data-testid={testId}
         onClick={onBack}
         disabled={disabled}

@@ -43,7 +43,7 @@ export type {
 
 // Admin User Types
 export type UserRole = 'admin' | 'user'
-export type AuthSource = 'password' | 'oidc' | 'unknown'
+export type AuthSource = import('@/types/api').AuthSource
 
 export interface AdminUser {
   id: number
@@ -80,10 +80,6 @@ export interface PasswordResetRequest {
   new_password: string
 }
 
-export interface RoleUpdateRequest {
-  role: UserRole
-}
-
 // Public Model Types
 export interface AdminPublicModel {
   id: number
@@ -117,15 +113,6 @@ export interface AdminPublicModelUpdate {
   is_active?: boolean
   is_visible?: boolean
   is_advanced?: boolean
-}
-
-// System Stats Types
-export interface SystemStats {
-  total_users: number
-  active_users: number
-  admin_count: number
-  total_tasks: number
-  total_public_models: number
 }
 
 export interface TaskRunFailureReason {
@@ -611,15 +598,7 @@ export interface AdminMarketplaceSmartAppListResponse {
 }
 
 // Public Bot Types
-export interface AdminPublicBot {
-  id: number
-  name: string
-  namespace: string
-  display_name: string | null
-  json: Record<string, unknown>
-  is_active: boolean
-  created_at: string
-  updated_at: string
+export interface AdminPublicBot extends AdminPublicConfig {
   ghost_name: string | null
   shell_name: string | null
   model_name: string | null
@@ -660,86 +639,35 @@ export interface AdminPublicBotCreate {
   default_knowledge_base_refs?: { id: number; name: string }[]
 }
 
-export interface AdminPublicBotUpdate {
-  name?: string
-  namespace?: string
-  json?: Record<string, unknown> // Raw JSON mode (optional)
-  is_active?: boolean
-  // Form data mode fields (used when json is not provided)
-  shell_name?: string
-  system_prompt?: string
-  mcp_servers?: Record<string, unknown>
-  skills?: string[]
-  skill_refs?: Record<string, SkillRefMeta>
-  preload_skills?: string[]
-  preload_skill_refs?: Record<string, SkillRefMeta>
-  agent_config?: Record<string, unknown>
-  secondary_model_name?: string | null
-  secondary_model_namespace?: string
-  default_knowledge_base_refs?: { id: number; name: string }[]
-}
+export type AdminPublicBotUpdate = Partial<AdminPublicBotCreate> & { is_active?: boolean }
 
-// Public Ghost Types
-export interface AdminPublicGhost {
+// Public configuration resources
+export interface AdminPublicConfig {
   id: number
   name: string
   namespace: string
   display_name: string | null
+  json: Record<string, unknown>
+  is_active: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface AdminPublicGhost extends AdminPublicConfig {
   description: string | null
-  json: Record<string, unknown>
-  is_active: boolean
-  created_at: string
-  updated_at: string
 }
 
-export interface AdminPublicGhostListResponse {
-  total: number
-  items: AdminPublicGhost[]
-}
-
-export interface AdminPublicGhostCreate {
-  name: string
-  namespace?: string
-  json: Record<string, unknown>
-}
-
-export interface AdminPublicGhostUpdate {
-  name?: string
-  namespace?: string
-  json?: Record<string, unknown>
-  is_active?: boolean
-}
-
-// Public Shell Types
-export interface AdminPublicShell {
-  id: number
-  name: string
-  namespace: string
-  display_name: string | null
+export interface AdminPublicShell extends AdminPublicConfig {
   shell_type: string | null
-  json: Record<string, unknown>
-  is_active: boolean
-  created_at: string
-  updated_at: string
 }
 
-export interface AdminPublicShellListResponse {
-  total: number
-  items: AdminPublicShell[]
-}
-
-export interface AdminPublicShellCreate {
+export interface PublicConfigCreate {
   name: string
   namespace?: string
   json: Record<string, unknown>
 }
 
-export interface AdminPublicShellUpdate {
-  name?: string
-  namespace?: string
-  json?: Record<string, unknown>
-  is_active?: boolean
-}
+export type PublicConfigUpdate = Partial<PublicConfigCreate> & { is_active?: boolean }
 
 // IM Channel Types
 export type IMChannelType = 'dingtalk' | 'feishu' | 'wechat' | 'telegram' | 'discord' | 'weibo'
@@ -991,13 +919,6 @@ export const adminApis = {
   },
 
   /**
-   * Get user by ID
-   */
-  async getUserById(userId: number): Promise<AdminUser> {
-    return apiClient.get(`/admin/users/${userId}`)
-  },
-
-  /**
    * Create a new user
    */
   async createUser(userData: AdminUserCreate): Promise<AdminUser> {
@@ -1032,13 +953,6 @@ export const adminApis = {
     return apiClient.post(`/admin/users/${userId}/toggle-status`)
   },
 
-  /**
-   * Update user role
-   */
-  async updateUserRole(userId: number, data: RoleUpdateRequest): Promise<AdminUser> {
-    return apiClient.put(`/admin/users/${userId}/role`, data)
-  },
-
   // ==================== Public Model Management ====================
 
   /**
@@ -1047,7 +961,8 @@ export const adminApis = {
   async getPublicModels(
     page: number = 1,
     limit: number = 20,
-    search?: string
+    search?: string,
+    signal?: AbortSignal
   ): Promise<AdminPublicModelListResponse> {
     const params = new URLSearchParams()
     params.append('page', String(page))
@@ -1055,7 +970,7 @@ export const adminApis = {
     if (search) {
       params.append('search', search)
     }
-    return apiClient.get(`/admin/public-models?${params.toString()}`)
+    return apiClient.get(`/admin/public-models?${params.toString()}`, { signal })
   },
 
   /**
@@ -1080,15 +995,6 @@ export const adminApis = {
    */
   async deletePublicModel(modelId: number): Promise<void> {
     return apiClient.delete(`/admin/public-models/${modelId}`)
-  },
-
-  // ==================== System Stats ====================
-
-  /**
-   * Get system statistics
-   */
-  async getSystemStats(): Promise<SystemStats> {
-    return apiClient.get('/admin/stats')
   },
 
   /**
@@ -1459,8 +1365,12 @@ export const adminApis = {
   /**
    * Get list of all public bots with pagination
    */
-  async getPublicBots(page: number = 1, limit: number = 20): Promise<AdminPublicBotListResponse> {
-    return apiClient.get(`/admin/public-bots?page=${page}&limit=${limit}`)
+  async getPublicBots(
+    page: number = 1,
+    limit: number = 20,
+    signal?: AbortSignal
+  ): Promise<AdminPublicBotListResponse> {
+    return apiClient.get(`/admin/public-bots?page=${page}&limit=${limit}`, { signal })
   },
 
   /**
@@ -1491,15 +1401,16 @@ export const adminApis = {
    */
   async getPublicGhosts(
     page: number = 1,
-    limit: number = 20
-  ): Promise<AdminPublicGhostListResponse> {
-    return apiClient.get(`/admin/public-ghosts?page=${page}&limit=${limit}`)
+    limit: number = 20,
+    signal?: AbortSignal
+  ): Promise<{ total: number; items: AdminPublicGhost[] }> {
+    return apiClient.get(`/admin/public-ghosts?page=${page}&limit=${limit}`, { signal })
   },
 
   /**
    * Create a new public ghost
    */
-  async createPublicGhost(ghostData: AdminPublicGhostCreate): Promise<AdminPublicGhost> {
+  async createPublicGhost(ghostData: PublicConfigCreate): Promise<AdminPublicGhost> {
     return apiClient.post('/admin/public-ghosts', ghostData)
   },
 
@@ -1508,7 +1419,7 @@ export const adminApis = {
    */
   async updatePublicGhost(
     ghostId: number,
-    ghostData: AdminPublicGhostUpdate
+    ghostData: PublicConfigUpdate
   ): Promise<AdminPublicGhost> {
     return apiClient.put(`/admin/public-ghosts/${ghostId}`, ghostData)
   },
@@ -1527,15 +1438,16 @@ export const adminApis = {
    */
   async getPublicShells(
     page: number = 1,
-    limit: number = 20
-  ): Promise<AdminPublicShellListResponse> {
-    return apiClient.get(`/admin/public-shells?page=${page}&limit=${limit}`)
+    limit: number = 20,
+    signal?: AbortSignal
+  ): Promise<{ total: number; items: AdminPublicShell[] }> {
+    return apiClient.get(`/admin/public-shells?page=${page}&limit=${limit}`, { signal })
   },
 
   /**
    * Create a new public shell
    */
-  async createPublicShell(shellData: AdminPublicShellCreate): Promise<AdminPublicShell> {
+  async createPublicShell(shellData: PublicConfigCreate): Promise<AdminPublicShell> {
     return apiClient.post('/admin/public-shells', shellData)
   },
 
@@ -1544,7 +1456,7 @@ export const adminApis = {
    */
   async updatePublicShell(
     shellId: number,
-    shellData: AdminPublicShellUpdate
+    shellData: PublicConfigUpdate
   ): Promise<AdminPublicShell> {
     return apiClient.put(`/admin/public-shells/${shellId}`, shellData)
   },
@@ -1582,13 +1494,6 @@ export const adminApis = {
       params.append('channel_type', channelType)
     }
     return apiClient.get(`/admin/im-channels?${params.toString()}`)
-  },
-
-  /**
-   * Get a specific IM channel by ID
-   */
-  async getIMChannel(channelId: number): Promise<IMChannel> {
-    return apiClient.get(`/admin/im-channels/${channelId}`)
   },
 
   /**

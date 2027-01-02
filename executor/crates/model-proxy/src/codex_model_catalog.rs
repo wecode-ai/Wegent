@@ -28,6 +28,7 @@ use std::{
 };
 use tokio::{process::Command, sync::Mutex};
 use toml_edit::DocumentMut;
+use wegent_protocol::JsonFields;
 
 mod bundled;
 mod snapshot;
@@ -147,8 +148,7 @@ pub async fn handle(Query(query): Query<ModelsQuery>) -> Response {
     apply_catalog_overrides(&mut catalog, &read_catalog_overrides());
     append_catalog_vision_sidecars(&mut catalog);
     let model_count = catalog
-        .get("models")
-        .and_then(Value::as_array)
+        .get_array("models")
         .map(Vec::len)
         .unwrap_or_default();
     log_executor_event(
@@ -171,17 +171,14 @@ pub fn model_context_window(slug: &str) -> Option<i64> {
     }
     let mut model = base_models()
         .into_iter()
-        .find(|model| model.get("slug").and_then(Value::as_str) == Some(slug))?;
+        .find(|model| model.get_str("slug") == Some(slug))?;
     if let Some(catalog_override) = read_catalog_overrides()
         .into_iter()
         .find(|entry| entry.slug == slug)
     {
         apply_override_fields(&mut model, &catalog_override.fields);
     }
-    model
-        .get("context_window")
-        .and_then(Value::as_i64)
-        .filter(|value| *value > 0)
+    model.get_i64("context_window").filter(|value| *value > 0)
 }
 
 pub fn vision_sidecar_catalog_model_id(base_model_id: &str) -> String {
@@ -220,15 +217,14 @@ fn catalog_inputs_revision_with_overrides(
 pub fn custom_model_slugs() -> Vec<String> {
     read_custom_models()
         .into_iter()
-        .filter_map(|entry| entry.get("slug").and_then(Value::as_str).map(str::to_owned))
+        .filter_map(|entry| entry.get_str("slug").map(str::to_owned))
         .collect()
 }
 
 pub async fn read_model_overrides(slugs: &[String]) -> Result<Value, String> {
     let baseline_catalog = load_baseline_catalog(None).await?;
     let baseline_models = baseline_catalog
-        .get("models")
-        .and_then(Value::as_array)
+        .get_array("models")
         .ok_or_else(|| "model catalog must contain a models array".to_owned())?;
     let overrides = read_catalog_overrides_from(&catalog_overrides_path())?;
     let requested = slugs
@@ -265,12 +261,11 @@ pub async fn write_model_override(slug: &str, entry: &Value) -> Result<bool, Str
     }
     let baseline_catalog = load_baseline_catalog(None).await?;
     let baseline = baseline_catalog
-        .get("models")
-        .and_then(Value::as_array)
+        .get_array("models")
         .and_then(|models| {
             models
                 .iter()
-                .find(|model| model.get("slug").and_then(Value::as_str) == Some(slug))
+                .find(|model| model.get_str("slug") == Some(slug))
         })
         .cloned()
         .ok_or_else(|| format!("model catalog entry `{slug}` is not available"))?;
@@ -336,8 +331,7 @@ fn validate_custom_model(entry: &Value) -> Result<(), String> {
         .as_object()
         .ok_or_else(|| "custom model catalog entry must be an object".to_owned())?;
     let slug = object
-        .get("slug")
-        .and_then(Value::as_str)
+        .get_str("slug")
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "custom model catalog entry requires a slug".to_owned())?;
@@ -364,7 +358,7 @@ fn catalog_override_fields(
     let object = entry
         .as_object()
         .ok_or_else(|| "model catalog override entry must be an object".to_owned())?;
-    if object.get("slug").and_then(Value::as_str) != Some(slug) {
+    if object.get_str("slug") != Some(slug) {
         return Err("model catalog override cannot change the slug".to_owned());
     }
     let baseline_object = baseline
@@ -404,13 +398,8 @@ fn read_custom_models() -> Vec<Value> {
 
 fn normalize_compatibility_fields(mut entry: Value) -> Value {
     let supports_reasoning_summaries = entry
-        .get("supports_reasoning_summary_parameter")
-        .and_then(Value::as_bool)
-        .or_else(|| {
-            entry
-                .get("supports_reasoning_summaries")
-                .and_then(Value::as_bool)
-        })
+        .get_bool("supports_reasoning_summary_parameter")
+        .or_else(|| entry.get_bool("supports_reasoning_summaries"))
         .unwrap_or(true);
     entry["supports_reasoning_summaries"] = Value::Bool(supports_reasoning_summaries);
     entry["supports_reasoning_summary_parameter"] = Value::Bool(supports_reasoning_summaries);
@@ -494,18 +483,12 @@ fn catalog_entry_from_resource(group: &str, model: &Value) -> Value {
         .as_object()
         .unwrap_or_else(|| panic!("{group} catalog model is an object"));
     let slug = source
-        .get("slug")
-        .and_then(Value::as_str)
+        .get_str("slug")
         .unwrap_or_else(|| panic!("{group} catalog model has a slug"));
     let display_name = source
-        .get("display_name")
-        .and_then(Value::as_str)
+        .get_str("display_name")
         .unwrap_or_else(|| panic!("{group} catalog model has a display name"));
-    let mut entry = model_entry(
-        slug,
-        display_name,
-        source.get("apply_patch_tool_type").and_then(Value::as_str),
-    );
+    let mut entry = model_entry(slug, display_name, source.get_str("apply_patch_tool_type"));
     for (key, value) in source {
         if !matches!(
             key.as_str(),
@@ -531,7 +514,9 @@ async fn upstream_catalog(client_version: Option<&str>) -> Result<Option<Value>,
     }) {
         return Ok(Some(entry.catalog.clone()));
     }
-    let mut request = reqwest::Client::new()
+    static CATALOG_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    let mut request = CATALOG_HTTP_CLIENT
+        .get_or_init(reqwest::Client::new)
         .get(format!("{upstream_id}/models"))
         .timeout(Duration::from_secs(5))
         .bearer_auth(api_key);
@@ -758,13 +743,11 @@ async fn export_bundled_catalog(binary: &Path, home: &Path) -> Result<Value, Str
 
 fn validate_catalog(catalog: &Value) -> Result<(), String> {
     let models = catalog
-        .get("models")
-        .and_then(Value::as_array)
+        .get_array("models")
         .ok_or_else(|| "Codex model catalog must contain a models array".to_owned())?;
     if models.iter().any(|model| {
         !model
-            .get("slug")
-            .and_then(Value::as_str)
+            .get_str("slug")
             .is_some_and(|slug| !slug.trim().is_empty())
     }) {
         return Err("Codex model catalog entries must contain a nonempty string slug".to_owned());
@@ -880,7 +863,7 @@ fn apply_catalog_overrides(catalog: &mut Value, overrides: &[CatalogOverride]) {
         return;
     };
     for model in models {
-        let Some(slug) = model.get("slug").and_then(Value::as_str) else {
+        let Some(slug) = model.get_str("slug") else {
             continue;
         };
         if let Some(catalog_override) = overrides.iter().find(|entry| entry.slug == slug) {
@@ -917,7 +900,7 @@ fn append_catalog_vision_sidecars(catalog: &mut Value) {
 fn append_vision_sidecar_models(models: &mut Vec<Value>) {
     let existing_slugs = models
         .iter()
-        .filter_map(|model| model.get("slug").and_then(Value::as_str))
+        .filter_map(|model| model.get_str("slug"))
         .map(str::to_owned)
         .collect::<std::collections::HashSet<_>>();
     let variants = models
@@ -925,8 +908,7 @@ fn append_vision_sidecar_models(models: &mut Vec<Value>) {
         .filter_map(vision_sidecar_catalog_model)
         .filter(|model| {
             model
-                .get("slug")
-                .and_then(Value::as_str)
+                .get_str("slug")
                 .is_some_and(|slug| !existing_slugs.contains(slug))
         })
         .collect::<Vec<_>>();
@@ -939,13 +921,9 @@ fn vision_sidecar_catalog_model(base: &Value) -> Option<Value> {
         return None;
     }
     let mut model = base.clone();
-    let display_name = base
-        .get("display_name")
-        .and_then(Value::as_str)
-        .unwrap_or(slug);
+    let display_name = base.get_str("display_name").unwrap_or(slug);
     let mut input_modalities = base
-        .get("input_modalities")
-        .and_then(Value::as_array)
+        .get_array("input_modalities")
         .cloned()
         .unwrap_or_else(|| vec![Value::String("text".to_owned())]);
     if !input_modalities.iter().any(|modality| modality == "text") {

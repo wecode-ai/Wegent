@@ -612,15 +612,32 @@ async fn verify(mysql: MysqlService) {
     );
     let message_ids = discussion_ids(&mysql, "", &private.id).await;
     assert_eq!(message_ids, [posted["id"].as_str().unwrap()]);
-    let independent_count = |id| {
+    let independent_count = |id, assigned_after_ms| {
         assignment_count::assignment_count(
             &state.mysql,
             user(id),
-            Query(assignment_count::CountQuery { unlinked: true }),
+            Query(assignment_count::CountQuery {
+                unlinked: true,
+                assigned_after_ms,
+            }),
         )
     };
-    assert_eq!(independent_count(8).await.unwrap()["unlinked_count"], 1);
-    assert_eq!(independent_count(7).await.unwrap()["unlinked_count"], 0);
+    let assigned_ms =
+        chrono::DateTime::parse_from_rfc3339(invited.metadata.0.assigned_at.as_deref().unwrap())
+            .unwrap()
+            .timestamp_millis();
+    for after in [None, Some(assigned_ms - 1)] {
+        assert_eq!(
+            independent_count(8, after).await.unwrap(),
+            json!({"unlinked_count": 1, "latest_assigned_ms": assigned_ms})
+        );
+    }
+    for (id, after) in [(7, None), (8, Some(assigned_ms))] {
+        assert_eq!(
+            independent_count(id, after).await.unwrap(),
+            json!({"unlinked_count": 0, "latest_assigned_ms": null})
+        );
+    }
     let assignment = invited.metadata.0.assignment_id.as_deref().unwrap();
     let device = verify_assistant_reservation(&state, &private.id, assignment).await;
     let current = get_issue(&state.mysql, user(7), &private.id).await.unwrap();
@@ -669,7 +686,10 @@ async fn verify(mysql: MysqlService) {
     assert_eq!(revoked.version, current.version + 1);
     assert_eq!(revoked.title, current.title);
     assert!(revoked.assignee_id.is_none());
-    assert_eq!(independent_count(8).await.unwrap()["unlinked_count"], 0);
+    assert_eq!(
+        independent_count(8, None).await.unwrap()["unlinked_count"],
+        0
+    );
     assert!(collaborators(&mysql, &private.id).await.is_empty());
     assert!(active_assignment_ids(&mysql, &private.id).await.is_empty());
     let reserved: (i64,) = mysql
@@ -982,7 +1002,7 @@ async fn verify(mysql: MysqlService) {
             &mut query,
             "1001",
             Some("another-issue"),
-            Some(&migrated[1]),
+            Some(std::slice::from_ref(&migrated[1])),
             HistoryPage::Latest { limit: 1 },
         )
         .await
@@ -1753,6 +1773,19 @@ async fn verify_project_collaborator_removal(state: &AppState) {
             .iter()
             .any(|issue| issue["id"] == "project-guest-issue")
     );
+    // A replica may still hold the previous project and its manual invitation.
+    for (parent, expected) in [("1001", true), ("1002", false)] {
+        let allowed =
+            wegent_project_coordination::loop_tasks::issue_invitation::permits_read_in_project(
+                mysql,
+                "project-guest-issue",
+                parent,
+                8,
+            )
+            .await
+            .unwrap();
+        assert_eq!(allowed, expected, "primary project {parent}");
+    }
     // A provider assignee snapshot must not replace an explicit invitation.
     for provider in ["gitlab", "github", "dingtalk_aitable"] {
         mysql.execute("UPDATE loop_items SET metadata=JSON_SET(metadata,'$.task_provider',?) WHERE id='1001'", (provider,)).await.unwrap();

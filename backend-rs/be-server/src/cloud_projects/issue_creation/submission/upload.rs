@@ -7,7 +7,7 @@ use wegent_project_coordination::{
 };
 
 pub(super) fn lost() -> FastApiError {
-    FastApiError::detail(StatusCode::SERVICE_UNAVAILABLE, "Upload claim expired")
+    FastApiError::service_unavailable("Upload claim expired")
 }
 
 async fn renew(state: &Feedback<'_>, receipt: &Receipt) -> Result<(), FastApiError> {
@@ -45,8 +45,7 @@ async fn stage(
     let max = bundle_limit();
     let name = format!("wework-feedback-{}.zip", form.report_id);
     if file.bytes.len() > max {
-        return Err(FastApiError::detail(
-            StatusCode::PAYLOAD_TOO_LARGE,
+        return Err(FastApiError::payload_too_large(
             "Feedback bundle is too large",
         ));
     }

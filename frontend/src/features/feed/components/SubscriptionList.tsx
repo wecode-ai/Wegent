@@ -46,16 +46,8 @@ import {
 } from '@/components/ui/dropdown'
 import { Switch } from '@/components/ui/switch'
 import { Badge } from '@/components/ui/badge'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+import { AlertDialogAction, AlertDialogCancel } from '@/components/ui/alert-dialog'
+import { ConfirmationDialog } from '@/components/common/ConfirmationDialog'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { useIsMobile } from '@/features/layout/hooks/useMediaQuery'
 import { useSubscriptionContext } from '../contexts/subscriptionContext'
@@ -906,30 +898,22 @@ export function SubscriptionList({
       </div>
 
       {/* Delete Confirmation */}
-      <AlertDialog
+      <ConfirmationDialog
         open={!!deleteConfirmSubscription}
         onOpenChange={open => !open && setDeleteConfirmSubscription(null)}
+        title={t('delete_confirm_title')}
+        description={t('delete_confirm_message', {
+          name: deleteConfirmSubscription?.display_name,
+        })}
       >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{t('delete_confirm_title')}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t('delete_confirm_message', {
-                name: deleteConfirmSubscription?.display_name,
-              })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={handleDelete}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              {t('common:actions.delete')}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
+        <AlertDialogAction
+          onClick={handleDelete}
+          className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+        >
+          {t('common:actions.delete')}
+        </AlertDialogAction>
+      </ConfirmationDialog>
 
       {/* Conversation Dialog */}
       {dialogTaskId !== null && (

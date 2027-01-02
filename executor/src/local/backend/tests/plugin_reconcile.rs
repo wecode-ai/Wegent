@@ -202,7 +202,7 @@ async fn registration_starts_bounded_plugin_reconcile_without_waiting_for_http()
     *transport.register_ack.lock().unwrap() = Some(
         json!({"success":true,"device_route_id":"registered-route-99","device_record_id":99,"device_type":"cloud"}),
     );
-    let runner = LocalBackendRunner::new_for_app_sidecar(config.clone(), transport.clone());
+    let runner = registration_runner(config.clone(), transport.clone());
     tokio::time::timeout(Duration::from_secs(2), runner.connect_and_register())
         .await
         .expect("registration must not wait for plugin reconciliation")
@@ -234,7 +234,7 @@ async fn registration_starts_bounded_plugin_reconcile_without_waiting_for_http()
     );
     release.notify_one();
     config.auth_token = "replacement-token".to_owned();
-    let runner = LocalBackendRunner::new_for_app_sidecar(config, transport);
+    let runner = registration_runner(config, transport);
     tokio::time::timeout(Duration::from_secs(2), runner.connect_and_register())
         .await
         .expect("replacement registration must not wait for the old HTTP request")
@@ -309,7 +309,7 @@ async fn reconnect_cancels_the_previous_plugin_sequence_before_registration() {
         config.backend_url = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let transport = RuntimeWorkPollTransport::default();
-        let runner = LocalBackendRunner::new_for_app_sidecar(config, transport.clone());
+        let runner = registration_runner(config, transport.clone());
         runner.register_handlers();
         for id in [41, 42] {
             if id == 42 && notify_close {
@@ -404,7 +404,7 @@ async fn busy_plugin_reconcile_keeps_only_the_latest_registration() {
     config.backend_url = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let transport = RuntimeWorkPollTransport::default();
-    let runner = LocalBackendRunner::new_for_app_sidecar(config, transport);
+    let runner = registration_runner(config, transport);
     for record_id in [41, 42, 43] {
         runner
             .publish_registered_connection(

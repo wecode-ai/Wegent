@@ -732,10 +732,7 @@ pub(crate) async fn lock_continuable_task(
 }
 
 fn missing_task(task_id: i64) -> FastApiError {
-    FastApiError::detail(
-        brz_http_server::StatusCode::NOT_FOUND,
-        format!("Task {task_id} not found"),
-    )
+    FastApiError::not_found(format!("Task {task_id} not found"))
 }
 
 /// Keep subscription preparation bounded without changing ordinary chat reads.

@@ -11,7 +11,6 @@ import { openTaskRightPanel, registerTaskRightPanel } from '@/features/tasks/com
 
 const mockGetPublicSharedTask = jest.fn()
 const mockRouterPush = jest.fn()
-const mockTranslate = (key: string) => key
 let mockSearchParams = new URLSearchParams('token=shared-token')
 let mockSessionToken: string | null = null
 const mockMessageRenders: Array<{ token: string | null; session: string | null; content: string }> =
@@ -50,9 +49,7 @@ jest.mock('@/apis/user', () => ({
   },
 }))
 
-jest.mock('@/features/theme/ThemeProvider', () => ({
-  useTheme: () => ({ theme: 'light' }),
-}))
+jest.mock('@/features/theme/ThemeProvider')
 
 jest.mock('@/features/layout/TopNavigation', () => ({
   __esModule: true,
@@ -63,9 +60,7 @@ jest.mock('@/features/layout/GithubStarButton', () => ({
   GithubStarButton: () => <div data-testid="github-star" />,
 }))
 
-jest.mock('@/hooks/useTranslation', () => ({
-  useTranslation: () => ({ t: mockTranslate }),
-}))
+jest.mock('@/hooks/useTranslation', () => jest.requireActual('@/test/translations').stableKeys)
 
 jest.mock('@/utils/browserDetection', () => ({
   detectInAppBrowser: () => ({ isInAppBrowser: false }),
