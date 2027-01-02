@@ -168,13 +168,13 @@ export function ImpersonationDialog({ actor, apiBaseUrl, impersonate, onClose }:
     return (
       <li
         key={target.id}
-        className="flex flex-wrap items-center gap-2 py-2"
+        className="flex flex-wrap items-center gap-2 rounded-lg px-3 py-2 hover:bg-muted/50"
         data-testid={justCreated ? 'impersonation-created' : undefined}
       >
         <span className="grid size-9 shrink-0 place-items-center rounded-full bg-muted text-text-secondary">
           <Icon aria-hidden="true" className="size-5" />
         </span>
-        <div className="min-w-24 flex-1 break-all">
+        <div className="min-w-0 flex-[1_1_10rem] break-all">
           <p className="font-medium">{target.user_name}</p>
           <p className="text-sm text-text-secondary">
             {[
@@ -187,7 +187,11 @@ export function ImpersonationDialog({ actor, apiBaseUrl, impersonate, onClose }:
               .join(' · ')}
           </p>
         </div>
-        <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
+        <div
+          role="group"
+          aria-label={target.user_name}
+          className="ml-auto flex flex-wrap items-center justify-end gap-1"
+        >
           {access.manage(target, pending)}
           {isAdmin && canCreate && !bot && target.is_active && (
             <Button
@@ -201,7 +205,7 @@ export function ImpersonationDialog({ actor, apiBaseUrl, impersonate, onClose }:
             </Button>
           )}
           <Button
-            variant="outline"
+            variant="ghost"
             size="sm"
             data-testid={`impersonate-user-${target.id}`}
             disabled={pending || self || !target.is_active}
@@ -230,7 +234,7 @@ export function ImpersonationDialog({ actor, apiBaseUrl, impersonate, onClose }:
           <div
             aria-label={access.panel ? t('impersonation.title') : heading}
             data-testid="impersonation-dialog"
-            className="relative flex max-h-[calc(100dvh-2rem)] w-[520px] max-w-[92vw] flex-col gap-4 overflow-hidden rounded-[20px] bg-popover p-5 text-base text-text-primary shadow-lg ring-1 ring-border"
+            className="relative flex max-h-[calc(100dvh-2rem)] w-[600px] max-w-[92vw] flex-col gap-4 overflow-hidden rounded-[20px] bg-popover p-5 text-base text-text-primary shadow-lg ring-1 ring-border"
           />
         }
       >
@@ -393,11 +397,15 @@ export function ImpersonationDialog({ actor, apiBaseUrl, impersonate, onClose }:
                   {error}
                 </p>
               )}
-              <div className="-mx-1 min-h-0 overflow-y-auto px-1">
+              <div className="-mx-3 max-h-[min(55dvh,30rem)] min-h-0 overflow-y-auto">
                 {created && <ul>{row(created, true)}</ul>}
-                {targets.loading && <p role="status">{t('impersonation.loading')}</p>}
+                {targets.loading && (
+                  <p className="px-3" role="status">
+                    {t('impersonation.loading')}
+                  </p>
+                )}
                 {targets.failed && (
-                  <div role="alert" className="flex items-center justify-between gap-2">
+                  <div role="alert" className="flex items-center justify-between gap-2 px-3">
                     <p className="text-sm text-destructive">{t('impersonation.loadFailed')}</p>
                     <Button
                       variant="outline"
@@ -411,11 +419,11 @@ export function ImpersonationDialog({ actor, apiBaseUrl, impersonate, onClose }:
                 )}
                 {data &&
                   (data.items.length === 0 && !created ? (
-                    <p className="py-2 text-sm text-text-secondary">
+                    <p className="px-3 py-2 text-sm text-text-secondary">
                       {t(data.is_admin ? 'impersonation.noMatch' : 'impersonation.empty')}
                     </p>
                   ) : (
-                    <ul className="divide-y divide-border">
+                    <ul>
                       {data.items.map(target => (created?.id === target.id ? null : row(target)))}
                     </ul>
                   ))}
@@ -431,7 +439,7 @@ export function ImpersonationDialog({ actor, apiBaseUrl, impersonate, onClose }:
                     onClick={() => showCreation(actor)}
                   >
                     <Plus aria-hidden="true" />
-                    {t('impersonation.newBot')}
+                    {t('impersonation.createForSelf')}
                   </Button>
                 )}
                 {page.previous && (

@@ -247,12 +247,12 @@ If a version-notice card appears in the sidebar after an upgrade, open its versi
 
 <a id="cloud-impersonation"></a>
 
-### Switch identity
+### Switch accounts
 
-After signing in to Wegent, click your username or email at the left end of the status bar and choose **Switch identity** from **Account and settings**. Owners and maintainers can select the bot accounts they own or maintain. Administrators can also enter the start of a username in **Search by username prefix** and click **Search** to find any user. The current account and disabled accounts are unavailable for switching.
+After signing in to Wegent, click your username or email at the left end of the status bar and choose **Switch accounts** from **Account and settings**. Owners and maintainers can select the bot accounts they own or maintain. Administrators can also enter the start of a username in the search field and click **Search** to find any user. The current account and disabled accounts are unavailable for switching.
 
-1. All signed-in users can create bot accounts. The creation form opens automatically if you have no accounts to switch to. Otherwise, click **Create bot account** below the list. Administrators can search for another active user and select **Create bot for user**. Enter a **Bot username** of 2 to 50 characters, such as `build-bot`. Check the owner and click **Create**.
-2. Click **Impersonate** next to the target account. The title bar shows the active identity. Hover over the return button to see the original account. Local tasks remain available. Cloud actions and the embedded Wegent page in this window use the selected account’s permissions.
+1. All signed-in users can create bot accounts. The creation form opens automatically if you have no accounts to switch to. Otherwise, click **Create bot account for myself** below the list. Administrators can search for another active user and select **Create bot account for user**. Enter a **Bot username** of 2 to 50 characters, such as `build-bot`. Check the owner and click **Create**.
+2. Click **Switch to this account** next to the target account. The title bar shows the active identity. Hover over the return button to see the original account. Local tasks remain available. Cloud actions and the embedded Wegent page in this window use the selected account’s permissions.
 3. Click **Return to my account** at the top when finished. You must return before switching again. The temporary session ends on expiry or restart. **Log out** signs you out of both accounts.
 
 **Manage ownership and maintainers**

@@ -1415,12 +1415,12 @@
     {
       "id": "impersonateBotAccount",
       "module": "cloud",
-      "text": "Click your username or email on the left of the status bar, choose “Switch identity”, then click “Impersonate” next to a bot you own or maintain. Click “Return to my account” at the top when you’re done."
+      "text": "Click your username or email on the left of the status bar, choose “Switch accounts”, then click “Switch to this account” next to a bot you own or maintain. Click “Return to my account” at the top when you’re done."
     },
     {
       "id": "manageBotAccount",
       "module": "cloud",
-      "text": "Click your username or email on the left of the status bar, choose “Switch identity”, then click “Manage” next to a bot. Owners and administrators can find a username to add a maintainer or transfer ownership."
+      "text": "Click your username or email on the left of the status bar, choose “Switch accounts”, then click “Manage” next to a bot. Owners and administrators can find a username to add a maintainer or transfer ownership."
     },
     {
       "id": "inlineWebPreview",
