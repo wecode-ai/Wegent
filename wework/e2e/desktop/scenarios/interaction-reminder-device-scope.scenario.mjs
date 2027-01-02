@@ -78,7 +78,10 @@ async function assertNotificationsRemain(control, predicate, message, durationMs
 }
 
 async function enableTaskSystemNotifications(control) {
-  await control.command('click', '[data-testid="wework-notifications-button"]')
+  await control.command('clickWhenEnabled', '[data-testid="wework-notifications-button"]', {
+    visible: true,
+    timeoutMs: 5000,
+  })
   await control.command('click', '[data-testid="wework-notifications-settings"]')
   await control.command('waitFor', '[data-testid="wework-notifications-settings-panel"]')
   await control.command('waitFor', `${TASK_IN_APP_SWITCH}[aria-checked="true"]`)
