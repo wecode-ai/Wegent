@@ -411,7 +411,7 @@ When the project list is empty, the sidebar's **Projects** section shows **+ New
 
 Choose **Local project** to open the system folder picker. Select an already registered project directly rather than adding it again. Registered entries survive refresh/restart and are not hidden merely because their source is inside a `Codex` directory.
 
-In the sidebar, choose **Create project → Cloud project**. Use **Back to location** to switch to **Local project**. Choosing **Cloud project** again keeps your device selection and draft. Select **×** to exit the entire flow.
+In the sidebar, choose **Create project → Cloud project**. Select **Back to location**, then choose **Cloud project** again on that screen to keep your device selection and draft. Choosing **Local project** discards the cloud draft. Select **×** to exit the entire flow.
 
 In local mode, choose **Local project** and select one or more folders in the system directory picker. This entry always uses the local execution device, even when cloud or remote devices are connected. To use another device, choose **Cloud project**, then open an existing directory, create a blank project, or enter a Git repository URL to clone on the target device. Git projects use the repository name as the directory name by default and allow an optional branch and target parent directory. After submission, the dialog closes immediately and the project list shows clone progress; failed clones can be retried or dismissed there.
 
