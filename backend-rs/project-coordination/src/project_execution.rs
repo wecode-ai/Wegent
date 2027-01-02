@@ -176,6 +176,10 @@ impl Execution {
         Ok(action.apply(tx, &[self], note, now).await? == 1)
     }
 
+    pub(crate) fn can_revoke(&self) -> bool {
+        Cancellation::for_execution(self, true).is_some()
+    }
+
     pub fn can_cancel_without_runtime(&self) -> bool {
         // Managed claims already own a Task before the first Runtime observation.
         match self.status.as_str() {

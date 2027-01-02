@@ -52,6 +52,17 @@ export function modelToolDefinitions(request: unknown): ModelToolDefinition[] {
       })
     }
   }
+  visitModelObjects(request, record => {
+    if (Array.isArray(record.tools)) record.tools.forEach(tool => add(tool))
+  })
+  return definitions
+}
+
+// Native responses can contain JSON inside MCP text blocks inside Code Mode output.
+export function visitModelObjects(
+  request: unknown,
+  inspect: (record: Record<string, unknown>) => void
+) {
   const visit = (value: unknown): void => {
     if (typeof value === 'string') {
       try {
@@ -72,14 +83,13 @@ export function modelToolDefinitions(request: unknown): ModelToolDefinition[] {
       value.forEach(visit)
     } else if (value && typeof value === 'object') {
       const record = value as Record<string, unknown>
-      if (Array.isArray(record.tools)) record.tools.forEach(tool => add(tool))
+      inspect(record)
       Object.entries(record)
         .filter(([key]) => key !== 'tools')
         .forEach(([, child]) => visit(child))
     }
   }
   visit(request)
-  return definitions
 }
 
 export function deferredToolSearchCall(

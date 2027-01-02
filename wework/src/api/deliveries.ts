@@ -1024,6 +1024,7 @@ export function createDeliveryApi(client: HttpClient) {
         automation_rule_id?: string | null
         notify_assignee?: boolean
         redeliver?: boolean
+        resume_dispatch_id?: string
         position?: { beforeItemId: string | null }
       },
       signal?: AbortSignal

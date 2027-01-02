@@ -243,7 +243,8 @@ fn signed_request(
     if let Some(bytes) = body {
         request = request.body(bytes.to_vec());
     }
-    if method == Method::POST && body.is_none() {
+    // Some S3 servers reject empty uploads without an explicit Content-Length.
+    if bytes.is_empty() && (method == Method::PUT || method == Method::POST) {
         request = request.header("content-length", "0");
     }
     Ok(request)
@@ -289,11 +290,10 @@ mod tests {
                 s3_signing::hex_sha256(body)
             );
             assert!(!headers.contains_key("content-md5"));
+            assert_eq!(headers["content-length"], body.len().to_string());
             let signed = if body.is_empty() {
-                assert!(!headers.contains_key("content-length"));
                 "content-type;host;x-amz-content-sha256;x-amz-date"
             } else {
-                assert_eq!(headers["content-length"], body.len().to_string());
                 "content-length;content-type;host;x-amz-content-sha256;x-amz-date"
             };
             assert!(
@@ -324,7 +324,7 @@ mod tests {
             let headers = request.headers();
             assert_eq!(headers["x-amz-content-sha256"], "UNSIGNED-PAYLOAD");
             assert_eq!(headers["content-md5"], STANDARD.encode(Md5::digest(body)));
-            assert_eq!(headers.contains_key("content-length"), !body.is_empty());
+            assert_eq!(headers["content-length"], body.len().to_string());
         }
     }
 

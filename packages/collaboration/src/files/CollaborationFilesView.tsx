@@ -19,7 +19,11 @@ import {
   UploadIcon,
   XIcon,
 } from './icons'
-import { collaborationFilePreviewKind, isLikelyCollaborationTextContent } from './preview'
+import {
+  collaborationFilePreviewKind,
+  downloadName,
+  isLikelyCollaborationTextContent,
+} from './preview'
 import { createCollaborationFilesResources } from './load'
 import { formatCollaborationFileSize } from './format'
 import type {
@@ -50,10 +54,6 @@ const fallbackTranslate: CollaborationFilesTranslate = (_key, fallback, options)
     value = value.split(`{{${name}}}`).join(String(replacement))
   }
   return value
-}
-
-function downloadName(path: string): string {
-  return path.split(/[\\/]/).pop() || 'download'
 }
 
 export function CollaborationFilesView(props: CollaborationFilesViewProps) {

@@ -183,6 +183,10 @@ pub(crate) async fn prepare_on(
     Ok(())
 }
 
+pub(super) fn project_robot_scope(issue_id: &str) -> String {
+    format!("project_robot:{issue_id}")
+}
+
 pub(crate) async fn enqueue_on(
     tx: &mut impl MysqlTransaction,
     mysql: &MysqlService,
@@ -191,7 +195,7 @@ pub(crate) async fn enqueue_on(
     input: &Admission,
 ) -> MysqlResult<Execution> {
     let scope = if !input.agent_id.is_empty() {
-        format!("project_robot:{}", issue.id)
+        project_robot_scope(&issue.id)
     } else if input.team_id != 0 {
         format!("wegent_team:{}", issue.id)
     } else {

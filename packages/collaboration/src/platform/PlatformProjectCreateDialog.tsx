@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Weibo, Inc.
 //
 // SPDX-License-Identifier: Apache-2.0
+import { useMemo } from 'react'
 import { templateMessages } from '../templates/messages'
 import { materializeTemplateAgents } from '../templates/agents'
 import type { CollaborationTemplate } from '../templates/types'
@@ -54,7 +55,7 @@ interface ProjectDialogInput {
   projectEnvironmentLoading: boolean
   projectEnvironmentError: boolean
 }
-export function renderPlatformProjectCreateDialog({
+export function PlatformProjectCreateDialog({
   api,
   creation,
   commands,
@@ -78,6 +79,32 @@ export function renderPlatformProjectCreateDialog({
   projectEnvironmentLoading,
   projectEnvironmentError,
 }: ProjectDialogInput) {
+  const defaultId = defaultProjectWorkspace?.id
+  const workspaceOptions = useMemo(() => {
+    const options = new Map<string, string>()
+    if (!projectDialogOpen || projectCreateLocation !== 'cloud') return options
+    if (!defaultId) options.set('', messages.defaultProjectWorkspace)
+    for (const workspace of state.workspaces) {
+      if (
+        workspace.location === 'cloud' &&
+        (workspace.access_role === 'Owner' ||
+          workspace.access_role === 'Maintainer' ||
+          workspace.access_role === 'Developer')
+      ) {
+        options.set(
+          workspace.id,
+          workspace.id === defaultId ? messages.defaultProjectWorkspace : workspace.name
+        )
+      }
+    }
+    return options
+  }, [
+    defaultId,
+    messages.defaultProjectWorkspace,
+    projectCreateLocation,
+    projectDialogOpen,
+    state.workspaces,
+  ])
   return (
     <>
       {' '}
@@ -99,26 +126,7 @@ export function renderPlatformProjectCreateDialog({
               ? {
                   label: messages.chooseProjectWorkspace,
                   value: projectWorkspaceId ?? defaultProjectWorkspace?.id ?? '',
-                  options: [
-                    ...(!defaultProjectWorkspace
-                      ? [{ value: '', label: messages.defaultProjectWorkspace }]
-                      : []),
-                    ...state.workspaces
-                      .filter(
-                        workspace =>
-                          workspace.location === 'cloud' &&
-                          (workspace.access_role === 'Owner' ||
-                            workspace.access_role === 'Maintainer' ||
-                            workspace.access_role === 'Developer')
-                      )
-                      .map(workspace => ({
-                        value: workspace.id,
-                        label:
-                          workspace.id === defaultProjectWorkspace?.id
-                            ? messages.defaultProjectWorkspace
-                            : workspace.name,
-                      })),
-                  ],
+                  options: workspaceOptions,
                   onChange: workspaceId => {
                     creation.selectProjectWorkspace(workspaceId)
                   },

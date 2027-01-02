@@ -211,10 +211,17 @@ fn select_model<'a>(config: &'a Value, selection: &'a Value, group: bool) -> Api
     Ok(model)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Role {
+    Individual,
+    Leader,
+    Member,
+}
+
 pub(super) struct AgentSelection<'a> {
     pub agent: &'a ChatAgentRow,
     pub selection: &'a Value,
-    pub group: bool,
+    pub role: Role,
     pub member_model: Option<&'a Value>,
     pub local_runtime: Option<&'a str>,
 }
@@ -227,7 +234,7 @@ pub(super) async fn authorized_devices(
     AgentSelection {
         agent,
         selection,
-        group,
+        role,
         member_model,
         local_runtime,
     }: AgentSelection<'_>,
@@ -249,6 +256,7 @@ pub(super) async fn authorized_devices(
             "Review the agent execution environment and model configuration",
         ));
     }
+    let group = role != Role::Individual;
     let policy = match execution_policy(&config, selection, group) {
         Ok(policy) => policy,
         Err(error) => {
@@ -368,6 +376,11 @@ pub(super) async fn authorized_devices(
             "RUNNER_MODEL_UNAVAILABLE",
             "No authorized environment supports the selected model; choose an environment or repair its model configuration",
         ));
+    }
+    // A member with a server-configured fixed device is pinned separately
+    // at admission. Everyone sharing the leader’s route must still agree.
+    if role == Role::Member && config["execution_policy"]["mode"] == "fixed" {
+        return Ok(None);
     }
     Ok(Some(available))
 }

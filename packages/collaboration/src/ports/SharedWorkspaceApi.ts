@@ -216,6 +216,7 @@ export interface WorkspaceIssueUpdateInput {
   assigneeTeamId?: number | null;
   notifyAssignee?: boolean;
   redeliver?: boolean;
+  resumeDispatchId?: string;
   startAt?: string | null;
   dueAt?: string | null;
   tags?: string[];
@@ -429,6 +430,7 @@ export interface WorkspaceAutomationInput {
 
 export interface WorkspaceAutomationRun {
   id: string;
+  executionState?: 'reassigned' | 'reassigning' | 'stopping' | 'unconfirmed' | null;
   projectId: string;
   automationId: string;
   status: string;

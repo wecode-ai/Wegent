@@ -1451,6 +1451,16 @@
       "id": "workspaceCodingChat",
       "module": "workbench",
       "text": "在本机工作区的底部面板或右侧工作区点「+ → 新建编码会话」，就能在当前工作目录开始新对话。"
+    },
+    {
+      "id": "templateRoutingReceipt",
+      "module": "collab",
+      "text": "在「项目设置 → 配置共享」导入带分配规则的模板后，点「查看自动处理」核对启用状态。已有事项可从详情里的「负责人」手动指派。"
+    },
+    {
+      "id": "resumeIssueGroup",
+      "module": "collab",
+      "text": "小组协作中断后，若事项详情显示「继续协作」，先点开核对上一轮分工。确认外部操作已停止后，点「确认继续」让负责人接手。"
     }
   ]
 }

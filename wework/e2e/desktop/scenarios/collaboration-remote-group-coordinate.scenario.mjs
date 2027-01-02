@@ -91,6 +91,7 @@ const MEMBER_PROGRESS = '准备好了待复核的执行证据。'
 const INITIAL_MANAGER_OUTPUT = '第一轮两个任务已交给 Executor 并发执行，等待全部结果。'
 const MANAGER_ROOT_COMMENT = '负责人已收到两份交付，正在核对一致性。'
 const MANAGER_REQUEST_CONTEXT = 'You are the manager for one project Issue.'
+const LEADER_PROMPT = `${MARKER}。你是负责人，通过 wework_space.submit_workflow_plan 分配独立任务，Executor 在本轮结果到齐后启动新的负责人运行，最终由你显式调用 update_issue_status。`
 // Repeating these UTF-8 rules in the queued origin, request origin and
 // generated prompt used to overflow TEXT. The manager must see the last line.
 const GROUP_RULES = `${MARKER} ${'核对流程。'.repeat(1600)}协作规则：每轮任务必须独立可验收，全部返回后由负责人评估并显式提交待确认。`
@@ -524,6 +525,7 @@ export async function createDesktopScenario({
         return true
       }
       if (requestRole === 'member') {
+        assert.ok(!requestText.includes(LEADER_PROMPT), '成员请求不应包含负责人的角色说明')
         if (requestText.includes(MEMBER_REPLY)) {
           assert.ok(requestText.includes(FIRST_TASK), '成员回复丢失了原分配任务上下文')
           const events = await guidedReplies.modelEvents(
@@ -568,6 +570,7 @@ export async function createDesktopScenario({
           } else if (!has(CALLS.createDelivery)) {
             selection = managerToolEvents(body, 'create_delivery', CALLS.createDelivery, {
               ...scope,
+              title: '研发复核材料',
               markdown: `# ${FIRST_TASK}\n\n证据完整，已整理待复核。`,
             })
           } else if (!has(CALLS.uploadDeliveryAsset)) {
@@ -641,8 +644,16 @@ export async function createDesktopScenario({
             [],
             '未 finalize 的交付草稿不应出现在交付列表'
           )
+          const requirements = JSON.parse(
+            toolOutputText(body, CALLS.deliveryRequirements) ?? 'null'
+          )
+          assert.ok(
+            Array.isArray(requirements?.required_deliverables),
+            '成员应能通过自己的执行绑定读取交付要求'
+          )
           const delivered = JSON.parse(toolOutputText(body, CALLS.readDelivery) ?? 'null')
           assert.equal(delivered?.status, 'delivered', '成员应能读取刚完成的正式交付')
+          assert.equal(delivered?.title, '研发复核材料', '正式交付应保留成员提交的标题')
           const asset = JSON.parse(toolOutputText(body, CALLS.uploadDeliveryAsset) ?? 'null')
           assert.ok(
             delivered?.assets?.some(entry => entry.id === asset?.id),
@@ -680,6 +691,7 @@ export async function createDesktopScenario({
       }
 
       assert.equal(requestRole, 'manager', '非成员请求没有携带负责人请求上下文')
+      assert.ok(requestText.includes(LEADER_PROMPT), '云端小组调度必须保留负责人的角色说明')
       if (['complete', 'replied'].includes(parentStage) && requestText.includes(MANAGER_REPLY)) {
         managerReplyRequests += 1
         parentStage = 'replied'
@@ -820,7 +832,7 @@ export async function createDesktopScenario({
         request,
         project.id,
         LEADER,
-        `${MARKER}。你是负责人，通过 wework_space.submit_workflow_plan 分配独立任务，Executor 在本轮结果到齐后启动新的负责人运行，最终由你显式调用 update_issue_status。`,
+        LEADER_PROMPT,
         uiTimeoutMs,
         remoteDevice.id,
         'model-only'

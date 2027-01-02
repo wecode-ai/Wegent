@@ -3,7 +3,7 @@
 
 import { spawn, type ChildProcess } from 'node:child_process'
 import { constants, createWriteStream } from 'node:fs'
-import { access, mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { expect, type APIRequestContext, type TestInfo } from '@playwright/test'
@@ -29,6 +29,7 @@ export type ArtifactDevice = {
   targetId: string
   workbenchHome: string
   logPath: string
+  setRemoteTaskAccess(enabled: boolean): Promise<void>
   stop(): Promise<void>
   close(): Promise<void>
 }
@@ -255,7 +256,20 @@ async function startExecutorDevice(
       recordId = Number(targetId.slice('app-record-'.length))
     }
     if (!recordId) throw new Error(`The online executor did not return a device record: ${id}`)
-    return { id, recordId, targetId: targetId || id, workbenchHome, logPath, stop, close }
+    // This App reads its isolated local consent file on each RPC.
+    const consent = join(root, 'home', 'remote-task-access.json')
+    const setRemoteTaskAccess = (enabled: boolean) =>
+      enabled ? writeFile(consent, JSON.stringify({ enabled }), { flag: 'wx' }) : rm(consent)
+    return {
+      id,
+      recordId,
+      targetId: targetId || id,
+      workbenchHome,
+      logPath,
+      setRemoteTaskAccess,
+      stop,
+      close,
+    }
   } catch (error) {
     await close()
     throw error

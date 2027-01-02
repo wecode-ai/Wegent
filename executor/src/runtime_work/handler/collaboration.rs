@@ -99,6 +99,15 @@ impl RuntimeWorkRpcHandler {
         let handler = self.clone();
         runtime.spawn(async move {
             let _guard = guard;
+            // Subscribe before checking the route so registration cannot be missed.
+            // Only the recovery worker waits. The registration callback never reads storage.
+            loop {
+                let registered = handler.collaboration_device_registered.notified();
+                if handler.cloud_device_id().is_ok() {
+                    break;
+                }
+                registered.await;
+            }
             loop {
                 let after = rounds.last().expect("nonempty recovery page").0.clone();
                 let exhausted = rounds.len() < CLOUD_COLLABORATION_RESUME_PAGE_SIZE;
@@ -146,7 +155,7 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), String> {
         let encoded = serde_json::to_value(command).map_err(|error| error.to_string())?;
         self.store
-            .try_update_task_when(
+            .try_update_task_metadata_when(
                 &command.manager_runtime_task_id,
                 |link| link.runtime_handle["collaborationDispatchStopped"] != command.dispatch_id,
                 |link| {
@@ -567,12 +576,11 @@ impl RuntimeWorkRpcHandler {
     ) -> Result<(), CollaborationReportError> {
         self.report_cloud_collaboration_activity(
             command,
-            &json!({
+            &mut json!({
                 "loop_item_id": command.item_id,
                 "dispatch_id": command.dispatch_id,
                 "round_id": command.round_id,
                 "assignment_id": required_assignment_string(assignment, "assignment_id")?,
-                "runtime_device_id": self.device_id,
                 "runtime_task_id": runtime_task_id,
                 "status": status,
                 "result": truncate_utf8(result, 100_000),
@@ -586,7 +594,7 @@ impl RuntimeWorkRpcHandler {
     async fn report_cloud_collaboration_activity(
         &self,
         command: &CloudCollaborationRoundCommand,
-        payload: &Value,
+        payload: &mut Value,
     ) -> Result<reqwest::Response, CollaborationReportError> {
         let connection = self
             .backend_connection_snapshot()
@@ -595,6 +603,10 @@ impl RuntimeWorkRpcHandler {
                 !value.backend_url.trim().is_empty() && !value.auth_token.trim().is_empty()
             })
             .ok_or_else(|| "Backend connection is unavailable".to_owned())?;
+        // Match the exact route used when the backend claimed this execution.
+        // The installation's reported ID can belong to a previous Runtime.
+        payload["runtime_device_id"] =
+            Value::String(self.cloud_device_id().map_err(|e| e.message)?);
         let response = crate::agents::backend_url::backend_http_client()?
             .post(crate::agents::runtime_capabilities::api_url(
                 &connection.backend_url,

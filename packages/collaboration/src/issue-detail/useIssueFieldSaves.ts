@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useLayoutEffect, useState, useSyncExternalStore } from 'react'
+import { isRunnerSelectionCancelled } from '../execution-environment/runnerEnvironmentError'
 import { createVersionMutationQueue } from '../versionMutationQueue'
 
 type VersionedIssue = { id: string; version: number }
@@ -17,17 +18,20 @@ function createFieldSaves<T extends VersionedIssue>(initial: T | null) {
   const pendingFields = new Map<string, number>()
   const submissions = new Map<string, number>()
   let saved = false
+  let assignmentCancelled = false
   let snapshot: {
     pending: boolean
     pendingFields: ReadonlySet<string>
     error: unknown
     saved: boolean
+    assignmentCancelled: boolean
     canRetry: boolean
   } = {
     pending: false,
     pendingFields: new Set(),
     error: null,
     saved: false,
+    assignmentCancelled: false,
     canRetry: false,
   }
   const queue = createVersionMutationQueue<T>(initial?.version ?? 0)
@@ -44,6 +48,7 @@ function createFieldSaves<T extends VersionedIssue>(initial: T | null) {
       pendingFields: new Set(pendingFields.keys()),
       error: latestFailure?.error ?? null,
       saved,
+      assignmentCancelled,
       canRetry: currentFailures.some(failure => failure.options.retry !== false),
     }
     if (active) listeners.forEach(listener => listener())
@@ -57,6 +62,7 @@ function createFieldSaves<T extends VersionedIssue>(initial: T | null) {
     submissions.set(key, submission)
     pendingFields.set(key, (pendingFields.get(key) ?? 0) + 1)
     failures.delete(key)
+    assignmentCancelled = false
     publish()
     try {
       const updated = await queue.enqueue(
@@ -75,6 +81,12 @@ function createFieldSaves<T extends VersionedIssue>(initial: T | null) {
       )
       return active ? updated : undefined
     } catch (error) {
+      // A dismissed picker made no change. Never enqueue that choice for a
+      // later retry of an unrelated field.
+      if (key === 'assigneeTarget' && isRunnerSelectionCancelled(error)) {
+        assignmentCancelled = submissions.get(key) === submission
+        return undefined
+      }
       if (submissions.get(key) === submission) {
         failures.set(key, { operation, error, submission, options })
         if (active && options.reportError !== false) reportError?.(error)

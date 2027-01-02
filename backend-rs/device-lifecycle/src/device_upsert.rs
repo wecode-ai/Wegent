@@ -360,7 +360,7 @@ where
         .fetch_all(DEVICE_BY_NAME_QUERY, (user_id, payload.device_id.as_str()))
         .await?;
     ensure_no_managed_cloud(&devices, payload)?;
-    let row = if let Some(row) = select_existing_registration(
+    let mut row = if let Some(row) = select_existing_registration(
         &devices,
         &payload.device_id,
         payload.runtime_instance_id.as_deref(),
@@ -401,9 +401,7 @@ where
                 .await?;
             let matching_rows: Vec<DeviceKindRow> = rows
                 .iter()
-                .filter(|row| {
-                    spec_string(&row.json, "deviceId") == Some(payload.device_id.as_str())
-                })
+                .filter(|row| registration::matches_report(row, payload))
                 .cloned()
                 .collect();
             ensure_no_managed_cloud(&matching_rows, payload)?;
@@ -441,6 +439,12 @@ where
     ) {
         return Err(rejection(mismatch.0));
     }
+    // Repair a prior derived registration only after validating its Runtime pin.
+    let route_changed = row
+        .json
+        .get_mut("spec")
+        .and_then(Value::as_object_mut)
+        .is_some_and(|spec| registration::set_derived_route(spec, payload, &row.name));
     let json =
         match updated_device_json(row.json.clone(), payload, runtime_transfer_host, client_ip) {
             Ok(json) => json,
@@ -451,6 +455,7 @@ where
     // A plain reconnect keeps the existing alias directory. Only fields used
     // by logical device resolution can change the winner of another address.
     let aliases_changed = reactivates
+        || route_changed
         || spec_string(&row.json, "deviceType") != Some(payload.device_type.value())
         || payload
             .app_device_id
@@ -714,7 +719,7 @@ fn is_cloud_device(json: &Value) -> bool {
     spec_string(json, "deviceType") == Some("cloud")
 }
 
-/// Upserts a non-cloud device CRD create branch.
+/// Inserts a new registration. Only local devices can become the default.
 async fn insert_registration<T>(
     transaction: &mut T,
     user_id: i64,
@@ -726,14 +731,14 @@ async fn insert_registration<T>(
 where
     T: MysqlTransaction + Send,
 {
-    let existing: Vec<DeviceKindRow> = transaction
-        .fetch_all(EXISTING_DEVICES_QUERY, (user_id,))
-        .await?;
-    let local_count = existing
-        .iter()
-        .filter(|device| is_local_device(&device.json))
-        .count();
-    let is_first_device = payload.device_type == DeviceType::Local && local_count == 0;
+    let is_first_device = if payload.device_type == DeviceType::Local {
+        let existing: Vec<DeviceKindRow> = transaction
+            .fetch_all(EXISTING_DEVICES_QUERY, (user_id,))
+            .await?;
+        !existing.iter().any(|device| is_local_device(&device.json))
+    } else {
+        false
+    };
     let json = create_device_json(
         payload,
         runtime_transfer_host,
@@ -803,6 +808,7 @@ fn create_device_json(
         |value: Option<&str>| value.map_or(Value::Null, |value| Value::String(value.to_owned()));
     let mut spec = Map::new();
     spec.insert("deviceId".into(), Value::String(payload.device_id.clone()));
+    registration::set_derived_route(&mut spec, payload, registration_name);
     spec.insert(
         "deviceType".into(),
         Value::String(payload.device_type.value().to_owned()),

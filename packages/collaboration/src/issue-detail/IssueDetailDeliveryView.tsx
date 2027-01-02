@@ -135,7 +135,16 @@ export function IssueDetailDeliveryView({ model }: { model: IssueDetailModel }) 
                 : undefined
             }
           >
-            <IssueDeliveryContent delivery={selectedDelivery} translate={t} />
+            <IssueDeliveryContent
+              delivery={selectedDelivery}
+              translate={t}
+              onPreview={model.openDeliveryFile}
+            />
+            {model.attachmentError && (
+              <p role="alert" className="mt-2 text-sm text-destructive">
+                {model.attachmentError}
+              </p>
+            )}
           </MarkdownOutputActionContext.Provider>
         )}
       </div>

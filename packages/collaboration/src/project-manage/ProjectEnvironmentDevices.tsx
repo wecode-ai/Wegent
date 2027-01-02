@@ -236,7 +236,7 @@ export function ProjectEnvironmentDevices({
                       {environment.kind === 'cloud_host'
                         ? translate('todo.cloud_host', '云主机')
                         : translate('todo.local_device', '本地设备')}
-                      {isWorkspaceScope || workspaceDeviceIds ? (
+                      {environment.can_use !== false && (isWorkspaceScope || workspaceDeviceIds) ? (
                         <>
                           {' · '}
                           {isWorkspaceScope ||
@@ -247,7 +247,12 @@ export function ProjectEnvironmentDevices({
                         </>
                       ) : null}
                       {' · '}
-                      {executionEnvironmentStatusLabel(environment.status, translate)}
+                      {environment.unavailable_reason === 'resource_authorization_revoked'
+                        ? translate(
+                            'todo.execution_environment_authorization_revoked',
+                            '设备授权已失效，请检查分组共享和设备状态'
+                          )
+                        : executionEnvironmentStatusLabel(environment.status, translate)}
                     </span>
                   </span>
                   {instanceStatus !== 'uninitialized' ? (

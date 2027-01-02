@@ -49,6 +49,9 @@ pub(super) struct Position {
 /// to `notify_assignee`, so this handler never consults the caller's value.
 #[derive(Debug, Deserialize)]
 pub(super) struct AssignmentInput {
+    /// Only a signed-in user can explicitly replace a stalled group leader.
+    #[serde(skip)]
+    pub(super) resume_dispatch_id: Option<String>,
     /// Set only by the combined PATCH writer. Clients cannot bypass status handling.
     #[serde(skip)]
     pub(super) preserve_status: bool,

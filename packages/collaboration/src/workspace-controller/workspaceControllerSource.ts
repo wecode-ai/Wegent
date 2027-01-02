@@ -130,6 +130,11 @@ export function createWorkspaceControllerSource(initial: CollaborationWorkspaceC
           pageSize: defaultExternalGitBoardPageSize,
           eager: true,
         },
+      onProjectUnavailable(projectId, message) {
+        if (isCurrent() && observation.location.projectId === projectId) {
+          observation.onProjectUnavailable?.(projectId, message)
+        }
+      },
       notify(message, kind) {
         if (isCurrent()) observation.notify?.(message, kind)
       },

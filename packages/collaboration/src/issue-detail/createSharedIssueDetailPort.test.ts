@@ -41,6 +41,41 @@ describe("createSharedIssueDetailPort", () => {
     expect(attachments.remove).toHaveBeenCalledWith("attachment-1", context);
   });
 
+  it('shares one delivery read only within a viewer and retries a failed read', async () => {
+    const original = new Blob(['first version'])
+    const replacement = new Blob(['updated version'])
+    const readDeliveryFile = vi
+      .fn()
+      .mockResolvedValueOnce(original)
+      .mockRejectedValueOnce(new Error('access revoked'))
+      .mockResolvedValueOnce(replacement)
+    const api = {
+      files: { readDeliveryFile },
+      deliveries: {},
+      issues: {},
+      attachments: {},
+      collaborators: {},
+      taskBindings: {},
+      members: {},
+      agents: {},
+    } as unknown as Parameters<typeof createSharedIssueDetailPort>[0]
+    const saved: Blob[] = []
+    const port = createSharedIssueDetailPort(api, async blob => {
+      saved.push(blob)
+    })
+
+    const first = port.deliveries.openFile!('delivery-file', 'result.csv')
+    const [displayed] = await Promise.all([first.loadFile(), first.download()])
+    expect(displayed).toBe(original)
+    expect(saved[0]).toBe(original)
+
+    const reopened = port.deliveries.openFile!('delivery-file', 'result.csv')
+    await expect(reopened.download()).rejects.toThrow('access revoked')
+    expect(saved).toHaveLength(1)
+    await reopened.download()
+    expect(saved[1]).toBe(replacement)
+  })
+
   it("loads all source pages through the injected host transcript reader", async () => {
     const read = vi
       .fn()

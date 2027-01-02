@@ -35,6 +35,7 @@ export interface KanbanBoardProps<
     items: readonly TItem[],
   ): KanbanEmptyState | undefined
   getColumnItems(column: TColumn): readonly TItem[]
+  columnId?(key: string): string
   getColumnKey(column: TColumn): string
   getColumnLabel(column: TColumn): string
   getColumnWidthClassName(column: TColumn): string
@@ -145,6 +146,7 @@ interface KanbanColumnProps<TColumn, TItem> extends Omit<
 export function KanbanColumn<TColumn, TItem>({
   activeDragItemId,
   column,
+  columnId,
   dropIdPrefix,
   getColumnDotClassName,
   getColumnDragHint,
@@ -170,6 +172,7 @@ export function KanbanColumn<TColumn, TItem>({
 
   return (
     <section
+      id={columnId?.(columnKey)}
       data-testid={`${testIdPrefix}-column-${columnKey}`}
       className={classNames(
         'group flex max-h-full shrink-0 flex-col rounded-2xl bg-muted p-0.5 transition-[width]',

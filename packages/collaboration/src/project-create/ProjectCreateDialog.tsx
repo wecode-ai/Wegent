@@ -12,7 +12,7 @@ import { useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useFocusRequest } from '../dom-events'
 import { useClock } from '../clock'
 import { createGroupGenerationSession } from './groupGenerationSession'
-import { ProjectCreateDiscardView } from './ProjectCreateDiscardView'
+import { ProjectCreateDiscardView, type DiscardTarget } from './ProjectCreateDiscardView'
 
 import { type ComposerInputHandle } from '../composer'
 import { createCollaborationTranslator } from '../i18n'
@@ -70,7 +70,7 @@ export function ProjectCreateDialog(props: ProjectCreateDialogProps) {
   const repositoryInput = useRef<HTMLInputElement>(null)
   const nameLabelId = useId()
   const nameErrorId = useId()
-  const [discardTarget, setDiscardTarget] = useState<'project' | 'group' | null>(null)
+  const [discardTarget, setDiscardTarget] = useState<DiscardTarget | null>(null)
   useFocusRequest(nameInput, state.submitErrorField ?? undefined, {
     enabled: state.submitErrorField === 'name',
   })
@@ -443,6 +443,38 @@ export function ProjectCreateDialog(props: ProjectCreateDialogProps) {
     if (hasUnsavedGroupDraft || groupGenerating) setDiscardTarget('group')
     else closeGroupConfiguration()
   }
+  function changeWorkspace(selectedValue: string) {
+    if (!props.workspaceSelection?.options.has(selectedValue)) return
+    setAddedPeople([])
+    commands.setMemberUserIds([])
+    commands.setAgentResourceIds([])
+    commands.setExecutionEnvironmentDeviceIds(null)
+    commands.setTemplateGroupDrafts([])
+    commands.setCollaborationGroupDraft(null)
+    commands.setTemplateDocument(null)
+    commands.setTemplatePending(false)
+    commands.clearError()
+    setCollaboratorPickerOpen(false)
+    setGroupEditorDraft(null)
+    props.workspaceSelection?.onChange(selectedValue)
+  }
+  function requestWorkspaceChange(value: string) {
+    const selection = props.workspaceSelection
+    if (!selection || value === selection.value) return
+    const label = selection.options.get(value)
+    if (label === undefined) return
+    if (
+      state.templateDocument ||
+      state.memberUserIds.length ||
+      state.agentResourceIds.length ||
+      state.collaborationGroupDrafts.length ||
+      state.environmentSelectionChanged
+    ) {
+      setDiscardTarget({ workspace: value, label })
+    } else {
+      changeWorkspace(value)
+    }
+  }
   const requestProjectClose = () => {
     if (state.saving) return
     if (
@@ -456,7 +488,7 @@ export function ProjectCreateDialog(props: ProjectCreateDialogProps) {
   const groupConfiguration = groupModelPickerOpen ? (
     <ProjectCreateGroupView
       requestGroupClose={requestGroupClose}
-      discardTarget={discardTarget}
+      discardTarget={typeof discardTarget === 'object' ? null : discardTarget}
       labels={labels}
       groupEditorDraft={groupEditorDraft}
       commands={commands}
@@ -497,9 +529,11 @@ export function ProjectCreateDialog(props: ProjectCreateDialogProps) {
   return renderModal({
     returnFocus: props.returnFocus,
     title: discardTarget
-      ? discardTarget === 'project'
-        ? labels.discardProjectTitle
-        : labels.discardGroupTitle
+      ? typeof discardTarget === 'object'
+        ? labels.switchWorkspaceTitle.replace('{name}', () => discardTarget.label)
+        : discardTarget === 'project'
+          ? labels.discardProjectTitle
+          : labels.discardGroupTitle
       : groupModelPickerOpen
         ? groupEditorDraft
           ? labels.groupDraftTitle
@@ -518,6 +552,7 @@ export function ProjectCreateDialog(props: ProjectCreateDialogProps) {
           groupModelPickerOpen={groupModelPickerOpen}
           templateConfiguration={templateConfiguration}
           discardTarget={discardTarget}
+          requestWorkspaceChange={requestWorkspaceChange}
           commands={commands}
           nameLabelId={nameLabelId}
           labels={labels}
@@ -574,7 +609,8 @@ export function ProjectCreateDialog(props: ProjectCreateDialogProps) {
             onKeepEditing={() => setDiscardTarget(null)}
             onDiscard={() => {
               setDiscardTarget(null)
-              if (discardTarget === 'group') closeGroupConfiguration()
+              if (typeof discardTarget === 'object') changeWorkspace(discardTarget.workspace)
+              else if (discardTarget === 'group') closeGroupConfiguration()
               else onClose()
             }}
           />

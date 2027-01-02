@@ -203,6 +203,11 @@ export function renderCollaborationAppSettings({
                     agentConfiguration={host.projectAgentConfiguration}
                     key={project.id}
                     onChange={commands.replaceProject}
+                    onOpenAutomation={
+                      host.capabilities.automation && api.automations
+                        ? () => navigateToSettings('automatic-processing')
+                        : undefined
+                    }
                     api={api}
                     project={project}
                     locale={locale}

@@ -28,6 +28,7 @@ export function CloudFilePreviewDialog({
   contentType,
   sizeLabel,
   loadFile,
+  delivery,
   onDownload,
   onClose,
   finalFocus,
@@ -37,6 +38,7 @@ export function CloudFilePreviewDialog({
   contentType: string | null
   sizeLabel?: string | null
   loadFile: () => Promise<Blob>
+  delivery?: boolean
   onDownload: () => Promise<void>
   onClose: () => void
   onNavigate?: (direction: -1 | 1) => void
@@ -45,9 +47,14 @@ export function CloudFilePreviewDialog({
   const { t, i18n } = useTranslation('common')
   const translate = createCollaborationTranslator(i18n.language.startsWith('zh') ? 'zh-CN' : 'en')
   const { preview, failed, errorMessage, loading, markLoaded, markFailed, retry } =
-    useAttachmentPreview(loadFile, filename, contentType)
+    useAttachmentPreview(loadFile, filename, contentType, delivery)
   const kind = preview?.kind
   const text = preview?.text ?? ''
+  const partialNotice = preview?.truncated && (
+    <p role="status" className="px-5 pt-3 text-sm text-text-secondary">
+      {translate('todo.delivery_file_preview_partial')}
+    </p>
+  )
   const objectUrl = preview?.url
   const [menuContainer, setMenuContainer] = useState<HTMLDivElement | null>(null)
   const imageUrl = kind === 'image' && !failed ? objectUrl : null
@@ -89,15 +96,19 @@ export function CloudFilePreviewDialog({
           </div>
         ) : kind === 'markdown' ? (
           <article data-testid="cloud-file-preview-markdown" className="min-h-full p-5">
+            {partialNotice}
             <IssueActivityMarkdown content={text} variant="document" translate={translate} />
           </article>
         ) : kind === 'text' ? (
-          <pre
-            data-testid="cloud-file-preview-text"
-            className="min-h-full whitespace-pre-wrap break-words p-5 font-mono text-code text-text-primary"
-          >
-            {text}
-          </pre>
+          <>
+            {partialNotice}
+            <pre
+              data-testid="cloud-file-preview-text"
+              className="min-h-full whitespace-pre-wrap break-words p-5 font-mono text-code text-text-primary"
+            >
+              {text}
+            </pre>
+          </>
         ) : kind === 'image' && objectUrl ? (
           <ZoomableImage
             key={objectUrl}

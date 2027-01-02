@@ -580,7 +580,7 @@ enum CancelOutcome {
 
 impl CancelAcknowledgement {
     fn outcome(self) -> CancelOutcome {
-        if self.accepted {
+        if self.accepted && !self.outcome_unknown {
             return CancelOutcome::Accepted;
         }
         // Runtime error bodies may contain user content. Only expose known categories.
@@ -899,6 +899,10 @@ mod cancellation_tests {
             ),
             (
                 r#"{"accepted":false,"outcome_unknown":true,"error":"private"}"#,
+                "outcome_unknown",
+            ),
+            (
+                r#"{"accepted":true,"outcome_unknown":true}"#,
                 "outcome_unknown",
             ),
             (

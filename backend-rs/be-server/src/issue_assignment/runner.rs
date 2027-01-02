@@ -100,15 +100,12 @@ pub(crate) async fn routing_error(
     let options = if choice.devices.is_empty() {
         wegent_workspaces::personal_selection_environments(&mysql, actor).await
     } else {
-        wegent_workspaces::selection_environments(
-            &mysql,
-            None,
+        wegent_workspaces::runner_picker_entries(
             &choice.devices,
-            &choice.devices.iter().copied().collect(),
+            &choice.devices.iter().map(|device| device.id).collect(),
         )
-        .await
     };
-    let environments = match options {
+    let mut environments = match options {
         Ok(values) if values.is_empty() => {
             return admission_error(anyhow::anyhow!(
                 "RUNNER_ENVIRONMENT_UNAVAILABLE: No execution environment is authorized for this selection"
@@ -117,6 +114,20 @@ pub(crate) async fn routing_error(
         Ok(values) => values,
         Err(error) => return Ok(error),
     };
+    if let (Some(_), [target], [entry], Some(redis)) = (
+        &choice.recovery_from,
+        choice.devices.as_slice(),
+        environments.as_mut_slice(),
+        lookup.redis,
+    ) && let Ok(info) = crate::device_online_state::read_online_state_with(
+        redis,
+        i64::from(target.user_id),
+        &target.connection_route(),
+    )
+    .await
+    {
+        entry["status"] = json!(target.online_status(info.as_ref()));
+    }
     let fixed_native =
         choice.model_policy["mode"] == "fixed" && choice.model_policy["model"]["source"] != "cloud";
     let models = if choice.runtime == "acp" || fixed_native {
@@ -135,7 +146,7 @@ pub(crate) async fn routing_error(
     let mut body = json!({"detail":{"error_code":code,"message":message}});
     body["detail"]["runner_selection_request"] = json!({
         "runtime":choice.runtime,
-        "execution_policy":{"mode":"user_select"},
+        "execution_policy":choice.execution_policy,
         "model_policy":choice.model_policy,
         "environments":environments,"cloud_models":models,
         "cloud_only":false,"automatic":false
@@ -143,7 +154,8 @@ pub(crate) async fn routing_error(
     if let (Some(bound), [target]) = (&choice.recovery_from, choice.devices.as_slice()) {
         let request = &mut body["detail"]["runner_selection_request"];
         request["recovery_from_environment_id"] = json!(bound);
-        request["execution_policy"] = json!({"mode":"fixed","environment_id":target.to_string()});
+        request["execution_policy"] =
+            json!({"mode":"fixed","environment_id":target.id.to_string()});
     }
     Ok(FastApiError::json_body(
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -480,6 +492,25 @@ async fn assign_group(
     ordering: Option<Reordering>,
     actor: i32,
 ) -> MysqlResult<Result<Effects, FastApiError>> {
+    let mut origin = context(input);
+    let mut policy = groups::AdmissionPolicy::OnAssignmentChange;
+    let mut prior_group = None;
+    if let Some(dispatch) = input.resume_dispatch_id.as_deref() {
+        let Some((group, checkpoint)) =
+            wegent_project_coordination::project_group_access::resume_checkpoint(
+                tx,
+                lookup.mysql,
+                &issue,
+                dispatch,
+            )
+            .await?
+        else {
+            return Ok(Err(repository::conflict()));
+        };
+        prior_group = Some(group);
+        origin["resume_checkpoint"] = checkpoint;
+        policy = groups::AdmissionPolicy::Resume;
+    }
     let assignment = match groups::prepare_assignment(
         lookup,
         erp,
@@ -487,8 +518,8 @@ async fn assign_group(
         issue,
         &input.assignee_id,
         i64::from(actor),
-        context(input),
-        groups::AdmissionPolicy::OnAssignmentChange,
+        origin,
+        policy,
     )
     .await
     {
@@ -497,7 +528,21 @@ async fn assign_group(
             return Ok(Err(routing_error(tx, lookup, actor, error).await?));
         }
     };
-    let changed = groups::apply_assignment_on(tx, &project, &assignment).await?;
+    let changed = if let Some(group) = prior_group {
+        if group != assignment.group {
+            return Ok(Err(repository::conflict()));
+        }
+        let stopping = groups::resume_assignment_on(tx, &project, &assignment).await?;
+        if !stopping.is_empty() {
+            return Ok(Ok(Effects {
+                stopping,
+                ..Effects::default()
+            }));
+        }
+        true
+    } else {
+        groups::apply_assignment_on(tx, &project, &assignment).await?
+    };
     finish_group(
         tx,
         lookup.mysql,

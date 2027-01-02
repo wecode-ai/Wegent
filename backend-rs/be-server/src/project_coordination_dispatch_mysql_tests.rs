@@ -285,6 +285,19 @@ pub(crate) async fn verify_dispatch_transactions(mysql: &MysqlService) {
             let mut query = &mut *tx;
             assert!(authorize_on(&mut query, &project.id, "101", 7).await.is_err());
             tx.execute("UPDATE loop_items SET status='active' WHERE id='leader' AND cloud_project_id='1001'", ()).await?;
+
+            // A workspace Developer can participate through inheritance, but a Viewer cannot.
+            let mut query = &mut *tx;
+            query.execute(
+                "UPDATE kinds SET json=JSON_SET(json, '$.spec.members', \
+                 JSON_ARRAY(JSON_OBJECT('kind','human','id',8))) WHERE id=101",
+                (),
+            ).await?;
+            authorize_on(&mut query, &project.id, "101", 7).await.unwrap();
+            query.execute("UPDATE kinds SET json=JSON_SET(json, '$.spec.members[0].id', 9) WHERE id=101", ()).await?;
+            let error = authorize_on(&mut query, &project.id, "101", 7).await.unwrap_err();
+            assert_eq!(error.to_string(), "Collaboration group participant cannot execute");
+            query.execute("UPDATE kinds SET json=JSON_SET(json, '$.spec.members', JSON_ARRAY()) WHERE id=101", ()).await?;
             Ok(())
         })
         .await

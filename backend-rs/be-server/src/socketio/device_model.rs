@@ -164,7 +164,10 @@ async fn require(
             run.id
         };
         if !resume_active(tx, run, &row.agent_id, root, activity).await? {
-            ensure!(!opening && turn::finishing(tx, run, root, context).await?);
+            ensure!(
+                matches!(purpose, Purpose::Inference)
+                    && turn::finishing(tx, run, root, context).await?
+            );
         }
     } else {
         ensure!(

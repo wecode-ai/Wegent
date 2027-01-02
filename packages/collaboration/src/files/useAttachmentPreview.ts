@@ -2,16 +2,20 @@ import { useMemo, useState, useSyncExternalStore } from 'react'
 import { createAsyncResource, getIdleResourceSnapshot } from '@wegent/chat-core/async-resource'
 import { attachmentPreviewKind, normalizeAttachmentBlob } from './preview'
 
+// Use the same text preview budget as the mobile file viewer.
+const DELIVERY_TEXT_PREVIEW_BYTES = 256 * 1024
+
 /** Shared resource lifetime for browser and desktop attachment viewers. */
 export function useAttachmentPreview(
   read: () => Promise<Blob>,
   filename: string,
-  contentType?: string | null
+  contentType?: string | null,
+  delivery = false
 ) {
   const [revision, setRevision] = useState(0)
   const request = useMemo(
-    () => ({ read, filename, contentType, revision }),
-    [read, filename, contentType, revision]
+    () => ({ read, filename, contentType, revision, delivery }),
+    [read, filename, contentType, revision, delivery]
   )
   const resource = useMemo(
     () =>
@@ -23,10 +27,21 @@ export function useAttachmentPreview(
             request.filename,
             request.contentType
           )
-          const kind = attachmentPreviewKind(request.filename, blob.type)
-          const text = kind === 'text' || kind === 'markdown' ? await blob.text() : undefined
           signal.throwIfAborted()
-          return { request, url: URL.createObjectURL(blob), size: blob.size, kind, text }
+          const kind = attachmentPreviewKind(request.filename, blob.type)
+          const isText = kind === 'text' || kind === 'markdown'
+          const truncated = request.delivery && isText && blob.size > DELIVERY_TEXT_PREVIEW_BYTES
+          let text: string | undefined
+          if (truncated) {
+            const prefix = await blob.slice(0, DELIVERY_TEXT_PREVIEW_BYTES).arrayBuffer()
+            signal.throwIfAborted()
+            // Do not render a replacement character for an incomplete trailing code point.
+            text = new TextDecoder().decode(prefix, { stream: true })
+          } else if (isText) {
+            text = await blob.text()
+          }
+          signal.throwIfAborted()
+          return { request, url: URL.createObjectURL(blob), size: blob.size, kind, text, truncated }
         },
         { release: preview => URL.revokeObjectURL(preview.url) }
       ),

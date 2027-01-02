@@ -208,3 +208,57 @@ fn the_queue_filter_uses_the_source_properties() {
     assert!(queue.contains("= 'object', 0) = 0"));
     assert!(!queue.contains("= 1 = 0"));
 }
+
+#[test]
+fn delegated_callback_is_fenced_by_the_active_reservation_on_its_original_device() {
+    use crate::background_jobs::project::runtime_rpc::{SharedTask, dispatch_actor};
+    let mut run = row(41, "").execution;
+    run.assigner_user_id = 7;
+    run.status = "claimed".into();
+    run.runtime_task_id = "codex-queue-41".into();
+    run.runtime_device_id = "runner-b".into();
+    run.execution_payload =
+        json!({"runtime_selection":{"runner_routing":{"source":"fixed"}},"shared_task_claim":3})
+            .to_string();
+    let intent = redelivery_preparation(&run, None).unwrap().intent;
+    let proof = SharedTask {
+        id: 41,
+        claim: 3,
+        owner: 86,
+        device: run.runtime_device_id.clone(),
+        task: run.runtime_task_id.clone(),
+    };
+    assert_eq!(dispatch_actor(&run, &intent, 86), 7);
+    assert!(proof.current(&run, &intent, 7));
+    assert!(!proof.current(&run, &intent, 86));
+    assert!(!proof.current(&run, &intent, 8));
+    let intent = redelivery_preparation(&run, Some(4)).unwrap().intent;
+    assert!(!proof.current(&run, &intent, 7));
+    let current = SharedTask { claim: 4, ..proof };
+    assert!(current.current(&run, &intent, 7));
+    run.execution_payload = intent.to_string();
+    let intent = redelivery_preparation(&run, None).unwrap().intent;
+    assert!(current.current(&run, &intent, 7));
+    for change in [
+        SharedTask {
+            device: "runner-a".into(),
+            ..current.clone()
+        },
+        SharedTask {
+            owner: 8,
+            ..current.clone()
+        },
+        SharedTask {
+            task: "other".into(),
+            ..current.clone()
+        },
+        SharedTask {
+            id: 42,
+            ..current.clone()
+        },
+    ] {
+        assert!(!change.current(&run, &intent, 7));
+    }
+    run.status = "cancel_requested".into();
+    assert!(!current.current(&run, &intent, 7));
+}

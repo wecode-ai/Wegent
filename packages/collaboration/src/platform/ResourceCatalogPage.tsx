@@ -61,6 +61,7 @@ import {
 
 export function ResourceCatalogPage({
   api,
+  navigationApis,
   domain,
   onNavigate,
   cloudAccess,
@@ -99,6 +100,7 @@ export function ResourceCatalogPage({
   preferences,
 }: {
   api: SharedWorkspaceApi
+  navigationApis?: SharedWorkspaceApi[]
   preferences?: ReactNode
   domain: CollaborationDomain
   onNavigate?: CollaborationPlatformHostAdapter['navigate']
@@ -278,6 +280,9 @@ export function ResourceCatalogPage({
     setDeleteId(null)
     setDeletingDevice(null)
   }
+  const sharingWorkspaces = navigationApis
+    ? navigationApis.find(source => source.projects.location !== 'local')?.workspaces
+    : api.workspaces
   const binding =
     kind === 'devices' &&
     bindingResourceId &&
@@ -314,9 +319,9 @@ export function ResourceCatalogPage({
           onClose={() => setCreateOpen(false)}
         />
       ) : null}
-      {binding ? (
+      {binding && sharingWorkspaces ? (
         <ResourceBindingDialog
-          workspaces={cloudWorkspaces}
+          workspaceApi={sharingWorkspaces}
           kind={kind}
           messages={messages}
           onClose={() => setBindingResourceId(null)}
@@ -733,7 +738,7 @@ export function ResourceCatalogPage({
                         </ControlButton>
                       </Tooltip>
                     ) : null}
-                    {kind !== 'teams' && row.source === 'cloud' ? (
+                    {kind !== 'teams' && row.source === 'cloud' && sharingWorkspaces ? (
                       <ControlButton
                         variant="unstyled"
                         type="button"

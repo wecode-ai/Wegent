@@ -17,10 +17,10 @@ use brz_mysql::MysqlService;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-#[derive(Debug)]
 pub(crate) struct DeferredChoice {
     pub runtime: String,
-    pub devices: Vec<i64>,
+    pub devices: Vec<wegent_workspaces::RunnerDevice>,
+    pub execution_policy: Value,
     pub model_policy: Value,
     pub recovery_from: Option<String>,
 }
@@ -38,11 +38,15 @@ impl DeferredChoice {
                 "Choose an execution environment",
             )
         } else {
-            (
-                "RUNNER_MODEL_REQUIRED",
-                "Select a model for the project pool",
-            )
+            ("RUNNER_MODEL_REQUIRED", "Select a model for this execution")
         }
+    }
+}
+
+// Catalog documents stay in memory until the sanitized picker is built.
+impl std::fmt::Debug for DeferredChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
     }
 }
 
@@ -60,19 +64,7 @@ struct Grant {
     role: String,
 }
 
-const KIND_DEVICE_COLUMNS: &str =
-    "kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, kinds.json AS kinds_json";
-
-/// One Source `_device_candidates` row (`runner_routing.py::_device_candidates`).
-#[derive(FromMysqlRow)]
-struct DeviceCandidate {
-    #[mysql(rename = "kinds_id")]
-    id: i64,
-    #[mysql(rename = "kinds_user_id")]
-    user_id: i64,
-    #[mysql(rename = "kinds_json")]
-    json: brz_mysql::Json<Value>,
-}
+const KIND_DEVICE_COLUMNS: &str = "kinds.id AS kinds_id, kinds.user_id AS kinds_user_id, kinds.name AS kinds_name, kinds.json AS kinds_json";
 
 /// Render Source `_device_candidates`: the authority membership list and the
 /// personal fixed-device branch are inlined so the statement travels as the
@@ -210,7 +202,7 @@ pub(crate) async fn resolve(
     user_id: i64,
     selection: &Value,
     automatic: bool,
-    session_environment_id: Option<&str>,
+    required_environment_id: Option<&str>,
     group_recovery: bool,
 ) -> Result<(Value, impl Iterator<Item = i64> + use<>)> {
     authority::require(lookup.mysql, project_id, user_id).await?;
@@ -221,7 +213,7 @@ pub(crate) async fn resolve(
     }
     let mut policy = config["execution_policy"].clone();
     let mut source = policy["mode"].as_str().unwrap_or("").to_owned();
-    let binding = match session_environment_id {
+    let binding = match required_environment_id {
         Some(environment) => Some(environment.to_owned()),
         None => super::runner_recovery::issue_binding(&issue.metadata.0)?,
     };
@@ -272,9 +264,9 @@ pub(crate) async fn resolve(
         None => allowed_devices(lookup.mysql, project_id, agent_id).await?,
     };
     let fixed = authority::integer(&policy["environment_id"]);
-    let devices: Vec<DeviceCandidate> = if let Some(device) = device_offer {
+    let devices: Vec<wegent_workspaces::RunnerDevice> = if let Some(device) = device_offer {
         lookup.mysql.fetch_all(
-            format!("SELECT {KIND_DEVICE_COLUMNS} FROM kinds WHERE kinds.id=? AND kinds.user_id=? AND kinds.kind='Device' AND kinds.is_active=true"),
+            format!("SELECT {KIND_DEVICE_COLUMNS} FROM kinds WHERE kinds.id=? AND kinds.user_id=? AND kinds.kind='Device' AND kinds.namespace='default' AND kinds.is_active=true"),
             (device.resource, device.owner),
         ).await?
     } else {
@@ -294,7 +286,7 @@ pub(crate) async fn resolve(
                     &policy,
                     user_id,
                     automatic,
-                    super::device_access::personal_owner(device.user_id, &device.json.0),
+                    super::device_access::personal_owner(i64::from(device.user_id), &device.json.0),
                     device.id,
                 ))
                 && (policy["mode"] != "fixed" || Some(device.id) == fixed)
@@ -315,6 +307,7 @@ pub(crate) async fn resolve(
         if deferred_pool {
             return Err(anyhow::Error::msg(DeferredChoice {
                 recovery_from: None,
+                execution_policy: json!({"mode":"user_select"}),
                 runtime: config["runtime"].as_str().unwrap_or_default().to_owned(),
                 devices: vec![],
                 model_policy: if config["model_policy"]["mode"] == "fixed" {
@@ -342,14 +335,15 @@ pub(crate) async fn resolve(
         // Confirmation runs through the normal binding and live-work checks again.
         if !compatible
             && !automatic
-            && session_environment_id.is_none()
+            && required_environment_id.is_none()
             && config["execution_policy"]["mode"] == "fixed"
             && selection["recovery_from_environment_id"].is_null()
             && super::runner_recovery::available_on(&mut lookup.mysql, &issue.id, 0).await?
         {
             return Err(anyhow::Error::msg(DeferredChoice {
                 runtime: config["runtime"].as_str().unwrap_or_default().to_owned(),
-                devices: candidates.iter().map(|device| device.id).collect(),
+                execution_policy: policy,
+                devices: candidates,
                 model_policy: if config["model_policy"]["mode"] == "fixed" {
                     json!({"mode":"fixed","model":identity(&config["model_policy"]["model"])})
                 } else {
@@ -359,14 +353,14 @@ pub(crate) async fn resolve(
             }));
         }
         let recovery = (!compatible || group_recovery)
-            && session_environment_id.is_none()
+            && required_environment_id.is_none()
             && !automatic
             && selection["recovery_from_environment_id"] == binding
             && super::runner_recovery::available_on(&mut lookup.mysql, &issue.id, 0).await?;
         if recovery {
             recovery_from = Some(binding);
         } else if policy["mode"] != "project_pool"
-            || session_environment_id.is_some()
+            || required_environment_id.is_some()
             || !super::runner_failover::bound_device_offline(
                 lookup.redis,
                 &mut lookup.mysql,
@@ -416,11 +410,18 @@ pub(crate) async fn resolve(
             model = identity(first);
         }
     }
-    if !model.is_object() && deferred_pool && !automatic {
+    if !model.is_object() && !automatic && model_policy["mode"] == "user_select" {
+        // The caller may still need to choose a model on a fixed or already
+        // bound device. Never turn that choice into permission to move it.
         return Err(anyhow::Error::msg(DeferredChoice {
             recovery_from: None,
             runtime: runtime.to_owned(),
-            devices: candidates.iter().map(|device| device.id).collect(),
+            execution_policy: if deferred_pool || source == "execution_selection" {
+                json!({"mode":"user_select"})
+            } else {
+                policy
+            },
+            devices: candidates,
             model_policy: json!({"mode":"user_select"}),
         }));
     }

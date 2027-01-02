@@ -4,6 +4,26 @@
 use super::*;
 use wegent_protocol::JsonFields;
 
+impl SpaceMcpRequestContext {
+    // The transport is shared by concurrent tasks. Resolve against this task's
+    // shell directory without ever changing the executor process directory.
+    pub(super) fn resolve_file_path(&self, name: &str, arguments: &mut Value) {
+        let field = match name {
+            "read_space_file" | "read_item_attachment" | "download_delivery_asset" => "output_path",
+            "upload_item_attachment" | "upload_delivery_asset" => "file_path",
+            _ => return,
+        };
+        let (Some(directory), Some(Value::String(path))) =
+            (&self.working_directory, arguments.get_mut(field))
+        else {
+            return;
+        };
+        if !path.trim().is_empty() && Path::new(path).is_relative() {
+            *path = directory.join(&*path).to_string_lossy().into_owned();
+        }
+    }
+}
+
 pub(crate) fn is_independent_issue_origin(origin: &Value) -> bool {
     origin["type"] == "issue_dispatch" && origin["projectStore"] == "independent"
 }

@@ -175,6 +175,7 @@ interface PreviewFile {
   filename: string
   contentType: string | null
   sizeBytes: number
+  delivery?: boolean
   loadFile(): Promise<Blob>
   download(): Promise<void>
 }
@@ -272,7 +273,7 @@ export function TodoEditor(props: TodoEditorProps) {
   const openIssueAttachment = useCallback<
     NonNullable<SharedIssueDetailExtensions['openAttachment']>
   >(
-    (attachment, attachments = [attachment]) => {
+    (attachment, attachments = [attachment], delivery) => {
       const rows = isIssueAttachmentImage(attachment.display_name, attachment.content_type)
         ? attachments.filter(row => isIssueAttachmentImage(row.display_name, row.content_type))
         : [attachment]
@@ -282,8 +283,10 @@ export function TodoEditor(props: TodoEditorProps) {
           filename: row.display_name,
           contentType: row.content_type,
           sizeBytes: row.size_bytes,
-          loadFile: () => port.attachments.read(row.id),
-          download: () => port.attachments.download(row.id, row.display_name),
+          delivery: Boolean(delivery),
+          loadFile: delivery?.loadFile ?? (() => port.attachments.read(row.id)),
+          download:
+            delivery?.download ?? (() => port.attachments.download(row.id, row.display_name)),
         })),
       })
     },
@@ -607,6 +610,7 @@ export function TodoEditor(props: TodoEditorProps) {
                 ? formatIssueAttachmentSize(previewAttachment.sizeBytes)
                 : null
             }
+            delivery={previewAttachment.delivery}
             loadFile={previewAttachment.loadFile}
             onDownload={previewAttachment.download}
             onNavigate={

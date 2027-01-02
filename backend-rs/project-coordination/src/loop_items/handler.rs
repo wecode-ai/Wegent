@@ -43,6 +43,9 @@ pub struct LoopItemsQuery {
     /// Project only the fields needed to select a parent or child.
     #[serde(default)]
     pub hierarchy: bool,
+    /// Use the same summary for native boards, preserving external provider lists.
+    #[serde(default)]
+    pub native_summary: bool,
 }
 
 /// FastAPI-style 422 for an unparsable `project_id` path parameter. The source
@@ -93,7 +96,10 @@ async fn loop_items(
         .await
         .map_err(HttpError::internal)?
         .ok_or_else(HttpError::cloud_project_not_found)?;
-    if !params.hierarchy {
+    let project = &access.project;
+    let provider = project.task_provider();
+    let summary = params.hierarchy || (params.native_summary && provider == "local");
+    if !summary {
         repository
             .project_entity(project_number)
             .await
@@ -102,8 +108,6 @@ async fn loop_items(
     if !has_permission(&access.role, "Viewer") {
         return Err(HttpError::insufficient_permission().into());
     }
-    let project = &access.project;
-    let provider = project.task_provider();
 
     if !params.hierarchy && matches!(provider.as_str(), "github" | "gitlab") {
         // `external_loop_item_provider.list` calls `require_cloud_project_role`
@@ -137,7 +141,7 @@ async fn loop_items(
         .into());
     }
 
-    if params.hierarchy {
+    if summary {
         let items = list_local_items(
             &state.mysql,
             &project.id,

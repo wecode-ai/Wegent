@@ -7,12 +7,17 @@ use brz_mysql::{Json, Mysql, MysqlResult};
 use serde_json::Value;
 use std::collections::HashMap;
 
-const LATEST: &str = "LEFT JOIN loop_item_executions e ON e.id=(
-    SELECT attempt.id FROM loop_item_executions attempt
+// Each assignment (or reply) owns a scope. New assignments allow one retry.
+// The anchor is itself a candidate, so earlier attempts cannot win. Aggregate
+// within the scope instead of sorting retries or walking the global PK backwards.
+const LATEST: &str = "LEFT JOIN LATERAL (
+    SELECT MAX(attempt.id) AS id FROM loop_item_executions attempt
     WHERE attempt.execution_scope=original.execution_scope
-      AND attempt.cloud_project_id=original.cloud_project_id
+      AND attempt.id>=original.id
       AND attempt.loop_item_id=original.loop_item_id
-    ORDER BY attempt.id DESC LIMIT 1)";
+      AND attempt.cloud_project_id=original.cloud_project_id
+) latest ON TRUE
+LEFT JOIN loop_item_executions e ON e.id=latest.id";
 
 // Keep the detail view and provider lists on the same assignment snapshot.
 // Filter after electing the latest attempt so a failed retry hides the old question.
@@ -68,19 +73,25 @@ impl Snapshot {
         project: &str,
         issue: &str,
         batch: &str,
-        include_questions: bool,
+        include_details: bool,
     ) -> MysqlResult<Self> {
         // The round monitor only needs the execution ID for its barrier.
-        let question = if include_questions {
-            format!("'member_question',IF({CURRENT_QUESTION},j.pending,NULL),")
+        let (stage_column, details) = if include_details {
+            (
+                "stage_id JSON PATH '$.workflow_stage_id',",
+                format!(
+                    "'workflow_stage_id',j.stage_id,'member_question',IF({CURRENT_QUESTION},j.pending,NULL),"
+                ),
+            )
         } else {
-            String::new()
+            ("", String::new())
         };
-        let assignments = assignment_rows(
+        let assignments = assignment_rows(&format!(
             "assignment_id JSON PATH '$.assignment_id', assignee_type JSON PATH '$.assignee_type',
+             {stage_column}
              assignee_id JSON PATH '$.assignee_id', human_user_id JSON PATH '$.human_user_id',
              human_assignment_id JSON PATH '$.human_assignment_id', assignment_status JSON PATH '$.status',"
-        );
+        ));
         let sql = format!(
             "SELECT JSON_OBJECT(
                 'assignment_id',j.assignment_id, 'assignee_type',j.assignee_type,
@@ -88,7 +99,7 @@ impl Snapshot {
                 'human_assignment_id',j.human_assignment_id,
                 'execution_id',j.initial_id,'continuation_execution_id',j.continuation_id,
                 'pending_reply',JSON_OBJECT('execution_id',j.pending->'$.execution_id'),
-                {question} 'status',j.assignment_status
+                {details} 'status',j.assignment_status
              ) AS entry_data, e.id, e.status
              FROM project_chat_messages b {assignments}
              WHERE b.message_id=? AND b.project_id=? AND b.task_id=? ORDER BY j.ord"

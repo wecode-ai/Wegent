@@ -298,9 +298,16 @@ async fn persisted_round_retries_unacknowledged_terminal_report_after_restart() 
         .is_err());
     assert_eq!(reports.load(Ordering::SeqCst), 1);
 
-    let restarted = round_handler(root.path(), &backend_url);
+    let route = Arc::new(Mutex::new(None));
+    let restarted = isolated_runtime_work_handler_for_device(root.path(), "installation-id")
+        .with_backend_device_route(route.clone());
+    *restarted.backend_connection.lock().unwrap() = Some(round_connection(&backend_url));
     store_started_manager(&restarted, &command);
     restarted.resume_cloud_collaboration_rounds();
+    assert!(restarted.ensure_current_round(&command).is_ok());
+    *route.lock().unwrap() = Some("device-1".into());
+    restarted.backend_device_registered();
+    restarted.backend_device_registered();
     tokio::time::timeout(Duration::from_secs(5), async {
         while restarted
             .store

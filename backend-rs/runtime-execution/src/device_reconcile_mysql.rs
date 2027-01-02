@@ -333,11 +333,16 @@ async fn verify_member_card(
         (
             1,
             "response.block.created",
-            json!({"block":{"id":"call-1","type":"tool","tool_name":"shell","arguments":"private tool input"}}),
+            json!({"block":{"id":"call-1","type":"tool","tool_name":"shell","tool_input":{"command":"private tool input"}}}),
         ),
-        (2, "response.output_text.delta", json!({"delta":report})),
-        (3, "response.output_text.done", json!({"text":report})),
-        (4, "response.completed", json!({"value":report})),
+        (
+            2,
+            "response.block.created",
+            json!({"block":{"id":"call-2","type":"tool","tool_name":"read_file"}}),
+        ),
+        (3, "response.output_text.delta", json!({"delta":report})),
+        (4, "response.output_text.done", json!({"text":report})),
+        (5, "response.completed", json!({"value":report})),
     ] {
         let payload = json!({"eventSeq":seq,"subtaskId":turn,"data":data});
         let event = runtime_projection::RuntimeIdentity {
@@ -345,11 +350,27 @@ async fn verify_member_card(
             runtime_task_id: task.into(),
             payload: &payload,
         };
-        runtime_projection::project(mysql, activities, 7, "fixture-device", &event).await?;
-        let (card,):(String,)=mysql.fetch_one(
-            "SELECT content FROM project_chat_messages WHERE runtime_device_id='fixture-device' AND runtime_task_id=? AND metadata->>'$.execution_id'=?",
+        let (projected, effects) =
+            runtime_projection::project(mysql, activities, 7, "fixture-device", &event).await?;
+        if seq == 1 {
+            assert!(projected.is_none(), "must not relay the private tool event");
+            let [message] = effects.messages.as_slice() else {
+                panic!("expected exactly one running activity");
+            };
+            assert_eq!(message.metadata.0["run_status"], "running");
+            assert!(
+                !runtime_projection::projected_view(message)
+                    .to_string()
+                    .contains("private tool input")
+            );
+        } else if seq <= 3 {
+            assert!(projected.is_none());
+            assert!(effects.messages.is_empty());
+        }
+        let (card, status, brz_mysql::Json(metadata)): (String, String, brz_mysql::Json<Value>) = mysql.fetch_one(
+            "SELECT content, status, metadata FROM project_chat_messages WHERE runtime_device_id='fixture-device' AND runtime_task_id=? AND metadata->>'$.execution_id'=?",
             (task,id.to_string())).await?;
-        if seq <= 2 {
+        if seq <= 3 {
             let (encoded,): (String,) = mysql
                 .fetch_one(
                     "SELECT execution_payload FROM loop_item_executions WHERE id=?",
@@ -361,6 +382,8 @@ async fn verify_member_card(
                 id
             );
             assert!(!encoded.contains("private tool input"));
+            assert_eq!(status, "streaming", "{name}");
+            assert_eq!(metadata["run_status"], "running", "{name}");
             assert!(card.is_empty());
         } else {
             assert_eq!(card, format!("{}…", "核对交付".repeat(125)), "{name}");

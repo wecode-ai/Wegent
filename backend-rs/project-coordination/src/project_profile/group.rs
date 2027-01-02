@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, ensure};
-use brz_mysql::{FromMysqlRow, MysqlRow, MysqlService};
+use brz_mysql::{FromMysqlRow, MysqlExecutor, MysqlRow, MysqlService};
 use serde_json::Value;
 use wegent_resource_store::kind_rows::KindRow;
 
@@ -16,7 +16,7 @@ use crate::cloud_projects::members::MembershipRow;
 use crate::project_group_access::{group_agent_statement, member_id};
 use crate::project_store::{COLUMNS, Node};
 
-type Members = BTreeMap<String, (Node, BTreeSet<String>)>;
+pub(crate) type Members = BTreeMap<String, (Node, BTreeSet<String>)>;
 
 /// An exact Agent and its already-authorized Team for one preparation pass.
 pub struct GroupMember<'a> {
@@ -57,7 +57,7 @@ pub struct GroupProfiles<'a> {
 
 impl<'a> GroupProfiles<'a> {
     pub async fn prepare(
-        mysql: &'a MysqlService,
+        mut mysql: &'a MysqlService,
         issue: &'a Node,
         group: &Value,
         assigner: i64,
@@ -66,19 +66,13 @@ impl<'a> GroupProfiles<'a> {
             .await?
             .context("Wework execution project is unavailable")?;
         let workspace = authority::parent(mysql, &project.id).await?;
-        let members = resolve(mysql, &project.id, group).await?;
-        let mut native = BTreeMap::new();
-        let mut bindings = BTreeMap::<i64, Vec<&Node>>::new();
-        for (agent, _) in members.values() {
-            authority::require_visibility(agent, assigner)?;
-            if let Some(team) = team_id(agent) {
-                bindings.entry(team).or_default().push(agent);
-            } else {
-                native.insert(agent.id.as_str(), &agent.metadata.0);
-            }
-        }
-        check_grants(mysql, workspace, native).await?;
-        let teams = authority::authorized_teams(mysql, &project.id, workspace, bindings).await?;
+        let ids = std::iter::once(&group["leader"])
+            .chain(group["members"].as_array().into_iter().flatten())
+            .filter(|member| member["kind"] == "agent")
+            .map(member_id)
+            .collect::<BTreeSet<_>>();
+        let (members, teams) =
+            authorized_members_on(&mut mysql, &project.id, workspace, ids, assigner).await?;
         let environment = environment_config(mysql, &project, workspace).await?;
         Ok(Self {
             mysql,
@@ -122,12 +116,35 @@ impl<'a> GroupProfiles<'a> {
     }
 }
 
-async fn resolve(mysql: &MysqlService, project: &str, group: &Value) -> Result<Members> {
-    let mut ids = std::iter::once(&group["leader"])
-        .chain(group["members"].as_array().into_iter().flatten())
-        .filter(|member| member["kind"] == "agent")
-        .map(member_id)
-        .collect::<BTreeSet<_>>();
+/// Resolve a distinct set of participants against one live authorization view.
+pub(crate) async fn authorized_members_on(
+    mysql: &mut impl MysqlExecutor,
+    project: &str,
+    workspace: i64,
+    ids: BTreeSet<String>,
+    assigner: i64,
+) -> Result<(Members, BTreeMap<i64, KindRow>)> {
+    let members = resolve(mysql, project, ids).await?;
+    let mut native = BTreeMap::new();
+    let mut bindings = BTreeMap::<i64, Vec<&Node>>::new();
+    for (agent, _) in members.values() {
+        authority::require_visibility(agent, assigner)?;
+        if let Some(team) = team_id(agent) {
+            bindings.entry(team).or_default().push(agent);
+        } else {
+            native.insert(agent.id.as_str(), &agent.metadata.0);
+        }
+    }
+    check_grants(mysql, workspace, native).await?;
+    let teams = authority::authorized_teams(mysql, project, workspace, bindings).await?;
+    Ok((members, teams))
+}
+
+async fn resolve(
+    mysql: &mut impl MysqlExecutor,
+    project: &str,
+    mut ids: BTreeSet<String>,
+) -> Result<Members> {
     ensure!(
         !ids.contains(""),
         "Collaboration Agent identity is unavailable"
@@ -163,7 +180,7 @@ async fn resolve(mysql: &MysqlService, project: &str, group: &Value) -> Result<M
 }
 
 async fn check_grants(
-    mysql: &MysqlService,
+    mysql: &mut impl MysqlExecutor,
     workspace: i64,
     mut native: BTreeMap<&str, &Value>,
 ) -> Result<()> {

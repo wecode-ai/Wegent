@@ -36,7 +36,7 @@
     "runner_model_unavailable": "当前环境不可用",
     "runner_model_conflict": "所选模型不受当前环境支持，请重新选择模型或环境。",
     "runner_selection_title": "选择本次执行环境和模型",
-    "runner_selection_recovery": "分配失败后，可确认新的执行环境。仅在没有运行中任务时切换，历史会话和文件保留在原设备。",
+    "runner_selection_recovery": "本次分配需要切换执行环境。当前没有运行中的任务时可以切换，历史会话和文件保留在原设备。",
     "runner_selection_confirm": "确认执行配置",
     "runner_selection_cancelled": "已取消执行配置选择",
     "runner_status_unknown": "状态待确认",

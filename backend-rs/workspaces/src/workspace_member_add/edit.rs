@@ -57,13 +57,14 @@ async fn edit(
                 tx.execute("UPDATE resource_members SET `role`=?,updated_at=NOW() WHERE id=?",(next.stored(),member.id)).await.map_err(internal_error)?;
                 member.role=collaboration_role(next.stored()).into();
             }
-            None=>{
-                remove_grants(tx,member.id,target,workspace).await?;
-            }
-        }
-        let pending=wegent_project_coordination::loop_item_executions::recheck_workspace_scope(
-            tx,&state.project,workspace,caller,Some(target)
-        ).await.map_err(internal_error)?;
+            None => remove_grants(tx, member.id, target, workspace).await?,
+        };
+        use wegent_project_coordination::loop_item_executions as executions;
+        let pending = if role.is_none() {
+            executions::recheck_removed_member(tx, &state.project, workspace, caller, target).await
+        } else {
+            executions::recheck_workspace_scope(tx,&state.project,workspace,caller,Some(target)).await
+        }.map_err(internal_error)?;
         Ok(Completion::Commit((member,pending)))
     },internal_server_error).await?;
     pending
@@ -79,6 +80,43 @@ async fn remove_grants(
     user: i32,
     workspace: i64,
 ) -> Result<(), FastApiError> {
+    // Only incidental participation is derived from the workspace. A manual
+    // invitation and a current human assignment are independent under CP14.
+    let projects =
+        wegent_project_coordination::loop_item_executions::workspace_project_ids(workspace);
+    tx.execute(
+        format!(
+            "DELETE participant FROM loop_items participant
+        JOIN loop_items issue ON issue.id=participant.loop_item_id AND issue.resource_type='task'
+        JOIN ({projects}) parent ON parent.id=issue.cloud_project_id
+        WHERE participant.resource_type='collaborator' AND participant.user_id=?
+          AND participant.source IN ('task','delivery')"
+        ),
+        (user,),
+    )
+    .await
+    .map_err(internal_error)?;
+    // Keep a negative grant for legacy project installations. Sharing again
+    // requires a new authorized action by the owner. Workspace runners stay.
+    tx.execute(
+        format!(
+            "UPDATE (
+                SELECT 'workspace' AS scope_type, ? AS scope_id
+                UNION ALL
+                SELECT 'project', child.id FROM ({projects}) child
+            ) scopes
+            JOIN resource_members g ON g.entity_type=scopes.scope_type COLLATE utf8mb4_unicode_ci
+                AND g.entity_id=scopes.scope_id COLLATE utf8mb4_unicode_ci
+            JOIN kinds d ON d.id=g.resource_id
+            SET g.status='rejected',g.updated_at=NOW()
+            WHERE g.resource_type='Device' AND g.status='approved'
+              AND d.kind='Device' AND d.namespace='default' AND d.user_id=?
+              AND COALESCE(d.json->>'$.spec.workspaceOwnerId','') IN ('','0','false','null')"
+        ),
+        (workspace.to_string(), user),
+    )
+    .await
+    .map_err(internal_error)?;
     tx.execute("DELETE direct FROM resource_members direct
         JOIN resource_members link ON link.resource_type='CloudProject' AND link.resource_id=direct.resource_id
           AND link.entity_type='workspace' AND link.entity_id=? AND link.status='approved'

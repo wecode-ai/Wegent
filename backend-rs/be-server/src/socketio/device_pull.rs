@@ -193,7 +193,7 @@ async fn claim_execution(
     if let Some(reserved) = unconfirmed_claim(lookup.mysql, command).await?
         && supports_dispatch(command, &reserved.intent())
     {
-        let Some(mut prepared) = claim::redelivery_preparation(&reserved) else {
+        let Some(mut prepared) = claim::redelivery_preparation(&reserved, None) else {
             return Ok(json!({
                 "success": false, "task": null, "error": "Claimed execution has no Runtime task identity"
             }));
@@ -883,6 +883,7 @@ pub(crate) async fn resume_profiles(
     auth_config: &AuthConfig,
     erp: &dyn ErpProvider,
     row: &Execution,
+    renewed_claim: Option<i64>,
 ) -> anyhow::Result<Value> {
     anyhow::ensure!(
         !row.execution_device_id.is_empty()
@@ -894,8 +895,8 @@ pub(crate) async fn resume_profiles(
             .await?,
         "Inactive execution"
     );
-    let mut prepared =
-        claim::redelivery_preparation(row).ok_or_else(|| anyhow::anyhow!("Unbound execution"))?;
+    let mut prepared = claim::redelivery_preparation(row, renewed_claim)
+        .ok_or_else(|| anyhow::anyhow!("Unbound execution"))?;
     let command = PullCommand {
         owner_user_id: row.executor_owner_user_id,
         runtime_device_id: &row.runtime_device_id,
@@ -911,14 +912,6 @@ pub(crate) async fn resume_profiles(
         device_model_auth: false,
         resume_activity: None,
     };
-    let intent = &prepared.intent;
-    let selection = wegent_project_coordination::project_execution::runtime_selection(intent);
-    let actor = crate::background_jobs::project::runtime_rpc::dispatch_actor_for_routing(
-        row,
-        &intent["origin_context"],
-        row.executor_owner_user_id,
-        selection["runner_routing"].is_object(),
-    );
     let payload = super::device_pull_payload::compile_request(
         lookup,
         auth_config,
@@ -930,9 +923,21 @@ pub(crate) async fn resume_profiles(
     .await?;
     let manager = &payload["managerRuntimeRequest"];
     let request = &manager["executionRequest"];
-    // compile_request owns runtime eligibility, including tokenless feedback managers.
+    // The transport session belongs to the device. The scoped callback must
+    // keep the same principal and reservation used for the initial turn.
+    let owner = row.executor_owner_user_id;
+    let actor =
+        crate::background_jobs::project::runtime_rpc::dispatch_actor(row, &prepared.intent, owner);
     anyhow::ensure!(
-        request["auth_token"].is_string() && request["user_id"] == actor,
+        request["auth_token"].is_string()
+            && request["user_id"] == actor
+            && actor > 0
+            && (actor == owner
+                || (prepared.intent["origin_context"]["dispatch_protocol_version"] == 2
+                    && prepared.intent["origin_context"]["dispatch_role"] == "manager"
+                    && prepared.intent["shared_task_claim"]
+                        .as_i64()
+                        .is_some_and(|claim| claim > 0))),
         "Manager profile unavailable"
     );
     Ok(

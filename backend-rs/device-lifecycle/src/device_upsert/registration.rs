@@ -5,12 +5,41 @@
 //! Publish alias changes only after the registration transaction commits.
 
 use super::{
-    DEVICE_BY_ID_QUERY, DeviceKindRow, RegisterPayload, pre_transaction_rejection,
-    rejection_message, upsert_registration,
+    DEVICE_BY_ID_QUERY, DeviceKindRow, DeviceType, RegisterPayload, pre_transaction_rejection,
+    rejection_message, spec_string, upsert_registration,
 };
 use brz_mysql::{MysqlService, MysqlTransaction};
 
-/// Upserts a non-cloud device CRD (`upsert_device_crd` update/create branch).
+/// The reported ID is only a reconnect hint. Do not expose an occupied ID
+/// as a logical alias of a different installation.
+pub(super) fn matches_report(row: &DeviceKindRow, payload: &RegisterPayload) -> bool {
+    spec_string(&row.json, "deviceId") == Some(payload.device_id.as_str())
+        || (payload.device_type == DeviceType::Cloud
+            && spec_string(&row.json, "deviceId") == Some(row.name.as_str())
+            && spec_string(&row.json, "reportedDeviceId") == Some(payload.device_id.as_str()))
+}
+
+/// Only the owner-locked, self-registration path allocates derived names.
+/// Managed providers keep their provisioned runtime ID and bootstrap checks.
+pub(super) fn set_derived_route(
+    spec: &mut serde_json::Map<String, serde_json::Value>,
+    payload: &RegisterPayload,
+    name: &str,
+) -> bool {
+    if payload.device_type != DeviceType::Cloud
+        || name == payload.device_id
+        || spec.get("deviceId").and_then(serde_json::Value::as_str) != Some(&payload.device_id)
+    {
+        return false;
+    }
+    let reported = spec
+        .insert("deviceId".into(), name.into())
+        .expect("checked deviceId");
+    spec.insert("reportedDeviceId".into(), reported);
+    true
+}
+
+/// Upserts a self-registered device CRD under the owner lock.
 pub async fn upsert_device(
     mysql: &MysqlService,
     redis: Option<&brz_redis::RedisService>,

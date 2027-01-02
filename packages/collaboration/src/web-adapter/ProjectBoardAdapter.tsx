@@ -487,7 +487,22 @@ export function ProjectBoardAdapter({
           </>
         }
         viewNotice={
-          <BoardViewNotice controller={savedViews} statuses={statuses} translate={translate} />
+          <>
+            {needsMyInput && issues.length > myIssues.length && (
+              <div role="status" data-testid="project-personal-filter-notice"
+                className="mx-6 mb-3 flex flex-wrap items-center gap-2 text-sm text-text-secondary">
+                <span>{translate('todo.board_personal_hidden', undefined, {
+                  count: issues.length - myIssues.length,
+                })}</span>
+                <ControlButton type="button" size="sm" variant="link" className="px-1"
+                  data-testid="project-clear-personal-filter"
+                  onClick={() => setPersonalFilter({ scope: filterScope, enabled: false })}>
+                  {translate('todo.board_clear_personal')}
+                </ControlButton>
+              </div>
+            )}
+            <BoardViewNotice controller={savedViews} statuses={statuses} translate={translate} />
+          </>
         }
         state={controller.state}
         activeDragItemId={controller.activeDragItemId}
@@ -571,6 +586,7 @@ export function ProjectBoardAdapter({
         isExternalBoard={false}
         isMyTasksBoard={false}
         layerCount={layerCount}
+        hiddenByColumn={controller.hiddenByColumn}
         onBreadcrumbSelect={controller.setCurrentParentId}
         onSaveGlobalGroupBy={() => undefined}
         renderExternalGroupPicker={() => null}

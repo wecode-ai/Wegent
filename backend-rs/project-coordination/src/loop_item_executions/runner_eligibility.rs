@@ -85,8 +85,23 @@ impl RunnerPredicate {
             RunnerContext::Discovery(_) => None,
         };
         let route = &execution.selection["runner_routing"];
-        if let IssueBinding::Device(bound) = bound
-            && *bound != device.id.to_string()
+        let parent = match bound {
+            IssueBinding::Unavailable => return Ok(false),
+            IssueBinding::Unbound => None,
+            IssueBinding::Device(id) => Some(id.as_str()),
+        };
+        let assignment = crate::project_runner_recovery::Assignment {
+            project: &execution.cloud_project_id,
+            issue: &execution.loop_item_id,
+            agent: execution.agent_id.as_deref().unwrap_or_default(),
+            actor: i64::from(execution.assigner_user_id),
+            origin: &execution.origin,
+        };
+        let Ok(binding) = assignment.binding(&execution.selection, parent) else {
+            return Ok(false);
+        };
+        if let Some(bound) = binding
+            && bound != device.id.to_string()
             && !original_session(execution)
         {
             if self.recovery.is_none() {
@@ -361,6 +376,35 @@ pub(super) async fn check_execution<M: Mysql>(
     {
         return Ok(Some("issue_or_resource_unavailable"));
     }
+    let id = execution.agent_id.as_deref().unwrap_or("");
+    let retained = if id.is_empty() {
+        None
+    } else if let Some(agent) = retained_agent.filter(|a| a.id == id) {
+        Some(agent)
+    } else if let Some(batch) = writer {
+        batch.agents.get(id)
+    } else {
+        None
+    };
+    let device = execution
+        .runtime_device_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .or(execution.execution_device_id.as_deref())
+        .filter(|id| !id.is_empty() && execution.execution_environment != "wegent");
+    // Permission writers already hold the batch of Agents and device consents.
+    // A definite device denial ends the check before group and Team readiness.
+    let remaining = if writer.is_some() {
+        if let Some(id) = device
+            && !execution_device_authorized(mysql, execution, id, read_access, retained, devices)
+                .await?
+        {
+            return Ok(Some("device_authorization_revoked"));
+        }
+        None
+    } else {
+        device.map(|id| (id, devices))
+    };
     let agents = AgentReads {
         retained: retained_agent,
         grants: None,
@@ -381,15 +425,11 @@ pub(super) async fn check_execution<M: Mysql>(
     {
         return Ok(Some("issue_or_resource_unavailable"));
     }
-    let id = execution.agent_id.as_deref().unwrap_or("");
+    // Queue and sweep reads stay behind current dispatch and group validation.
     let fresh_agent;
     let mut grants = None;
-    let agent = if id.is_empty() {
-        None
-    } else if let Some(agent) = retained_agent.filter(|a| a.id == id) {
-        Some(agent)
-    } else if let Some(batch) = writer {
-        batch.agents.get(id)
+    let agent = if retained.is_some() || id.is_empty() || writer.is_some() {
+        retained
     } else if let Some(rows) = sweep_agents {
         grants = Some(&mut rows.grants);
         rows.rows.resolve(id, chat_agent_by_id(mysql, id)).await?
@@ -414,20 +454,9 @@ pub(super) async fn check_execution<M: Mysql>(
     {
         return Ok(Some("issue_or_resource_unavailable"));
     }
-    // `_device_authorized`: `execution_environment == "wegent"` or no device id
-    // needs no resolution.
-    if execution.execution_environment == "wegent" {
+    let Some((device_id, devices)) = remaining else {
         return Ok(None);
-    }
-    let device_id = execution
-        .runtime_device_id
-        .as_deref()
-        .filter(|value| !value.is_empty())
-        .or(execution.execution_device_id.as_deref())
-        .unwrap_or("");
-    if device_id.is_empty() {
-        return Ok(None);
-    }
+    };
     Ok(
         (!execution_device_authorized(mysql, execution, device_id, read_access, agent, devices)
             .await?)

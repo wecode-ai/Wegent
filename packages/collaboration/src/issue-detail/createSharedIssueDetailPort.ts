@@ -63,6 +63,11 @@ export interface SharedIssueDetailCollaborator {
   created_at: string;
 }
 
+export interface DeliveryFileSource {
+  loadFile(): Promise<Blob>
+  download(): Promise<void>
+}
+
 export interface SharedIssueDetailDeliveryAsset {
   id: string;
   kind: string;
@@ -142,6 +147,7 @@ export interface SharedIssueDetailUpdateInput {
   assignee_group_id?: string | null;
   notify_assignee?: boolean;
   redeliver?: boolean;
+  resume_dispatch_id?: string;
   start_at?: string | null;
   due_at?: string | null;
   tags?: string[];
@@ -209,6 +215,7 @@ export interface SharedIssueDetailPort {
     list(projectId: string): Promise<CollaborationGroup[]>;
   };
   deliveries: {
+    openFile?(id: string, filename: string): DeliveryFileSource
     list(issueId: string): Promise<SharedIssueDetailDelivery[]>;
     get(deliveryId: string): Promise<SharedIssueDetailDeliveryDetail>;
     update?(
@@ -237,6 +244,7 @@ export type SharedIssueDetailWorkspaceApi = Omit<
 > & {
   agents: Pick<SharedWorkspaceApi["agents"], "list"> &
     Partial<Pick<SharedWorkspaceApi["agents"], "create">>;
+  files?: Pick<SharedWorkspaceApi['files'], 'readDeliveryFile'>
   workspaces?: SharedWorkspaceApi["workspaces"];
   projects?: Partial<Pick<SharedWorkspaceApi["projects"], "list" | "listForIssueHierarchy" | "listCollaborationGroups">>;
   runtime?: SharedWorkspaceApi["runtime"];
@@ -337,7 +345,7 @@ export function createSharedIssueDetailPort(
   getTranscript = api.runtime?.getTranscript,
   attachmentContext?: IssueAttachmentContext,
 ): SharedIssueDetailPort {
-  const { projects } = api;
+  const { projects, files } = api
   const listProjects = projects?.listForIssueHierarchy ?? projects?.list;
 
   return {
@@ -414,6 +422,7 @@ export function createSharedIssueDetailPort(
           ...(input.notify_assignee !== undefined
             ? { notifyAssignee: input.notify_assignee }
             : {}),
+          ...(input.resume_dispatch_id ? { resumeDispatchId: input.resume_dispatch_id } : {}),
           ...(input.redeliver !== undefined ? { redeliver: input.redeliver } : {}),
           ...(input.start_at !== undefined ? { startAt: input.start_at } : {}),
           ...(input.due_at !== undefined ? { dueAt: input.due_at } : {}),
@@ -467,6 +476,21 @@ export function createSharedIssueDetailPort(
         projects?.listCollaborationGroups?.(projectId) ?? Promise.resolve([]),
     },
     deliveries: {
+      ...(files?.readDeliveryFile
+        ? {
+            openFile(id: string, filename: string) {
+              // Only the open viewer shares this read. Reopening must recheck access.
+              let pending: Promise<Blob> | undefined
+              const loadFile = () => {
+                return (pending ??= files.readDeliveryFile(id).catch(error => {
+                  pending = undefined
+                  throw error
+                }))
+              }
+              return { loadFile, download: async () => saveFile(await loadFile(), filename) }
+            },
+          }
+        : {}),
       ...(api.deliveries.update
         ? {
             update: (id: string, input: WorkspaceDeliveryUpdate) =>

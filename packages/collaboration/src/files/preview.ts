@@ -108,6 +108,10 @@ const TEXT_FILE_NAMES = new Set([
   "readme",
 ]);
 
+export function downloadName(path: string): string {
+  return path.split(/[\\/]/).pop() || 'download'
+}
+
 function fileName(path: string): string {
   return path.replace(/\\/g, "/").split("/").pop()?.toLowerCase() ?? "";
 }

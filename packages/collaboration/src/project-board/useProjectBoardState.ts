@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   defaultProjectBoardSort,
   type ProjectBoardColumnSorts,
@@ -80,6 +80,20 @@ export function useProjectBoardState({
   const [externalGroupFilter, setExternalGroupFilter] = useState('')
   const [externalQuery, setExternalQuery] = useState('')
   const scrollRef = useRef<HTMLDivElement>(null)
+  const boardId = useId()
+  const columnId = useCallback((key: string) => boardId + '-' + key, [boardId])
+  const selectColumn = useCallback(
+    (key: string) => {
+      setGroupFilter(key)
+      if (!key || !scrollRef.current) return
+      const viewport = scrollRef.current
+      const target = viewport.ownerDocument.getElementById(columnId(key))
+      if (target && viewport.contains(target)) {
+        target.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      }
+    },
+    [columnId]
+  )
 
   if (previousScope !== group.scope) {
     setPreviousScope(group.scope)
@@ -128,7 +142,8 @@ export function useProjectBoardState({
     selectColumnSort,
     setExternalGroupFilter,
     setExternalQuery,
-    setGroupFilter,
+    columnId,
+    setGroupFilter: selectColumn,
     setQuery,
     setQuickCreateStatus,
     toggleFocusExecutionColumns: focus.toggle,

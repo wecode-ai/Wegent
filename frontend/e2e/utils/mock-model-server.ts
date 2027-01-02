@@ -72,6 +72,7 @@ interface StreamRule {
 }
 
 interface ToolScenarioStep {
+  waitForRelease?: string
   toolCalls?: ToolCallRule[]
   responseContent?: string
   doneDelayMs?: number
@@ -727,6 +728,17 @@ const server = http.createServer((req, res) => {
     let scenarioStep: ToolScenarioStep | undefined
     try {
       scenarioStep = nextScenarioStep(toolScenario, parsedBody)
+      // Pause before emitting any tool call. The test can inspect the actual
+      // previous tool result and supply the next steps with its generated IDs.
+      if (scenarioStep?.waitForRelease) {
+        const gate = responseGates.get(scenarioStep.waitForRelease)
+        if (!gate) throw new Error('Missing model response gate')
+        await gate.wait(res)
+        if (res.destroyed) return
+        const next = findToolScenario(parsedBody, req.headers)
+        if (!next || next === toolScenario) throw new Error('Missing scenario continuation')
+        scenarioStep = nextScenarioStep(next, parsedBody)
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       console.error(`Mock tool scenario failed: ${message}`)

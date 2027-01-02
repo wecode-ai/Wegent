@@ -13,6 +13,7 @@ use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 
 mod group;
+pub(crate) use group::authorized_members_on;
 pub use group::{GroupMember, GroupProfiles};
 
 #[derive(Clone)]
@@ -31,6 +32,23 @@ pub struct Admission {
 }
 
 impl Admission {
+    fn project_instructions(&self) -> String {
+        let agent = self.config["system_prompt"].as_str().unwrap_or_default();
+        let Some(instruction) = self.context.get("system_prompt") else {
+            return agent.to_owned();
+        };
+        let instruction = instruction.as_str().unwrap_or_default();
+        // Group coordination rules supplement the authorized leader's own role.
+        if self.context["dispatch_kind"] == "collaboration_group"
+            && self.context["dispatch_role"] == "manager"
+            && !agent.trim().is_empty()
+            && !instruction.trim().is_empty()
+        {
+            return format!("{agent}\n\n{instruction}");
+        }
+        instruction.to_owned()
+    }
+
     /// A native Agent can inherit a Team's Bot and grants without dispatching
     /// a managed Team. Keep the binding for authorization and only persist the
     /// executor identity when writing the execution row (zero means absent).
@@ -378,9 +396,17 @@ async fn materialize(
     let bound = binding["type"] == "device_project"
         || (binding["type"] == "backend_project"
             && (!binding["deviceWorkspaceId"].is_null() || input.environment != "cloud"));
+    let mut effective_environment = environment.clone();
     let configured = ["repositories", "setup_steps", "fingerprint", "devices"]
         .iter()
         .any(|key| authority::truthy(&environment[*key]));
+    // An unbound Issue still belongs to its project. Keep the environment
+    // implicit so a later workspace configuration can take precedence.
+    let prepare_project = inherited.is_none() && (configured || !bound);
+    if prepare_project && !configured {
+        effective_environment["fingerprint"] =
+            json!(crate::cloud_projects::update::empty_environment_fingerprint());
+    }
     let device_state = &environment["devices"][&input.device_id];
     let path = if device_state["status"] == "ready" {
         device_state["workspace_path"].as_str().unwrap_or("")
@@ -409,8 +435,8 @@ async fn materialize(
     } else {
         execution.remove("workspace");
     }
-    if configured && inherited.is_none() {
-        execution.insert("environment".into(),json!({"environmentId":format!("project-{}",project.id),"repositories":environment["repositories"],"setupSteps":environment["setup_steps"],"fingerprint":environment["fingerprint"],"workspacePath":if path.is_empty(){Value::Null}else{json!(path)}}));
+    if prepare_project {
+        execution.insert("environment".into(),json!({"environmentId":format!("project-{}",project.id),"repositories":environment["repositories"],"setupSteps":environment["setup_steps"],"fingerprint":effective_environment["fingerprint"],"workspacePath":if path.is_empty(){Value::Null}else{json!(path)}}));
     }
     let mut origin = origin_context.clone();
     origin["type"] = json!(
@@ -441,7 +467,7 @@ async fn materialize(
                 stage_policy
             }),
         ),
-        ("executionEnvironment", environment.clone()),
+        ("executionEnvironment", effective_environment),
     ] {
         origin[key] = value;
     }
@@ -544,7 +570,8 @@ async fn materialize(
         .filter(|v| !v.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| format!("codex-queue-{execution_id}"));
-    let mut request = json!({"schemaVersion":2,"taskId":runtime_task_id,"runtime":runtime,"message":message,"title":origin_context["workflow_task_title"].as_str().unwrap_or(&issue.title),"modelId":if model.is_empty(){Value::Null}else{json!(model)},"modelType":model_type,"modelOptions":if model_options.is_object(){model_options.clone()}else{json!({})},"modelSelection":if model.is_empty(){Value::Null}else{json!({"modelName":model,"modelType":model_type,"options":model_options})},"projectInstructions":origin_context.get("system_prompt").unwrap_or(&config["system_prompt"]).as_str().unwrap_or(""),"bot":bot,"cloudProjectId":project.id,"projectId":if binding["type"]=="backend_project"{binding["projectId"].clone()}else{Value::Null},"deviceWorkspaceId":binding["deviceWorkspaceId"],"workspacePath":if path.is_empty(){Value::Null}else{json!(path)},"deviceId":if input.device_id.is_empty(){Value::Null}else{json!(input.device_id)},"runtimeProjectKey":if binding["type"]=="device_project"{binding["runtimeProjectKey"].clone()}else{Value::Null},"origin":origin,"standaloneChatWorkspace":!bound&&!configured&&inherited.is_none()&&path.is_empty(),"workspaceSourceTask":inherited,"additionalContext":additional,"projectPlugins":origin_context.get("project_plugins").unwrap_or(&config["plugins"]).as_array().cloned().unwrap_or_default(),"runtimePermissionMode":origin_context["runtime_permission_mode"],"execution":if inherited.is_some()||execution.is_empty(){Value::Null}else{json!(execution)},"initialGoal":origin_context["initial_goal"],"initialSupervisor":origin_context["initial_supervisor"],"additionalSkills":origin_context.get("additional_skills").unwrap_or(&config["additional_skills"]).as_array().cloned().unwrap_or_default(),"attachmentIds":origin_context["attachment_ids"].as_array().cloned().unwrap_or_default(),"attachments":origin_context["attachments"].as_array().cloned().unwrap_or_default(),"ephemeral":origin_context["ephemeral"]});
+    let mut request = json!({"schemaVersion":2,"taskId":runtime_task_id,"runtime":runtime,"message":message,"title":origin_context["workflow_task_title"].as_str().unwrap_or(&issue.title),"modelId":if model.is_empty(){Value::Null}else{json!(model)},"modelType":model_type,"modelOptions":if model_options.is_object(){model_options.clone()}else{json!({})},"modelSelection":if model.is_empty(){Value::Null}else{json!({"modelName":model,"modelType":model_type,"options":model_options})},"bot":bot,"cloudProjectId":project.id,"projectId":if binding["type"]=="backend_project"{binding["projectId"].clone()}else{Value::Null},"deviceWorkspaceId":binding["deviceWorkspaceId"],"workspacePath":if path.is_empty(){Value::Null}else{json!(path)},"deviceId":if input.device_id.is_empty(){Value::Null}else{json!(input.device_id)},"runtimeProjectKey":if binding["type"]=="device_project"{binding["runtimeProjectKey"].clone()}else{Value::Null},"origin":origin,"standaloneChatWorkspace":false,"workspaceSourceTask":inherited,"additionalContext":additional,"projectPlugins":origin_context.get("project_plugins").unwrap_or(&config["plugins"]).as_array().cloned().unwrap_or_default(),"runtimePermissionMode":origin_context["runtime_permission_mode"],"execution":if inherited.is_some()||execution.is_empty(){Value::Null}else{json!(execution)},"initialGoal":origin_context["initial_goal"],"initialSupervisor":origin_context["initial_supervisor"],"additionalSkills":origin_context.get("additional_skills").unwrap_or(&config["additional_skills"]).as_array().cloned().unwrap_or_default(),"attachmentIds":origin_context["attachment_ids"].as_array().cloned().unwrap_or_default(),"attachments":origin_context["attachments"].as_array().cloned().unwrap_or_default(),"ephemeral":origin_context["ephemeral"]});
+    request["projectInstructions"] = Value::String(input.project_instructions());
     request
         .as_object_mut()
         .unwrap()

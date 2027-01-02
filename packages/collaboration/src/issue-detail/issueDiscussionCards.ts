@@ -8,7 +8,9 @@ type Card = IssueActivityThreadModel<ProjectChatMessage>
 
 function discussionBody(message: ProjectChatMessage) {
   if (message.metadata.activity_type === 'manager_assignment') {
-    return managerAssignments(message.metadata).map(item => item.taskTitle).join(', ')
+    return managerAssignments(message.metadata)
+      .map(item => item.taskTitle)
+      .join(', ')
   }
   return publicExecutionReplyText(message) ?? message.content
 }
@@ -34,7 +36,9 @@ export function isIssueExecutionRecord(message: ProjectChatMessage) {
   return Boolean(
     message.runtimeAddress ||
     message.triggerMessageId ||
+    // Live room events keep the dispatch role but omit private execution IDs.
     metadata.dispatch_role === 'manager' ||
+    metadata.dispatch_role === 'member' ||
     (type === 'agent_status' && metadata.run_status) ||
     metadata.backend_task_id ||
     type === 'agent_chunk' ||

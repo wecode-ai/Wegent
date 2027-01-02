@@ -604,6 +604,14 @@ async fn verify_replaced_assignment(mysql: &MysqlService) -> Result<()> {
     seed_collaboration(mysql).await?;
     let scope = groups::manual_scope("root", "old");
     let other = seed_legacy_managers(mysql, &scope).await?;
+    // The automation scope can also contain an unrelated dispatch for this Issue.
+    mysql.execute(
+        "INSERT INTO loop_item_executions(loop_item_id,cloud_project_id,execution_scope,status,
+             execution_payload,error_message,execution_note)
+         SELECT loop_item_id,cloud_project_id,'project_robot:root','queued',execution_payload,'','prior'
+         FROM loop_item_executions WHERE execution_scope=? AND status IN ('queued','running') ORDER BY id",
+        (scope.as_str(),),
+    ).await?;
     let peer = project_mysql(mysql).await?;
     let result = mysql
         .with_transaction_options(store::automation_write_options(), async |tx| {
@@ -657,6 +665,18 @@ async fn verify_replaced_assignment(mysql: &MysqlService) -> Result<()> {
     ];
     expected.extend(std::iter::repeat_n(cancelled, 32));
     assert_eq!(rows, expected);
+    let auto: Vec<(String, i64)> = mysql.fetch_all(
+        "SELECT status,version FROM loop_item_executions WHERE execution_scope='project_robot:root' ORDER BY id",
+        (),
+    ).await?;
+    assert_eq!(
+        auto,
+        vec![
+            ("cancelled".into(), 2),
+            ("cancelled".into(), 2),
+            ("queued".into(), 1)
+        ]
+    );
     Ok(())
 }
 
@@ -809,3 +829,56 @@ mod impersonation;
 
 #[path = "share_members.rs"]
 mod share_members;
+
+#[tokio::test]
+#[ignore = "requires disposable loopback MySQL"]
+async fn resume_preserves_checkpoint_until_every_previous_manager_stops() -> Result<()> {
+    isolated(verify_pending_resume).await
+}
+
+async fn verify_pending_resume(mysql: &MysqlService) -> Result<()> {
+    use crate::background_jobs::project::{groups, store};
+    use serde_json::json;
+    seed_collaboration(mysql).await?;
+    let scope = groups::manual_scope("root", "old");
+    seed_legacy_managers(mysql, &scope).await?;
+    let project = store::get(mysql, "project", "1001").await?.unwrap();
+    let mut issue = store::get(mysql, "task", "root").await?.unwrap();
+    let original = issue.metadata.0.clone();
+    issue.metadata.0["collaboration_group_assignment_key"] = json!("new");
+    let next = groups::GroupAssignment {
+        issue,
+        group: json!({"id":"101"}),
+        key: "new".into(),
+        actor: 7,
+        admission: None,
+        automation: json!({}),
+    };
+    // The repeated call before any confirmation must preserve both pending stops.
+    for (expected, acknowledge) in [(2, false), (2, true), (1, true), (0, false)] {
+        let stopping = mysql
+            .with_transaction_options(store::automation_write_options(), async |tx| {
+                groups::resume_assignment_on(tx, &project, &next).await
+            })
+            .await?;
+        assert_eq!(stopping.len(), expected);
+        let current = store::get(mysql, "task", "root").await?.unwrap();
+        if expected == 0 {
+            assert_eq!(
+                current.metadata.0["collaboration_group_assignment_key"],
+                "new"
+            );
+            break;
+        }
+        assert_eq!(current.metadata.0, original);
+        assert_eq!(current.version, next.issue.version);
+        let (pending,): (i64,) = mysql.fetch_one("SELECT COUNT(*) FROM loop_item_executions WHERE status='cancel_requested' AND execution_scope=? AND version=2",(scope.as_str(),)).await?;
+        assert_eq!(pending, expected as i64);
+        if acknowledge {
+            assert!(stopping.iter().all(|row| row.status == "cancel_requested"));
+            mysql.execute("UPDATE loop_item_executions SET status='cancelled',observed_state='cancelled' WHERE id=?",(stopping[0].id,)).await?;
+            assert!(groups::stopped(mysql, &stopping[..1]).await?);
+        }
+    }
+    Ok(())
+}

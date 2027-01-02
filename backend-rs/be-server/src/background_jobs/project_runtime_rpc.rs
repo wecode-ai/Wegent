@@ -24,22 +24,55 @@ use wegent_identity::runtime_model_auth::{DeviceExecution, DeviceModelBinding};
 /// identity the device is acting under, including a shared project runner.
 pub(crate) fn dispatch_actor(
     execution: &wegent_project_coordination::project_execution::Execution,
-    context: &Value,
+    intent: &Value,
     owner: i64,
 ) -> i64 {
-    dispatch_actor_for_routing(execution, context, owner, execution.routed())
-}
-
-pub(crate) fn dispatch_actor_for_routing(
-    execution: &wegent_project_coordination::project_execution::Execution,
-    context: &Value,
-    owner: i64,
-    routed: bool,
-) -> i64 {
-    if routed || context.get("project_coordination").is_some() {
+    let selection = wegent_project_coordination::project_execution::runtime_selection(intent);
+    if selection["runner_routing"].is_object()
+        || intent["origin_context"]
+            .get("project_coordination")
+            .is_some()
+    {
         execution.assigner_user_id
     } else {
         owner
+    }
+}
+
+/// Signed by the backend for a routed task using another account's runner.
+/// The caller must also recheck the live Issue, grant and assignment under lock.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SharedTask {
+    pub id: i64,
+    pub claim: i64,
+    pub owner: i64,
+    pub device: String,
+    pub task: String,
+}
+
+impl SharedTask {
+    pub fn current(
+        &self,
+        execution: &wegent_project_coordination::project_execution::Execution,
+        intent: &Value,
+        actor: i32,
+    ) -> bool {
+        let selection = wegent_project_coordination::project_execution::runtime_selection(intent);
+        self.id == execution.id
+            && self.id > 0
+            && self.claim > 0
+            && self.owner == execution.executor_owner_user_id
+            && self.owner > 0
+            && self.owner != i64::from(actor)
+            && actor > 0
+            && execution.assigner_user_id == i64::from(actor)
+            && selection["runner_routing"].is_object()
+            && intent["shared_task_claim"] == self.claim
+            && self.device == execution.runtime_device_id
+            && !self.device.is_empty()
+            && self.task == execution.runtime_task_id
+            && !self.task.is_empty()
+            && matches!(execution.status.as_str(), "claimed" | "running")
     }
 }
 
@@ -282,7 +315,7 @@ pub(crate) async fn direct_execution(
     auth_config: &AuthConfig,
     input: DirectExecution<'_>,
 ) -> Result<Value> {
-    device_execution(lookup, auth_config, input, None).await
+    device_execution(lookup, auth_config, input, None, None).await
 }
 
 pub(crate) async fn device_execution(
@@ -290,6 +323,7 @@ pub(crate) async fn device_execution(
     auth_config: &AuthConfig,
     input: DirectExecution<'_>,
     device: Option<DeviceExecution>,
+    shared: Option<SharedTask>,
 ) -> Result<Value> {
     let DirectExecution {
         user,
@@ -305,7 +339,8 @@ pub(crate) async fn device_execution(
     } = input;
     // A project device offer does not authorize sharing the assigner's
     // personal session, skill identity or unrestricted model token.
-    let scoped_credentials = issue_run.is_some()
+    let scoped_credentials = shared.is_some()
+        || issue_run.is_some()
         || project_group_execution
         || offer.device.is_some()
         || offer.model.is_some();
@@ -317,6 +352,9 @@ pub(crate) async fn device_execution(
         device_manager_execution_id,
         scoped_credentials,
     );
+    if let Some(binding) = shared {
+        claims["shared_task"] = json!(binding);
+    }
     if let Some(id) = feedback_execution_id {
         claims["feedback_execution"] =
             json!({"execution_id":id,"device_id":device_id,"task_id":task_id});

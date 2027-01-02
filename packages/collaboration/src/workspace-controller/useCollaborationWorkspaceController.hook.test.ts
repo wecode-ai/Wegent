@@ -156,7 +156,8 @@ function RenderControllerFixture(
   myWorkEnabled?: boolean,
   initialProject?: CollaborationProject,
   loadProjectOnLocation = true,
-  onProjectChange?: (project: CollaborationProject) => void
+  onProjectChange?: (project: CollaborationProject) => void,
+  onProjectUnavailable?: (projectId: string, message: string) => void
 ): CollaborationWorkspaceController {
   hookRuntime.beginRender()
   const controller = useCollaborationWorkspaceController({
@@ -166,6 +167,7 @@ function RenderControllerFixture(
     initialProject,
     loadProjectOnLocation,
     onProjectChange,
+    onProjectUnavailable,
     ...(myWorkEnabled === undefined ? {} : { myWorkEnabled }),
     pollIntervalMs: 0,
   })
@@ -176,6 +178,31 @@ function RenderControllerFixture(
 describe('useCollaborationWorkspaceController location effects', () => {
   beforeEach(() => {
     hookRuntime.reset()
+  })
+
+  it('clears a revoked board once per denial and preserves it on transient failures', async () => {
+    const api = createApi()
+    const location = { projectId: projectA.id, issueId: issueA.id, view: 'board' as const }
+    const lost: string[] = []
+    const render = () =>
+      RenderControllerFixture(api, location, false, projectA, true, undefined, id => lost.push(id))
+    const refresh = async (status?: number) => {
+      if (status) vi.mocked(api.issues.getBoardSnapshot).mockRejectedValueOnce({ status })
+      await render().commands.loadProject(projectA.id, false)
+      return render().state
+    }
+
+    render()
+    await vi.waitFor(() => expect(render().state.selectedIssue?.id).toBe(issueA.id))
+    await vi.waitFor(() => expect(render().state.issues).toHaveLength(1))
+    expect((await refresh(503)).issues).toHaveLength(1)
+    expect(lost).toEqual([])
+    expect(await refresh(404)).toMatchObject({ project: null, selectedIssue: null, issues: [] })
+    await refresh(403)
+    expect(lost).toEqual([projectA.id])
+    expect((await refresh()).issues).toHaveLength(1)
+    await refresh(403)
+    expect(lost).toEqual([projectA.id, projectA.id])
   })
 
   it('keeps the project mounted when opening and closing an Issue', async () => {
