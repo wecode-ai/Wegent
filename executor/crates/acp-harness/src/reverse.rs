@@ -291,6 +291,7 @@ pub(super) async fn settle_request(
 }
 
 pub(super) async fn finish(
+    deadline: tokio::time::Instant,
     session: &mut Transport,
     pending: &mut Pending,
     emit: &mut impl FnMut(Event),
@@ -307,15 +308,27 @@ pub(super) async fn finish(
     }
     // An agent can finish the prompt before reading our reply. Committed writes
     // must still settle before this session is returned to the reuse pool.
-    while !pending.entries.is_empty() {
-        let job = pending
-            .jobs
-            .join_next()
-            .await
-            .ok_or(AcpError::InvalidResponse("missing committed write"))?;
-        pending.complete(session, job).await?;
+    let settle = async {
+        while !pending.entries.is_empty() {
+            let job = pending
+                .jobs
+                .join_next()
+                .await
+                .ok_or(AcpError::InvalidResponse("missing committed write"))?;
+            pending.complete(session, job).await?;
+        }
+        Ok(())
+    };
+    match tokio::time::timeout_at(deadline, settle).await {
+        Ok(result) => result,
+        Err(_) => {
+            // The blocking worker owns its permit until the committed write exits.
+            // Never reuse a connection whose final write is still outstanding.
+            session.host = None;
+            session.close();
+            Err(AcpError::Timeout("settling committed host writes"))
+        }
     }
-    Ok(())
 }
 pub(super) async fn handle_control(
     session: &mut Transport,

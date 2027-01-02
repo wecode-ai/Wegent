@@ -31,7 +31,13 @@ pub(crate) async fn run(
     }
     let mut pending = Pending::default();
     let outcome = receive(session, prompt_id, controls, &mut pending, &mut emit).await;
-    finish(&mut session.transport, &mut pending, &mut emit).await?;
+    finish(
+        Instant::now() + CANCEL_TIMEOUT,
+        &mut session.transport,
+        &mut pending,
+        &mut emit,
+    )
+    .await?;
     outcome
 }
 
@@ -47,40 +53,40 @@ async fn receive(
     let mut observe_first_text = session.reports_prompt_progress();
     loop {
         tokio::select! {
-                   frame = session.transport.read() => {
-                       let frame = frame?;
-                       if observe_first_frame {
-                           observe_first_frame = false;
-                           emit(Event::PromptStage(PromptStage::FirstFrame));
-                       }
-                       if observe_first_text && is_assistant_text(&frame, &session.session_id) {
-                           observe_first_text = false;
-                           emit(Event::PromptStage(PromptStage::FirstAssistantText));
-                       }
-                       if let Some(outcome) = handle_frame(session, prompt_id, frame, cancel_deadline.is_some(), pending, emit).await? {
-                           return Ok(outcome);
-                       }
-                   }
-                   Some(job) = pending.jobs.join_next(), if !pending.jobs.is_empty() => {
-                       pending.complete(&mut session.transport,job).await?;
-                   }
-                   control = controls.recv(), if cancel_deadline.is_none() => {
-                       match control {
-                           Some(Control::Cancel) | None => {
-                               let deadline = Instant::now() + CANCEL_TIMEOUT;
-                               cancel_deadline = Some(deadline);
-                               timeout_at(deadline, cancel_prompt(session, pending, emit))
-                                   .await
-                                   .map_err(|_| AcpError::Timeout("cancelling the agent prompt"))??;
-                           }
-        Some(answer)=>handle_control(&mut session.transport,pending,answer,emit).await?,
-                       }
-                   }
-                   _ = wait_for_cancel(cancel_deadline), if cancel_deadline.is_some() => {
-                       session.close();
-                       return Err(AcpError::Timeout("cancelling the agent prompt"));
-                   }
-               }
+            frame = session.transport.read() => {
+                let frame = frame?;
+                if observe_first_frame {
+                    observe_first_frame = false;
+                    emit(Event::PromptStage(PromptStage::FirstFrame));
+                }
+                if observe_first_text && is_assistant_text(&frame, &session.session_id) {
+                    observe_first_text = false;
+                    emit(Event::PromptStage(PromptStage::FirstAssistantText));
+                }
+                if let Some(outcome) = handle_frame(session, prompt_id, frame, cancel_deadline.is_some(), pending, emit).await? {
+                    return Ok(outcome);
+                }
+            }
+            Some(job) = pending.jobs.join_next(), if !pending.jobs.is_empty() => {
+                pending.complete(&mut session.transport, job).await?;
+            }
+            control = controls.recv(), if cancel_deadline.is_none() => {
+                match control {
+                    Some(Control::Cancel) | None => {
+                        let deadline = Instant::now() + CANCEL_TIMEOUT;
+                        cancel_deadline = Some(deadline);
+                        timeout_at(deadline, cancel_prompt(session, pending, emit))
+                            .await
+                            .map_err(|_| AcpError::Timeout("cancelling the agent prompt"))??;
+                    }
+                    Some(answer) => handle_control(&mut session.transport, pending, answer, emit).await?,
+                }
+            }
+            _ = wait_for_cancel(cancel_deadline), if cancel_deadline.is_some() => {
+                session.close();
+                return Err(AcpError::Timeout("cancelling the agent prompt"));
+            }
+        }
     }
 }
 

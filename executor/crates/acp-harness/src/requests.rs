@@ -161,22 +161,28 @@ pub(super) async fn complete_request_with_timeout(
         let waiting = !questions.active.is_empty();
         let frame = tokio::select! {
             biased;
-            _ = sleep_until(if waiting {hard_limit} else {deadline}) => return Err(AcpError::Timeout(method)),
-            Some(answer)=questions.jobs.join_next(), if !questions.jobs.is_empty()=>{
+            _ = sleep_until(if waiting { hard_limit } else { deadline }) => {
+                return Err(AcpError::Timeout(method));
+            }
+            Some(answer) = questions.jobs.join_next(), if !questions.jobs.is_empty() => {
                 match answer {
-                    Ok((key,result)) if questions.active.contains_key(&key)=>{
-                        handle_control(transport,&mut pending,result,&mut |event|questions.emit(handler.as_deref(),event)).await?;
+                    Ok((key, result)) if questions.active.contains_key(&key) => {
+                        handle_control(transport, &mut pending, result, &mut |event| {
+                            questions.emit(handler.as_deref(), event)
+                        }).await?;
                     }
-                    Err(error) if error.is_panic()=>return Err(AcpError::InvalidResponse("input handler failed")),
-                    _=>{}
+                    Err(error) if error.is_panic() => {
+                        return Err(AcpError::InvalidResponse("input handler failed"));
+                    }
+                    _ => {}
                 }
                 None
             }
-            Some(job)=pending.jobs.join_next(),if !pending.jobs.is_empty()=>{
-                pending.complete(transport,job).await?;
+            Some(job) = pending.jobs.join_next(), if !pending.jobs.is_empty() => {
+                pending.complete(transport, job).await?;
                 None
             }
-            frame=transport.read()=>Some(frame?),
+            frame = transport.read() => Some(frame?),
         };
         if waiting {
             deadline = (deadline + before.elapsed()).min(hard_limit);
@@ -219,7 +225,7 @@ pub(super) async fn complete_request_with_timeout(
                 .await?
             }
             None if frame["id"].as_u64() == Some(id) => {
-                finish(transport, &mut pending, &mut |event| {
+                finish(deadline, transport, &mut pending, &mut |event| {
                     questions.emit(handler.as_deref(), event)
                 })
                 .await?;

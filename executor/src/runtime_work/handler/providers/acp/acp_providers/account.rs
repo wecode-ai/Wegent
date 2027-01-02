@@ -85,11 +85,13 @@ impl AccountBinding {
                 if revoke {
                     // Running turns, parked processes and history cursors share
                     // the same revocation signal, including earlier revisions.
-                    owner.sessions.invalidate_instance(&owner.instance);
+                    let retired = owner.sessions.invalidate_instance(&owner.instance);
                     owner.revoked = owner
                         .sessions
                         .acquire(&owner.instance, &owner.revision)
                         .revocation();
+                    drop(tx);
+                    drop(retired);
                 }
                 Ok(owner)
             })
