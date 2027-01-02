@@ -9,6 +9,7 @@ import * as browser from './embedded-browser'
 import { getPlatform } from './platform'
 import { useDesktopSidebarToggleRequest } from '@/components/layout/useDesktopSidebarCollapsed'
 import {
+  createKeybindingMatcher,
   createNativePanelShortcutSync,
   dispatchToggleSidebarShortcut,
   keybindingFromKeyboardEvent,
@@ -30,6 +31,19 @@ function keyboardEvent(overrides: Partial<KeyboardEvent>): KeyboardEvent {
     ...overrides,
   } as KeyboardEvent
 }
+
+test('matches keycap symbols and aliases as whole keys, independently of modifier order', () => {
+  for (const query of ['⌘', 'Cmd', 'Command', '⌘K', 'cmd + k']) {
+    expect(createKeybindingMatcher(query)('Command+K')).toBe(true)
+  }
+  expect(createKeybindingMatcher('⌘K')('Command+Backspace')).toBe(false)
+  expect(createKeybindingMatcher('⌘K')(null)).toBe(false)
+  expect(createKeybindingMatcher('⌘'.repeat(100000))('Command+K')).toBe(false)
+  expect(createKeybindingMatcher('shift ctrl m')('Control+Shift+M')).toBe(true)
+  expect(createKeybindingMatcher('⌥⇧↵')('Alt+Shift+Enter')).toBe(true)
+  expect(createKeybindingMatcher('Cmd++')('Command+Plus')).toBe(true)
+  expect(createKeybindingMatcher('⌘−')('Command+Minus')).toBe(true)
+})
 
 describe('keybindingFromKeyboardEvent', () => {
   test('records shifted shortcuts from physical keys for native accelerators', () => {

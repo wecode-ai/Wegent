@@ -318,9 +318,15 @@ in a sibling file with a `.corrupt-…` suffix and writes default local state. I
 and layouts may reset, and you may need to sign in again. For permissions, unsupported file
 versions, or other critical files, follow the recovery instructions and then choose **Restart**.
 
+## Keyboard shortcuts
+
+<a id="shortcut-search"></a>
+
 <!-- ui-source: dsh/ui-core-settings/src/KeyboardShortcutsSettingsPage.tsx -->
 
-In **Settings → Personal → Shortcuts**, search for an action and click its binding or unset value. Press a new combination to save automatically; Esc cancels recording. Clear removes the binding; Reset restores its default. A duplicate combination may replace another action's binding, so inspect related actions after editing.
+In **Settings → Personal → Shortcuts**, search by action name, description or current binding. On macOS, `⌘`, `Cmd` and `Command` all find shortcuts that use Command. Try `⌘K` or `Cmd+K` for a combination, or `Ctrl+K` on Windows. If nothing matches, select **Clear search** to restore the full list.
+
+Click the binding or unset value. Press a new combination to save automatically; Esc cancels recording. Clear removes the binding; Reset restores its default. A duplicate combination may replace another action's binding, so inspect related actions after editing.
 
 Common macOS shortcuts include:
 
