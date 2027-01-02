@@ -56,12 +56,11 @@ function personalSession(address: RuntimeTaskAddress, handle: Record<string, unk
 }
 
 export function canForkNativeSession(source: RuntimeTaskAddress, handle = source.runtimeHandle) {
-  const session = handle?.executorSession as { canFork?: boolean; sessionId?: string } | undefined
+  const session = handle?.executorSession as { canFork?: boolean } | undefined
   return Boolean(
     handle &&
     typeof handle.providerInstanceId === 'string' &&
     session?.canFork === true &&
-    session.sessionId &&
     personalSession(source, handle)
   )
 }

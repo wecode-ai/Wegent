@@ -115,6 +115,7 @@ import {
   mergeRuntimeTaskHandles,
   workspaceOnDevice,
 } from './workbenchRuntimeHelpers'
+import { pickFresherRuntimeTaskSummary } from './runtimeTaskLifecycle/projection'
 import { canForkNativeSession } from './antigravityBillingPicker'
 import type { WorkbenchRuntimeTasks } from './useWorkbenchRuntimeTasks'
 import {
@@ -380,10 +381,11 @@ function temporaryChatTarget(source?: RuntimeTaskAddress | null, nativeFork = tr
 
 export function resolveTemporaryChatSource(
   source: RuntimeTaskAddress | null | undefined,
-  runtimeWork: WorkbenchState['runtimeWork']
+  runtimeWork: WorkbenchState['runtimeWork'],
+  lifecycleTask?: RuntimeTaskSummary | null
 ): RuntimeTaskAddress | null {
   if (!source) return null
-  const task = findRuntimeTask(runtimeWork, source)
+  const task = pickFresherRuntimeTaskSummary(findRuntimeTask(runtimeWork, source), lifecycleTask)
   if (!task) return source
   const runtimeHandle = mergeRuntimeTaskHandles(source.runtimeHandle, task.runtimeHandle)
   return {
@@ -422,11 +424,12 @@ export function resolveRuntimeTaskCreateWorkspacePath({
 export async function loadTemporaryChatSource(
   source: RuntimeTaskAddress | null | undefined,
   runtimeWork: WorkbenchState['runtimeWork'],
-  listRuntimeWork: () => Promise<RuntimeWorkListResponse>
+  listRuntimeWork: () => Promise<RuntimeWorkListResponse>,
+  lifecycleTask?: RuntimeTaskSummary | null
 ): Promise<RuntimeTaskAddress | null> {
-  const cachedSource = resolveTemporaryChatSource(source, runtimeWork)
+  const cachedSource = resolveTemporaryChatSource(source, runtimeWork, lifecycleTask)
   if (!cachedSource || temporaryChatTarget(cachedSource)) return cachedSource
-  return resolveTemporaryChatSource(cachedSource, await listRuntimeWork())
+  return resolveTemporaryChatSource(cachedSource, await listRuntimeWork(), lifecycleTask)
 }
 
 export function friendlyTitleForTask(
@@ -2483,18 +2486,28 @@ export function useWorkbenchRuntimeMessaging({
       input: string,
       options?: CreateTemporaryRuntimeTaskOptions
     ): Promise<RuntimeTaskAddress | false> => {
+      const lifecycleTask = options?.source
+        ? lifecycleStore.getTask(options.source)?.task
+        : undefined
       const source = await loadTemporaryChatSource(
         options?.source,
         state.runtimeWork,
-        executorClient.runtime.listRuntimeWork
-      ).catch(() => resolveTemporaryChatSource(options?.source, state.runtimeWork))
+        executorClient.runtime.listRuntimeWork,
+        lifecycleTask
+      ).catch(() => resolveTemporaryChatSource(options?.source, state.runtimeWork, lifecycleTask))
       if (!temporaryChatTarget(source)) {
         reportSendBlocked('请先打开一个已有对话后再开始临时聊天', undefined, options)
         return false
       }
       return createEphemeralRuntimeTask(input, { ...options, source })
     },
-    [createEphemeralRuntimeTask, executorClient, reportSendBlocked, state.runtimeWork]
+    [
+      createEphemeralRuntimeTask,
+      executorClient,
+      lifecycleStore,
+      reportSendBlocked,
+      state.runtimeWork,
+    ]
   )
 
   const createProjectRuntimeTask = useCallback(

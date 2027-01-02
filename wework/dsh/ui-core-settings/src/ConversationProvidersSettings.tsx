@@ -21,6 +21,7 @@ import { useId, useMemo, useState, useSyncExternalStore } from 'react'
 import {
   createProviderAccountSession,
   getProviderInstanceManager,
+  ProviderAccountButton,
   ProviderAccountStatus,
   type ProviderKind,
 } from './providers'
@@ -29,8 +30,6 @@ import {
   type ManagedProviderCapabilities,
   type ManagedProviderInstance as ProviderInstance,
 } from '@/providers'
-
-import { ProviderAccountButton } from './providers/ProviderAccountButton'
 
 const providerManager = getProviderInstanceManager()
 const CUSTOM_PROVIDER_KIND = providerManager.customKind

@@ -115,6 +115,15 @@ impl RuntimeWorkRpcHandler {
             .and_then(|state| state.latest_turn_id);
         // A terminal point read can arrive before the next list refresh. Only
         // expose the edit identity, never the native session or journal details.
+        let acp_capabilities = (link.runtime == "acp").then(|| {
+            let session = &link.runtime_handle["executorSession"];
+            let can_fork = super::native_sessions::personal_session(&link)
+                && session["sessionId"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty())
+                && session["canFork"] == true;
+            json!({"canFork":can_fork})
+        });
         let claude_edit = (include_permissions && is_claude_runtime(&link.runtime)).then(|| {
             link.claude_edit_turn_id().map_or(
                 Value::Null,
@@ -165,9 +174,9 @@ impl RuntimeWorkRpcHandler {
             if let Some(turn_id) = last_turn_id {
                 handle.insert("lastTurnId".to_owned(), json!(turn_id));
             }
-            if let Some(edit) = claude_edit {
+            if let Some(receipt) = claude_edit.or(acp_capabilities) {
                 // Explicit null invalidates a previous receipt in patch-merged clients.
-                handle.insert("executorSession".to_owned(), edit);
+                handle.insert("executorSession".to_owned(), receipt);
             }
         }
         Ok(json!({

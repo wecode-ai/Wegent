@@ -2999,6 +2999,26 @@ describe('resolveTemporaryChatSource', () => {
     expect(refresh).not.toHaveBeenCalled()
   })
 
+  test('uses the settled task capability before the next inventory refresh without exposing the native ID', async () => {
+    const { messaging, prepare, createRuntimeTask, store } = messagingFixture()
+    prepare.mockResolvedValue(true)
+    const source = {
+      deviceId: 'local-device',
+      taskId: 'source',
+      workspacePath: '/project',
+      runtime: 'acp',
+    }
+    store.syncRuntimeTask(source, {
+      ...source,
+      title: 'Parent',
+      running: false,
+      continuable: true,
+      runtimeHandle: { providerInstanceId: 'custom', executorSession: { canFork: true } },
+    })
+    await messaging.createTemporaryRuntimeTask('Side question', { source, nativeFork: true })
+    expect(createRuntimeTask.mock.calls[0][0].sideSource).toEqual(source)
+  })
+
   test('rejects incomplete sources instead of creating an unrelated temporary task', async () => {
     const { messaging, prepare } = messagingFixture()
     const address = { deviceId: 'source-device', taskId: 'main-task', workspacePath: '/work' }

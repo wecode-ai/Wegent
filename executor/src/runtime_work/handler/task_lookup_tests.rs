@@ -151,6 +151,37 @@ async fn task_lookup_reports_missing_and_archived_without_device_offline_error()
 }
 
 #[tokio::test]
+async fn task_lookup_projects_acp_fork_capability_without_native_session_data() {
+    let (handler, root) = isolated_runtime_work_handler("lookup-acp-fork");
+    let mut link = RuntimeTaskLink::new_pending_with_runtime(
+        "task".into(),
+        root.to_string_lossy().into_owned(),
+        "Review".into(),
+        "acp",
+    );
+    link.runtime_handle["providerInstanceId"] = json!("tool");
+    link.runtime_handle["executorSession"] = json!({
+        "sessionId":"private-session","canFork":true,"config":{"value":"private-config"}
+    });
+    handler.upsert_local_task(link);
+    for permissions in [false, true] {
+        let result = handler
+            .dispatch(
+                "runtime.tasks.get",
+                json!({"taskId":"task","includeTaskPermissions":permissions}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            result["task"]["runtimeHandle"]["executorSession"],
+            json!({"canFork":true})
+        );
+        assert!(!result.to_string().contains("private-"));
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn task_lookup_projects_only_the_current_owned_claude_edit() {
     let (handler, root) = isolated_runtime_work_handler("lookup-claude-edit");
     let mut link = RuntimeTaskLink::new_pending_with_runtime(
